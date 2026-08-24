@@ -14,9 +14,10 @@ public class ScriptedTurnEngineTests
         var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
         var events = new List<RuntimeEvent>();
 
+        var mailbox = new SteerMailbox();
         var run = Task.Run(async () =>
         {
-            await foreach (var ev in engine.RunAsync(request, approvals, CancellationToken.None))
+            await foreach (var ev in engine.RunAsync(request, approvals, mailbox, CancellationToken.None))
             {
                 events.Add(ev);
             }
@@ -35,6 +36,36 @@ public class ScriptedTurnEngineTests
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
 
+
+    [Fact]
+    public async Task ConsumesSteerBetweenApprovals()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-steer-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var engine = new ScriptedTurnEngine();
+        var approvals = new ApprovalGate();
+        var mailbox = new SteerMailbox();
+        var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        var run = Task.Run(async () =>
+        {
+            await foreach (var ev in engine.RunAsync(request, approvals, mailbox, CancellationToken.None))
+            {
+                events.Add(ev);
+            }
+        });
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.WriteFile));
+        mailbox.Post("please mention STEER-TOKEN");
+        Assert.True(approvals.TryResolve("turn1:write", true));
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.RunCommand));
+        Assert.True(approvals.TryResolve("turn1:cmd", true));
+
+        await run;
+        Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("STEER-TOKEN"));
+    }
     private static async Task WaitFor(Func<bool> condition)
     {
         var start = DateTime.UtcNow;

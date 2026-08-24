@@ -52,3 +52,6 @@ public sealed record TurnCompletedEvent(string ThreadId, string TurnId)
 
 public sealed record TurnFailedEvent(string ThreadId, string TurnId, string Error)
     : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record TurnAbortedEvent(string ThreadId, string TurnId)
+    : RuntimeEvent(ThreadId, TurnId);

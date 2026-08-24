@@ -99,6 +99,15 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         |> Result.map (fun (thread, turn) ->
             replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Failed }))
 
+    | TurnAborted(threadId, turnId) ->
+        requireThread session threadId
+        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
+        |> Result.bind (fun (thread, turn) ->
+            if turn.Status <> TurnStatus.InProgress then
+                Error(TurnNotActive(threadId, turnId))
+            else
+                Ok(replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Aborted })))
+
 let apply session action =
     match reduce session action with
     | Ok next -> next

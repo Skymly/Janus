@@ -3,6 +3,7 @@ namespace Janus.Runtime;
 public sealed class TurnSession : IAsyncDisposable
 {
     private readonly CancellationTokenSource _cts = new();
+    private readonly SteerMailbox _mailbox = new();
     private readonly Task _loop;
 
     public TurnSession(
@@ -22,6 +23,8 @@ public sealed class TurnSession : IAsyncDisposable
 
     public void Cancel() => _cts.Cancel();
 
+    public void PostSteer(string text) => _mailbox.Post(text);
+
     private async Task RunAsync(
         ITurnEngine engine,
         TurnRequest request,
@@ -30,14 +33,14 @@ public sealed class TurnSession : IAsyncDisposable
     {
         try
         {
-            await foreach (var ev in engine.RunAsync(request, approvals, _cts.Token))
+            await foreach (var ev in engine.RunAsync(request, approvals, _mailbox, _cts.Token))
             {
                 await onEvent(ev);
             }
         }
         catch (OperationCanceledException)
         {
-            await onEvent(new TurnFailedEvent(request.ThreadId, request.TurnId, "Turn cancelled."));
+            await onEvent(new TurnAbortedEvent(request.ThreadId, request.TurnId));
         }
         catch (Exception ex)
         {
@@ -58,7 +61,7 @@ public sealed class TurnSession : IAsyncDisposable
         }
         catch
         {
-            // surfaced via TurnFailedEvent
+            // surfaced via TurnAbortedEvent / TurnFailedEvent
         }
 
         _cts.Dispose();

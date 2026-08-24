@@ -12,5 +12,6 @@ public interface ITurnEngine
     IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
         ApprovalGate approvals,
+        SteerMailbox mailbox,
         CancellationToken cancellationToken);
 }

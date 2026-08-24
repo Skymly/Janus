@@ -5,8 +5,15 @@ public sealed class ScriptedTurnEngine : ITurnEngine
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
         ApprovalGate approvals,
+        SteerMailbox mailbox,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        var steered = new List<string>();
+        void ConsumeSteer()
+        {
+            steered.AddRange(mailbox.Drain());
+        }
+
         var readme = Path.Combine(request.Workspace, "README.md");
         var writeApprovalId = request.TurnId + ":write";
         var commandApprovalId = request.TurnId + ":cmd";
@@ -23,9 +30,10 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             $"Write {relativePath}");
 
         var writeDecision = await WaitForApproval(approvals, writeApprovalId, cancellationToken);
+        ConsumeSteer();
         if (writeDecision is null)
         {
-            yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "Turn cancelled.");
+            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
             yield break;
         }
 
@@ -36,7 +44,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             yield return new FileChangeEvent(
                 request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, "Declined");
             yield return new AgentMessageEvent(
-                request.ThreadId, request.TurnId, request.TurnId + ":agent", "Write was declined.");
+                request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
             yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
             yield break;
         }
@@ -61,9 +69,10 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             "git diff");
 
         var commandDecision = await WaitForApproval(approvals, commandApprovalId, cancellationToken);
+        ConsumeSteer();
         if (commandDecision is null)
         {
-            yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "Turn cancelled.");
+            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
             yield break;
         }
 
@@ -77,7 +86,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                 request.ThreadId,
                 request.TurnId,
                 request.TurnId + ":agent",
-                "Command was declined after writing the file.");
+                WithSteer("Command was declined after writing the file.", steered));
             yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
             yield break;
         }
@@ -88,8 +97,18 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             request.ThreadId,
             request.TurnId,
             request.TurnId + ":agent",
-            "Added janus-0.1 to README.md and showed the diff.");
+            WithSteer("Added janus-0.1 to README.md and showed the diff.", steered));
         yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+    }
+
+    private static string WithSteer(string text, IReadOnlyList<string> steered)
+    {
+        if (steered.Count == 0)
+        {
+            return text;
+        }
+
+        return text + " Steered with: " + string.Join(" ", steered);
     }
 
     private static async Task<bool?> WaitForApproval(

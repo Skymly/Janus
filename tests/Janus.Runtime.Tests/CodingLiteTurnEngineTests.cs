@@ -17,7 +17,7 @@ public class CodingLiteTurnEngineTests
 
         var run = Task.Run(async () =>
         {
-            await foreach (var ev in engine.RunAsync(request, approvals, CancellationToken.None))
+            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
             {
                 events.Add(ev);
             }
@@ -31,6 +31,34 @@ public class CodingLiteTurnEngineTests
         Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
         Assert.Contains(events, e => e is TurnCompletedEvent);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
+    }
+
+    [Fact]
+    public async Task ConsumesSteerBetweenModelSamples()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-coding-steer-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        var mailbox = new SteerMailbox();
+        var engine = new CodingLiteTurnEngine(new WriteThenDoneChatClient());
+        var request = new TurnRequest("t1", "turn1", workspace, "write readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        var run = Task.Run(async () =>
+        {
+            await foreach (var ev in engine.RunAsync(request, approvals, mailbox, CancellationToken.None))
+            {
+                events.Add(ev);
+            }
+        });
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.WriteFile));
+        mailbox.Post("please mention STEER-TOKEN");
+        var approval = events.OfType<ApprovalRequestedEvent>().First(e => e.Kind == ApprovalKind.WriteFile);
+        Assert.True(approvals.TryResolve(approval.ApprovalId, true));
+        await run;
+
+        Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("STEER-TOKEN"));
     }
 
     private static async Task WaitFor(Func<bool> condition)
@@ -81,6 +109,16 @@ public class CodingLiteTurnEngineTests
 
         private static IEnumerable<AIContent> Collect(IEnumerable<ChatMessage> messages, ChatOptions? options)
         {
+            var steered = messages
+                .Where(message => message.Role == ChatRole.User)
+                .Select(message => message.Text)
+                .FirstOrDefault(text => text.Contains("STEER-TOKEN", StringComparison.Ordinal));
+            if (steered is not null)
+            {
+                yield return new TextContent("Heard " + steered);
+                yield break;
+            }
+
             if (messages.Any(message => message.Role == ChatRole.Tool))
             {
                 yield return new TextContent("Wrote README.md");

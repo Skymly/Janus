@@ -80,6 +80,8 @@ let toDto action =
         { emptyDto with Type = "TurnCompleted"; ThreadId = threadId; TurnId = turnId }
     | TurnFailed(threadId, turnId, error) ->
         { emptyDto with Type = "TurnFailed"; ThreadId = threadId; TurnId = turnId; Text = error }
+    | TurnAborted(threadId, turnId) ->
+        { emptyDto with Type = "TurnAborted"; ThreadId = threadId; TurnId = turnId }
 
 let private parseCommandStatus value =
     match value with
@@ -123,6 +125,7 @@ let ofDto dto =
     | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
     | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)
+    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
