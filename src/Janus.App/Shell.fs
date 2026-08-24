@@ -16,7 +16,8 @@ type Model =
       Workspace: string
       Composer: string
       SelectedThreadId: string option
-      Status: string }
+      Status: string
+      Revision: int }
 
 type Msg =
     | Snapshot
@@ -37,12 +38,13 @@ let init (host: JanusHost) workspace =
       Workspace = workspace
       Composer = ""
       SelectedThreadId = selected
-      Status = "Ready" },
+      Status = "Ready"
+      Revision = 0 },
     Cmd.none
 
 let update (msg: Msg) (model: Model) =
     match msg with
-    | Snapshot -> model, Cmd.none
+    | Snapshot -> { model with Revision = model.Revision + 1 }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> { model with Composer = text }, Cmd.none
     | SelectThread id -> { model with SelectedThreadId = Some id }, Cmd.none
@@ -51,7 +53,7 @@ let update (msg: Msg) (model: Model) =
             { model with Status = "Choose an existing workspace folder first." }, Cmd.none
         else
             let id = model.Host.CreateThread("Thread", model.Workspace)
-            { model with SelectedThreadId = Some id; Status = "Thread created." }, Cmd.none
+            { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | Send ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -62,13 +64,14 @@ let update (msg: Msg) (model: Model) =
         | Some threadId ->
             let mutable error = null
             if model.Host.TryStartTurn(threadId, model.Composer, &error) then
-                { model with Composer = ""; Status = "Turn started." }, Cmd.none
+                { model with Composer = ""; Status = "Turn started."; Revision = model.Revision + 1 }, Cmd.none
             else
-                { model with Status = if isNull error then "Could not start turn." else error }, Cmd.none
+                let status = if isNull error then "Could not start turn." else string error
+                { model with Status = status }, Cmd.none
     | Approve(threadId, approvalId, accepted) ->
         let ok = model.Host.ResolveApproval(threadId, approvalId, accepted)
         let status = if ok then "Approval sent." else "discard approval " + approvalId
-        { model with Status = status }, Cmd.none
+        { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
 
 let private itemText item =
     match item with
@@ -97,7 +100,7 @@ let view (model: Model) dispatch =
             TextBlock.create [
                 DockPanel.dock Dock.Bottom
                 TextBlock.margin 8.
-                TextBlock.text model.Status
+                TextBlock.text (sprintf "%s  (rev %d)" model.Status model.Revision)
             ]
             StackPanel.create [
                 DockPanel.dock Dock.Bottom
