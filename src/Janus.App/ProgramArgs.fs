@@ -3,6 +3,15 @@ module Janus.App.ProgramArgs
 open System
 open System.IO
 
+let defaultWorkspace () =
+    let path =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Janus", "workspace")
+    Directory.CreateDirectory path |> ignore
+    let readme = Path.Combine(path, "README.md")
+    if not (File.Exists readme) then
+        File.WriteAllText(readme, "Janus 0.1 workspace" + Environment.NewLine)
+    path
+
 let parse (args: string[]) =
     let flags, paths =
         args |> Array.partition (fun arg -> arg.StartsWith("--", StringComparison.Ordinal))
@@ -14,6 +23,6 @@ let parse (args: string[]) =
     let workspace =
         match paths |> Array.tryHead with
         | Some path -> path
-        | None -> Directory.GetCurrentDirectory()
+        | None -> defaultWorkspace ()
 
     fake, workspace
