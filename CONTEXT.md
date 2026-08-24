@@ -1,0 +1,37 @@
+# Janus
+
+通用桌面 Agent：同一套 Runtime，Coding 与 CoWork 两个 Mode；AHP 同步多客户端，ACP 对接编辑器和其他 agent。
+
+## Language
+
+**Session**：
+Host 上可被多个 client 同时订阅的权威资源，里面有 Thread、终端、changeset。
+_Avoid_：把一条对话叫 Session；Thread（对话）；Connection
+
+**Thread**：
+一条用户可见的对话。对应 Codex Thread、AHP `ahp-chat:`、ACP 连接里的 session。
+_Avoid_：Chat（对内不用这个词）；Conversation；Session
+
+**Turn**：
+用户一次发起、agent 做到停下来的循环。一个 Thread 同时最多一个前台 Turn。
+_Avoid_：Task；Run；Prompt（那只是 Turn 的入口）
+
+**Item**：
+Turn 里一条可渲染、可持久化的碎片：用户消息、推理、回复、命令、改文件、工具调用、plan、compaction。
+_Avoid_：Message（太窄）；Event（那是 Runtime 推送）；ResponsePart（只在 AHP 线协议映射时使用）
+
+**Steer**：
+向正在跑的 Turn 追加输入，不新开 Turn。
+_Avoid_：Interrupt（取消当前 Turn）；Queue（还没开始的下一条）
+
+**Mode**：
+同一 Runtime 上的策略包。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。
+_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host
+
+**Host**：
+权威状态的所有者。对外讲 AHP，对内收 Runtime 事件并 reduce。
+_Avoid_：Server（太泛）；App（那是 AHP client）
+
+**Runtime**：
+跑 Turn 的执行器（MAF Harness + 工具 + 审批 await）。只发事件，不持有 UI 树。
+_Avoid_：Agent（太泛）；Harness（那是 MAF 的实现细节）
