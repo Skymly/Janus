@@ -2,9 +2,24 @@ using Janus.Runtime;
 
 namespace Janus.Runtime.Tests;
 
+/// <summary>
+/// Live MiniMax checks. Local only: skipped unless the MiniMax env var is set. Never run in CI.
+/// </summary>
+public sealed class MiniMaxFactAttribute : FactAttribute
+{
+    public MiniMaxFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MiniMax"))
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MINIMAX")))
+        {
+            Skip = "Local MiniMax live test; not run in CI.";
+        }
+    }
+}
+
 public class MiniMaxLiveTests
 {
-    [Fact]
+    [MiniMaxFact]
     public void FactoryReadsMiniMaxEnvironment()
     {
         var settings = ChatClientFactory.FromEnvironment();
@@ -14,7 +29,7 @@ public class MiniMaxLiveTests
         Assert.Equal(ChatClientFactory.MiniMaxBaseUrl, settings.BaseUrl);
     }
 
-    [Fact]
+    [MiniMaxFact]
     public async Task MiniMaxCanWriteReadmeAfterApproval()
     {
         var settings = ChatClientFactory.FromEnvironment();

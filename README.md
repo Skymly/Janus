@@ -29,3 +29,7 @@ Also accepts `OPENAI_API_KEY`. Session data: `%AppData%\Janus\rollout.jsonl`.
 ```powershell
 dotnet test Janus.slnx
 ```
+
+## Local live model
+
+Real-model checks use a MiniMax Token Plan key in the MiniMax env var. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
