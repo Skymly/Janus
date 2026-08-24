@@ -20,7 +20,9 @@ type ActionDto =
       Output: string
       Path: string
       Patch: string
-      Kind: string }
+      Kind: string
+      SourceThreadId: string
+      Count: int }
 
 let emptyDto =
     { Type = ""
@@ -40,7 +42,9 @@ let emptyDto =
       Output = ""
       Path = ""
       Patch = ""
-      Kind = "" }
+      Kind = ""
+      SourceThreadId = ""
+      Count = 0 }
 
 let private itemToParts item =
     match item with
@@ -104,6 +108,14 @@ let toDto action =
         { emptyDto with Type = "TurnFailed"; ThreadId = threadId; TurnId = turnId; Text = error }
     | TurnAborted(threadId, turnId) ->
         { emptyDto with Type = "TurnAborted"; ThreadId = threadId; TurnId = turnId }
+    | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
+        { emptyDto with
+            Type = "ThreadForked"
+            ThreadId = threadId
+            SourceThreadId = sourceThreadId
+            TurnId = sourceTurnId }
+    | ThreadRolledBack(threadId, count) ->
+        { emptyDto with Type = "ThreadRolledBack"; ThreadId = threadId; Count = count }
 
 let private parseCommandStatus value =
     match value with
@@ -150,6 +162,8 @@ let ofDto dto =
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
     | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)
     | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId)
+    | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
+    | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =

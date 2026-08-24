@@ -92,6 +92,53 @@ public sealed class JanusHost : IAsyncDisposable
         }
     }
 
+    public string? ForkThread(string threadId, string turnId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var forkedThreadId = Guid.NewGuid().ToString("N");
+            var forked = AhpAction.NewThreadForked(forkedThreadId, threadId, turnId);
+            var reduced = Reducer.reduce(_session, forked);
+            if (reduced.IsError)
+            {
+                error = Describe(reduced.ErrorValue);
+                return null;
+            }
+
+            Apply(forked);
+            error = null;
+            return forkedThreadId;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool RollbackThread(string threadId, int n, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var rolledBack = AhpAction.NewThreadRolledBack(threadId, n);
+            var reduced = Reducer.reduce(_session, rolledBack);
+            if (reduced.IsError)
+            {
+                error = Describe(reduced.ErrorValue);
+                return false;
+            }
+
+            Apply(rolledBack);
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool Interrupt(string threadId, out string? error)
     {
         if (FindActiveTurn(threadId) is null || !_active.TryGetValue(threadId, out var session))
@@ -141,6 +188,15 @@ public sealed class JanusHost : IAsyncDisposable
     public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);
 
     public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+
+    private static string Describe(ReduceError error) => error switch
+    {
+        ReduceError.TurnAlreadyActive => "A turn is already in progress.",
+        ReduceError.ThreadNotFound => "Thread not found.",
+        ReduceError.TurnNotFound => "Turn not found.",
+        ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
+        _ => error.ToString()
+    };
 
     private static ApprovalGate CreateGate(AhpThread thread)
     {
@@ -223,3 +279,5 @@ public sealed class JanusHost : IAsyncDisposable
         _gate.Dispose();
     }
 }
+
+

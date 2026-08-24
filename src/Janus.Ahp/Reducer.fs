@@ -24,6 +24,34 @@ let private requireTurn (thread: Thread) turnId =
     | Some turn -> Ok turn
     | None -> Error(TurnNotFound(thread.Id, turnId))
 
+let private remapId threadId oldId = threadId + ":" + oldId
+
+let private remapItem threadId item =
+    let mapId = remapId threadId
+
+    match item with
+    | UserMessage(id, text) -> UserMessage(mapId id, text)
+    | AgentMessage(id, text) -> AgentMessage(mapId id, text)
+    | Reasoning(id, text) -> Reasoning(mapId id, text)
+    | CommandExecution(id, command, status, output) -> CommandExecution(mapId id, command, status, output)
+    | FileChange(id, path, patch, status) -> FileChange(mapId id, path, patch, status)
+    | Approval(id, approvalId, kind, summary, status) ->
+        Approval(mapId id, mapId approvalId, kind, summary, status)
+
+let private remapTurn threadId (turn: Turn) : Turn =
+    { Id = remapId threadId turn.Id
+      Status = turn.Status
+      Items = turn.Items |> List.map (remapItem threadId) }
+
+let private prefixThrough turnId (turns: Turn list) : Turn list option =
+    let rec loop (acc: Turn list) (rest: Turn list) =
+        match rest with
+        | [] -> None
+        | turn :: _ when turn.Id = turnId -> Some(List.rev (turn :: acc))
+        | turn :: tail -> loop (turn :: acc) tail
+
+    loop [] turns
+
 let private applyApproval (turn: Turn) approvalId (status: ApprovalStatus) : Result<Turn, ReduceError> =
     let mutable foundPending = false
 
@@ -44,7 +72,12 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         match session.TryThread threadId with
         | Some _ -> Ok session
         | None ->
-            let thread = { Id = threadId; Title = title; Workspace = workspace; Turns = [] }
+            let thread =
+                { Id = threadId
+                  Title = title
+                  Workspace = workspace
+                  ForkedFrom = None
+                  Turns = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
     | TurnStarted(threadId, turnId, userText) ->
@@ -112,6 +145,37 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             else
                 Ok(replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Aborted })))
 
+    | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
+        match session.TryThread threadId with
+        | Some _ -> Ok session
+        | None ->
+            requireThread session sourceThreadId
+            |> Result.bind (fun source ->
+                match source.ActiveTurn with
+                | Some _ -> Error(TurnAlreadyActive sourceThreadId)
+                | None ->
+                    match prefixThrough sourceTurnId source.Turns with
+                    | None -> Error(TurnNotFound(sourceThreadId, sourceTurnId))
+                    | Some prefix ->
+                        let thread =
+                            { Id = threadId
+                              Title = source.Title
+                              Workspace = source.Workspace
+                              ForkedFrom = Some sourceThreadId
+                              Turns = List.map (remapTurn threadId) prefix }
+                        Ok { session with Threads = session.Threads @ [ thread ] })
+
+    | ThreadRolledBack(threadId, count) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            match thread.ActiveTurn with
+            | Some _ -> Error(TurnAlreadyActive threadId)
+            | None when count > thread.Turns.Length -> Error(CannotRollbackPastStart threadId)
+            | None when count < 1 -> Ok session
+            | None ->
+                let kept = List.take (thread.Turns.Length - count) thread.Turns
+                Ok(replaceThread session { thread with Turns = kept }))
+
 let apply session action =
     match reduce session action with
     | Ok next -> next
@@ -119,6 +183,4 @@ let apply session action =
 
 let replay actions =
     (Session.empty, actions) ||> List.fold apply
-
-
 
