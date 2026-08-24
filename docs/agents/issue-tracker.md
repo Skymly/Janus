@@ -46,4 +46,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 
 ## Repo status
 
-This workspace is not a git clone yet. Infer the repo from `git remote -v` once `origin` exists; until then `gh` commands that need a repo will fail. Intended home is a GitHub repository under the `Skymly` account.
+GitHub repository: https://github.com/Skymly/Janus (private). Infer the repo from `git remote -v`; `gh` does this automatically inside the clone.
