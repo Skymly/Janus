@@ -67,6 +67,43 @@ public sealed class JanusHost : IAsyncDisposable
         return true;
     }
 
+    public bool Steer(string threadId, string text, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var turn = FindActiveTurn(threadId);
+            if (turn is null || !_active.TryGetValue(threadId, out var session))
+            {
+                error = "No active turn.";
+                return false;
+            }
+
+            var itemId = turn.Id + ":user:" + Guid.NewGuid().ToString("N");
+            Apply(AhpAction.NewItemUpserted(threadId, turn.Id, Item.NewUserMessage(itemId, text)));
+            session.PostSteer(text);
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool Interrupt(string threadId, out string? error)
+    {
+        if (FindActiveTurn(threadId) is null || !_active.TryGetValue(threadId, out var session))
+        {
+            error = "No active turn.";
+            return false;
+        }
+
+        session.Cancel();
+        error = null;
+        return true;
+    }
+
     public bool ResolveApproval(string threadId, string approvalId, bool accept)
     {
         var thread = FindThread(threadId);
@@ -117,11 +154,13 @@ public sealed class JanusHost : IAsyncDisposable
             if (result.IsError)
             {
                 Console.WriteLine($"discard {action} : {result.ErrorValue}");
-                return;
+            }
+            else
+            {
+                Apply(action);
             }
 
-            Apply(action);
-            if (ev is TurnCompletedEvent or TurnFailedEvent)
+            if (ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
             {
                 _active.Remove(ev.ThreadId);
             }

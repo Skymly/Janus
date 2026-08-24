@@ -49,6 +49,7 @@ internal static class ActionMapper
             resolved.Accepted),
         TurnCompletedEvent completed => AhpAction.NewTurnCompleted(completed.ThreadId, completed.TurnId),
         TurnFailedEvent failed => AhpAction.NewTurnFailed(failed.ThreadId, failed.TurnId, failed.Error),
+        TurnAbortedEvent aborted => AhpAction.NewTurnAborted(aborted.ThreadId, aborted.TurnId),
         _ => null
     };
 

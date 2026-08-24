@@ -1,0 +1,247 @@
+using System.Runtime.CompilerServices;
+using Janus.Ahp;
+using Janus.Host;
+using Janus.Runtime;
+using Microsoft.Extensions.AI;
+
+namespace Janus.Host.Tests;
+
+public class HostControlPlaneTests
+{
+    [Fact]
+    public async Task SteerAndInterruptFailWhenNoActiveTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-control-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        var threadId = host.CreateThread("Demo", workspace);
+
+        Assert.False(host.Steer(threadId, "follow up", out var steerError));
+        Assert.False(string.IsNullOrWhiteSpace(steerError));
+        Assert.False(host.Interrupt(threadId, out var interruptError));
+        Assert.False(string.IsNullOrWhiteSpace(interruptError));
+        Assert.Null(host.FindActiveTurn(threadId));
+    }
+
+    [Fact]
+    public async Task SteerAppendsUserMessageToCurrentTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-steer-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        var threadId = host.CreateThread("Demo", workspace);
+        Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
+
+        var turnId = host.FindActiveTurn(threadId)!.Id;
+        Assert.False(host.TryStartTurn(threadId, "another turn", out var startError));
+        Assert.Contains("progress", startError, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(host.Steer(threadId, "change CHANGELOG instead", out _));
+
+        var thread = host.FindThread(threadId)!;
+        Assert.Equal(1, thread.Turns.Length);
+        var turn = thread.Turns[0];
+        Assert.Equal(turnId, turn.Id);
+        var userTexts = UserTexts(turn).ToList();
+        Assert.Equal(2, userTexts.Count);
+        Assert.Equal("edit readme", userTexts[0]);
+        Assert.Equal("change CHANGELOG instead", userTexts[1]);
+    }
+
+    [Fact]
+    public async Task InterruptAbortsTurnAndDiscardsLateApproval()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-abort-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        var threadId = host.CreateThread("Demo", workspace);
+        Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
+        var approvalId = FindApproval(host, threadId, "Write");
+
+        Assert.True(host.Interrupt(threadId, out _));
+        await WaitFor(() =>
+        {
+            var current = host.FindThread(threadId);
+            return current is not null
+                && current.Turns.Length == 1
+                && current.Turns[0].Status.IsAborted;
+        });
+
+        var before = SnapshotItems(host.FindThread(threadId)!.Turns[0]);
+        Assert.False(host.ResolveApproval(threadId, approvalId, true));
+        Assert.Contains(approvalId, host.DiscardedApprovals);
+        Assert.Equal(before, SnapshotItems(host.FindThread(threadId)!.Turns[0]));
+        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.Null(host.FindActiveTurn(threadId));
+    }
+
+    [Fact]
+    public async Task InterruptExitsRunningCommandProcess()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-cmd-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        var pidPath = Path.Combine(workspace, "pid.txt");
+
+        await using var host = new JanusHost(data, new CodingLiteTurnEngine(new SleepCommandChatClient()));
+        var threadId = host.CreateThread("Demo", workspace);
+        Assert.True(host.TryStartTurn(threadId, "sleep", out _));
+        await WaitFor(() => HasApprovalKind(host, threadId, "RunCommand"));
+        Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), true));
+        await WaitFor(() => File.Exists(pidPath) && int.TryParse(File.ReadAllText(pidPath).Trim(), out _));
+
+        var pid = int.Parse(File.ReadAllText(pidPath).Trim());
+        Assert.True(ProcessIsRunning(pid));
+        Assert.True(host.Interrupt(threadId, out _));
+        await WaitFor(() => host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        await WaitFor(() => !ProcessIsRunning(pid));
+    }
+
+    private static bool ProcessIsRunning(int pid)
+    {
+        try
+        {
+            var process = System.Diagnostics.Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static string SnapshotItems(Turn turn) =>
+        string.Join("|", turn.Items.Select(item => item.ToString()));
+
+    private static IEnumerable<string> UserTexts(Turn turn)
+    {
+        foreach (var item in turn.Items)
+        {
+            if (item is Item.UserMessage user)
+            {
+                yield return user.text;
+            }
+        }
+    }
+
+    private static string FindApproval(JanusHost host, string threadId, string kindPart)
+    {
+        var turn = host.FindActiveTurn(threadId) ?? throw new InvalidOperationException("No active turn.");
+        foreach (var item in turn.Items)
+        {
+            var approval = Codec.tryApproval(item);
+            if (approval != null)
+            {
+                var (approvalId, kind, _) = approval.Value;
+                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
+                {
+                    return approvalId;
+                }
+            }
+        }
+
+        throw new InvalidOperationException("Approval not found: " + kindPart);
+    }
+
+    private static bool HasApprovalKind(JanusHost host, string threadId, string kindPart)
+    {
+        var turn = host.FindActiveTurn(threadId);
+        if (turn is null)
+        {
+            return false;
+        }
+
+        foreach (var item in turn.Items)
+        {
+            var approval = Codec.tryApproval(item);
+            if (approval != null)
+            {
+                var (_, kind, _) = approval.Value;
+                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        var start = DateTime.UtcNow;
+        while (!condition())
+        {
+            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(8))
+            {
+                throw new TimeoutException("Condition not met.");
+            }
+
+            await Task.Delay(30);
+        }
+    }
+
+    private sealed class SleepCommandChatClient : IChatClient
+    {
+        public ChatClientMetadata Metadata { get; } = new("scripted");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(messages, options).ToList())]));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(messages, options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private static IEnumerable<AIContent> Collect(IEnumerable<ChatMessage> messages, ChatOptions? options)
+        {
+            if (messages.Any(message => message.Role == ChatRole.Tool))
+            {
+                yield return new TextContent("command finished");
+                yield break;
+            }
+
+            var name = options?.Tools?
+                .OfType<AIFunction>()
+                .Select(tool => tool.Name)
+                .FirstOrDefault(n => n.Contains("Run", StringComparison.OrdinalIgnoreCase))
+                ?? "RunCommandAsync";
+
+            yield return new FunctionCallContent(
+                "call-sleep",
+                name,
+                new Dictionary<string, object?>
+                {
+                    ["command"] = "powershell -NoProfile -Command \"Set-Content -Path pid.txt -Value $PID; Start-Sleep -Seconds 60\""
+                });
+        }
+    }
+}

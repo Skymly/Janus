@@ -49,6 +49,7 @@ type TurnStatus =
     | InProgress
     | Completed
     | Failed
+    | Aborted
 
 type Turn =
     { Id: string
@@ -88,6 +89,7 @@ type Action =
     | ApprovalDiscarded of threadId: string * turnId: string * approvalId: string
     | TurnCompleted of threadId: string * turnId: string
     | TurnFailed of threadId: string * turnId: string * error: string
+    | TurnAborted of threadId: string * turnId: string
 
 type ReduceError =
     | ThreadNotFound of threadId: string

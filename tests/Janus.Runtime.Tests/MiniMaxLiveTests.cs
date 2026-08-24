@@ -51,7 +51,7 @@ public class MiniMaxLiveTests
         var events = new List<RuntimeEvent>();
         var run = Task.Run(async () =>
         {
-            await foreach (var ev in engine.RunAsync(request, approvals, CancellationToken.None))
+            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
             {
                 events.Add(ev);
                 if (ev is ApprovalRequestedEvent requested)
