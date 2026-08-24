@@ -84,6 +84,58 @@ public class HostControlPlaneTests
     }
 
     [Fact]
+    public async Task LateCompletedFromPreviousTurnDoesNotDropCurrentSession()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-stale-terminal-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        var engine = new LatePreviousTerminalEngine();
+
+        await using var host = new JanusHost(data, engine);
+        var abortedApplied = false;
+        host.ActionApplied += (_, action) =>
+        {
+            if (action.IsTurnAborted)
+            {
+                abortedApplied = true;
+            }
+        };
+        var threadId = host.CreateThread("Demo", workspace);
+
+        Assert.True(host.TryStartTurn(threadId, "first", out _));
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+        var firstTurnId = host.FindThread(threadId)!.Turns[0].Id;
+        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsCompleted);
+
+        Assert.True(host.TryStartTurn(threadId, "second", out _));
+        await WaitFor(() => host.FindActiveTurn(threadId) is not null);
+        var currentTurnId = host.FindActiveTurn(threadId)!.Id;
+        Assert.NotEqual(firstTurnId, currentTurnId);
+
+        engine.ReleaseLateTerminal.TrySetResult();
+        await engine.LateTerminalObserved.Task.WaitAsync(TimeSpan.FromSeconds(8));
+
+        var thread = host.FindThread(threadId)!;
+        Assert.Equal(2, thread.Turns.Length);
+        Assert.True(thread.Turns[0].Status.IsCompleted);
+        Assert.Equal(firstTurnId, thread.Turns[0].Id);
+        Assert.True(thread.Turns[1].Status.IsInProgress);
+        Assert.Equal(currentTurnId, thread.Turns[1].Id);
+        Assert.NotNull(host.FindActiveTurn(threadId));
+        Assert.Equal(currentTurnId, host.FindActiveTurn(threadId)!.Id);
+        Assert.True(thread.Turns[1].Items[0].IsUserMessage);
+
+        Assert.True(host.Interrupt(threadId, out var error));
+        Assert.True(string.IsNullOrWhiteSpace(error));
+        await WaitFor(() => abortedApplied);
+
+        Assert.Null(host.FindActiveTurn(threadId));
+        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsCompleted);
+        Assert.True(host.FindThread(threadId)!.Turns[1].Status.IsAborted);
+        Assert.True(abortedApplied);
+    }
+
+    [Fact]
     public async Task InterruptExitsRunningCommandProcess()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-cmd-" + Guid.NewGuid().ToString("N"));
@@ -186,6 +238,54 @@ public class HostControlPlaneTests
             }
 
             await Task.Delay(30);
+        }
+    }
+
+    private sealed class LatePreviousTerminalEngine : ITurnEngine
+    {
+        private string? _previousTurnId;
+
+        public TaskCompletionSource ReleaseLateTerminal { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource LateTerminalObserved { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+            TurnRequest request,
+            ApprovalGate approvals,
+            SteerMailbox mailbox,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            _ = approvals;
+            _ = mailbox;
+
+            if (_previousTurnId is null)
+            {
+                _previousTurnId = request.TurnId;
+                yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+                yield return new AgentMessageEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    request.TurnId + ":agent",
+                    "ok: " + request.UserText);
+                yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                yield break;
+            }
+
+            await ReleaseLateTerminal.Task.WaitAsync(cancellationToken);
+            yield return new TurnCompletedEvent(request.ThreadId, _previousTurnId);
+            LateTerminalObserved.TrySetResult();
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
         }
     }
 

@@ -241,7 +241,9 @@ public sealed class JanusHost : IAsyncDisposable
                 Apply(action);
             }
 
-            if (ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
+            if ((ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
+                && _active.TryGetValue(ev.ThreadId, out var session)
+                && session.Request.TurnId == ev.TurnId)
             {
                 _active.Remove(ev.ThreadId);
             }
