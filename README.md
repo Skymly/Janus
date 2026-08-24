@@ -24,6 +24,23 @@ dotnet run --project src/Janus.App -- C:\path\to\workspace
 
 Also accepts `OPENAI_API_KEY`. Desktop session data: `%AppData%\Janus\rollout.jsonl`.
 
+## Run ACP agent
+
+`janus acp` is a separate process with its own Host. It does not share rollout with the desktop App.
+
+```powershell
+dotnet run --project src/Janus.Cli -- acp
+```
+
+Fake model:
+
+```powershell
+$env:JANUS_FAKE = "1"
+dotnet run --project src/Janus.Cli -- acp --fake
+```
+
+ACP session data: `%AppData%\Janus\acp\rollout.jsonl`.
+
 ## Test
 
 ```powershell

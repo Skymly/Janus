@@ -27,6 +27,8 @@ public sealed class JanusHost : IAsyncDisposable
 
     public event EventHandler? SnapshotChanged;
 
+    public event EventHandler<AhpAction>? ActionApplied;
+
     public IReadOnlyList<string> DiscardedApprovals { get; private set; } = [];
 
     public string CreateThread(string title, string workspace)
@@ -215,7 +217,6 @@ public sealed class JanusHost : IAsyncDisposable
     private void LogDiscard(string approvalId)
     {
         DiscardedApprovals = [.. DiscardedApprovals, approvalId];
-        Console.WriteLine($"discard approval {approvalId}");
     }
 
     private async Task OnRuntimeEventAsync(RuntimeEvent ev)
@@ -235,11 +236,7 @@ public sealed class JanusHost : IAsyncDisposable
             }
 
             var result = Reducer.reduce(_session, action);
-            if (result.IsError)
-            {
-                Console.WriteLine($"discard {action} : {result.ErrorValue}");
-            }
-            else
+            if (!result.IsError)
             {
                 Apply(action);
             }
@@ -265,6 +262,7 @@ public sealed class JanusHost : IAsyncDisposable
 
         _session = result.ResultValue;
         _rollout.Append(action);
+        ActionApplied?.Invoke(this, action);
         SnapshotChanged?.Invoke(this, EventArgs.Empty);
     }
 
