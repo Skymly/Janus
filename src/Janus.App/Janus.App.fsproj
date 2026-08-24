@@ -6,6 +6,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="ProgramArgs.fs" />
     <Compile Include="Shell.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

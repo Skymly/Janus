@@ -42,13 +42,7 @@ module Program =
     let main args =
         let dataDir =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Janus")
-        let workspace =
-            match Array.tryHead args with
-            | Some path -> path
-            | None -> Directory.GetCurrentDirectory()
-        let fake =
-            args |> Array.exists (fun arg -> arg = "--fake")
-            || Environment.GetEnvironmentVariable("JANUS_FAKE") = "1"
+        let fake, workspace = ProgramArgs.parse args
         let host = new JanusHost(dataDir, ChatClientFactory.CreateEngine(fake))
         AppBuilder
             .Configure<App>(fun () -> App(host, workspace))
