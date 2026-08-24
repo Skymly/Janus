@@ -26,7 +26,11 @@ type Msg =
     | SelectThread of string
     | NewThread
     | Send
+    | Cancel of threadId: string
     | Approve of threadId: string * approvalId: string * accepted: bool
+    | AcceptForThread of threadId: string * approvalId: string
+    | Fork of threadId: string * turnId: string
+    | Rollback of threadId: string
 
 let init (host: JanusHost) workspace =
     let selected =
@@ -60,7 +64,12 @@ let update (msg: Msg) (model: Model) =
         | Some _ when String.IsNullOrWhiteSpace model.Composer ->
             { model with Status = "Write a prompt first." }, Cmd.none
         | Some threadId when model.Host.IsTurnActive threadId ->
-            { model with Status = "A turn is already in progress." }, Cmd.none
+            let mutable error = null
+            if model.Host.Steer(threadId, model.Composer, &error) then
+                { model with Composer = ""; Status = "Steered."; Revision = model.Revision + 1 }, Cmd.none
+            else
+                let status = if isNull error then "Could not steer." else string error
+                { model with Status = status }, Cmd.none
         | Some threadId ->
             let mutable error = null
             if model.Host.TryStartTurn(threadId, model.Composer, &error) then
@@ -68,10 +77,40 @@ let update (msg: Msg) (model: Model) =
             else
                 let status = if isNull error then "Could not start turn." else string error
                 { model with Status = status }, Cmd.none
+    | Cancel threadId ->
+        let mutable error = null
+        if model.Host.Interrupt(threadId, &error) then
+            { model with Status = "Turn interrupted."; Revision = model.Revision + 1 }, Cmd.none
+        else
+            let status = if isNull error then "Could not interrupt." else string error
+            { model with Status = status }, Cmd.none
     | Approve(threadId, approvalId, accepted) ->
         let ok = model.Host.ResolveApproval(threadId, approvalId, accepted)
         let status = if ok then "Approval sent." else "discard approval " + approvalId
         { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
+    | AcceptForThread(threadId, approvalId) ->
+        let ok = model.Host.ResolveApproval(threadId, approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession)
+        let status = if ok then "Approval sent." else "discard approval " + approvalId
+        { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
+    | Fork(threadId, turnId) ->
+        let mutable error = null
+        match model.Host.ForkThread(threadId, turnId, &error) with
+        | null ->
+            let status = if isNull error then "Could not fork." else string error
+            { model with Status = status }, Cmd.none
+        | forkedId ->
+            { model with
+                SelectedThreadId = Some forkedId
+                Status = "Thread forked."
+                Revision = model.Revision + 1 },
+            Cmd.none
+    | Rollback threadId ->
+        let mutable error = null
+        if model.Host.RollbackThread(threadId, 1, &error) then
+            { model with Status = "Rolled back."; Revision = model.Revision + 1 }, Cmd.none
+        else
+            let status = if isNull error then "Could not rollback." else string error
+            { model with Status = status }, Cmd.none
 
 let private itemText item =
     match item with
@@ -90,10 +129,7 @@ let view (model: Model) dispatch =
         model.SelectedThreadId
         |> Option.bind model.Host.Snapshot.TryThread
 
-    let sendingDisabled =
-        match selected with
-        | Some thread -> thread.ActiveTurn.IsSome
-        | None -> true
+    let sendingDisabled = selected.IsNone
 
     DockPanel.create [
         DockPanel.children [
@@ -119,6 +155,17 @@ let view (model: Model) dispatch =
                         Button.content "Send"
                         Button.isEnabled (not sendingDisabled)
                         Button.onClick (fun _ -> dispatch Send)
+                    ]
+                    Button.create [
+                        Button.content "Cancel"
+                        Button.isEnabled (
+                            match selected with
+                            | Some thread -> thread.ActiveTurn.IsSome
+                            | None -> false)
+                        Button.onClick (fun _ ->
+                            match model.SelectedThreadId with
+                            | Some threadId -> dispatch (Cancel threadId)
+                            | None -> ())
                     ]
                 ]
             ]
@@ -156,14 +203,50 @@ let view (model: Model) dispatch =
                             match selected with
                             | None -> TextBlock.create [ TextBlock.text "Create a thread to begin." ]
                             | Some thread ->
+                                let busy = thread.ActiveTurn.IsSome
                                 TextBlock.create [
                                     TextBlock.fontSize 18.
                                     TextBlock.text (thread.Title + " — " + thread.Workspace)
                                 ]
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing 8.
+                                    StackPanel.children [
+                                        match
+                                            thread.Turns
+                                            |> List.tryFindBack (fun turn -> turn.Status = Completed)
+                                        with
+                                        | Some lastCompleted ->
+                                            Button.create [
+                                                Button.content "Fork thread"
+                                                Button.isEnabled (not busy)
+                                                Button.onClick (fun _ ->
+                                                    dispatch (Fork(thread.Id, lastCompleted.Id)))
+                                            ]
+                                        | None -> ()
+                                        Button.create [
+                                            Button.content "Rollback last turn"
+                                            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
+                                            Button.onClick (fun _ -> dispatch (Rollback thread.Id))
+                                        ]
+                                    ]
+                                ]
                                 for turn in thread.Turns do
-                                    TextBlock.create [
-                                        TextBlock.fontWeight FontWeight.Bold
-                                        TextBlock.text (sprintf "Turn %s (%A)" turn.Id turn.Status)
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Horizontal
+                                        StackPanel.spacing 8.
+                                        StackPanel.children [
+                                            TextBlock.create [
+                                                TextBlock.fontWeight FontWeight.Bold
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                                TextBlock.text (sprintf "Turn %s (%A)" turn.Id turn.Status)
+                                            ]
+                                            Button.create [
+                                                Button.content "Fork"
+                                                Button.isEnabled (not busy && turn.Status = Completed)
+                                                Button.onClick (fun _ -> dispatch (Fork(thread.Id, turn.Id)))
+                                            ]
+                                        ]
                                     ]
                                     for item in turn.Items do
                                         TextBlock.create [
@@ -185,6 +268,11 @@ let view (model: Model) dispatch =
                                                         Button.content "Decline"
                                                         Button.onClick (fun _ ->
                                                             dispatch (Approve(thread.Id, approvalId, false)))
+                                                    ]
+                                                    Button.create [
+                                                        Button.content "Accept for thread"
+                                                        Button.onClick (fun _ ->
+                                                            dispatch (AcceptForThread(thread.Id, approvalId)))
                                                     ]
                                                 ]
                                             ]
