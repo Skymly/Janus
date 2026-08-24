@@ -66,7 +66,11 @@ type Thread =
     { Id: string
       Title: string
       Workspace: string
+      ForkedFrom: string option
       Turns: Turn list }
+
+    member this.ForkedFromOrNull =
+        this.ForkedFrom |> Option.toObj
 
     member this.ActiveTurn =
         this.Turns |> List.tryFind (fun turn -> turn.Status = InProgress)
@@ -104,6 +108,8 @@ type Action =
     | TurnCompleted of threadId: string * turnId: string
     | TurnFailed of threadId: string * turnId: string * error: string
     | TurnAborted of threadId: string * turnId: string
+    | ThreadForked of threadId: string * sourceThreadId: string * sourceTurnId: string
+    | ThreadRolledBack of threadId: string * count: int
 
 type ReduceError =
     | ThreadNotFound of threadId: string
@@ -111,3 +117,7 @@ type ReduceError =
     | TurnAlreadyActive of threadId: string
     | TurnNotActive of threadId: string * turnId: string
     | ApprovalNotPending of approvalId: string
+    | CannotRollbackPastStart of threadId: string
+
+
+
