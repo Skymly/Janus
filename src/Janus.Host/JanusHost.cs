@@ -1,6 +1,7 @@
 using Janus.Ahp;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
+using ApprovalDecision = Janus.Runtime.ApprovalDecision;
 using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
 
@@ -61,7 +62,7 @@ public sealed class JanusHost : IAsyncDisposable
         }
 
         Apply(started);
-        var approvals = new ApprovalGate();
+        var approvals = CreateGate(thread);
         var request = new TurnRequest(threadId, turnId, thread.Workspace, text, new CodingLiteMode());
         _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
         return true;
@@ -104,22 +105,35 @@ public sealed class JanusHost : IAsyncDisposable
         return true;
     }
 
-    public bool ResolveApproval(string threadId, string approvalId, bool accept)
+    public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
+        ResolveApproval(threadId, approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
+
+    public bool ResolveApproval(string threadId, string approvalId, ApprovalDecision decision)
     {
-        var thread = FindThread(threadId);
-        if (thread?.ActiveTurnOrNull is null)
+        _gate.Wait();
+        try
         {
-            LogDiscard(approvalId);
-            return false;
-        }
+            var thread = FindThread(threadId);
+            var turn = thread?.ActiveTurnOrNull;
+            if (turn is null)
+            {
+                LogDiscard(approvalId);
+                return false;
+            }
 
-        if (!_active.TryGetValue(threadId, out var turn) || !turn.Approvals.TryResolve(approvalId, accept))
+            if (!_active.TryGetValue(threadId, out var session) || !session.Approvals.TryResolve(approvalId, decision))
+            {
+                LogDiscard(approvalId);
+                return false;
+            }
+
+            Apply(AhpAction.NewApprovalResolved(threadId, turn.Id, approvalId, ActionMapper.ToAhp(decision)));
+            return true;
+        }
+        finally
         {
-            LogDiscard(approvalId);
-            return false;
+            _gate.Release();
         }
-
-        return true;
     }
 
     public bool IsTurnActive(string threadId) => FindThread(threadId)?.ActiveTurn is not null;
@@ -127,6 +141,20 @@ public sealed class JanusHost : IAsyncDisposable
     public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);
 
     public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+
+    private static ApprovalGate CreateGate(AhpThread thread)
+    {
+        var approvals = new ApprovalGate();
+        foreach (var kindName in thread.GrantedKinds)
+        {
+            if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
+            {
+                approvals.Grant(thread.Id, kind);
+            }
+        }
+
+        return approvals;
+    }
 
     private void LogDiscard(string approvalId)
     {

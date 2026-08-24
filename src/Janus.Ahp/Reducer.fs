@@ -69,14 +69,18 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             else
                 Ok(replaceThread session (replaceTurn thread { turn with Items = Item.upsert turn.Items item })))
 
-    | ApprovalResolved(threadId, turnId, approvalId, accepted) ->
+    | ApprovalResolved(threadId, turnId, approvalId, decision) ->
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.bind (fun (thread, turn) ->
             if turn.Status <> TurnStatus.InProgress then
                 Error(TurnNotActive(threadId, turnId))
             else
-                let status = if accepted then ApprovalStatus.Accepted else ApprovalStatus.Declined
+                let status =
+                    match decision with
+                    | Accept -> ApprovalStatus.Accepted
+                    | Decline -> ApprovalStatus.Declined
+                    | AcceptForSession -> ApprovalStatus.AcceptedForSession
                 applyApproval turn approvalId status
                 |> Result.map (fun updated -> replaceThread session (replaceTurn thread updated)))
 
@@ -115,3 +119,6 @@ let apply session action =
 
 let replay actions =
     (Session.empty, actions) ||> List.fold apply
+
+
+

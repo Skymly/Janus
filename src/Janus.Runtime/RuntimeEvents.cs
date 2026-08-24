@@ -45,7 +45,10 @@ public sealed record ApprovalResolvedEvent(
     string ThreadId,
     string TurnId,
     string ApprovalId,
-    bool Accepted) : RuntimeEvent(ThreadId, TurnId);
+    ApprovalDecision Decision) : RuntimeEvent(ThreadId, TurnId)
+{
+    public bool Accepted => Decision != ApprovalDecision.Decline;
+}
 
 public sealed record TurnCompletedEvent(string ThreadId, string TurnId)
     : RuntimeEvent(ThreadId, TurnId);

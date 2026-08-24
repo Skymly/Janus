@@ -61,6 +61,27 @@ public class CodingLiteTurnEngineTests
         Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("STEER-TOKEN"));
     }
 
+
+    [Fact]
+    public async Task GrantedWriteDoesNotRequestApproval()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-coding-grant-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var engine = new CodingLiteTurnEngine(new WriteThenDoneChatClient());
+        var request = new TurnRequest("t1", "turn1", workspace, "write readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent);
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
+    }
     private static async Task WaitFor(Func<bool> condition)
     {
         var start = DateTime.UtcNow;

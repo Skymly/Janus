@@ -66,6 +66,34 @@ public class ScriptedTurnEngineTests
         await run;
         Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("STEER-TOKEN"));
     }
+
+    [Fact]
+    public async Task GrantedWriteSkipsWriteApproval()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-grant-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var engine = new ScriptedTurnEngine();
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        var run = Task.Run(async () =>
+        {
+            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+            {
+                events.Add(ev);
+            }
+        });
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.RunCommand));
+        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent requested && requested.Kind == ApprovalKind.WriteFile);
+        Assert.True(approvals.TryResolve("turn1:cmd", true));
+
+        await run;
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
+    }
     private static async Task WaitFor(Func<bool> condition)
     {
         var start = DateTime.UtcNow;

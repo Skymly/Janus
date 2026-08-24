@@ -11,6 +11,7 @@ type ActionDto =
       Text: string
       ApprovalId: string
       Accepted: bool
+      Decision: string
       ItemKind: string
       ItemId: string
       ItemText: string
@@ -30,6 +31,7 @@ let emptyDto =
       Text = ""
       ApprovalId = ""
       Accepted = false
+      Decision = ""
       ItemKind = ""
       ItemId = ""
       ItemText = ""
@@ -50,6 +52,19 @@ let private itemToParts item =
     | FileChange(id, path, patch, status) -> "FileChange", id, "", "", string status, "", path, patch, ""
     | Approval(id, approvalId, kind, summary, status) ->
         "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
+
+let private decisionParts decision =
+    match decision with
+    | Accept -> true, "Accept"
+    | Decline -> false, "Decline"
+    | AcceptForSession -> true, "AcceptForSession"
+
+let private parseDecision accepted decision =
+    match decision with
+    | "AcceptForSession" -> AcceptForSession
+    | "Decline" -> Decline
+    | "Accept" -> Accept
+    | _ -> if accepted then Accept else Decline
 
 let toDto action =
     match action with
@@ -72,8 +87,15 @@ let toDto action =
             Path = path
             Patch = patch
             Kind = extra }
-    | ApprovalResolved(threadId, turnId, approvalId, accepted) ->
-        { emptyDto with Type = "ApprovalResolved"; ThreadId = threadId; TurnId = turnId; ApprovalId = approvalId; Accepted = accepted }
+    | ApprovalResolved(threadId, turnId, approvalId, decision) ->
+        let accepted, name = decisionParts decision
+        { emptyDto with
+            Type = "ApprovalResolved"
+            ThreadId = threadId
+            TurnId = turnId
+            ApprovalId = approvalId
+            Accepted = accepted
+            Decision = name }
     | ApprovalDiscarded(threadId, turnId, approvalId) ->
         { emptyDto with Type = "ApprovalDiscarded"; ThreadId = threadId; TurnId = turnId; ApprovalId = approvalId }
     | TurnCompleted(threadId, turnId) ->
@@ -100,6 +122,7 @@ let private parseApprovalStatus value =
     match value with
     | "Accepted" -> ApprovalStatus.Accepted
     | "Declined" -> ApprovalStatus.Declined
+    | "AcceptedForSession" -> ApprovalStatus.AcceptedForSession
     | _ -> ApprovalStatus.Pending
 
 let private itemFromDto dto =
@@ -121,7 +144,8 @@ let ofDto dto =
     | "ThreadCreated" -> ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace)
     | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, dto.Text)
     | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto dto)
-    | "ApprovalResolved" -> ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, dto.Accepted)
+    | "ApprovalResolved" ->
+        ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, parseDecision dto.Accepted dto.Decision)
     | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
     | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)

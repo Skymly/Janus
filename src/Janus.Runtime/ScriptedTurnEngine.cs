@@ -21,32 +21,37 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         const string addition = "janus-0.1";
 
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-        yield return new ApprovalRequestedEvent(
-            request.ThreadId,
-            request.TurnId,
-            writeApprovalId,
-            writeApprovalId,
-            ApprovalKind.WriteFile,
-            $"Write {relativePath}");
 
-        var writeDecision = await WaitForApproval(approvals, writeApprovalId, cancellationToken);
-        ConsumeSteer();
-        if (writeDecision is null)
+        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.WriteFile))
         {
-            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-            yield break;
-        }
+            yield return new ApprovalRequestedEvent(
+                request.ThreadId,
+                request.TurnId,
+                writeApprovalId,
+                writeApprovalId,
+                ApprovalKind.WriteFile,
+                $"Write {relativePath}");
 
-        var writeAccepted = writeDecision.Value;
-        yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, writeApprovalId, writeAccepted);
-        if (!writeAccepted)
-        {
-            yield return new FileChangeEvent(
-                request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, "Declined");
-            yield return new AgentMessageEvent(
-                request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
-            yield break;
+            var writeDecision = await WaitForApproval(
+                approvals, request.ThreadId, ApprovalKind.WriteFile, writeApprovalId, cancellationToken);
+            ConsumeSteer();
+            if (writeDecision is null)
+            {
+                yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                yield break;
+            }
+
+            yield return new ApprovalResolvedEvent(
+                request.ThreadId, request.TurnId, writeApprovalId, writeDecision.Value);
+            if (writeDecision == ApprovalDecision.Decline)
+            {
+                yield return new FileChangeEvent(
+                    request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, "Declined");
+                yield return new AgentMessageEvent(
+                    request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
+                yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                yield break;
+            }
         }
 
         Directory.CreateDirectory(request.Workspace);
@@ -60,35 +65,39 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         yield return new FileChangeEvent(
             request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", "Applied");
 
-        yield return new ApprovalRequestedEvent(
-            request.ThreadId,
-            request.TurnId,
-            commandApprovalId,
-            commandApprovalId,
-            ApprovalKind.RunCommand,
-            "git diff");
-
-        var commandDecision = await WaitForApproval(approvals, commandApprovalId, cancellationToken);
-        ConsumeSteer();
-        if (commandDecision is null)
+        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.RunCommand))
         {
-            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-            yield break;
-        }
-
-        var commandAccepted = commandDecision.Value;
-        yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, commandApprovalId, commandAccepted);
-        if (!commandAccepted)
-        {
-            yield return new CommandExecutionEvent(
-                request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", "Declined", string.Empty);
-            yield return new AgentMessageEvent(
+            yield return new ApprovalRequestedEvent(
                 request.ThreadId,
                 request.TurnId,
-                request.TurnId + ":agent",
-                WithSteer("Command was declined after writing the file.", steered));
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
-            yield break;
+                commandApprovalId,
+                commandApprovalId,
+                ApprovalKind.RunCommand,
+                "git diff");
+
+            var commandDecision = await WaitForApproval(
+                approvals, request.ThreadId, ApprovalKind.RunCommand, commandApprovalId, cancellationToken);
+            ConsumeSteer();
+            if (commandDecision is null)
+            {
+                yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                yield break;
+            }
+
+            yield return new ApprovalResolvedEvent(
+                request.ThreadId, request.TurnId, commandApprovalId, commandDecision.Value);
+            if (commandDecision == ApprovalDecision.Decline)
+            {
+                yield return new CommandExecutionEvent(
+                    request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", "Declined", string.Empty);
+                yield return new AgentMessageEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    request.TurnId + ":agent",
+                    WithSteer("Command was declined after writing the file.", steered));
+                yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                yield break;
+            }
         }
 
         yield return new CommandExecutionEvent(
@@ -111,14 +120,16 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         return text + " Steered with: " + string.Join(" ", steered);
     }
 
-    private static async Task<bool?> WaitForApproval(
+    private static async Task<ApprovalDecision?> WaitForApproval(
         ApprovalGate approvals,
+        string threadId,
+        ApprovalKind kind,
         string approvalId,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await approvals.WaitAsync(approvalId, cancellationToken);
+            return await approvals.WaitAsync(threadId, kind, approvalId, cancellationToken);
         }
         catch (OperationCanceledException)
         {
