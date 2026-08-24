@@ -33,8 +33,12 @@ _Avoid_：同一 Thread 上的分支指针；改写 rollout
 _Avoid_：改写或删除 jsonl；对进行中的 Turn rollback
 
 **Mode**：
-同一 Runtime 上的策略包。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。
-_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host
+同一 Runtime 上的策略包，钉在一条 Thread 上。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。
+_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Thread 的 Mode
+
+**Client**：
+订阅同一 Session 的 AHP 端。一个 FuncUI 窗口和 `janus acp` 都是 Client。
+_Avoid_：把 Client 叫 Session；把 ACP 的 session 叫 Client
 
 **Host**：
 权威状态的所有者。对外讲 AHP，对内收 Runtime 事件并 reduce。
