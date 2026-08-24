@@ -182,17 +182,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         public async Task<string> WriteFileAsync(string path, string contents)
         {
             var approvalId = Guid.NewGuid().ToString("N");
-            await _emit(new ApprovalRequestedEvent(
-                _request.ThreadId,
-                _request.TurnId,
-                approvalId,
-                approvalId,
-                ApprovalKind.WriteFile,
-                $"Write {path}"));
-
-            var accepted = await _approvals.WaitAsync(approvalId, _cancellationToken);
-            await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, accepted));
-            if (!accepted)
+            if (!await ApproveAsync(ApprovalKind.WriteFile, approvalId, $"Write {path}"))
             {
                 await _emit(new FileChangeEvent(
                     _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, "Declined"));
@@ -215,17 +205,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         public async Task<string> RunCommandAsync(string command)
         {
             var approvalId = Guid.NewGuid().ToString("N");
-            await _emit(new ApprovalRequestedEvent(
-                _request.ThreadId,
-                _request.TurnId,
-                approvalId,
-                approvalId,
-                ApprovalKind.RunCommand,
-                command));
-
-            var accepted = await _approvals.WaitAsync(approvalId, _cancellationToken);
-            await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, accepted));
-            if (!accepted)
+            if (!await ApproveAsync(ApprovalKind.RunCommand, approvalId, command))
             {
                 await _emit(new CommandExecutionEvent(
                     _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, "Declined", string.Empty));
@@ -265,6 +245,26 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 TryKill(process);
                 throw;
             }
+        }
+
+        private async Task<bool> ApproveAsync(ApprovalKind kind, string approvalId, string summary)
+        {
+            if (_approvals.IsGranted(_request.ThreadId, kind))
+            {
+                return true;
+            }
+
+            await _emit(new ApprovalRequestedEvent(
+                _request.ThreadId,
+                _request.TurnId,
+                approvalId,
+                approvalId,
+                kind,
+                summary));
+
+            var decision = await _approvals.WaitAsync(_request.ThreadId, kind, approvalId, _cancellationToken);
+            await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, decision));
+            return decision != ApprovalDecision.Decline;
         }
 
         private static void TryKill(System.Diagnostics.Process process)

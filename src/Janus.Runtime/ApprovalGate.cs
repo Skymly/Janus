@@ -2,22 +2,32 @@ namespace Janus.Runtime;
 
 public sealed class ApprovalGate
 {
-    private readonly Dictionary<string, TaskCompletionSource<bool>> _pending = new();
+    private readonly Dictionary<string, Pending> _pending = new();
+    private readonly HashSet<(string ThreadId, ApprovalKind Kind)> _grants = [];
     private readonly object _gate = new();
 
-    public Task<bool> WaitAsync(string approvalId, CancellationToken cancellationToken)
+    public Task<ApprovalDecision> WaitAsync(
+        string threadId,
+        ApprovalKind kind,
+        string approvalId,
+        CancellationToken cancellationToken)
     {
-        TaskCompletionSource<bool> source;
+        TaskCompletionSource<ApprovalDecision> source;
         lock (_gate)
         {
+            if (_grants.Contains((threadId, kind)))
+            {
+                return Task.FromResult(ApprovalDecision.Accept);
+            }
+
             if (_pending.TryGetValue(approvalId, out var existing))
             {
-                source = existing;
+                source = existing.Source;
             }
             else
             {
-                source = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _pending[approvalId] = source;
+                source = new TaskCompletionSource<ApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _pending[approvalId] = new Pending(source, threadId, kind);
             }
         }
 
@@ -25,26 +35,50 @@ public sealed class ApprovalGate
         return source.Task;
     }
 
-    public bool TryResolve(string approvalId, bool accept)
+    public bool IsGranted(string threadId, ApprovalKind kind)
     {
-        TaskCompletionSource<bool>? source;
         lock (_gate)
         {
-            if (!_pending.Remove(approvalId, out source))
+            return _grants.Contains((threadId, kind));
+        }
+    }
+
+    public void Grant(string threadId, ApprovalKind kind)
+    {
+        lock (_gate)
+        {
+            _grants.Add((threadId, kind));
+        }
+    }
+
+    public bool TryResolve(string approvalId, bool accept) =>
+        TryResolve(approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
+
+    public bool TryResolve(string approvalId, ApprovalDecision decision)
+    {
+        Pending? pending;
+        lock (_gate)
+        {
+            if (!_pending.Remove(approvalId, out pending))
             {
                 return false;
             }
+
+            if (decision == ApprovalDecision.AcceptForSession)
+            {
+                _grants.Add((pending.ThreadId, pending.Kind));
+            }
         }
 
-        return source.TrySetResult(accept);
+        return pending.Source.TrySetResult(decision);
     }
 
     public void CancelAll()
     {
-        List<TaskCompletionSource<bool>> sources;
+        List<TaskCompletionSource<ApprovalDecision>> sources;
         lock (_gate)
         {
-            sources = _pending.Values.ToList();
+            sources = _pending.Values.Select(pending => pending.Source).ToList();
             _pending.Clear();
         }
 
@@ -53,4 +87,9 @@ public sealed class ApprovalGate
             source.TrySetCanceled();
         }
     }
+
+    private sealed record Pending(
+        TaskCompletionSource<ApprovalDecision> Source,
+        string ThreadId,
+        ApprovalKind Kind);
 }

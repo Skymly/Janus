@@ -1,9 +1,15 @@
 namespace Janus.Ahp
 
+type ApprovalDecision =
+    | Accept
+    | Decline
+    | AcceptForSession
+
 type ApprovalStatus =
     | Pending
     | Accepted
     | Declined
+    | AcceptedForSession
 
 type CommandStatus =
     | Running
@@ -68,6 +74,14 @@ type Thread =
     member this.ActiveTurnOrNull =
         this.ActiveTurn |> Option.toObj
 
+    member this.GrantedKinds =
+        this.Turns
+        |> List.collect (fun turn -> turn.Items)
+        |> List.choose (function
+            | Approval(_, _, kind, _, ApprovalStatus.AcceptedForSession) -> Some kind
+            | _ -> None)
+        |> List.distinct
+
 type Session =
     { Id: string
       Threads: Thread list }
@@ -85,7 +99,7 @@ type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string
     | TurnStarted of threadId: string * turnId: string * userText: string
     | ItemUpserted of threadId: string * turnId: string * item: Item
-    | ApprovalResolved of threadId: string * turnId: string * approvalId: string * accepted: bool
+    | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision
     | ApprovalDiscarded of threadId: string * turnId: string * approvalId: string
     | TurnCompleted of threadId: string * turnId: string
     | TurnFailed of threadId: string * turnId: string * error: string

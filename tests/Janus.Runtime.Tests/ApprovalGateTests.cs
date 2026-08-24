@@ -1,0 +1,63 @@
+using Janus.Runtime;
+
+namespace Janus.Runtime.Tests;
+
+public class ApprovalGateTests
+{
+    [Fact]
+    public async Task AcceptForSessionAllowsLaterWaitOnSameThreadAndKind()
+    {
+        var gate = new ApprovalGate();
+        var first = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
+
+        Assert.False(first.IsCompleted);
+        Assert.True(gate.TryResolve("a1", ApprovalDecision.AcceptForSession));
+        Assert.Equal(ApprovalDecision.AcceptForSession, await first);
+
+        var second = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a2", CancellationToken.None);
+        Assert.True(second.IsCompleted);
+        Assert.Equal(ApprovalDecision.Accept, await second);
+    }
+
+    [Fact]
+    public async Task AcceptForSessionDoesNotCoverADifferentKind()
+    {
+        var gate = new ApprovalGate();
+        var write = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
+        Assert.True(gate.TryResolve("a1", ApprovalDecision.AcceptForSession));
+        await write;
+
+        var command = gate.WaitAsync("thread-a", ApprovalKind.RunCommand, "a2", CancellationToken.None);
+        Assert.False(command.IsCompleted);
+        Assert.True(gate.TryResolve("a2", ApprovalDecision.Accept));
+        Assert.Equal(ApprovalDecision.Accept, await command);
+    }
+
+    [Fact]
+    public async Task AcceptForSessionDoesNotCoverANewThread()
+    {
+        var gate = new ApprovalGate();
+        var first = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
+        Assert.True(gate.TryResolve("a1", ApprovalDecision.AcceptForSession));
+        await first;
+
+        var otherThread = gate.WaitAsync("thread-b", ApprovalKind.WriteFile, "a2", CancellationToken.None);
+        Assert.False(otherThread.IsCompleted);
+        Assert.True(gate.TryResolve("a2", ApprovalDecision.Decline));
+        Assert.Equal(ApprovalDecision.Decline, await otherThread);
+    }
+
+    [Fact]
+    public async Task AcceptOnceStillRequiresTheNextApproval()
+    {
+        var gate = new ApprovalGate();
+        var first = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
+        Assert.True(gate.TryResolve("a1", ApprovalDecision.Accept));
+        await first;
+
+        var second = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a2", CancellationToken.None);
+        Assert.False(second.IsCompleted);
+        Assert.True(gate.TryResolve("a2", ApprovalDecision.Accept));
+        Assert.Equal(ApprovalDecision.Accept, await second);
+    }
+}

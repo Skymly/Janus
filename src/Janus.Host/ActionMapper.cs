@@ -1,6 +1,7 @@
 using Janus.Ahp;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
+using AhpDecision = Janus.Ahp.ApprovalDecision;
 
 namespace Janus.Host;
 
@@ -46,11 +47,19 @@ internal static class ActionMapper
             resolved.ThreadId,
             resolved.TurnId,
             resolved.ApprovalId,
-            resolved.Accepted),
+            ToAhp(resolved.Decision)),
         TurnCompletedEvent completed => AhpAction.NewTurnCompleted(completed.ThreadId, completed.TurnId),
         TurnFailedEvent failed => AhpAction.NewTurnFailed(failed.ThreadId, failed.TurnId, failed.Error),
         TurnAbortedEvent aborted => AhpAction.NewTurnAborted(aborted.ThreadId, aborted.TurnId),
         _ => null
+    };
+
+    internal static AhpDecision ToAhp(Janus.Runtime.ApprovalDecision decision) => decision switch
+    {
+        Janus.Runtime.ApprovalDecision.Accept => AhpDecision.Accept,
+        Janus.Runtime.ApprovalDecision.Decline => AhpDecision.Decline,
+        Janus.Runtime.ApprovalDecision.AcceptForSession => AhpDecision.AcceptForSession,
+        _ => throw new ArgumentOutOfRangeException(nameof(decision), decision, null)
     };
 
     private static CommandStatus ParseCommandStatus(string status) => status switch
@@ -68,3 +77,4 @@ internal static class ActionMapper
         _ => FileChangeStatus.Proposed
     };
 }
+
