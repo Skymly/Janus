@@ -24,6 +24,14 @@ _Avoid_：Message（太窄）；Event（那是 Runtime 推送）；ResponsePart�
 向正在跑的 Turn 追加输入，不新开 Turn。
 _Avoid_：Interrupt（取消当前 Turn）；Queue（还没开始的下一条）
 
+**Fork**：
+从一条 Thread 的某个已完成 Turn 边界复制前缀，得到独立的新 Thread。
+_Avoid_：同一 Thread 上的分支指针；改写 rollout
+
+**Rollback**：
+在同一条 Thread 上截掉最近 N 个已完成 Turn。只追加补偿 action。
+_Avoid_：改写或删除 jsonl；对进行中的 Turn rollback
+
 **Mode**：
 同一 Runtime 上的策略包。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。
 _Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host

@@ -2,9 +2,9 @@
 
 General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, ACP adapters.
 
-Current target: [0.1](docs/plans/0.1.md).
+Current target: [0.2](docs/plans/0.2.md). 0.1 shipped as `v0.1.0` — see [docs/plans/0.1.md](docs/plans/0.1.md).
 
-## Run 0.1
+## Run 0.1 / desktop
 
 Fake model (UI and approval flow):
 
@@ -22,7 +22,7 @@ $env:JANUS_BASE_URL = "https://api.openai.com/v1"
 dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
-Also accepts `OPENAI_API_KEY`. Session data: `%AppData%\Janus\rollout.jsonl`.
+Also accepts `OPENAI_API_KEY`. Desktop session data: `%AppData%\Janus\rollout.jsonl`.
 
 ## Test
 
