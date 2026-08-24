@@ -1,0 +1,131 @@
+module Janus.Ahp.Codec
+
+open Janus.Ahp
+
+type ActionDto =
+    { Type: string
+      ThreadId: string
+      Title: string
+      Workspace: string
+      TurnId: string
+      Text: string
+      ApprovalId: string
+      Accepted: bool
+      ItemKind: string
+      ItemId: string
+      ItemText: string
+      Command: string
+      Status: string
+      Output: string
+      Path: string
+      Patch: string
+      Kind: string }
+
+let emptyDto =
+    { Type = ""
+      ThreadId = ""
+      Title = ""
+      Workspace = ""
+      TurnId = ""
+      Text = ""
+      ApprovalId = ""
+      Accepted = false
+      ItemKind = ""
+      ItemId = ""
+      ItemText = ""
+      Command = ""
+      Status = ""
+      Output = ""
+      Path = ""
+      Patch = ""
+      Kind = "" }
+
+let private itemToParts item =
+    match item with
+    | UserMessage(id, text) -> "UserMessage", id, text, "", "", "", "", "", ""
+    | AgentMessage(id, text) -> "AgentMessage", id, text, "", "", "", "", "", ""
+    | Reasoning(id, text) -> "Reasoning", id, text, "", "", "", "", "", ""
+    | CommandExecution(id, command, status, output) ->
+        "CommandExecution", id, "", command, string status, output, "", "", ""
+    | FileChange(id, path, patch, status) -> "FileChange", id, "", "", string status, "", path, patch, ""
+    | Approval(id, approvalId, kind, summary, status) ->
+        "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
+
+let toDto action =
+    match action with
+    | ThreadCreated(threadId, title, workspace) ->
+        { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace }
+    | TurnStarted(threadId, turnId, userText) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
+    | ItemUpserted(threadId, turnId, item) ->
+        let kind, id, text, command, status, output, path, patch, extra = itemToParts item
+        { emptyDto with
+            Type = "ItemUpserted"
+            ThreadId = threadId
+            TurnId = turnId
+            ItemKind = kind
+            ItemId = id
+            ItemText = text
+            Command = command
+            Status = status
+            Output = output
+            Path = path
+            Patch = patch
+            Kind = extra }
+    | ApprovalResolved(threadId, turnId, approvalId, accepted) ->
+        { emptyDto with Type = "ApprovalResolved"; ThreadId = threadId; TurnId = turnId; ApprovalId = approvalId; Accepted = accepted }
+    | ApprovalDiscarded(threadId, turnId, approvalId) ->
+        { emptyDto with Type = "ApprovalDiscarded"; ThreadId = threadId; TurnId = turnId; ApprovalId = approvalId }
+    | TurnCompleted(threadId, turnId) ->
+        { emptyDto with Type = "TurnCompleted"; ThreadId = threadId; TurnId = turnId }
+    | TurnFailed(threadId, turnId, error) ->
+        { emptyDto with Type = "TurnFailed"; ThreadId = threadId; TurnId = turnId; Text = error }
+
+let private parseCommandStatus value =
+    match value with
+    | "Completed" -> CommandStatus.Completed
+    | "Failed" -> CommandStatus.Failed
+    | "Declined" -> CommandStatus.Declined
+    | _ -> CommandStatus.Running
+
+let private parseFileStatus value =
+    match value with
+    | "Applied" -> FileChangeStatus.Applied
+    | "Declined" -> FileChangeStatus.Declined
+    | _ -> FileChangeStatus.Proposed
+
+let private parseApprovalStatus value =
+    match value with
+    | "Accepted" -> ApprovalStatus.Accepted
+    | "Declined" -> ApprovalStatus.Declined
+    | _ -> ApprovalStatus.Pending
+
+let private itemFromDto dto =
+    match dto.ItemKind with
+    | "UserMessage" -> UserMessage(dto.ItemId, dto.ItemText)
+    | "AgentMessage" -> AgentMessage(dto.ItemId, dto.ItemText)
+    | "Reasoning" -> Reasoning(dto.ItemId, dto.ItemText)
+    | "CommandExecution" -> CommandExecution(dto.ItemId, dto.Command, parseCommandStatus dto.Status, dto.Output)
+    | "FileChange" -> FileChange(dto.ItemId, dto.Path, dto.Patch, parseFileStatus dto.Status)
+    | "Approval" ->
+        let parts = dto.Kind.Split('|')
+        let approvalId = if parts.Length > 0 && parts[0] <> "" then parts[0] else dto.ItemId
+        let kind = if parts.Length > 1 then parts[1] else "write"
+        Approval(dto.ItemId, approvalId, kind, dto.ItemText, parseApprovalStatus dto.Status)
+    | other -> failwithf "Unknown item kind %s" other
+
+let ofDto dto =
+    match dto.Type with
+    | "ThreadCreated" -> ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace)
+    | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, dto.Text)
+    | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto dto)
+    | "ApprovalResolved" -> ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, dto.Accepted)
+    | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)
+    | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
+    | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)
+    | other -> failwithf "Unknown action type %s" other
+
+let tryApproval item =
+    match item with
+    | Approval(_, approvalId, kind, _, status) -> Some(struct (approvalId, kind, status))
+    | _ -> None

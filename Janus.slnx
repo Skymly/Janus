@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Janus.Ahp/Janus.Ahp.fsproj" />
+    <Project Path="src/Janus.App/Janus.App.fsproj" />
+    <Project Path="src/Janus.Host/Janus.Host.csproj" />
+    <Project Path="src/Janus.Runtime/Janus.Runtime.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Janus.Ahp.Tests/Janus.Ahp.Tests.fsproj" />
+    <Project Path="tests/Janus.Host.Tests/Janus.Host.Tests.csproj" />
+    <Project Path="tests/Janus.Runtime.Tests/Janus.Runtime.Tests.csproj" />
+  </Folder>
+</Solution>

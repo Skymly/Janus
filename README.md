@@ -1,6 +1,31 @@
 # Janus
 
-通用桌面 Agent：同一套 Runtime，Coding 与 CoWork 两个 Mode；AHP 同步多客户端，ACP 对接编辑器和其他 agent。
+General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, ACP adapters.
 
-当前目标：[0.1](docs/plans/0.1.md) — 一条 Thread 跑完可审批的 Turn，并能 resume。
+Current target: [0.1](docs/plans/0.1.md).
 
+## Run 0.1
+
+Fake model (UI and approval flow):
+
+```powershell
+$env:JANUS_FAKE = "1"
+dotnet run --project src/Janus.App -- C:\path\to\workspace
+```
+
+Real model (your acceptance):
+
+```powershell
+$env:JANUS_API_KEY = "<key>"
+$env:JANUS_MODEL = "gpt-4.1-mini"
+$env:JANUS_BASE_URL = "https://api.openai.com/v1"
+dotnet run --project src/Janus.App -- C:\path\to\workspace
+```
+
+Also accepts `OPENAI_API_KEY`. Session data: `%AppData%\Janus\rollout.jsonl`.
+
+## Test
+
+```powershell
+dotnet test Janus.slnx
+```

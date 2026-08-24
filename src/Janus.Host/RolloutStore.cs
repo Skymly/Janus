@@ -1,0 +1,63 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Janus.Ahp;
+using AhpAction = Janus.Ahp.Action;
+
+namespace Janus.Host;
+
+internal sealed class RolloutStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly string _path;
+    private readonly object _gate = new();
+
+    public RolloutStore(string path)
+    {
+        _path = path;
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+    }
+
+    public void Append(AhpAction action)
+    {
+        var line = JsonSerializer.Serialize(Codec.toDto(action), JsonOptions);
+        lock (_gate)
+        {
+            File.AppendAllText(_path, line + Environment.NewLine);
+        }
+    }
+
+    public IReadOnlyList<AhpAction> ReadAll()
+    {
+        if (!File.Exists(_path))
+        {
+            return [];
+        }
+
+        var actions = new List<AhpAction>();
+        foreach (var line in File.ReadAllLines(_path))
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            var dto = JsonSerializer.Deserialize<Codec.ActionDto>(line, JsonOptions);
+            if (dto is not null)
+            {
+                actions.Add(Codec.ofDto(dto));
+            }
+        }
+
+        return actions;
+    }
+}

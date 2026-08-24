@@ -1,0 +1,54 @@
+namespace Janus.Runtime;
+
+public enum ApprovalKind
+{
+    WriteFile,
+    RunCommand
+}
+
+public abstract record RuntimeEvent(string ThreadId, string TurnId);
+
+public sealed record TurnStartedEvent(string ThreadId, string TurnId, string UserText)
+    : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record AgentMessageEvent(string ThreadId, string TurnId, string ItemId, string Text)
+    : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record ReasoningEvent(string ThreadId, string TurnId, string ItemId, string Text)
+    : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record CommandExecutionEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string Command,
+    string Status,
+    string Output) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record FileChangeEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string Path,
+    string Patch,
+    string Status) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record ApprovalRequestedEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string ApprovalId,
+    ApprovalKind Kind,
+    string Summary) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record ApprovalResolvedEvent(
+    string ThreadId,
+    string TurnId,
+    string ApprovalId,
+    bool Accepted) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record TurnCompletedEvent(string ThreadId, string TurnId)
+    : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record TurnFailedEvent(string ThreadId, string TurnId, string Error)
+    : RuntimeEvent(ThreadId, TurnId);

@@ -1,0 +1,66 @@
+namespace Janus.Runtime;
+
+public sealed class TurnSession : IAsyncDisposable
+{
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _loop;
+
+    public TurnSession(
+        ITurnEngine engine,
+        TurnRequest request,
+        ApprovalGate approvals,
+        Func<RuntimeEvent, Task> onEvent)
+    {
+        Request = request;
+        Approvals = approvals;
+        _loop = RunAsync(engine, request, approvals, onEvent);
+    }
+
+    public TurnRequest Request { get; }
+    public ApprovalGate Approvals { get; }
+    public Task Completion => _loop;
+
+    public void Cancel() => _cts.Cancel();
+
+    private async Task RunAsync(
+        ITurnEngine engine,
+        TurnRequest request,
+        ApprovalGate approvals,
+        Func<RuntimeEvent, Task> onEvent)
+    {
+        try
+        {
+            await foreach (var ev in engine.RunAsync(request, approvals, _cts.Token))
+            {
+                await onEvent(ev);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            await onEvent(new TurnFailedEvent(request.ThreadId, request.TurnId, "Turn cancelled."));
+        }
+        catch (Exception ex)
+        {
+            await onEvent(new TurnFailedEvent(request.ThreadId, request.TurnId, ex.Message));
+        }
+        finally
+        {
+            approvals.CancelAll();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cts.CancelAsync();
+        try
+        {
+            await _loop;
+        }
+        catch
+        {
+            // surfaced via TurnFailedEvent
+        }
+
+        _cts.Dispose();
+    }
+}

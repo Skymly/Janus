@@ -1,0 +1,51 @@
+using Janus.Runtime;
+
+namespace Janus.Runtime.Tests;
+
+public class ScriptedTurnEngineTests
+{
+    [Fact]
+    public async Task WriteThenCommandRequiresApprovals()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var engine = new ScriptedTurnEngine();
+        var approvals = new ApprovalGate();
+        var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        var run = Task.Run(async () =>
+        {
+            await foreach (var ev in engine.RunAsync(request, approvals, CancellationToken.None))
+            {
+                events.Add(ev);
+            }
+        });
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.WriteFile));
+        Assert.True(approvals.TryResolve("turn1:write", true));
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.RunCommand));
+        Assert.True(approvals.TryResolve("turn1:cmd", true));
+
+        await run;
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == "Completed");
+        Assert.Contains(events, e => e is TurnCompletedEvent);
+        Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        var start = DateTime.UtcNow;
+        while (!condition())
+        {
+            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(5))
+            {
+                throw new TimeoutException("Condition not met.");
+            }
+
+            await Task.Delay(20);
+        }
+    }
+}

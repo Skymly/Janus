@@ -1,0 +1,158 @@
+using Janus.Ahp;
+using Janus.Runtime;
+using AhpAction = Janus.Ahp.Action;
+using AhpThread = Janus.Ahp.Thread;
+using AhpTurn = Janus.Ahp.Turn;
+
+namespace Janus.Host;
+
+public sealed class JanusHost : IAsyncDisposable
+{
+    private readonly ITurnEngine _engine;
+    private readonly RolloutStore _rollout;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Dictionary<string, TurnSession> _active = new();
+    private Session _session;
+
+    public JanusHost(string dataDirectory, ITurnEngine engine)
+    {
+        _engine = engine;
+        Directory.CreateDirectory(dataDirectory);
+        _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
+        _session = Reducer.replay(Microsoft.FSharp.Collections.ListModule.OfSeq(_rollout.ReadAll()));
+    }
+
+    public Session Snapshot => _session;
+
+    public event EventHandler? SnapshotChanged;
+
+    public IReadOnlyList<string> DiscardedApprovals { get; private set; } = [];
+
+    public string CreateThread(string title, string workspace)
+    {
+        var threadId = Guid.NewGuid().ToString("N");
+        Apply(AhpAction.NewThreadCreated(threadId, title, workspace));
+        return threadId;
+    }
+
+    public bool TryStartTurn(string threadId, string text, out string? error)
+    {
+        error = null;
+        var thread = FindThread(threadId);
+        if (thread is null)
+        {
+            error = "Thread not found.";
+            return false;
+        }
+
+        if (thread.ActiveTurnOrNull != null)
+        {
+            error = "A turn is already in progress.";
+            return false;
+        }
+
+        var turnId = Guid.NewGuid().ToString("N");
+        var started = AhpAction.NewTurnStarted(threadId, turnId, text);
+        var reduced = Reducer.reduce(_session, started);
+        if (reduced.IsError)
+        {
+            error = reduced.ErrorValue.ToString();
+            return false;
+        }
+
+        Apply(started);
+        var approvals = new ApprovalGate();
+        var request = new TurnRequest(threadId, turnId, thread.Workspace, text, new CodingLiteMode());
+        _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
+        return true;
+    }
+
+    public bool ResolveApproval(string threadId, string approvalId, bool accept)
+    {
+        var thread = FindThread(threadId);
+        if (thread?.ActiveTurnOrNull is null)
+        {
+            LogDiscard(approvalId);
+            return false;
+        }
+
+        if (!_active.TryGetValue(threadId, out var turn) || !turn.Approvals.TryResolve(approvalId, accept))
+        {
+            LogDiscard(approvalId);
+            return false;
+        }
+
+        return true;
+    }
+
+    public bool IsTurnActive(string threadId) => FindThread(threadId)?.ActiveTurn is not null;
+
+    public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);
+
+    public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+
+    private void LogDiscard(string approvalId)
+    {
+        DiscardedApprovals = [.. DiscardedApprovals, approvalId];
+        Console.WriteLine($"discard approval {approvalId}");
+    }
+
+    private async Task OnRuntimeEventAsync(RuntimeEvent ev)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (ev is TurnStartedEvent)
+            {
+                return;
+            }
+
+            var action = ActionMapper.FromEvent(ev);
+            if (action is null)
+            {
+                return;
+            }
+
+            var result = Reducer.reduce(_session, action);
+            if (result.IsError)
+            {
+                Console.WriteLine($"discard {action} : {result.ErrorValue}");
+                return;
+            }
+
+            Apply(action);
+            if (ev is TurnCompletedEvent or TurnFailedEvent)
+            {
+                _active.Remove(ev.ThreadId);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void Apply(AhpAction action)
+    {
+        var result = Reducer.reduce(_session, action);
+        if (result.IsError)
+        {
+            throw new InvalidOperationException(result.ErrorValue.ToString());
+        }
+
+        _session = result.ResultValue;
+        _rollout.Append(action);
+        SnapshotChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var session in _active.Values.ToArray())
+        {
+            await session.DisposeAsync();
+        }
+
+        _active.Clear();
+        _gate.Dispose();
+    }
+}
