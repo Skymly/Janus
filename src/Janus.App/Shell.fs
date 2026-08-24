@@ -36,7 +36,7 @@ let init (host: JanusHost) workspace =
 
     { Host = host
       Workspace = workspace
-      Composer = ""
+      Composer = "Add janus-0.1 to the end of README.md, then run git diff."
       SelectedThreadId = selected
       Status = "Ready"
       Revision = 0 },

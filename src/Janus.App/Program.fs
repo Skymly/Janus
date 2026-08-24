@@ -44,6 +44,8 @@ module Program =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Janus")
         let fake, workspace = ProgramArgs.parse args
         let host = new JanusHost(dataDir, ChatClientFactory.CreateEngine(fake))
+        if host.Snapshot.Threads.IsEmpty then
+            host.CreateThread("Thread", workspace) |> ignore
         AppBuilder
             .Configure<App>(fun () -> App(host, workspace))
             .UsePlatformDetect()
