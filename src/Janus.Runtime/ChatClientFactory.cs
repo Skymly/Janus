@@ -8,18 +8,35 @@ public sealed record ModelSettings(string ApiKey, string Model, string? BaseUrl)
 
 public static class ChatClientFactory
 {
+    public const string MiniMaxBaseUrl = "https://api.minimaxi.com/v1";
+    public const string MiniMaxModel = "MiniMax-M3";
+
     public static ModelSettings? FromEnvironment()
     {
-        var key = Environment.GetEnvironmentVariable("JANUS_API_KEY")
-            ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        var minimax = FirstNonEmpty("MiniMax", "MINIMAX");
+        var key = FirstNonEmpty("JANUS_API_KEY", "OPENAI_API_KEY") ?? minimax;
         if (string.IsNullOrWhiteSpace(key))
         {
             return null;
         }
 
-        var model = Environment.GetEnvironmentVariable("JANUS_MODEL") ?? "gpt-4.1-mini";
-        var baseUrl = Environment.GetEnvironmentVariable("JANUS_BASE_URL");
+        var usesMiniMax = minimax is not null && key == minimax;
+        var model = FirstNonEmpty("JANUS_MODEL") ?? (usesMiniMax ? MiniMaxModel : "gpt-4.1-mini");
+        var baseUrl = FirstNonEmpty("JANUS_BASE_URL") ?? (usesMiniMax ? MiniMaxBaseUrl : null);
         return new ModelSettings(key, model, baseUrl);
+    }
+
+    public static IChatClient CreateChatClient(ModelSettings settings)
+    {
+        var options = new OpenAIClientOptions();
+        if (!string.IsNullOrWhiteSpace(settings.BaseUrl))
+        {
+            options.Endpoint = new Uri(settings.BaseUrl);
+        }
+
+        return new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
+            .GetChatClient(settings.Model)
+            .AsIChatClient();
     }
 
     public static ITurnEngine CreateEngine(bool forceFake = false)
@@ -29,19 +46,24 @@ public static class ChatClientFactory
             var settings = FromEnvironment();
             if (settings is not null)
             {
-                var options = new OpenAIClientOptions();
-                if (!string.IsNullOrWhiteSpace(settings.BaseUrl))
-                {
-                    options.Endpoint = new Uri(settings.BaseUrl);
-                }
-
-                var client = new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
-                    .GetChatClient(settings.Model)
-                    .AsIChatClient();
-                return new CodingLiteTurnEngine(client, new CodingLiteMode());
+                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode());
             }
         }
 
         return new ScriptedTurnEngine();
+    }
+
+    private static string? FirstNonEmpty(params string[] names)
+    {
+        foreach (var name in names)
+        {
+            var value = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
     }
 }
