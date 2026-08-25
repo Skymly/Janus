@@ -242,6 +242,16 @@ internal static class AhpSnapshot
             Text = approval.summary,
             Status = approval.status.ToString()
         },
+        Item.ToolCall call => new ItemSnapshotDto
+        {
+            Kind = "ToolCall",
+            Id = call.id,
+            Text = call.arguments,
+            Command = call.name,
+            Status = call.status.ToString(),
+            Output = call.output,
+            ApprovalKind = call.server
+        },
         Item.Plan plan => new ItemSnapshotDto
         {
             Kind = "Plan",
@@ -293,6 +303,13 @@ internal static class AhpSnapshot
             string.IsNullOrEmpty(dto.ApprovalKind) ? "write" : dto.ApprovalKind,
             dto.Text ?? "",
             ReadApprovalStatus(dto.Status)),
+        "ToolCall" => Item.NewToolCall(
+            dto.Id,
+            dto.ApprovalKind ?? "env",
+            dto.Command ?? "",
+            dto.Text ?? "",
+            ReadCommandStatus(dto.Status),
+            dto.Output ?? ""),
         "Plan" => Item.NewPlan(
             dto.Id,
             dto.Text ?? "",
