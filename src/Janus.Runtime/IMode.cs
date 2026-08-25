@@ -13,7 +13,8 @@ public static class Modes
     private static readonly Dictionary<string, Func<IMode>> Packs = new(StringComparer.OrdinalIgnoreCase)
     {
         ["coding"] = () => new CodingLiteMode(),
-        ["cowork"] = () => new CoWorkMode()
+        ["cowork"] = () => new CoWorkMode(),
+        ["external"] = () => new ExternalMode()
     };
 
     public static IMode Resolve(string? name) =>
@@ -55,4 +56,16 @@ public sealed class CoWorkMode : IMode
             "cowork");
 
     public IReadOnlyList<ApprovalKind> DefaultGrants { get; } = [ApprovalKind.WriteFile];
+}
+
+public sealed class ExternalMode : IMode
+{
+    public string Name => "external";
+
+    public string Instructions =>
+        "You are an external ACP agent hosted by Janus. Complete the user's task.";
+
+    public string DefaultWorkspace => string.Empty;
+
+    public IReadOnlyList<ApprovalKind> DefaultGrants { get; } = [];
 }

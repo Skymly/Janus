@@ -210,6 +210,10 @@ let view (model: Model) dispatch =
                                 Button.content "CoWork"
                                 Button.onClick (fun _ -> dispatch (ModeChanged "cowork"))
                             ]
+                            Button.create [
+                                Button.content "External"
+                                Button.onClick (fun _ -> dispatch (ModeChanged "external"))
+                            ]
                         ]
                     ]
                     Button.create [
