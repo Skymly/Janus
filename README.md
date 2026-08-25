@@ -4,7 +4,9 @@ General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, A
 
 Current target: [0.3](docs/plans/0.3.md). 0.2 shipped as `v0.2.0` — see [docs/plans/0.2.md](docs/plans/0.2.md). 0.1 is [docs/plans/0.1.md](docs/plans/0.1.md).
 
-## Run 0.1 / desktop
+## Run desktop
+
+First instance becomes Host and binds `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). A second App process attaches as another AHP client. One rollout: `%AppData%\Janus\rollout.jsonl`.
 
 Fake model (UI and approval flow):
 
@@ -13,7 +15,7 @@ $env:JANUS_FAKE = "1"
 dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
-Real model (your acceptance):
+Real model (your acceptance). MiniMax Token Plan is picked up from the `MiniMax` env var automatically; see [docs/testing-local.md](docs/testing-local.md). Or set an OpenAI-compatible key:
 
 ```powershell
 $env:JANUS_API_KEY = "<key>"
@@ -22,24 +24,16 @@ $env:JANUS_BASE_URL = "https://api.openai.com/v1"
 dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
-Also accepts `OPENAI_API_KEY`. Desktop session data: `%AppData%\Janus\rollout.jsonl`.
+Also accepts `OPENAI_API_KEY`.
 
-## Run ACP agent
-
-`janus acp` is a separate process with its own Host. It does not share rollout with the desktop App.
+## Run host / ACP
 
 ```powershell
+dotnet run --project src/Janus.Cli -- host
 dotnet run --project src/Janus.Cli -- acp
 ```
 
-Fake model:
-
-```powershell
-$env:JANUS_FAKE = "1"
-dotnet run --project src/Janus.Cli -- acp --fake
-```
-
-ACP session data: `%AppData%\Janus\acp\rollout.jsonl`.
+Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the running Host when the port is taken; otherwise it starts Host in-process. It does not write `%AppData%\Janus\acp\`.
 
 ## Test
 
