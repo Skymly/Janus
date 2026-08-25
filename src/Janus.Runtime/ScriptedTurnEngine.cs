@@ -19,8 +19,18 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         var commandApprovalId = request.TurnId + ":cmd";
         const string relativePath = "README.md";
         const string addition = "janus-0.1";
+        var planId = request.TurnId + ":plan";
 
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        yield return new PlanUpdatedEvent(
+            request.ThreadId,
+            request.TurnId,
+            planId,
+            "Edit README",
+            [
+                new PlanStepState("s1", "Write README", "InProgress"),
+                new PlanStepState("s2", "Show git diff", "Pending")
+            ]);
 
         if (!approvals.IsGranted(request.ThreadId, ApprovalKind.WriteFile))
         {
@@ -64,6 +74,15 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         File.WriteAllText(readme, previous + addition + Environment.NewLine);
         yield return new FileChangeEvent(
             request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", "Applied");
+        yield return new PlanUpdatedEvent(
+            request.ThreadId,
+            request.TurnId,
+            planId,
+            "Edit README",
+            [
+                new PlanStepState("s1", "Write README", "Completed"),
+                new PlanStepState("s2", "Show git diff", "InProgress")
+            ]);
 
         if (!approvals.IsGranted(request.ThreadId, ApprovalKind.RunCommand))
         {
@@ -102,6 +121,15 @@ public sealed class ScriptedTurnEngine : ITurnEngine
 
         yield return new CommandExecutionEvent(
             request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", "Completed", $"+ {addition}");
+        yield return new PlanUpdatedEvent(
+            request.ThreadId,
+            request.TurnId,
+            planId,
+            "Edit README",
+            [
+                new PlanStepState("s1", "Write README", "Completed"),
+                new PlanStepState("s2", "Show git diff", "Completed")
+            ]);
         yield return new AgentMessageEvent(
             request.ThreadId,
             request.TurnId,

@@ -29,7 +29,8 @@ public sealed class CodingLiteMode : IMode
     public string Instructions =>
         "You are a coding agent working in a single workspace folder. " +
         "Read files, edit files, and run shell commands to complete the user's task. " +
-        "Prefer small, reviewable changes. Do not work outside the workspace.";
+        "Prefer small, reviewable changes. Do not work outside the workspace. " +
+        "For multi-step tasks, call UpdatePlan first and keep the steps current as you work.";
 
     public string DefaultWorkspace => string.Empty;
 
@@ -44,7 +45,8 @@ public sealed class CoWorkMode : IMode
         "You are a coworker helping the user in their personal workspace. " +
         "This is not a coding agent. " +
         "Read files, edit files, and run shell commands to complete the user's task. " +
-        "Prefer small, reviewable changes. Do not work outside the workspace.";
+        "Prefer small, reviewable changes. Do not work outside the workspace. " +
+        "For multi-step tasks, call UpdatePlan first and keep the steps current as you work.";
 
     public string DefaultWorkspace { get; } =
         Path.Combine(
