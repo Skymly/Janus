@@ -14,7 +14,7 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
     inherit HostWindow()
 
     do
-        base.Title <- "Janus 0.1"
+        base.Title <- Shell.windowTitle
         base.Width <- 1100.
         base.Height <- 720.
         Program.mkProgram (fun () -> Shell.init client workspace) Shell.update Shell.view
