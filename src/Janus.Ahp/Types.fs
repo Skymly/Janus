@@ -22,6 +22,16 @@ type FileChangeStatus =
     | Applied
     | Declined
 
+type PlanStepStatus =
+    | Pending
+    | InProgress
+    | Completed
+
+type PlanStep =
+    { Id: string
+      Label: string
+      Status: PlanStepStatus }
+
 type Item =
     | UserMessage of id: string * text: string
     | AgentMessage of id: string * text: string
@@ -29,6 +39,7 @@ type Item =
     | CommandExecution of id: string * command: string * status: CommandStatus * output: string
     | FileChange of id: string * path: string * patch: string * status: FileChangeStatus
     | Approval of id: string * approvalId: string * kind: string * summary: string * status: ApprovalStatus
+    | Plan of id: string * title: string * steps: PlanStep list
 
 module Item =
     let id item =
@@ -38,7 +49,8 @@ module Item =
         | Reasoning(id, _)
         | CommandExecution(id, _, _, _)
         | FileChange(id, _, _, _)
-        | Approval(id, _, _, _, _) -> id
+        | Approval(id, _, _, _, _)
+        | Plan(id, _, _) -> id
 
     let upsert items item =
         let itemId = id item
@@ -87,9 +99,25 @@ type Thread =
             | _ -> None)
         |> List.distinct
 
+type ChangesetFile =
+    { Path: string
+      Patch: string
+      Status: FileChangeStatus }
+
+type Changeset =
+    { Id: string
+      ThreadId: string
+      TurnId: string
+      Files: ChangesetFile list }
+
+type Terminal =
+    { Id: string }
+
 type Session =
     { Id: string
-      Threads: Thread list }
+      Threads: Thread list
+      Changesets: Changeset list
+      Terminals: Terminal list }
 
     member this.TryThread threadId =
         this.Threads |> List.tryFind (fun thread -> thread.Id = threadId)
@@ -97,8 +125,15 @@ type Session =
     member this.TryThreadOrNull threadId =
         this.TryThread threadId |> Option.toObj
 
+    member this.ChangesetsFor threadId =
+        this.Changesets |> List.filter (fun changeset -> changeset.ThreadId = threadId)
+
 module Session =
-    let empty = { Id = "default"; Threads = [] }
+    let empty =
+        { Id = "default"
+          Threads = []
+          Changesets = []
+          Terminals = [] }
 
 type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
@@ -119,8 +154,3 @@ type ReduceError =
     | TurnNotActive of threadId: string * turnId: string
     | ApprovalNotPending of approvalId: string
     | CannotRollbackPastStart of threadId: string
-
-
-
-
-

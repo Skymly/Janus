@@ -16,7 +16,7 @@ let private pendingWrite session =
         unwrap (
             Reducer.reduce
                 s
-                (ItemUpserted("t1", "turn1", Approval("ap1", "ap1", "WriteFile", "write file", Pending))))
+                (ItemUpserted("t1", "turn1", Approval("ap1", "ap1", "WriteFile", "write file", ApprovalStatus.Pending))))
 
 let private twoCompletedTurns () =
     Session.empty
@@ -36,6 +36,12 @@ let private itemShape item =
     | CommandExecution(_, command, status, output) -> sprintf "C:%s:%A:%s" command status output
     | FileChange(_, path, patch, status) -> sprintf "F:%s:%s:%A" path patch status
     | Approval(_, _, kind, summary, status) -> sprintf "P:%s:%s:%A" kind summary status
+    | Plan(_, title, steps) ->
+        let rendered =
+            steps
+            |> List.map (fun step -> sprintf "%s:%A" step.Label step.Status)
+            |> String.concat ","
+        sprintf "PL:%s:%s" title rendered
 
 let private turnShapes (thread: Thread) =
     thread.Turns
@@ -107,7 +113,7 @@ let acceptForSessionMarksApprovalAndThreadGrant () =
         Reducer.replay
             [ ThreadCreated("t1", "First", "ws", "coding")
               TurnStarted("t1", "turn1", "hello")
-              ItemUpserted("t1", "turn1", Approval("ap1", "ap1", "WriteFile", "write file", Pending))
+              ItemUpserted("t1", "turn1", Approval("ap1", "ap1", "WriteFile", "write file", ApprovalStatus.Pending))
               ApprovalResolved("t1", "turn1", "ap1", AcceptForSession) ]
 
     Assert.Equal<string list>([ "WriteFile" ], (Option.get (replayed.TryThread "t1")).GrantedKinds)
@@ -287,3 +293,135 @@ let codecRoundtripsThreadForkedAndThreadRolledBack () =
     match Codec.ofDto (Codec.toDto (ThreadRolledBack("t1", 1))) with
     | ThreadRolledBack("t1", 1) -> ()
     | other -> failwithf "expected ThreadRolledBack, got %A" other
+
+[<Fact>]
+let planUpsertReplacesStepsOnSameId () =
+    let first =
+        Plan(
+            "plan1",
+            "Ship 0.4",
+            [ { Id = "s1"; Label = "write"; Status = PlanStepStatus.Pending }
+              { Id = "s2"; Label = "diff"; Status = PlanStepStatus.Pending } ])
+    let second =
+        Plan(
+            "plan1",
+            "Ship 0.4",
+            [ { Id = "s1"; Label = "write"; Status = PlanStepStatus.Completed }
+              { Id = "s2"; Label = "diff"; Status = PlanStepStatus.InProgress } ])
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "plan it")))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", first)))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", second)))
+
+    let turn = (Option.get (session.TryThread "t1")).Turns.Head
+    match turn.Items |> List.find (function Plan _ -> true | _ -> false) with
+    | Plan("plan1", "Ship 0.4", steps) ->
+        Assert.Equal(2, steps.Length)
+        Assert.Equal(PlanStepStatus.Completed, steps.Head.Status)
+        Assert.Equal(PlanStepStatus.InProgress, steps.Tail.Head.Status)
+    | other -> failwithf "expected replaced Plan, got %A" other
+
+    Assert.Equal(1, turn.Items |> List.filter (function Plan _ -> true | _ -> false) |> List.length)
+
+[<Fact>]
+let fileChangeBuildsTurnChangesetAndReplayKeepsIt () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "edit")))
+        |> fun s ->
+            unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", FileChange("f1", "README.md", "+ a", Applied))))
+        |> fun s ->
+            unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", FileChange("f2", "NOTES.md", "nope", FileChangeStatus.Declined))))
+        |> fun s ->
+            unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", FileChange("f3", "README.md", "+ b", Applied))))
+
+    let changeset = List.exactlyOne session.Changesets
+    Assert.Equal("t1", changeset.ThreadId)
+    Assert.Equal("turn1", changeset.TurnId)
+    Assert.Equal(2, changeset.Files.Length)
+    Assert.Equal("README.md", changeset.Files.Head.Path)
+    Assert.Equal("+ b", changeset.Files.Head.Patch)
+    Assert.Equal(Applied, changeset.Files.Head.Status)
+    Assert.Equal("NOTES.md", changeset.Files.Tail.Head.Path)
+    Assert.Equal(FileChangeStatus.Declined, changeset.Files.Tail.Head.Status)
+    Assert.Empty(session.Terminals)
+
+    match Reducer.reduce session (ItemUpserted("t1", "turn1", FileChange("late", "X.md", "+", Applied))) with
+    | Ok _ ->
+        let completed = unwrap (Reducer.reduce session (TurnCompleted("t1", "turn1")))
+        match Reducer.reduce completed (ItemUpserted("t1", "turn1", FileChange("late", "X.md", "+", Applied))) with
+        | Error(TurnNotActive("t1", "turn1")) ->
+            Assert.Equal(2, (List.exactlyOne completed.Changesets).Files.Length)
+        | other -> failwithf "expected TurnNotActive, got %A" other
+    | other -> failwithf "unexpected: %A" other
+
+    let replayed =
+        Reducer.replay
+            [ ThreadCreated("t1", "First", "ws", "coding")
+              TurnStarted("t1", "turn1", "edit")
+              ItemUpserted("t1", "turn1", FileChange("f1", "README.md", "+ a", Applied))
+              ItemUpserted("t1", "turn1", FileChange("f2", "NOTES.md", "nope", FileChangeStatus.Declined))
+              ItemUpserted("t1", "turn1", FileChange("f3", "README.md", "+ b", Applied)) ]
+
+    Assert.Equal<string list>(
+        session.Changesets |> List.collect (fun cs -> cs.Files |> List.map (fun file -> file.Path + file.Patch + string file.Status)),
+        replayed.Changesets |> List.collect (fun cs -> cs.Files |> List.map (fun file -> file.Path + file.Patch + string file.Status)))
+
+[<Fact>]
+let forkCopiesChangesetAndRollbackDropsIt () =
+    let source =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "first")))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", FileChange("f1", "A.md", "+1", Applied))))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn2", "second")))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn2", FileChange("f2", "B.md", "+2", Applied))))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn2")))
+
+    let forked = unwrap (Reducer.reduce source (ThreadForked("t2", "t1", "turn1")))
+    Assert.Equal(2, source.Changesets.Length)
+    Assert.Equal(2, (Option.get (forked.TryThread "t1") |> fun t -> t).Turns.Length)
+    let copied = forked.ChangesetsFor "t2"
+    Assert.Equal(1, copied.Length)
+    Assert.Equal("t2:turn1", copied.Head.TurnId)
+    Assert.Equal("A.md", copied.Head.Files.Head.Path)
+    Assert.Equal(2, (forked.ChangesetsFor "t1").Length)
+
+    let rolled = unwrap (Reducer.reduce source (ThreadRolledBack("t1", 1)))
+    Assert.Equal(1, rolled.Changesets.Length)
+    Assert.Equal("turn1", rolled.Changesets.Head.TurnId)
+
+    let replayed =
+        Reducer.replay
+            [ ThreadCreated("t1", "First", "ws", "coding")
+              TurnStarted("t1", "turn1", "first")
+              ItemUpserted("t1", "turn1", FileChange("f1", "A.md", "+1", Applied))
+              TurnCompleted("t1", "turn1")
+              TurnStarted("t1", "turn2", "second")
+              ItemUpserted("t1", "turn2", FileChange("f2", "B.md", "+2", Applied))
+              TurnCompleted("t1", "turn2")
+              ThreadRolledBack("t1", 1) ]
+
+    Assert.Equal<string list>(
+        rolled.Changesets |> List.map (fun cs -> cs.TurnId + cs.Files.Head.Path),
+        replayed.Changesets |> List.map (fun cs -> cs.TurnId + cs.Files.Head.Path))
+
+[<Fact>]
+let codecRoundtripsPlanAndMissingStepsReplayEmpty () =
+    let steps =
+        [ { Id = "s1"; Label = "write README"; Status = PlanStepStatus.Completed }
+          { Id = "s2"; Label = "git diff"; Status = PlanStepStatus.Pending } ]
+    match Codec.ofDto (Codec.toDto (ItemUpserted("t1", "turn1", Plan("p1", "Do 0.4", steps)))) with
+    | ItemUpserted("t1", "turn1", Plan("p1", "Do 0.4", decoded)) ->
+        Assert.Equal(2, decoded.Length)
+        Assert.Equal("write README", decoded.Head.Label)
+        Assert.Equal(PlanStepStatus.Completed, decoded.Head.Status)
+        Assert.Equal(PlanStepStatus.Pending, decoded.Tail.Head.Status)
+    | other -> failwithf "expected Plan, got %A" other
+
+    Assert.Empty((Reducer.replay [ ThreadCreated("t1", "First", "ws", "coding") ]).Changesets)
+    Assert.Empty((Reducer.replay [ ThreadCreated("t1", "First", "ws", "coding") ]).Terminals)

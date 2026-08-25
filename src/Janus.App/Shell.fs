@@ -131,6 +131,12 @@ let private itemText item =
     | FileChange(_, path, patch, status) ->
         sprintf "File [%A]: %s%s%s" status path Environment.NewLine patch
     | Approval(_, _, kind, summary, status) -> sprintf "Approval [%A] %s: %s" status kind summary
+    | Plan(_, title, steps) ->
+        let rendered =
+            steps
+            |> List.map (fun step -> sprintf "[%A] %s" step.Status step.Label)
+            |> String.concat "; "
+        sprintf "Plan: %s — %s" title rendered
 
 let view (model: Model) dispatch =
     let threads = model.Client.Snapshot.Threads
@@ -278,7 +284,7 @@ let view (model: Model) dispatch =
                                             TextBlock.text (itemText item)
                                         ]
                                         match item, thread.ActiveTurn with
-                                        | Approval(_, approvalId, _, _, Pending), Some current when current.Id = turn.Id ->
+                                        | Approval(_, approvalId, _, _, ApprovalStatus.Pending), Some current when current.Id = turn.Id ->
                                             StackPanel.create [
                                                 StackPanel.orientation Orientation.Horizontal
                                                 StackPanel.spacing 8.
@@ -317,3 +323,4 @@ let subscriptions (model: Model) : Sub<Msg> =
             member _.Dispose() = model.Client.SnapshotChanged.RemoveHandler handler }
 
     [ [ "snapshot" ], snapshotSub ]
+
