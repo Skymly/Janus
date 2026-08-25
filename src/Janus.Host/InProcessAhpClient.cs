@@ -1,0 +1,74 @@
+using Janus.Ahp;
+using AhpAction = Janus.Ahp.Action;
+using AhpThread = Janus.Ahp.Thread;
+using AhpTurn = Janus.Ahp.Turn;
+
+namespace Janus.Host;
+
+public sealed class InProcessAhpClient : IAhpClient, IDisposable
+{
+    private readonly JanusHost _host;
+    private Session _snapshot = SessionModule.empty;
+    private bool _disposed;
+
+    internal InProcessAhpClient(JanusHost host)
+    {
+        _host = host;
+    }
+
+    public Session Snapshot => _snapshot;
+
+    public event EventHandler? SnapshotChanged;
+
+    public event EventHandler<AhpAction>? ActionApplied;
+
+    public string CreateThread(string title, string workspace) =>
+        _host.CreateThread(title, workspace);
+
+    public bool TryStartTurn(string threadId, string text, out string? error) =>
+        _host.TryStartTurn(threadId, text, out error);
+
+    public bool Steer(string threadId, string text, out string? error) =>
+        _host.Steer(threadId, text, out error);
+
+    public bool Interrupt(string threadId, out string? error) =>
+        _host.Interrupt(threadId, out error);
+
+    public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
+        _host.ResolveApproval(threadId, approvalId, accept);
+
+    public bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision) =>
+        _host.ResolveApproval(threadId, approvalId, decision);
+
+    public string? ForkThread(string threadId, string turnId, out string? error) =>
+        _host.ForkThread(threadId, turnId, out error);
+
+    public bool RollbackThread(string threadId, int n, out string? error) =>
+        _host.RollbackThread(threadId, n, out error);
+
+    public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
+
+    public AhpThread? FindThread(string threadId) => _snapshot.TryThreadOrNull(threadId);
+
+    public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+
+    internal void ReplaceSnapshot(Session snapshot) => _snapshot = snapshot;
+
+    internal void Receive(AhpAction action, Session snapshot)
+    {
+        _snapshot = snapshot;
+        ActionApplied?.Invoke(this, action);
+        SnapshotChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _host.Unsubscribe(this);
+    }
+}

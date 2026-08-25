@@ -1,0 +1,37 @@
+using Janus.Ahp;
+using AhpAction = Janus.Ahp.Action;
+using AhpThread = Janus.Ahp.Thread;
+using AhpTurn = Janus.Ahp.Turn;
+
+namespace Janus.Host;
+
+public interface IAhpClient
+{
+    Session Snapshot { get; }
+
+    event EventHandler? SnapshotChanged;
+
+    event EventHandler<AhpAction>? ActionApplied;
+
+    string CreateThread(string title, string workspace);
+
+    bool TryStartTurn(string threadId, string text, out string? error);
+
+    bool Steer(string threadId, string text, out string? error);
+
+    bool Interrupt(string threadId, out string? error);
+
+    bool ResolveApproval(string threadId, string approvalId, bool accept);
+
+    bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision);
+
+    string? ForkThread(string threadId, string turnId, out string? error);
+
+    bool RollbackThread(string threadId, int n, out string? error);
+
+    bool IsTurnActive(string threadId);
+
+    AhpThread? FindThread(string threadId);
+
+    AhpTurn? FindActiveTurn(string threadId);
+}
