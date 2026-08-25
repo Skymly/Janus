@@ -1,4 +1,5 @@
 using Janus.Ahp;
+using Microsoft.FSharp.Collections;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
 using AhpDecision = Janus.Ahp.ApprovalDecision;
@@ -43,6 +44,13 @@ internal static class ActionMapper
                 approval.Kind.ToString(),
                 approval.Summary,
                 ApprovalStatus.Pending)),
+        PlanUpdatedEvent plan => AhpAction.NewItemUpserted(
+            plan.ThreadId,
+            plan.TurnId,
+            Item.NewPlan(
+                plan.ItemId,
+                plan.Title,
+                ListModule.OfSeq(plan.Steps.Select(ToPlanStep)))),
         ApprovalResolvedEvent resolved => AhpAction.NewApprovalResolved(
             resolved.ThreadId,
             resolved.TurnId,
@@ -62,7 +70,18 @@ internal static class ActionMapper
         _ => throw new ArgumentOutOfRangeException(nameof(decision), decision, null)
     };
 
-    private static CommandStatus ParseCommandStatus(string status) => status switch
+    private static PlanStep ToPlanStep(PlanStepState step) =>
+        new(step.Id, step.Label, ParsePlanStatus(step.Status));
+
+    private static PlanStepStatus ParsePlanStatus(string status) => status switch
+    {
+        "InProgress" => PlanStepStatus.InProgress,
+        "Completed" => PlanStepStatus.Completed,
+        _ => PlanStepStatus.Pending
+    };
+
+    private static CommandStatus ParseCommandStatus(string status)
+ => status switch
     {
         "Completed" => CommandStatus.Completed,
         "Failed" => CommandStatus.Failed,
