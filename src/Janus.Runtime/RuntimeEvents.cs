@@ -3,7 +3,8 @@ namespace Janus.Runtime;
 public enum ApprovalKind
 {
     WriteFile,
-    RunCommand
+    RunCommand,
+    McpTool
 }
 
 public abstract record RuntimeEvent(string ThreadId, string TurnId);
@@ -55,6 +56,16 @@ public sealed record TurnCompletedEvent(string ThreadId, string TurnId)
 
 public sealed record TurnFailedEvent(string ThreadId, string TurnId, string Error)
     : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record ToolCallEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string Server,
+    string Name,
+    string Arguments,
+    string Status,
+    string Output) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record PlanStepState(string Id, string Label, string Status);
 

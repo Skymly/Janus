@@ -262,4 +262,110 @@ public class CodingLiteTurnEngineTests
                 });
         }
     }
+
+    [Fact]
+    public async Task EchoMcpToolEmitsToolCallAfterApproval()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-coding-mcp-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        await using var mcp = new EchoMcpClient();
+        var engine = new CodingLiteTurnEngine(new EchoMcpChatClient(), new CodingLiteMode(), mcp);
+        var request = new TurnRequest("t1", "turn1", workspace, "echo janus-0.5", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        var run = Task.Run(async () =>
+        {
+            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+            {
+                events.Add(ev);
+            }
+        });
+
+        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.McpTool));
+        var approval = events.OfType<ApprovalRequestedEvent>().First(e => e.Kind == ApprovalKind.McpTool);
+        Assert.True(approvals.TryResolve(approval.ApprovalId, true));
+        await run;
+
+        var call = Assert.Single(events.OfType<ToolCallEvent>());
+        Assert.Equal("env", call.Server);
+        Assert.Equal("echo", call.Name);
+        Assert.Equal("janus-0.5", call.Arguments);
+        Assert.Equal("Completed", call.Status);
+        Assert.Equal("janus-0.5", call.Output);
+    }
+
+    [Fact]
+    public async Task GrantedMcpToolSkipsApproval()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-coding-mcp-grant-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.McpTool);
+        await using var mcp = new EchoMcpClient();
+        var engine = new CodingLiteTurnEngine(new EchoMcpChatClient(), new CodingLiteMode(), mcp);
+        var request = new TurnRequest("t1", "turn1", workspace, "echo janus-0.5", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent);
+        Assert.Contains(events, e => e is ToolCallEvent call && call.Output == "janus-0.5");
+    }
+
+    private sealed class EchoMcpChatClient : IChatClient
+    {
+        private bool _called;
+
+        public ChatClientMetadata Metadata { get; } = new("scripted-mcp");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(messages, options).ToList())]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(messages, options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private IEnumerable<AIContent> Collect(IEnumerable<ChatMessage> messages, ChatOptions? options)
+        {
+            if (_called)
+            {
+                yield return new TextContent("Echoed janus-0.5");
+                yield break;
+            }
+
+            _called = true;
+            var name = options?.Tools?
+                .OfType<AIFunction>()
+                .Select(tool => tool.Name)
+                .FirstOrDefault(n => n.Contains("echo", StringComparison.OrdinalIgnoreCase))
+                ?? "mcp_echo";
+            yield return new FunctionCallContent(
+                "call-echo",
+                name,
+                new Dictionary<string, object?> { ["text"] = "janus-0.5" });
+        }
+    }
 }
