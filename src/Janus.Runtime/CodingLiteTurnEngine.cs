@@ -57,7 +57,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 [
                     AIFunctionFactory.Create(ctx.ReadFile),
                     AIFunctionFactory.Create(ctx.WriteFileAsync),
-                    AIFunctionFactory.Create(ctx.RunCommandAsync)
+                    AIFunctionFactory.Create(ctx.RunCommandAsync),
+                    AIFunctionFactory.Create(ctx.UpdatePlanAsync)
                 ]
             };
 
@@ -173,6 +174,18 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             _cancellationToken = cancellationToken;
         }
 
+        public async Task<string> UpdatePlanAsync(string title, string steps)
+        {
+            var parsed = ParsePlanSteps(steps);
+            await _emit(new PlanUpdatedEvent(
+                _request.ThreadId,
+                _request.TurnId,
+                _request.TurnId + ":plan",
+                string.IsNullOrWhiteSpace(title) ? "Plan" : title,
+                parsed));
+            return "Plan updated.";
+        }
+
         public string ReadFile(string path)
         {
             var full = WorkspacePath.Resolve(_request.Workspace, path);
@@ -267,6 +280,53 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             return decision != ApprovalDecision.Decline;
         }
 
+
+        private static IReadOnlyList<PlanStepState> ParsePlanSteps(string steps)
+        {
+            var parsed = new List<PlanStepState>();
+            if (string.IsNullOrWhiteSpace(steps))
+            {
+                return parsed;
+            }
+
+            foreach (var raw in steps.Split(new[] { '\r', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var parts = raw.Split(new[] { '|', '\t', ':' }, 3, StringSplitOptions.TrimEntries);
+                if (parts.Length == 1)
+                {
+                    parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[0], "Pending"));
+                    continue;
+                }
+
+                if (parts.Length == 2)
+                {
+                    var status = NormalizeStepStatus(parts[0]);
+                    if (status is not null)
+                    {
+                        parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[1], status));
+                    }
+                    else
+                    {
+                        parsed.Add(new PlanStepState(parts[0], parts[1], "Pending"));
+                    }
+
+                    continue;
+                }
+
+                parsed.Add(new PlanStepState(parts[0], parts[1], NormalizeStepStatus(parts[2]) ?? "Pending"));
+            }
+
+            return parsed;
+        }
+
+        private static string? NormalizeStepStatus(string value) => value.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant() switch
+        {
+            "pending" => "Pending",
+            "inprogress" => "InProgress",
+            "completed" => "Completed",
+            "complete" => "Completed",
+            _ => null
+        };
         private static void TryKill(System.Diagnostics.Process process)
         {
             try
@@ -285,3 +345,4 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         }
     }
 }
+

@@ -94,6 +94,39 @@ public class ScriptedTurnEngineTests
         Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
+    [Fact]
+    public async Task EmitsPlanBeforeAndAfterFileChange()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-plan-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var engine = new ScriptedTurnEngine();
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        approvals.Grant("t1", ApprovalKind.RunCommand);
+        var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        var plans = events.OfType<PlanUpdatedEvent>().ToList();
+        Assert.Equal(3, plans.Count);
+        Assert.Equal("Edit README", plans[0].Title);
+        Assert.Equal("InProgress", plans[0].Steps[0].Status);
+        Assert.Equal("Pending", plans[0].Steps[1].Status);
+        Assert.Equal("Completed", plans[1].Steps[0].Status);
+        Assert.Equal("InProgress", plans[1].Steps[1].Status);
+        Assert.Equal("Completed", plans[2].Steps[0].Status);
+        Assert.Equal("Completed", plans[2].Steps[1].Status);
+
+        var firstPlan = events.FindIndex(e => e is PlanUpdatedEvent);
+        var file = events.FindIndex(e => e is FileChangeEvent);
+        var secondPlan = events.FindIndex(file + 1, e => e is PlanUpdatedEvent);
+        Assert.True(firstPlan >= 0 && firstPlan < file && file < secondPlan);
+    }
+
     private static async Task WaitFor(Func<bool> condition)
     {
         var start = DateTime.UtcNow;

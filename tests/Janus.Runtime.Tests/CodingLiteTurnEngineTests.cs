@@ -82,6 +82,29 @@ public class CodingLiteTurnEngineTests
         Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
+
+    [Fact]
+    public async Task UpdatePlanToolEmitsPlanUpdatedEvent()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-coding-plan-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var engine = new CodingLiteTurnEngine(new PlanThenWriteChatClient());
+        var request = new TurnRequest("t1", "turn1", workspace, "write readme", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        var plan = Assert.Single(events.OfType<PlanUpdatedEvent>());
+        Assert.Equal("Ship the edit", plan.Title);
+        Assert.Equal("Write README", plan.Steps[0].Label);
+        Assert.Equal("InProgress", plan.Steps[0].Status);
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+    }
     private static async Task WaitFor(Func<bool> condition)
     {
         var start = DateTime.UtcNow;
@@ -155,6 +178,83 @@ public class CodingLiteTurnEngineTests
             yield return new FunctionCallContent(
                 "call-write",
                 name,
+                new Dictionary<string, object?>
+                {
+                    ["path"] = "README.md",
+                    ["contents"] = "janus-0.1\n"
+                });
+        }
+    }
+
+    private sealed class PlanThenWriteChatClient : IChatClient
+    {
+        private bool _planned;
+        private bool _wrote;
+
+        public ChatClientMetadata Metadata { get; } = new("scripted-plan");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(messages, options).ToList())]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(messages, options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private IEnumerable<AIContent> Collect(IEnumerable<ChatMessage> messages, ChatOptions? options)
+        {
+            if (_wrote)
+            {
+                yield return new TextContent("Wrote README.md");
+                yield break;
+            }
+
+            if (!_planned)
+            {
+                _planned = true;
+                var name = options?.Tools?
+                    .OfType<AIFunction>()
+                    .Select(tool => tool.Name)
+                    .FirstOrDefault(n => n.Contains("UpdatePlan", StringComparison.OrdinalIgnoreCase))
+                    ?? "UpdatePlanAsync";
+                yield return new FunctionCallContent(
+                    "call-plan",
+                    name,
+                    new Dictionary<string, object?>
+                    {
+                        ["title"] = "Ship the edit",
+                        ["steps"] = "in_progress: Write README"
+                    });
+                yield break;
+            }
+
+            _wrote = true;
+            var write = options?.Tools?
+                .OfType<AIFunction>()
+                .Select(tool => tool.Name)
+                .FirstOrDefault(n => n.Contains("Write", StringComparison.OrdinalIgnoreCase))
+                ?? "WriteFileAsync";
+            yield return new FunctionCallContent(
+                "call-write",
+                write,
                 new Dictionary<string, object?>
                 {
                     ["path"] = "README.md",
