@@ -1,0 +1,365 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using Janus.Ahp;
+using Janus.Runtime;
+using AhpAction = Janus.Ahp.Action;
+using AhpThread = Janus.Ahp.Thread;
+using AhpTurn = Janus.Ahp.Turn;
+
+namespace Janus.Host;
+
+internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
+{
+    private readonly ClientWebSocket _webSocket;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _send = new(1, 1);
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
+    private readonly object _state = new();
+    private Session _snapshot = SessionModule.empty;
+    private long _lastSeq = -1;
+    private long _highestSeen;
+    private bool _subscribed;
+    private bool _resubscribeInFlight;
+    private long _nextId;
+    private Task? _receive;
+    private bool _disposed;
+
+    private WebSocketAhpClient(ClientWebSocket webSocket)
+    {
+        _webSocket = webSocket;
+    }
+
+    public static async Task<WebSocketAhpClient> ConnectAsync(int port, CancellationToken cancellationToken)
+    {
+        var socket = new ClientWebSocket();
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), cancellationToken).ConfigureAwait(false);
+        var client = new WebSocketAhpClient(socket);
+        client._receive = Task.Run(() => client.ReceiveLoopAsync(client._cts.Token), cancellationToken);
+        await client.SendRequestAsync("initialize", new { protocolVersion = AhpJson.ProtocolVersion }, cancellationToken)
+            .ConfigureAwait(false);
+        await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
+        return client;
+    }
+
+    public Session Snapshot
+    {
+        get
+        {
+            lock (_state)
+            {
+                return _snapshot;
+            }
+        }
+    }
+
+    public event EventHandler? SnapshotChanged;
+
+    public event EventHandler<AhpAction>? ActionApplied;
+
+    public string CreateThread(string title, string workspace)
+    {
+        var result = SendRequest("thread/create", new { title, workspace, mode = "coding" });
+        return result?["threadId"]?.GetValue<string>()
+            ?? throw new InvalidOperationException("thread/create returned no threadId.");
+    }
+
+    public bool TryStartTurn(string threadId, string text, out string? error) =>
+        ReadOk(SendRequest("turn/start", new { threadId, text }), out error);
+
+    public bool Steer(string threadId, string text, out string? error) =>
+        ReadOk(SendRequest("turn/steer", new { threadId, text }), out error);
+
+    public bool Interrupt(string threadId, out string? error) =>
+        ReadOk(SendRequest("turn/interrupt", new { threadId }), out error);
+
+    public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
+        ResolveApproval(threadId, approvalId, accept ? Janus.Runtime.ApprovalDecision.Accept : Janus.Runtime.ApprovalDecision.Decline);
+
+    public bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision)
+    {
+        var result = SendRequest("approval/resolve", new { threadId, approvalId, decision = decision.ToString() });
+        return result?["ok"]?.GetValue<bool>() ?? false;
+    }
+
+    public string? ForkThread(string threadId, string turnId, out string? error)
+    {
+        var result = SendRequest("thread/fork", new { threadId, turnId });
+        error = result?["error"]?.GetValue<string>();
+        return result?["threadId"]?.GetValue<string>();
+    }
+
+    public bool RollbackThread(string threadId, int n, out string? error) =>
+        ReadOk(SendRequest("thread/rollback", new { threadId, count = n }), out error);
+
+    public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
+
+    public AhpThread? FindThread(string threadId) => Snapshot.TryThreadOrNull(threadId);
+
+    public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+
+    private static bool ReadOk(JsonNode? result, out string? error)
+    {
+        error = result?["error"]?.GetValue<string>();
+        return result?["ok"]?.GetValue<bool>() ?? false;
+    }
+
+    private JsonNode? SendRequest(string method, object? @params) =>
+        SendRequestAsync(method, @params, _cts.Token).GetAwaiter().GetResult();
+
+    private async Task SubscribeAsync(CancellationToken cancellationToken)
+    {
+        var result = await SendRequestAsync("session/subscribe", new { }, cancellationToken).ConfigureAwait(false);
+        ApplySubscribe(result);
+    }
+
+    private async Task<JsonNode?> SendRequestAsync(string method, object? @params, CancellationToken cancellationToken)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = tcs;
+        try
+        {
+            await SendRawAsync(AhpJson.Request(id, method, @params), cancellationToken).ConfigureAwait(false);
+            using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+        }
+    }
+
+    private async Task SendRawAsync(string payload, CancellationToken cancellationToken)
+    {
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _webSocket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _send.Release();
+        }
+    }
+
+    private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
+    {
+        var chunk = new byte[8192];
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && _webSocket.State == WebSocketState.Open)
+            {
+                var buffer = new ArrayBufferWriter<byte>();
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await _webSocket.ReceiveAsync(chunk, cancellationToken).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        return;
+                    }
+
+                    buffer.Write(chunk.AsSpan(0, result.Count));
+                }
+                while (!result.EndOfMessage);
+
+                HandleMessage(Encoding.UTF8.GetString(buffer.WrittenSpan));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (WebSocketException)
+        {
+        }
+    }
+
+    private void HandleMessage(string text)
+    {
+        var message = JsonNode.Parse(text);
+        if (message is null)
+        {
+            return;
+        }
+
+        var method = message["method"]?.GetValue<string>();
+        if (method == "action")
+        {
+            HandleAction(message["params"]);
+            return;
+        }
+
+        var idNode = message["id"];
+        if (idNode is JsonValue idValue && idValue.TryGetValue<long>(out var id) && _pending.TryGetValue(id, out var tcs))
+        {
+            tcs.TrySetResult(message["result"]);
+        }
+    }
+
+    private void HandleAction(JsonNode? @params)
+    {
+        if (@params is null)
+        {
+            return;
+        }
+
+        var seq = @params["seq"]?.GetValue<long>() ?? -1;
+        AhpAction? applied = null;
+        var resubscribe = false;
+        lock (_state)
+        {
+            if (seq > _highestSeen)
+            {
+                _highestSeen = seq;
+            }
+
+            if (!_subscribed || seq < 0 || seq <= _lastSeq)
+            {
+                return;
+            }
+
+            if (seq != _lastSeq + 1)
+            {
+                resubscribe = true;
+            }
+            else
+            {
+                try
+                {
+                    var action = AhpSnapshot.ReadAction(@params["action"]);
+                    var reduced = Reducer.reduce(_snapshot, action);
+                    if (reduced.IsError)
+                    {
+                        resubscribe = true;
+                    }
+                    else
+                    {
+                        _snapshot = reduced.ResultValue;
+                        _lastSeq = seq;
+                        applied = action;
+                    }
+                }
+                catch
+                {
+                    resubscribe = true;
+                }
+            }
+        }
+
+        if (resubscribe)
+        {
+            RequestResubscribe();
+            return;
+        }
+
+        if (applied is not null)
+        {
+            ActionApplied?.Invoke(this, applied);
+            SnapshotChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void ApplySubscribe(JsonNode? result)
+    {
+        if (result is null)
+        {
+            return;
+        }
+
+        var dto = result["snapshot"].Deserialize<SessionSnapshotDto>(AhpJson.Options) ?? new SessionSnapshotDto();
+        var seq = result["seq"]?.GetValue<long>() ?? 0;
+        var gap = false;
+        lock (_state)
+        {
+            _snapshot = AhpSnapshot.Read(dto);
+            _lastSeq = seq;
+            _subscribed = true;
+            _resubscribeInFlight = false;
+            gap = _highestSeen > _lastSeq;
+        }
+
+        SnapshotChanged?.Invoke(this, EventArgs.Empty);
+        if (gap)
+        {
+            RequestResubscribe();
+        }
+    }
+
+    private void RequestResubscribe()
+    {
+        lock (_state)
+        {
+            if (_resubscribeInFlight || _disposed)
+            {
+                return;
+            }
+
+            _resubscribeInFlight = true;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SubscribeAsync(_cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                lock (_state)
+                {
+                    _resubscribeInFlight = false;
+                }
+            }
+        });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _cts.Cancel();
+        try
+        {
+            if (_webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+        }
+
+        _webSocket.Dispose();
+        if (_receive is not null)
+        {
+            try
+            {
+                await _receive.ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (var pending in _pending.Values)
+        {
+            pending.TrySetCanceled();
+        }
+
+        _send.Dispose();
+        _cts.Dispose();
+    }
+}
+
+
+

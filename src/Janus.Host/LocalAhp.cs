@@ -1,0 +1,200 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using Janus.Runtime;
+
+namespace Janus.Host;
+
+public static class LocalAhp
+{
+    public const int DefaultPort = 8741;
+
+    public static string DefaultDataDirectory { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Janus");
+
+    public static int ResolvePort()
+    {
+        var raw = Environment.GetEnvironmentVariable("JANUS_AHP_PORT");
+        return int.TryParse(raw, out var port) && port is > 0 and <= 65535 ? port : DefaultPort;
+    }
+
+    public static Task<LocalAhpSession> ListenOrAttachAsync(
+        string dataDirectory,
+        ITurnEngine engine,
+        int port,
+        CancellationToken cancellationToken = default)
+    {
+        if (TryBind(port, out var listener))
+        {
+            return HostAsync(dataDirectory, engine, listener, port);
+        }
+
+        return AttachAsync(port, cancellationToken);
+    }
+
+    public static Task<LocalAhpSession> ListenAsync(
+        string dataDirectory,
+        ITurnEngine engine,
+        int port,
+        CancellationToken cancellationToken = default)
+    {
+        _ = cancellationToken;
+        if (!TryBind(port, out var listener))
+        {
+            throw new InvalidOperationException(
+                $"Could not bind 127.0.0.1:{port}. {DescribeOccupant(port)}");
+        }
+
+        return HostAsync(dataDirectory, engine, listener, port);
+    }
+
+    internal static string DescribeOccupant(int port)
+    {
+        try
+        {
+            var start = new ProcessStartInfo("netstat", "-ano")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var process = Process.Start(start);
+            if (process is null)
+            {
+                return "Unknown occupant.";
+            }
+
+            var output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            var needle = ":" + port;
+            foreach (var line in output.Split('\n'))
+            {
+                if (!line.Contains(needle, StringComparison.Ordinal)
+                    || !line.Contains("LISTENING", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 0 || !int.TryParse(parts[^1], out var pid))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var occupant = Process.GetProcessById(pid);
+                    return $"Occupied by {occupant.ProcessName} (pid {pid}).";
+                }
+                catch
+                {
+                    return $"Occupied by pid {pid}.";
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return "Could not identify the process occupying the port.";
+    }
+
+    private static Task<LocalAhpSession> HostAsync(
+        string dataDirectory,
+        ITurnEngine engine,
+        TcpListener listener,
+        int port)
+    {
+        var host = new JanusHost(dataDirectory, engine);
+        var server = new AhpWebSocketServer(host, listener);
+        server.Start();
+        return Task.FromResult(new LocalAhpSession(host, host, ownsHost: true, server, port));
+    }
+
+    private static async Task<LocalAhpSession> AttachAsync(int port, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var client = await WebSocketAhpClient.ConnectAsync(port, cancellationToken).ConfigureAwait(false);
+            return new LocalAhpSession(client, host: null, ownsHost: false, server: null, port);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Port {port} is in use and is not a Janus host. {DescribeOccupant(port)}",
+                ex);
+        }
+    }
+
+    private static bool TryBind(int port, out TcpListener listener)
+    {
+        listener = new TcpListener(IPAddress.Loopback, port);
+        try
+        {
+            listener.ExclusiveAddressUse = true;
+            listener.Start();
+            return true;
+        }
+        catch (SocketException)
+        {
+            listener.Stop();
+            return false;
+        }
+    }
+}
+
+public sealed class LocalAhpSession : IAsyncDisposable
+{
+    private readonly AhpWebSocketServer? _server;
+    private bool _disposed;
+
+    internal LocalAhpSession(
+        IAhpClient client,
+        JanusHost? host,
+        bool ownsHost,
+        AhpWebSocketServer? server,
+        int port)
+    {
+        Client = client;
+        Host = host;
+        OwnsHost = ownsHost;
+        _server = server;
+        Port = port;
+    }
+
+    public IAhpClient Client { get; }
+
+    public JanusHost? Host { get; }
+
+    public bool OwnsHost { get; }
+
+    public int Port { get; }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_server is not null)
+        {
+            await _server.DisposeAsync().ConfigureAwait(false);
+        }
+
+        if (OwnsHost && Host is not null)
+        {
+            await Host.DisposeAsync().ConfigureAwait(false);
+        }
+        else if (Client is IAsyncDisposable disposable)
+        {
+            await disposable.DisposeAsync().ConfigureAwait(false);
+        }
+        else if (Client is IDisposable sync)
+        {
+            sync.Dispose();
+        }
+    }
+}
+

@@ -1,7 +1,6 @@
 namespace Janus.App
 
 open System
-open System.IO
 open Avalonia
 open Avalonia.Controls.ApplicationLifetimes
 open Avalonia.FuncUI.Hosts
@@ -40,14 +39,19 @@ type App(client: IAhpClient, workspace: string) =
 module Program =
     [<EntryPoint>]
     let main args =
-        let dataDir =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Janus")
+        let dataDir = LocalAhp.DefaultDataDirectory
         let fake, workspace = ProgramArgs.parse args
-        let host = new JanusHost(dataDir, ChatClientFactory.CreateEngine(fake))
-        if host.Snapshot.Threads.IsEmpty then
-            host.CreateThread("Thread", workspace) |> ignore
-        AppBuilder
-            .Configure<App>(fun () -> App(host, workspace))
-            .UsePlatformDetect()
-            .WithInterFont()
-            .StartWithClassicDesktopLifetime(args)
+        let session =
+            LocalAhp.ListenOrAttachAsync(dataDir, ChatClientFactory.CreateEngine(fake), LocalAhp.ResolvePort())
+                .GetAwaiter()
+                .GetResult()
+        try
+            if session.Client.Snapshot.Threads.IsEmpty then
+                session.Client.CreateThread("Thread", workspace) |> ignore
+            AppBuilder
+                .Configure<App>(fun () -> App(session.Client, workspace))
+                .UsePlatformDetect()
+                .WithInterFont()
+                .StartWithClassicDesktopLifetime(args)
+        finally
+            session.DisposeAsync().AsTask().GetAwaiter().GetResult()
