@@ -2,7 +2,7 @@
 
 General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, ACP adapters.
 
-Current target: [0.5](docs/plans/0.5.md). 0.4 shipped as `v0.4.0` — see [docs/plans/0.4.md](docs/plans/0.4.md). 0.3 is [docs/plans/0.3.md](docs/plans/0.3.md).
+Current target: [0.6](docs/plans/0.6.md). 0.5 shipped as `v0.5.0` — see [docs/plans/0.5.md](docs/plans/0.5.md). 0.4 is [docs/plans/0.4.md](docs/plans/0.4.md).
 
 ## Run desktop
 
@@ -44,5 +44,7 @@ dotnet test Janus.slnx
 ## Local live model
 
 Real-model checks use a MiniMax Token Plan key in the MiniMax env var. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
+
+
 
 
