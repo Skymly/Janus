@@ -40,6 +40,7 @@ type Item =
     | FileChange of id: string * path: string * patch: string * status: FileChangeStatus
     | Approval of id: string * approvalId: string * kind: string * summary: string * status: ApprovalStatus
     | Plan of id: string * title: string * steps: PlanStep list
+    | ToolCall of id: string * server: string * name: string * arguments: string * status: CommandStatus * output: string
 
 module Item =
     let id item =
@@ -50,7 +51,8 @@ module Item =
         | CommandExecution(id, _, _, _)
         | FileChange(id, _, _, _)
         | Approval(id, _, _, _, _)
-        | Plan(id, _, _) -> id
+        | Plan(id, _, _)
+        | ToolCall(id, _, _, _, _, _) -> id
 
     let upsert items item =
         let itemId = id item

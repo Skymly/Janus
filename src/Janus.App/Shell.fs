@@ -131,6 +131,8 @@ let private itemText item =
     | FileChange(_, path, patch, status) ->
         sprintf "File [%A]: %s%s%s" status path Environment.NewLine patch
     | Approval(_, _, kind, summary, status) -> sprintf "Approval [%A] %s: %s" status kind summary
+    | ToolCall(_, server, name, arguments, status, output) ->
+        sprintf "Tool [%A] %s/%s %s%s%s" status server name arguments Environment.NewLine output
     | Plan(_, title, steps) ->
         let rendered =
             steps

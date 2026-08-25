@@ -86,6 +86,8 @@ let private itemToParts item =
     | FileChange(id, path, patch, status) -> "FileChange", id, "", "", string status, "", path, patch, ""
     | Approval(id, approvalId, kind, summary, status) ->
         "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
+    | ToolCall(id, server, name, arguments, status, output) ->
+        "ToolCall", id, arguments, name, string status, output, "", "", server
     | Plan(id, title, _) ->
         "Plan", id, title, "", "", "", "", "", ""
 
@@ -108,6 +110,18 @@ let toDto action =
         { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace; Mode = mode }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
+    | ItemUpserted(threadId, turnId, ToolCall(id, server, name, arguments, status, output)) ->
+        { emptyDto with
+            Type = "ItemUpserted"
+            ThreadId = threadId
+            TurnId = turnId
+            ItemKind = "ToolCall"
+            ItemId = id
+            ItemText = arguments
+            Command = name
+            Status = string status
+            Output = output
+            Kind = server }
     | ItemUpserted(threadId, turnId, Plan(id, title, steps)) ->
         { emptyDto with
             Type = "ItemUpserted"
@@ -190,6 +204,7 @@ let private itemFromDto dto =
         let approvalId = if parts.Length > 0 && parts[0] <> "" then parts[0] else dto.ItemId
         let kind = if parts.Length > 1 then parts[1] else "write"
         Approval(dto.ItemId, approvalId, kind, dto.ItemText, parseApprovalStatus dto.Status)
+    | "ToolCall" -> ToolCall(dto.ItemId, dto.Kind, dto.Command, dto.ItemText, parseCommandStatus dto.Status, dto.Output)
     | "Plan" -> Plan(dto.ItemId, dto.ItemText, decodeSteps dto.Steps)
     | other -> failwithf "Unknown item kind %s" other
 

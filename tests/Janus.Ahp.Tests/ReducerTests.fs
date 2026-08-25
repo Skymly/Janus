@@ -36,6 +36,7 @@ let private itemShape item =
     | CommandExecution(_, command, status, output) -> sprintf "C:%s:%A:%s" command status output
     | FileChange(_, path, patch, status) -> sprintf "F:%s:%s:%A" path patch status
     | Approval(_, _, kind, summary, status) -> sprintf "P:%s:%s:%A" kind summary status
+    | ToolCall(_, server, name, arguments, status, output) -> sprintf "T:%s/%s:%A:%s:%s" server name status arguments output
     | Plan(_, title, steps) ->
         let rendered =
             steps
@@ -425,3 +426,26 @@ let codecRoundtripsPlanAndMissingStepsReplayEmpty () =
 
     Assert.Empty((Reducer.replay [ ThreadCreated("t1", "First", "ws", "coding") ]).Changesets)
     Assert.Empty((Reducer.replay [ ThreadCreated("t1", "First", "ws", "coding") ]).Terminals)
+[<Fact>]
+let toolCallUpsertsAndForkRemapsId () =
+    let call = ToolCall("tc1", "env", "echo", "janus-0.5", CommandStatus.Completed, "janus-0.5")
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "echo")))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", call)))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+
+    match (Option.get (session.TryThread "t1")).Turns.Head.Items |> List.find (function ToolCall _ -> true | _ -> false) with
+    | ToolCall("tc1", "env", "echo", "janus-0.5", CommandStatus.Completed, "janus-0.5") -> ()
+    | other -> failwithf "expected ToolCall, got %A" other
+
+    match Codec.ofDto (Codec.toDto (ItemUpserted("t1", "turn1", call))) with
+    | ItemUpserted("t1", "turn1", ToolCall("tc1", "env", "echo", "janus-0.5", CommandStatus.Completed, "janus-0.5")) -> ()
+    | other -> failwithf "codec failed: %A" other
+
+    let forked = unwrap (Reducer.reduce session (ThreadForked("t2", "t1", "turn1")))
+    match (Option.get (forked.TryThread "t2")).Turns.Head.Items |> List.find (function ToolCall _ -> true | _ -> false) with
+    | ToolCall(id, "env", "echo", "janus-0.5", CommandStatus.Completed, "janus-0.5") ->
+        Assert.Equal("t2:tc1", id)
+    | other -> failwithf "expected remapped ToolCall, got %A" other
