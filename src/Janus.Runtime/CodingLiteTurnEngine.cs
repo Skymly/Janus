@@ -9,11 +9,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
 {
     private readonly IChatClient _client;
     private readonly IMode _mode;
+    private readonly IMcpClient? _mcp;
 
-    public CodingLiteTurnEngine(IChatClient client, IMode? mode = null)
+    public CodingLiteTurnEngine(IChatClient client, IMode? mode = null, IMcpClient? mcp = null)
     {
         _mode = mode ?? new CodingLiteMode();
         _client = client;
+        _mcp = mcp;
     }
 
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
@@ -29,7 +31,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             request,
             approvals,
             ev => channel.Writer.WriteAsync(ev, cancellationToken).AsTask(),
-            cancellationToken);
+            cancellationToken,
+            _mcp);
 
         var producer = Task.Run(() => ProduceAsync(request, ctx, mailbox, channel.Writer, cancellationToken), cancellationToken);
 
@@ -61,6 +64,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     AIFunctionFactory.Create(ctx.UpdatePlanAsync)
                 ]
             };
+            if (_mcp is not null)
+            {
+                foreach (var tool in await _mcp.ListToolsAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var captured = tool;
+                    options.Tools!.Add(AIFunctionFactory.Create(
+                        (string text) => ctx.CallMcpAsync(captured.Name, text),
+                        new AIFunctionFactoryOptions { Name = "mcp_" + captured.Name, Description = captured.Description }));
+                }
+            }
 
             var invoker = new SteerInjectingChatClient(_client, mailbox)
                 .AsBuilder()
@@ -161,17 +174,48 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         private readonly ApprovalGate _approvals;
         private readonly Func<RuntimeEvent, Task> _emit;
         private readonly CancellationToken _cancellationToken;
+        private readonly IMcpClient? _mcp;
 
         public ToolContext(
             TurnRequest request,
             ApprovalGate approvals,
             Func<RuntimeEvent, Task> emit,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IMcpClient? mcp)
         {
             _request = request;
             _approvals = approvals;
             _emit = emit;
             _cancellationToken = cancellationToken;
+            _mcp = mcp;
+        }
+
+        public async Task<string> CallMcpAsync(string name, string text)
+        {
+            var approvalId = Guid.NewGuid().ToString("N");
+            var itemId = approvalId + ":mcp";
+            if (!await ApproveAsync(ApprovalKind.McpTool, approvalId, "MCP " + name))
+            {
+                await _emit(new ToolCallEvent(
+                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, "Declined", string.Empty));
+                return "User declined the MCP tool.";
+            }
+
+            try
+            {
+                var output = _mcp is null
+                    ? throw new InvalidOperationException("MCP is not configured.")
+                    : await _mcp.CallAsync(name, text, _cancellationToken);
+                await _emit(new ToolCallEvent(
+                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, "Completed", output));
+                return output;
+            }
+            catch (Exception ex)
+            {
+                await _emit(new ToolCallEvent(
+                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, "Failed", ex.Message));
+                return ex.Message;
+            }
         }
 
         public async Task<string> UpdatePlanAsync(string title, string steps)
