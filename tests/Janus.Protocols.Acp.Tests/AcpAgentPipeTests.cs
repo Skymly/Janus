@@ -201,6 +201,38 @@ public class AcpAgentPipeTests
         Assert.Equal(firstItems.Count, replayed.Count);
     }
 
+
+    [Fact]
+    public async Task PromptAndLoadProjectPlanToolCall()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-plan-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            Assert.Contains("tool_call", prompt.Updates);
+            var plan = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.Plan>().Single();
+            Assert.Equal("Edit README", plan.title);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        await restarted.RequestAsync("session/load", new
+        {
+            sessionId,
+            cwd = restarted.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        var titles = restarted.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update")
+            .Select(message => message["params"]!["update"]?["title"]?.GetValue<string>())
+            .Where(title => !string.IsNullOrWhiteSpace(title))
+            .ToList();
+        Assert.Contains("Edit README", titles);
+    }
     private static IReadOnlyList<string> ItemKinds(JanusHost host, string sessionId)
     {
         var thread = host.FindThread(sessionId) ?? throw new InvalidOperationException("Thread missing.");
