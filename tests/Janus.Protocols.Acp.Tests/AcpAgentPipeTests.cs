@@ -34,6 +34,43 @@ public class AcpAgentPipeTests
         Assert.False(capabilities.ContainsKey("mcpCapabilities"));
         Assert.False(capabilities.ContainsKey("auth"));
         Assert.False(HasDeclaredAuth(result));
+
+        var modeIds = capabilities["sessionModes"]!.AsArray()
+            .Select(mode => mode!["id"]!.GetValue<string>())
+            .ToList();
+        Assert.Contains("coding", modeIds);
+        Assert.Contains("cowork", modeIds);
+        Assert.Equal(2, modeIds.Count);
+    }
+
+    [Fact]
+    public async Task SessionNewDefaultsToCodingAndAcceptsMode()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+
+        var defaulted = await fixture.RequestAsync("session/new", new
+        {
+            cwd = fixture.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal("coding", defaulted["modes"]!["currentModeId"]!.GetValue<string>());
+
+        var cowork = await fixture.RequestAsync("session/new", new
+        {
+            cwd = fixture.Workspace,
+            mode = "cowork",
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal("cowork", cowork["modes"]!["currentModeId"]!.GetValue<string>());
+
+        var setMode = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.RequestAsync("session/set_mode", new
+            {
+                sessionId = defaulted["sessionId"]!.GetValue<string>(),
+                modeId = "cowork"
+            }));
+        Assert.Contains("not found", setMode.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -185,7 +222,9 @@ internal sealed record PromptRun(JsonObject Result, IReadOnlyList<string> Update
 
 internal sealed class AcpPipeFixture : IAsyncDisposable
 {
-    private readonly JanusHost _host;
+    private readonly JanusHost? _host;
+    private readonly IAsyncDisposable? _attached;
+    private readonly IAhpClient _client;
     private readonly AcpAgent _agent;
     private readonly Pipe _inbound;
     private readonly Pipe _outbound;
@@ -198,7 +237,9 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
     private int _nextId = 1;
 
     private AcpPipeFixture(
-        JanusHost host,
+        JanusHost? host,
+        IAhpClient client,
+        IAsyncDisposable? attached,
         AcpAgent agent,
         Pipe inbound,
         Pipe outbound,
@@ -210,6 +251,8 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         string workspace)
     {
         _host = host;
+        _client = client;
+        _attached = attached;
         _agent = agent;
         _inbound = inbound;
         _outbound = outbound;
@@ -221,7 +264,9 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         Workspace = workspace;
     }
 
-    public JanusHost Host => _host;
+    public JanusHost Host => _host ?? throw new InvalidOperationException("Attached ACP fixture has no local Host.");
+    public IAhpClient Client => _client;
+    public bool OwnsHost => _attached is null;
     public string DataDirectory { get; }
     public string Workspace { get; }
 
@@ -240,6 +285,8 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         var run = agent.RunAsync(inbound.Reader.AsStream(), outbound.Writer.AsStream(), CancellationToken.None);
         var fixture = new AcpPipeFixture(
             host,
+            host,
+            attached: null,
             agent,
             inbound,
             outbound,
@@ -255,6 +302,37 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
     public static Task<AcpPipeFixture> StartAsync(string? dataDirectory = null, ITurnEngine? engine = null) =>
         Task.FromResult(Start(dataDirectory, engine));
+
+    public static async Task<AcpPipeFixture> AttachAsync(string dataDirectory, string workspace, int port)
+    {
+        var inbound = new Pipe();
+        var outbound = new Pipe();
+        var attached = await LocalAhp.ListenOrAttachAsync(dataDirectory, new ScriptedTurnEngine(), port);
+        if (attached.OwnsHost)
+        {
+            await attached.DisposeAsync();
+            throw new InvalidOperationException("Expected an existing Host on this port.");
+        }
+
+        var agent = new AcpAgent(attached.Client);
+        var fromAgent = new StreamReader(outbound.Reader.AsStream(), new UTF8Encoding(false));
+        var run = agent.RunAsync(inbound.Reader.AsStream(), outbound.Writer.AsStream(), CancellationToken.None);
+        var fixture = new AcpPipeFixture(
+            host: null,
+            attached.Client,
+            attached,
+            agent,
+            inbound,
+            outbound,
+            new StreamWriter(inbound.Writer.AsStream()) { AutoFlush = true, NewLine = "\n" },
+            fromAgent,
+            run,
+            Task.CompletedTask,
+            dataDirectory,
+            workspace);
+        fixture._pump = fixture.PumpAsync();
+        return fixture;
+    }
 
     public async Task<JsonObject> RequestAsync(string method, object? @params)
     {
@@ -390,7 +468,14 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         _agent.Dispose();
         _fromAgent.Dispose();
         await _outbound.Writer.CompleteAsync();
-        await _host.DisposeAsync();
+        if (_attached is not null)
+        {
+            await _attached.DisposeAsync();
+        }
+        else if (_host is not null)
+        {
+            await _host.DisposeAsync();
+        }
     }
 
     private async Task PumpAsync()

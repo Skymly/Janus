@@ -13,7 +13,7 @@ public interface IAhpClient
 
     event EventHandler<AhpAction>? ActionApplied;
 
-    string CreateThread(string title, string workspace);
+    string CreateThread(string title, string workspace, string? mode = null);
 
     bool TryStartTurn(string threadId, string text, out string? error);
 

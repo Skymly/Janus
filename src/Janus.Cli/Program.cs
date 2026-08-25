@@ -57,16 +57,27 @@ public static class Program
         Console.InputEncoding = new UTF8Encoding(false);
         Console.OutputEncoding = new UTF8Encoding(false);
 
-        await using var host = new JanusHost(dataDirectory, ChatClientFactory.CreateEngine(fake));
-        using var agent = new AcpAgent(host, message => Console.Error.WriteLine(message));
-        using var acpCts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, eventArgs) =>
+        try
         {
-            eventArgs.Cancel = true;
-            acpCts.Cancel();
-        };
+            await using var session = await LocalAhp.ListenOrAttachAsync(
+                dataDirectory,
+                ChatClientFactory.CreateEngine(fake),
+                port);
+            using var agent = new AcpAgent(session.Client, message => Console.Error.WriteLine(message));
+            using var acpCts = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, eventArgs) =>
+            {
+                eventArgs.Cancel = true;
+                acpCts.Cancel();
+            };
 
-        await agent.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), acpCts.Token);
-        return 0;
+            await agent.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), acpCts.Token);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            await Console.Error.WriteLineAsync(ex.Message);
+            return 1;
+        }
     }
 }

@@ -10,7 +10,7 @@ namespace Janus.Protocols.Acp;
 
 public sealed class AcpAgent : IDisposable
 {
-    private readonly JanusHost _host;
+    private readonly IAhpClient _client;
     private readonly Action<string>? _log;
     private readonly SemaphoreSlim _write = new(1, 1);
     private readonly ConcurrentDictionary<string, PendingPrompt> _prompts = new();
@@ -19,11 +19,11 @@ public sealed class AcpAgent : IDisposable
     private bool _initialized;
     private int _outboundId;
 
-    public AcpAgent(JanusHost host, Action<string>? log = null)
+    public AcpAgent(IAhpClient client, Action<string>? log = null)
     {
-        _host = host;
+        _client = client;
         _log = log;
-        _host.ActionApplied += OnActionApplied;
+        _client.ActionApplied += OnActionApplied;
     }
 
     public async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
@@ -153,9 +153,18 @@ public sealed class AcpAgent : IDisposable
             title = "Thread";
         }
 
-        var sessionId = _host.CreateThread(title, cwd);
+        var mode = ResolveMode(@params["mode"]?.GetValue<string>());
+        var sessionId = _client.CreateThread(title, cwd, mode);
         await WriteAsync(
-                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["sessionId"] = sessionId }),
+                JsonRpcNdjson.Success(Clone(id), new JsonObject
+                {
+                    ["sessionId"] = sessionId,
+                    ["modes"] = new JsonObject
+                    {
+                        ["currentModeId"] = mode,
+                        ["availableModes"] = AvailableModes()
+                    }
+                }),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -170,7 +179,7 @@ public sealed class AcpAgent : IDisposable
         }
 
         var sessionId = @params["sessionId"]!.GetValue<string>();
-        var thread = _host.FindThread(sessionId);
+        var thread = _client.FindThread(sessionId);
         if (thread is null)
         {
             await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32000, "Thread not found."), cancellationToken)
@@ -198,14 +207,14 @@ public sealed class AcpAgent : IDisposable
         }
 
         var sessionId = @params["sessionId"]!.GetValue<string>();
-        if (_host.FindThread(sessionId) is null)
+        if (_client.FindThread(sessionId) is null)
         {
             await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32000, "Thread not found."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
-        if (_host.IsTurnActive(sessionId) || _prompts.ContainsKey(sessionId))
+        if (_client.IsTurnActive(sessionId) || _prompts.ContainsKey(sessionId))
         {
             await WriteAsync(
                     JsonRpcNdjson.Failure(Clone(id), -32000, "A turn is already in progress."),
@@ -234,7 +243,7 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        if (_host.TryStartTurn(sessionId, text, out var error))
+        if (_client.TryStartTurn(sessionId, text, out var error))
         {
             return;
         }
@@ -252,7 +261,7 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        _host.Interrupt(sessionId, out _);
+        _client.Interrupt(sessionId, out _);
     }
 
     private void OnActionApplied(object? sender, AhpAction action) => _ = HandleActionAsync(action);
@@ -267,7 +276,7 @@ public sealed class AcpAgent : IDisposable
             }
 
             var threadId = ActionProjector.ThreadId(action);
-            var workspace = threadId is null ? string.Empty : _host.FindThread(threadId)?.Workspace ?? string.Empty;
+            var workspace = threadId is null ? string.Empty : _client.FindThread(threadId)?.Workspace ?? string.Empty;
             if (ActionProjector.ToSessionUpdate(action, workspace) is { } update)
             {
                 await WriteAsync(JsonRpcNdjson.Notification("session/update", update), CancellationToken.None)
@@ -328,7 +337,7 @@ public sealed class AcpAgent : IDisposable
         var decision = ActionProjector.ToDecision(outcome["optionId"]?.GetValue<string>());
         if (decision is { } value)
         {
-            _host.ResolveApproval(sessionId, approvalId, value);
+            _client.ResolveApproval(sessionId, approvalId, value);
         }
     }
 
@@ -367,13 +376,23 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
+    private static string ResolveMode(string? mode) =>
+        mode is "coding" or "cowork" ? mode : "coding";
+
+    private static JsonArray AvailableModes() =>
+    [
+        new JsonObject { ["id"] = "coding", ["name"] = "Coding" },
+        new JsonObject { ["id"] = "cowork", ["name"] = "CoWork" }
+    ];
+
     private static JsonObject InitializeResult() => new()
     {
         ["protocolVersion"] = 1,
         ["agentCapabilities"] = new JsonObject
         {
             ["loadSession"] = true,
-            ["promptCapabilities"] = new JsonObject()
+            ["promptCapabilities"] = new JsonObject(),
+            ["sessionModes"] = AvailableModes()
         },
         ["agentInfo"] = new JsonObject
         {
@@ -405,7 +424,7 @@ public sealed class AcpAgent : IDisposable
 
     public void Dispose()
     {
-        _host.ActionApplied -= OnActionApplied;
+        _client.ActionApplied -= OnActionApplied;
         foreach (var waiter in _clientReplies.Values)
         {
             waiter.TrySetCanceled();
