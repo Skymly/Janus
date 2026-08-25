@@ -9,6 +9,7 @@ open Elmish
 open Avalonia.FuncUI.Elmish
 open Janus.Host
 open Janus.Runtime
+open Janus.Protocols.Acp
 
 type MainWindow(client: IAhpClient, workspace: string) as this =
     inherit HostWindow()
@@ -42,7 +43,7 @@ module Program =
         let dataDir = LocalAhp.DefaultDataDirectory
         let fake, workspace = ProgramArgs.parse args
         let session =
-            LocalAhp.ListenOrAttachAsync(dataDir, ChatClientFactory.CreateEngine(fake), LocalAhp.ResolvePort())
+            LocalAhp.ListenOrAttachAsync(dataDir, HostEngines.Create(fake), LocalAhp.ResolvePort())
                 .GetAwaiter()
                 .GetResult()
         try

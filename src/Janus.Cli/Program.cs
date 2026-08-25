@@ -21,7 +21,7 @@ public static class Program
             {
                 await using var session = await LocalAhp.ListenAsync(
                     dataDirectory,
-                    ChatClientFactory.CreateEngine(fake),
+                    HostEngines.Create(fake),
                     port);
                 using var cts = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, eventArgs) =>
@@ -61,7 +61,7 @@ public static class Program
         {
             await using var session = await LocalAhp.ListenOrAttachAsync(
                 dataDirectory,
-                ChatClientFactory.CreateEngine(fake),
+                HostEngines.Create(fake),
                 port);
             using var agent = new AcpAgent(session.Client, message => Console.Error.WriteLine(message));
             using var acpCts = new CancellationTokenSource();

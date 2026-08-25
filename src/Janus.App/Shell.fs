@@ -65,7 +65,8 @@ let update (msg: Msg) (model: Model) =
         if String.IsNullOrWhiteSpace model.Workspace || not (Directory.Exists model.Workspace) then
             { model with Status = "Choose an existing workspace folder first." }, Cmd.none
         else
-            let id = model.Client.CreateThread("Thread", model.Workspace, "coding")
+            let mode = if String.IsNullOrWhiteSpace model.Mode then "coding" else model.Mode
+            let id = model.Client.CreateThread("Thread", model.Workspace, mode)
             { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | Send ->
         match model.SelectedThreadId with

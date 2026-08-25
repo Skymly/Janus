@@ -18,5 +18,6 @@
     <ProjectReference Include="..\..\src\Janus.Host\Janus.Host.csproj" />
     <ProjectReference Include="..\..\src\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\..\src\Janus.Runtime\Janus.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />
   </ItemGroup>
 </Project>

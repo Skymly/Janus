@@ -56,6 +56,9 @@ public sealed class AcpClient : IAsyncDisposable
         return result?.AsObject() ?? [];
     }
 
+    public Task CancelAsync(string sessionId, CancellationToken cancellationToken) =>
+        NotifyAsync("session/cancel", new JsonObject { ["sessionId"] = sessionId }, cancellationToken);
+
     public async Task<JsonObject?> TryReadNotificationAsync(CancellationToken cancellationToken)
     {
         if (await _updates.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false)
@@ -72,8 +75,22 @@ public sealed class AcpClient : IAsyncDisposable
         await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var payload = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(result));
+            var payload = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(result, JsonRpcNdjson.Options));
             await _output.WriteLineAsync(JsonRpcNdjson.Encode(JsonRpcNdjson.Success(id?.DeepClone(), payload)))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _send.Release();
+        }
+    }
+
+    private async Task NotifyAsync(string method, JsonNode? @params, CancellationToken cancellationToken)
+    {
+        await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _output.WriteLineAsync(JsonRpcNdjson.Encode(JsonRpcNdjson.Notification(method, @params)))
                 .ConfigureAwait(false);
         }
         finally

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -26,4 +26,7 @@
     <ProjectReference Include="..\..\src\Janus.Runtime\Janus.Runtime.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />
+  </ItemGroup>
 </Project>

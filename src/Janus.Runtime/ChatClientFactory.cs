@@ -46,11 +46,11 @@ public static class ChatClientFactory
             var settings = FromEnvironment();
             if (settings is not null)
             {
-                return new CompositeTurnEngine(new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClient()), new ScriptedExternalTurnEngine());
+                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClient());
             }
         }
 
-        return new CompositeTurnEngine(new ScriptedTurnEngine(), new ScriptedExternalTurnEngine());
+        return new ScriptedTurnEngine();
     }
 
     public static IMcpClient? CreateMcpClient()
