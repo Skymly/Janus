@@ -7,12 +7,13 @@ using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
-public sealed class JanusHost : IAsyncDisposable
+public sealed class JanusHost : IAhpClient, IAsyncDisposable
 {
     private readonly ITurnEngine _engine;
     private readonly RolloutStore _rollout;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, TurnSession> _active = new();
+    private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
 
     public JanusHost(string dataDirectory, ITurnEngine engine)
@@ -31,43 +32,88 @@ public sealed class JanusHost : IAsyncDisposable
 
     public IReadOnlyList<string> DiscardedApprovals { get; private set; } = [];
 
+    public InProcessAhpClient Subscribe()
+    {
+        _gate.Wait();
+        try
+        {
+            var client = new InProcessAhpClient(this);
+            client.ReplaceSnapshot(_session);
+            _subscribers.Add(client);
+            return client;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal void Unsubscribe(InProcessAhpClient client)
+    {
+        _gate.Wait();
+        try
+        {
+            _subscribers.Remove(client);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public string CreateThread(string title, string workspace)
     {
-        var threadId = Guid.NewGuid().ToString("N");
-        Apply(AhpAction.NewThreadCreated(threadId, title, workspace));
-        return threadId;
+        _gate.Wait();
+        try
+        {
+            var threadId = Guid.NewGuid().ToString("N");
+            Apply(AhpAction.NewThreadCreated(threadId, title, workspace));
+            return threadId;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public bool TryStartTurn(string threadId, string text, out string? error)
     {
-        error = null;
-        var thread = FindThread(threadId);
-        if (thread is null)
+        _gate.Wait();
+        try
         {
-            error = "Thread not found.";
-            return false;
-        }
+            error = null;
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
 
-        if (thread.ActiveTurnOrNull != null)
+            if (thread.ActiveTurnOrNull != null)
+            {
+                error = "A turn is already in progress.";
+                return false;
+            }
+
+            var turnId = Guid.NewGuid().ToString("N");
+            var started = AhpAction.NewTurnStarted(threadId, turnId, text);
+            var reduced = Reducer.reduce(_session, started);
+            if (reduced.IsError)
+            {
+                error = reduced.ErrorValue.ToString();
+                return false;
+            }
+
+            Apply(started);
+            var approvals = CreateGate(thread);
+            var request = new TurnRequest(threadId, turnId, thread.Workspace, text, new CodingLiteMode());
+            _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
+            return true;
+        }
+        finally
         {
-            error = "A turn is already in progress.";
-            return false;
+            _gate.Release();
         }
-
-        var turnId = Guid.NewGuid().ToString("N");
-        var started = AhpAction.NewTurnStarted(threadId, turnId, text);
-        var reduced = Reducer.reduce(_session, started);
-        if (reduced.IsError)
-        {
-            error = reduced.ErrorValue.ToString();
-            return false;
-        }
-
-        Apply(started);
-        var approvals = CreateGate(thread);
-        var request = new TurnRequest(threadId, turnId, thread.Workspace, text, new CodingLiteMode());
-        _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
-        return true;
     }
 
     public bool Steer(string threadId, string text, out string? error)
@@ -143,15 +189,23 @@ public sealed class JanusHost : IAsyncDisposable
 
     public bool Interrupt(string threadId, out string? error)
     {
-        if (FindActiveTurn(threadId) is null || !_active.TryGetValue(threadId, out var session))
+        _gate.Wait();
+        try
         {
-            error = "No active turn.";
-            return false;
-        }
+            if (FindActiveTurn(threadId) is null || !_active.TryGetValue(threadId, out var session))
+            {
+                error = "No active turn.";
+                return false;
+            }
 
-        session.Cancel();
-        error = null;
-        return true;
+            session.Cancel();
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
@@ -235,6 +289,17 @@ public sealed class JanusHost : IAsyncDisposable
                 return;
             }
 
+            if (ev is ApprovalRequestedEvent requested
+                && _active.TryGetValue(ev.ThreadId, out var live)
+                && live.Request.TurnId == ev.TurnId)
+            {
+                _ = live.Approvals.WaitAsync(
+                    requested.ThreadId,
+                    requested.Kind,
+                    requested.ApprovalId,
+                    CancellationToken.None);
+            }
+
             var result = Reducer.reduce(_session, action);
             if (!result.IsError)
             {
@@ -264,6 +329,11 @@ public sealed class JanusHost : IAsyncDisposable
 
         _session = result.ResultValue;
         _rollout.Append(action);
+        foreach (var subscriber in _subscribers.ToArray())
+        {
+            subscriber.Receive(action, _session);
+        }
+
         ActionApplied?.Invoke(this, action);
         SnapshotChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -276,6 +346,7 @@ public sealed class JanusHost : IAsyncDisposable
         }
 
         _active.Clear();
+        _subscribers.Clear();
         _gate.Dispose();
     }
 }

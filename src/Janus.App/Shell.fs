@@ -12,7 +12,7 @@ open Janus.Ahp
 open Janus.Host
 
 type Model =
-    { Host: JanusHost
+    { Client: IAhpClient
       Workspace: string
       Composer: string
       SelectedThreadId: string option
@@ -32,13 +32,13 @@ type Msg =
     | Fork of threadId: string * turnId: string
     | Rollback of threadId: string
 
-let init (host: JanusHost) workspace =
+let init (client: IAhpClient) workspace =
     let selected =
-        host.Snapshot.Threads
+        client.Snapshot.Threads
         |> List.tryLast
         |> Option.map (fun thread -> thread.Id)
 
-    { Host = host
+    { Client = client
       Workspace = workspace
       Composer = "Add janus-0.1 to the end of README.md, then run git diff."
       SelectedThreadId = selected
@@ -56,45 +56,45 @@ let update (msg: Msg) (model: Model) =
         if String.IsNullOrWhiteSpace model.Workspace || not (Directory.Exists model.Workspace) then
             { model with Status = "Choose an existing workspace folder first." }, Cmd.none
         else
-            let id = model.Host.CreateThread("Thread", model.Workspace)
+            let id = model.Client.CreateThread("Thread", model.Workspace)
             { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | Send ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some _ when String.IsNullOrWhiteSpace model.Composer ->
             { model with Status = "Write a prompt first." }, Cmd.none
-        | Some threadId when model.Host.IsTurnActive threadId ->
+        | Some threadId when model.Client.IsTurnActive threadId ->
             let mutable error = null
-            if model.Host.Steer(threadId, model.Composer, &error) then
+            if model.Client.Steer(threadId, model.Composer, &error) then
                 { model with Composer = ""; Status = "Steered."; Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not steer." else string error
                 { model with Status = status }, Cmd.none
         | Some threadId ->
             let mutable error = null
-            if model.Host.TryStartTurn(threadId, model.Composer, &error) then
+            if model.Client.TryStartTurn(threadId, model.Composer, &error) then
                 { model with Composer = ""; Status = "Turn started."; Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not start turn." else string error
                 { model with Status = status }, Cmd.none
     | Cancel threadId ->
         let mutable error = null
-        if model.Host.Interrupt(threadId, &error) then
+        if model.Client.Interrupt(threadId, &error) then
             { model with Status = "Turn interrupted."; Revision = model.Revision + 1 }, Cmd.none
         else
             let status = if isNull error then "Could not interrupt." else string error
             { model with Status = status }, Cmd.none
     | Approve(threadId, approvalId, accepted) ->
-        let ok = model.Host.ResolveApproval(threadId, approvalId, accepted)
+        let ok = model.Client.ResolveApproval(threadId, approvalId, accepted)
         let status = if ok then "Approval sent." else "discard approval " + approvalId
         { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
     | AcceptForThread(threadId, approvalId) ->
-        let ok = model.Host.ResolveApproval(threadId, approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession)
+        let ok = model.Client.ResolveApproval(threadId, approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession)
         let status = if ok then "Approval sent." else "discard approval " + approvalId
         { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
     | Fork(threadId, turnId) ->
         let mutable error = null
-        match model.Host.ForkThread(threadId, turnId, &error) with
+        match model.Client.ForkThread(threadId, turnId, &error) with
         | null ->
             let status = if isNull error then "Could not fork." else string error
             { model with Status = status }, Cmd.none
@@ -106,7 +106,7 @@ let update (msg: Msg) (model: Model) =
             Cmd.none
     | Rollback threadId ->
         let mutable error = null
-        if model.Host.RollbackThread(threadId, 1, &error) then
+        if model.Client.RollbackThread(threadId, 1, &error) then
             { model with Status = "Rolled back."; Revision = model.Revision + 1 }, Cmd.none
         else
             let status = if isNull error then "Could not rollback." else string error
@@ -124,10 +124,10 @@ let private itemText item =
     | Approval(_, _, kind, summary, status) -> sprintf "Approval [%A] %s: %s" status kind summary
 
 let view (model: Model) dispatch =
-    let threads = model.Host.Snapshot.Threads
+    let threads = model.Client.Snapshot.Threads
     let selected =
         model.SelectedThreadId
-        |> Option.bind model.Host.Snapshot.TryThread
+        |> Option.bind model.Client.Snapshot.TryThread
 
     let sendingDisabled = selected.IsNone
 
@@ -288,8 +288,8 @@ let subscriptions (model: Model) : Sub<Msg> =
     let snapshotSub dispatch =
         let handler =
             EventHandler(fun _ _ -> Dispatcher.UIThread.Post(fun () -> dispatch Snapshot))
-        model.Host.SnapshotChanged.AddHandler handler
+        model.Client.SnapshotChanged.AddHandler handler
         { new IDisposable with
-            member _.Dispose() = model.Host.SnapshotChanged.RemoveHandler handler }
+            member _.Dispose() = model.Client.SnapshotChanged.RemoveHandler handler }
 
     [ [ "snapshot" ], snapshotSub ]
