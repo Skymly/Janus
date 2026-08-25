@@ -41,6 +41,15 @@ public static class ActionProjector
                     FileStatus(file.status),
                     file.patch,
                     AbsolutePath(workspace, file.path))),
+            Item.Plan plan => SessionUpdate(
+                threadId,
+                ToolCall(
+                    plan.id,
+                    plan.title,
+                    "think",
+                    PlanStatus(plan.steps),
+                    string.Join("\n", plan.steps.Select(step => $"[{step.Status}] {step.Label}")),
+                    null)),
             Item.CommandExecution command => SessionUpdate(
                 threadId,
                 ToolCall(command.id, command.command, "execute", CommandStatus(command.status), command.output, null)),
@@ -200,4 +209,24 @@ public static class ActionProjector
 
     private static string AbsolutePath(string workspace, string path) =>
         Path.IsPathRooted(path) ? path : Path.GetFullPath(Path.Combine(workspace, path));
+
+    private static string PlanStatus(Microsoft.FSharp.Collections.FSharpList<PlanStep> steps)
+    {
+        if (steps.Length == 0)
+        {
+            return "pending";
+        }
+
+        if (steps.All(step => step.Status.IsCompleted))
+        {
+            return "completed";
+        }
+
+        if (steps.Any(step => step.Status.IsInProgress))
+        {
+            return "in_progress";
+        }
+
+        return "pending";
+    }
 }
