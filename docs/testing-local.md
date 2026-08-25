@@ -29,3 +29,7 @@ dotnet run --project src/Janus.App
 ```
 
 `ChatClientFactory` picks `MiniMax` automatically when that env var is set. Use `--fake` to force the scripted engine.
+
+## MCP fixture
+
+Set `JANUS_MCP_COMMAND=echo` to attach the in-process echo tool. Local only.

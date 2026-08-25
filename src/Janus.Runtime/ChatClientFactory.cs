@@ -53,6 +53,22 @@ public static class ChatClientFactory
         return new ScriptedTurnEngine();
     }
 
+    public static IMcpClient? CreateMcpClient()
+    {
+        var command = FirstNonEmpty("JANUS_MCP_COMMAND");
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return null;
+        }
+
+        if (string.Equals(command, "echo", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EchoMcpClient();
+        }
+
+        return null;
+    }
+
     private static string? FirstNonEmpty(params string[] names)
     {
         foreach (var name in names)

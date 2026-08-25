@@ -1,0 +1,145 @@
+using Janus.Ahp;
+using Janus.Host;
+using Janus.Runtime;
+using RuntimeDecision = Janus.Runtime.ApprovalDecision;
+
+namespace Janus.Host.Tests;
+
+public class HostMcpTests
+{
+    [Fact]
+    public async Task EchoToolCallCompletesAndReplayKeepsIt()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        string threadId;
+
+        await using (var host = new JanusHost(data, new EchoOnceEngine()))
+        {
+            threadId = host.CreateThread("Demo", data);
+            Assert.True(host.TryStartTurn(threadId, "echo janus-0.5", out _));
+            await WaitFor(() => HasApprovalKind(host, threadId, "Mcp"));
+            Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Mcp"), true));
+            await WaitFor(() => host.FindActiveTurn(threadId) is null);
+
+            var call = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
+            Assert.Equal("echo", call.name);
+            Assert.Equal("janus-0.5", call.output);
+            Assert.True(call.status.IsCompleted);
+        }
+
+        await using var resumed = new JanusHost(data, new EchoOnceEngine());
+        var replayed = resumed.FindThread(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
+        Assert.Equal("echo", replayed.name);
+        Assert.Equal("janus-0.5", replayed.output);
+    }
+
+    [Fact]
+    public async Task AcceptForSessionSkipsSecondMcpApproval()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-grant-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        await using var host = new JanusHost(data, new EchoOnceEngine());
+        var threadId = host.CreateThread("Demo", data);
+        Assert.True(host.TryStartTurn(threadId, "echo first", out _));
+        await WaitFor(() => HasApprovalKind(host, threadId, "Mcp"));
+        Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Mcp"), RuntimeDecision.AcceptForSession));
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+
+        Assert.True(host.TryStartTurn(threadId, "echo second", out _));
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+        Assert.Equal(2, host.FindThread(threadId)!.Turns.Length);
+        Assert.DoesNotContain(
+            host.FindThread(threadId)!.Turns[1].Items,
+            item => item is Item.Approval approval && approval.status.IsPending);
+        Assert.Equal(2, host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.ToolCall>().Count());
+    }
+
+    private static string FindApproval(JanusHost host, string threadId, string kindPart)
+    {
+        var turn = host.FindActiveTurn(threadId) ?? throw new InvalidOperationException("No active turn.");
+        foreach (var item in turn.Items)
+        {
+            var approval = Codec.tryApproval(item);
+            if (approval != null)
+            {
+                var (approvalId, kind, _) = approval.Value;
+                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
+                {
+                    return approvalId;
+                }
+            }
+        }
+
+        throw new InvalidOperationException("Approval not found: " + kindPart);
+    }
+
+    private static bool HasApprovalKind(JanusHost host, string threadId, string kindPart)
+    {
+        var turn = host.FindActiveTurn(threadId);
+        if (turn is null)
+        {
+            return false;
+        }
+
+        foreach (var item in turn.Items)
+        {
+            var approval = Codec.tryApproval(item);
+            if (approval != null)
+            {
+                var (_, kind, _) = approval.Value;
+                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        var start = DateTime.UtcNow;
+        while (!condition())
+        {
+            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(8))
+            {
+                throw new TimeoutException("Condition not met.");
+            }
+
+            await Task.Delay(20);
+        }
+    }
+
+    private sealed class EchoOnceEngine : ITurnEngine
+    {
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+            TurnRequest request,
+            ApprovalGate approvals,
+            SteerMailbox mailbox,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            var approvalId = request.TurnId + ":mcp";
+            if (!approvals.IsGranted(request.ThreadId, ApprovalKind.McpTool))
+            {
+                yield return new ApprovalRequestedEvent(
+                    request.ThreadId, request.TurnId, approvalId, approvalId, ApprovalKind.McpTool, "MCP echo");
+                var decision = await approvals.WaitAsync(request.ThreadId, ApprovalKind.McpTool, approvalId, cancellationToken);
+                yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision);
+                if (decision == RuntimeDecision.Decline)
+                {
+                    yield return new ToolCallEvent(
+                        request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", "Declined", "");
+                    yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                    yield break;
+                }
+            }
+
+            yield return new ToolCallEvent(
+                request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", "Completed", "janus-0.5");
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+        }
+    }
+}

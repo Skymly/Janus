@@ -41,6 +41,15 @@ public static class ActionProjector
                     FileStatus(file.status),
                     file.patch,
                     AbsolutePath(workspace, file.path))),
+            Item.ToolCall call => SessionUpdate(
+                threadId,
+                ToolCall(
+                    call.id,
+                    call.server + "/" + call.name,
+                    "other",
+                    CommandStatus(call.status),
+                    string.IsNullOrEmpty(call.output) ? call.arguments : call.output,
+                    null)),
             Item.Plan plan => SessionUpdate(
                 threadId,
                 ToolCall(
@@ -175,7 +184,7 @@ public static class ActionProjector
     };
 
     private static string ToolKind(string approvalKind) =>
-        approvalKind.Contains("Command", StringComparison.OrdinalIgnoreCase) ? "execute" : "edit";
+        approvalKind.Contains("Command", StringComparison.OrdinalIgnoreCase) ? "execute" : approvalKind.Contains("Mcp", StringComparison.OrdinalIgnoreCase) ? "other" : "edit";
 
     private static string FileStatus(FileChangeStatus status)
     {
