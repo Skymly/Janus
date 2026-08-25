@@ -61,8 +61,9 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
-    public string CreateThread(string title, string workspace)
+    public string CreateThread(string title, string workspace, string? mode = null)
     {
+        _ = mode;
         _gate.Wait();
         try
         {

@@ -171,7 +171,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 {
                     ThreadId = _host.CreateThread(
                         ReadString(@params, "title"),
-                        ReadString(@params, "workspace")),
+                        ReadString(@params, "workspace"),
+                        ReadString(@params, "mode")),
                     Ok = true
                 };
             case "turn/start":

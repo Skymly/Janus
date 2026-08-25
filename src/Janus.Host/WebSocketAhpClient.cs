@@ -60,9 +60,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
 
     public event EventHandler<AhpAction>? ActionApplied;
 
-    public string CreateThread(string title, string workspace)
+    public string CreateThread(string title, string workspace, string? mode = null)
     {
-        var result = SendRequest("thread/create", new { title, workspace, mode = "coding" });
+        var result = SendRequest("thread/create", new { title, workspace, mode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode });
         return result?["threadId"]?.GetValue<string>()
             ?? throw new InvalidOperationException("thread/create returned no threadId.");
     }
