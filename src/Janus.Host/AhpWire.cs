@@ -120,6 +120,22 @@ internal sealed class SessionSnapshotDto
 {
     public string Id { get; set; } = "";
     public ThreadSnapshotDto[] Threads { get; set; } = [];
+    public ChangesetSnapshotDto[] Changesets { get; set; } = [];
+}
+
+internal sealed class ChangesetSnapshotDto
+{
+    public string Id { get; set; } = "";
+    public string ThreadId { get; set; } = "";
+    public string TurnId { get; set; } = "";
+    public ChangesetFileSnapshotDto[] Files { get; set; } = [];
+}
+
+internal sealed class ChangesetFileSnapshotDto
+{
+    public string Path { get; set; } = "";
+    public string Patch { get; set; } = "";
+    public string Status { get; set; } = "";
 }
 
 internal sealed class ThreadSnapshotDto
@@ -151,6 +167,7 @@ internal sealed class ItemSnapshotDto
     public string Patch { get; set; } = "";
     public string ApprovalId { get; set; } = "";
     public string ApprovalKind { get; set; } = "";
+    public string Steps { get; set; } = "";
 }
 
 internal static class AhpSnapshot
@@ -159,14 +176,15 @@ internal static class AhpSnapshot
         new()
         {
             Id = session.Id,
-            Threads = session.Threads.Select(WriteThread).ToArray()
+            Threads = session.Threads.Select(WriteThread).ToArray(),
+            Changesets = session.Changesets.Select(WriteChangeset).ToArray()
         };
 
     public static Session Read(SessionSnapshotDto dto) =>
         new(
         dto.Id ?? "default",
         ListModule.OfSeq((dto.Threads ?? []).Select(ReadThread)),
-        ListModule.OfSeq(Array.Empty<Changeset>()),
+        ListModule.OfSeq((dto.Changesets ?? []).Select(ReadChangeset)),
         ListModule.OfSeq(Array.Empty<Terminal>()));
 
     public static AhpAction ReadAction(JsonNode? node)
@@ -224,6 +242,13 @@ internal static class AhpSnapshot
             Text = approval.summary,
             Status = approval.status.ToString()
         },
+        Item.Plan plan => new ItemSnapshotDto
+        {
+            Kind = "Plan",
+            Id = plan.id,
+            Text = plan.title,
+            Steps = string.Join("\n", plan.steps.Select(step => $"{step.Id}\t{step.Label}\t{step.Status}"))
+        },
         _ => throw new InvalidOperationException("Unknown item.")
     };
 
@@ -268,6 +293,10 @@ internal static class AhpSnapshot
             string.IsNullOrEmpty(dto.ApprovalKind) ? "write" : dto.ApprovalKind,
             dto.Text ?? "",
             ReadApprovalStatus(dto.Status)),
+        "Plan" => Item.NewPlan(
+            dto.Id,
+            dto.Text ?? "",
+            ListModule.OfSeq(ReadPlanSteps(dto.Steps))),
         _ => throw new InvalidOperationException("Unknown item kind " + dto.Kind)
     };
 
@@ -292,5 +321,54 @@ internal static class AhpSnapshot
         "Declined" => ApprovalStatus.Declined,
         "AcceptedForSession" => ApprovalStatus.AcceptedForSession,
         _ => ApprovalStatus.Pending
+    };
+
+    private static ChangesetSnapshotDto WriteChangeset(Changeset changeset) =>
+        new()
+        {
+            Id = changeset.Id,
+            ThreadId = changeset.ThreadId,
+            TurnId = changeset.TurnId,
+            Files = changeset.Files.Select(file => new ChangesetFileSnapshotDto
+            {
+                Path = file.Path,
+                Patch = file.Patch,
+                Status = file.Status.ToString()
+            }).ToArray()
+        };
+
+    private static Changeset ReadChangeset(ChangesetSnapshotDto dto) =>
+        new(
+            dto.Id ?? "",
+            dto.ThreadId ?? "",
+            dto.TurnId ?? "",
+            ListModule.OfSeq((dto.Files ?? []).Select(file =>
+                new ChangesetFile(file.Path ?? "", file.Patch ?? "", ReadFileStatus(file.Status)))));
+
+    private static IEnumerable<PlanStep> ReadPlanSteps(string? steps)
+    {
+        if (string.IsNullOrWhiteSpace(steps))
+        {
+            yield break;
+        }
+
+        foreach (var line in steps.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = line.Split('\t');
+            if (parts.Length < 2)
+            {
+                continue;
+            }
+
+            var status = parts.Length > 2 ? ReadPlanStatus(parts[2]) : PlanStepStatus.Pending;
+            yield return new PlanStep(parts[0], parts[1], status);
+        }
+    }
+
+    private static PlanStepStatus ReadPlanStatus(string? status) => status switch
+    {
+        "InProgress" => PlanStepStatus.InProgress,
+        "Completed" => PlanStepStatus.Completed,
+        _ => PlanStepStatus.Pending
     };
 }
