@@ -24,7 +24,7 @@ let private hasPending (kindPart: string) threadId (client: IAhpClient) =
     | turn ->
         turn.Items
         |> List.exists (function
-            | Approval(_, _, kind, _, Pending) when kind.Contains(kindPart) -> true
+            | Approval(_, _, kind, _, ApprovalStatus.Pending) when kind.Contains(kindPart) -> true
             | _ -> false)
 
 let private pendingId (kindPart: string) threadId (client: IAhpClient) =
@@ -33,7 +33,7 @@ let private pendingId (kindPart: string) threadId (client: IAhpClient) =
     | turn ->
         turn.Items
         |> List.pick (function
-            | Approval(_, approvalId, kind, _, Pending) when kind.Contains(kindPart) -> Some approvalId
+            | Approval(_, approvalId, kind, _, ApprovalStatus.Pending) when kind.Contains(kindPart) -> Some approvalId
             | _ -> None)
 
 let private requireThread threadId (client: IAhpClient) =
@@ -544,3 +544,4 @@ let newCoworkThreadDoesNotNeedGitWorkspace () =
 let windowTitleIsNotPointOne () =
     Assert.False(windowTitle.Contains("0.1", StringComparison.Ordinal))
     Assert.False(String.IsNullOrWhiteSpace windowTitle)
+

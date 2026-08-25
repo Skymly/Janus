@@ -20,6 +20,10 @@ _Avoid_：Task；Run；Prompt（那只是 Turn 的入口）
 Turn 里一条可渲染、可持久化的碎片：用户消息、推理、回复、命令、改文件、工具调用、plan、compaction。
 _Avoid_：Message（太窄）；Event（那是 Runtime 推送）；ResponsePart（只在 AHP 线协议映射时使用）
 
+**Changeset**：
+Session 上按 Thread+Turn 聚合的文件改动，从 FileChange Item 派生。
+_Avoid_：把它做成 Item；和 FileChange 各写一份；独立 ChangesetUpserted 动作
+
 **Steer**：
 向正在跑的 Turn 追加输入，不新开 Turn。
 _Avoid_：Interrupt（取消当前 Turn）；Queue（还没开始的下一条）
@@ -47,3 +51,5 @@ _Avoid_：Server（太泛）；App（那是 AHP client）
 **Runtime**：
 跑 Turn 的执行器（MAF Harness + 工具 + 审批 await）。只发事件，不持有 UI 树。
 _Avoid_：Agent（太泛）；Harness（那是 MAF 的实现细节）
+
+

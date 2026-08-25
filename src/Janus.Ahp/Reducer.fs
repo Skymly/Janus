@@ -26,6 +26,38 @@ let private requireTurn (thread: Thread) turnId =
 
 let private remapId threadId oldId = threadId + ":" + oldId
 
+let private changesetId threadId turnId = turnId + ":changeset"
+
+let private upsertChangesetFile (files: ChangesetFile list) (file: ChangesetFile) =
+    let rec loop acc found rest =
+        match rest with
+        | [] -> if found then List.rev acc else List.rev (file :: acc)
+        | head :: tail when head.Path = file.Path -> loop (file :: acc) true tail
+        | head :: tail -> loop (head :: acc) found tail
+
+    loop [] false files
+
+let private applyFileChange (session: Session) threadId turnId path patch status =
+    let id = changesetId threadId turnId
+    let file = { Path = path; Patch = patch; Status = status }
+
+    let rec loop acc found rest =
+        match rest with
+        | [] ->
+            if found then List.rev acc
+            else List.rev ({ Id = id; ThreadId = threadId; TurnId = turnId; Files = [ file ] } :: acc)
+        | head :: tail when head.ThreadId = threadId && head.TurnId = turnId ->
+            loop ({ head with Files = upsertChangesetFile head.Files file } :: acc) true tail
+        | head :: tail -> loop (head :: acc) found tail
+
+    { session with Changesets = loop [] false session.Changesets }
+
+let private remapChangeset threadId (changeset: Changeset) : Changeset =
+    { Id = remapId threadId changeset.Id
+      ThreadId = threadId
+      TurnId = remapId threadId changeset.TurnId
+      Files = changeset.Files }
+
 let private remapItem threadId item =
     let mapId = remapId threadId
 
@@ -37,6 +69,7 @@ let private remapItem threadId item =
     | FileChange(id, path, patch, status) -> FileChange(mapId id, path, patch, status)
     | Approval(id, approvalId, kind, summary, status) ->
         Approval(mapId id, mapId approvalId, kind, summary, status)
+    | Plan(id, title, steps) -> Plan(mapId id, title, steps)
 
 let private remapTurn threadId (turn: Turn) : Turn =
     { Id = remapId threadId turn.Id
@@ -101,7 +134,10 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             if turn.Status <> TurnStatus.InProgress then
                 Error(TurnNotActive(threadId, turnId))
             else
-                Ok(replaceThread session (replaceTurn thread { turn with Items = Item.upsert turn.Items item })))
+                let next = replaceThread session (replaceTurn thread { turn with Items = Item.upsert turn.Items item })
+                match item with
+                | FileChange(_, path, patch, status) -> Ok(applyFileChange next threadId turnId path patch status)
+                | _ -> Ok next)
 
     | ApprovalResolved(threadId, turnId, approvalId, decision) ->
         requireThread session threadId
@@ -165,7 +201,17 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Mode = source.Mode
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix }
-                        Ok { session with Threads = session.Threads @ [ thread ] })
+                        let copied =
+                            prefix
+                            |> List.collect (fun turn ->
+                                session.Changesets
+                                |> List.filter (fun changeset ->
+                                    changeset.ThreadId = sourceThreadId && changeset.TurnId = turn.Id)
+                                |> List.map (remapChangeset threadId))
+                        Ok
+                            { session with
+                                Threads = session.Threads @ [ thread ]
+                                Changesets = session.Changesets @ copied })
 
     | ThreadRolledBack(threadId, count) ->
         requireThread session threadId
@@ -176,7 +222,14 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             | None when count < 1 -> Ok session
             | None ->
                 let kept = List.take (thread.Turns.Length - count) thread.Turns
-                Ok(replaceThread session { thread with Turns = kept }))
+                let keptIds = kept |> List.map (fun turn -> turn.Id) |> Set.ofList
+                let next = replaceThread session { thread with Turns = kept }
+                Ok
+                    { next with
+                        Changesets =
+                            next.Changesets
+                            |> List.filter (fun changeset ->
+                                changeset.ThreadId <> threadId || keptIds.Contains changeset.TurnId) })
 
 let apply session action =
     match reduce session action with
@@ -185,5 +238,3 @@ let apply session action =
 
 let replay actions =
     (Session.empty, actions) ||> List.fold apply
-
-

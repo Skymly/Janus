@@ -23,7 +23,8 @@ type ActionDto =
       Kind: string
       SourceThreadId: string
       Count: int
-      Mode: string }
+      Mode: string
+      Steps: string }
 
 let emptyDto =
     { Type = ""
@@ -46,7 +47,34 @@ let emptyDto =
       Kind = ""
       SourceThreadId = ""
       Count = 0
-      Mode = "" }
+      Mode = ""
+      Steps = "" }
+
+let private encodeSteps (steps: PlanStep list) =
+    steps
+    |> List.map (fun step -> sprintf "%s\t%s\t%s" step.Id step.Label (string step.Status))
+    |> String.concat "\n"
+
+let private parseStepStatus value =
+    match value with
+    | "InProgress" -> PlanStepStatus.InProgress
+    | "Completed" -> PlanStepStatus.Completed
+    | _ -> PlanStepStatus.Pending
+
+let private decodeSteps text =
+    if System.String.IsNullOrWhiteSpace text then
+        []
+    else
+        text.Split([| '\n' |], System.StringSplitOptions.RemoveEmptyEntries)
+        |> Array.choose (fun line ->
+            let parts = line.Split('\t')
+            if parts.Length < 2 then
+                None
+            else
+                let status =
+                    if parts.Length > 2 then parseStepStatus parts[2] else PlanStepStatus.Pending
+                Some { Id = parts[0]; Label = parts[1]; Status = status })
+        |> Array.toList
 
 let private itemToParts item =
     match item with
@@ -58,6 +86,8 @@ let private itemToParts item =
     | FileChange(id, path, patch, status) -> "FileChange", id, "", "", string status, "", path, patch, ""
     | Approval(id, approvalId, kind, summary, status) ->
         "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
+    | Plan(id, title, _) ->
+        "Plan", id, title, "", "", "", "", "", ""
 
 let private decisionParts decision =
     match decision with
@@ -78,6 +108,15 @@ let toDto action =
         { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace; Mode = mode }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
+    | ItemUpserted(threadId, turnId, Plan(id, title, steps)) ->
+        { emptyDto with
+            Type = "ItemUpserted"
+            ThreadId = threadId
+            TurnId = turnId
+            ItemKind = "Plan"
+            ItemId = id
+            ItemText = title
+            Steps = encodeSteps steps }
     | ItemUpserted(threadId, turnId, item) ->
         let kind, id, text, command, status, output, path, patch, extra = itemToParts item
         { emptyDto with
@@ -151,6 +190,7 @@ let private itemFromDto dto =
         let approvalId = if parts.Length > 0 && parts[0] <> "" then parts[0] else dto.ItemId
         let kind = if parts.Length > 1 then parts[1] else "write"
         Approval(dto.ItemId, approvalId, kind, dto.ItemText, parseApprovalStatus dto.Status)
+    | "Plan" -> Plan(dto.ItemId, dto.ItemText, decodeSteps dto.Steps)
     | other -> failwithf "Unknown item kind %s" other
 
 let ofDto dto =
@@ -174,4 +214,5 @@ let tryApproval item =
     match item with
     | Approval(_, approvalId, kind, _, status) -> Some(struct (approvalId, kind, status))
     | _ -> None
+
 
