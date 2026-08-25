@@ -1,0 +1,176 @@
+using System.Net;
+using System.Net.Sockets;
+using Janus.Ahp;
+using Janus.Host;
+using Janus.Runtime;
+
+namespace Janus.Host.Tests;
+
+public class LocalAhpWebSocketTests
+{
+    [Fact]
+    public async Task SecondAttachSeesExistingThreadOnTheSamePort()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-attach");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        Assert.True(hostSide.OwnsHost);
+        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+
+        await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        Assert.False(clientSide.OwnsHost);
+        Assert.Null(clientSide.Host);
+
+        var seen = await WaitFor(() => clientSide.Client.FindThread(threadId));
+        Assert.Equal("Demo", seen.Title);
+        Assert.Equal(workspace, seen.Workspace);
+        Assert.Equal(threadId, hostSide.Client.FindThread(threadId)!.Id);
+    }
+
+    [Fact]
+    public async Task DroppingTheClientDoesNotAbortAHostTurn()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-drop-client");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        Assert.True(hostSide.Client.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasApprovalKind(hostSide.Client, threadId, "Write"));
+
+        var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        Assert.False(clientSide.OwnsHost);
+        await WaitFor(() => HasApprovalKind(clientSide.Client, threadId, "Write"));
+        await clientSide.DisposeAsync();
+
+        await Task.Delay(200);
+        Assert.NotNull(hostSide.Client.FindActiveTurn(threadId));
+        Assert.True(HasApprovalKind(hostSide.Client, threadId, "Write"));
+        Assert.False(hostSide.Client.FindThread(threadId)!.Turns[0].Status.IsAborted);
+    }
+
+    [Fact]
+    public async Task ReconnectSubscribeSnapshotMatchesHost()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-reconnect");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        Assert.True(hostSide.Client.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasApprovalKind(hostSide.Client, threadId, "Write"));
+
+        await using (var firstClient = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port))
+        {
+            await WaitFor(() => firstClient.Client.FindThread(threadId) is not null);
+        }
+
+        Assert.True(hostSide.Client.Steer(threadId, "also touch CHANGELOG", out _));
+
+        await using var reconnected = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var hostThread = hostSide.Client.FindThread(threadId)!;
+        var clientThread = await WaitFor(() =>
+        {
+            var thread = reconnected.Client.FindThread(threadId);
+            return thread is not null && thread.Turns.Length == hostThread.Turns.Length ? thread : null;
+        });
+
+        Assert.Equal(SnapshotItems(hostThread), SnapshotItems(clientThread));
+        Assert.Equal(hostThread.Turns[0].Id, clientThread.Turns[0].Id);
+        Assert.Equal(UserTexts(hostThread.Turns[0]), UserTexts(clientThread.Turns[0]));
+    }
+
+    [Fact]
+    public async Task HostWritesJanusRolloutAndNeverAcpPath()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-rollout-path");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        hostSide.Client.CreateThread("Demo", workspace);
+
+        Assert.True(File.Exists(Path.Combine(data, "rollout.jsonl")));
+        Assert.False(File.Exists(Path.Combine(data, "acp", "rollout.jsonl")));
+        Assert.False(Directory.Exists(Path.Combine(data, "acp")));
+        Assert.Equal(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Janus"),
+            LocalAhp.DefaultDataDirectory);
+        Assert.DoesNotContain("acp", LocalAhp.DefaultDataDirectory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (string Data, string Workspace, int Port) NewEndpoint(string label)
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-" + label + "-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        return (data, workspace, FreePort());
+    }
+
+    private static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private static string SnapshotItems(Janus.Ahp.Thread thread) =>
+        string.Join("|", thread.Turns.SelectMany(turn => turn.Items.Select(item => item.ToString())));
+
+    private static IReadOnlyList<string> UserTexts(Turn turn) =>
+        turn.Items.OfType<Item.UserMessage>().Select(item => item.text).ToList();
+
+    private static bool HasApprovalKind(IAhpClient client, string threadId, string kindPart)
+    {
+        var turn = client.FindActiveTurn(threadId);
+        if (turn is null)
+        {
+            return false;
+        }
+
+        foreach (var item in turn.Items)
+        {
+            var approval = Codec.tryApproval(item);
+            if (approval != null)
+            {
+                var (_, kind, _) = approval.Value;
+                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<T> WaitFor<T>(Func<T?> condition)
+        where T : class
+    {
+        var start = DateTime.UtcNow;
+        while (true)
+        {
+            var value = condition();
+            if (value is not null)
+            {
+                return value;
+            }
+
+            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(8))
+            {
+                throw new TimeoutException("Condition not met.");
+            }
+
+            await Task.Delay(30);
+        }
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        var start = DateTime.UtcNow;
+        while (!condition())
+        {
+            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(8))
+            {
+                throw new TimeoutException("Condition not met.");
+            }
+
+            await Task.Delay(30);
+        }
+    }
+}
+

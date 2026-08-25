@@ -9,32 +9,64 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0 || !string.Equals(args[0], "acp", StringComparison.OrdinalIgnoreCase))
-        {
-            await Console.Error.WriteLineAsync("Usage: janus acp [--fake]");
-            return 1;
-        }
-
+        var command = args.Length > 0 ? args[0] : "";
         var fake = args.Contains("--fake", StringComparer.OrdinalIgnoreCase)
             || Environment.GetEnvironmentVariable("JANUS_FAKE") == "1";
-        var dataDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Janus",
-            "acp");
+        var dataDirectory = LocalAhp.DefaultDataDirectory;
+        var port = LocalAhp.ResolvePort();
+
+        if (string.Equals(command, "host", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                await using var session = await LocalAhp.ListenAsync(
+                    dataDirectory,
+                    ChatClientFactory.CreateEngine(fake),
+                    port);
+                using var cts = new CancellationTokenSource();
+                Console.CancelKeyPress += (_, eventArgs) =>
+                {
+                    eventArgs.Cancel = true;
+                    cts.Cancel();
+                };
+                await Console.Out.WriteLineAsync($"janus host listening on 127.0.0.1:{port}");
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                await Console.Error.WriteLineAsync(ex.Message);
+                return 1;
+            }
+        }
+
+        if (!string.Equals(command, "acp", StringComparison.OrdinalIgnoreCase))
+        {
+            await Console.Error.WriteLineAsync("Usage: janus host [--fake]");
+            await Console.Error.WriteLineAsync("       janus acp [--fake]");
+            return 1;
+        }
 
         Console.InputEncoding = new UTF8Encoding(false);
         Console.OutputEncoding = new UTF8Encoding(false);
 
         await using var host = new JanusHost(dataDirectory, ChatClientFactory.CreateEngine(fake));
         using var agent = new AcpAgent(host, message => Console.Error.WriteLine(message));
-        using var cts = new CancellationTokenSource();
+        using var acpCts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
         {
             eventArgs.Cancel = true;
-            cts.Cancel();
+            acpCts.Cancel();
         };
 
-        await agent.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), cts.Token);
+        await agent.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), acpCts.Token);
         return 0;
     }
 }
