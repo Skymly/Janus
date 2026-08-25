@@ -68,7 +68,7 @@ let private applyApproval (turn: Turn) approvalId (status: ApprovalStatus) : Res
 
 let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
     match action with
-    | ThreadCreated(threadId, title, workspace) ->
+    | ThreadCreated(threadId, title, workspace, mode) ->
         match session.TryThread threadId with
         | Some _ -> Ok session
         | None ->
@@ -76,6 +76,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                 { Id = threadId
                   Title = title
                   Workspace = workspace
+                  Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
                   ForkedFrom = None
                   Turns = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
@@ -161,6 +162,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                             { Id = threadId
                               Title = source.Title
                               Workspace = source.Workspace
+                              Mode = source.Mode
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix }
                         Ok { session with Threads = session.Threads @ [ thread ] })
@@ -183,4 +185,5 @@ let apply session action =
 
 let replay actions =
     (Session.empty, actions) ||> List.fold apply
+
 

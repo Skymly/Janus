@@ -4,6 +4,22 @@ public interface IMode
 {
     string Name { get; }
     string Instructions { get; }
+    string DefaultWorkspace { get; }
+    IReadOnlyList<ApprovalKind> DefaultGrants { get; }
+}
+
+public static class Modes
+{
+    private static readonly Dictionary<string, Func<IMode>> Packs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["coding"] = () => new CodingLiteMode(),
+        ["cowork"] = () => new CoWorkMode()
+    };
+
+    public static IMode Resolve(string? name) =>
+        name is not null && Packs.TryGetValue(name, out var create)
+            ? create()
+            : new CodingLiteMode();
 }
 
 public sealed class CodingLiteMode : IMode
@@ -14,4 +30,27 @@ public sealed class CodingLiteMode : IMode
         "You are a coding agent working in a single workspace folder. " +
         "Read files, edit files, and run shell commands to complete the user's task. " +
         "Prefer small, reviewable changes. Do not work outside the workspace.";
+
+    public string DefaultWorkspace => string.Empty;
+
+    public IReadOnlyList<ApprovalKind> DefaultGrants { get; } = [];
+}
+
+public sealed class CoWorkMode : IMode
+{
+    public string Name => "cowork";
+
+    public string Instructions =>
+        "You are a coworker helping the user in their personal workspace. " +
+        "This is not a coding agent. " +
+        "Read files, edit files, and run shell commands to complete the user's task. " +
+        "Prefer small, reviewable changes. Do not work outside the workspace.";
+
+    public string DefaultWorkspace { get; } =
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Janus",
+            "cowork");
+
+    public IReadOnlyList<ApprovalKind> DefaultGrants { get; } = [ApprovalKind.WriteFile];
 }

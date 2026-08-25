@@ -22,7 +22,8 @@ type ActionDto =
       Patch: string
       Kind: string
       SourceThreadId: string
-      Count: int }
+      Count: int
+      Mode: string }
 
 let emptyDto =
     { Type = ""
@@ -44,7 +45,8 @@ let emptyDto =
       Patch = ""
       Kind = ""
       SourceThreadId = ""
-      Count = 0 }
+      Count = 0
+      Mode = "" }
 
 let private itemToParts item =
     match item with
@@ -72,8 +74,8 @@ let private parseDecision accepted decision =
 
 let toDto action =
     match action with
-    | ThreadCreated(threadId, title, workspace) ->
-        { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace }
+    | ThreadCreated(threadId, title, workspace, mode) ->
+        { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace; Mode = mode }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
     | ItemUpserted(threadId, turnId, item) ->
@@ -153,7 +155,9 @@ let private itemFromDto dto =
 
 let ofDto dto =
     match dto.Type with
-    | "ThreadCreated" -> ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace)
+    | "ThreadCreated" ->
+        let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
+        ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode)
     | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, dto.Text)
     | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto dto)
     | "ApprovalResolved" ->
@@ -170,3 +174,4 @@ let tryApproval item =
     match item with
     | Approval(_, approvalId, kind, _, status) -> Some(struct (approvalId, kind, status))
     | _ -> None
+

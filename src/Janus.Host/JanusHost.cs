@@ -63,12 +63,14 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public string CreateThread(string title, string workspace, string? mode = null)
     {
-        _ = mode;
+        var resolvedMode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode;
+        var pack = Modes.Resolve(resolvedMode);
+        var resolvedWorkspace = string.IsNullOrWhiteSpace(workspace) ? pack.DefaultWorkspace : workspace;
         _gate.Wait();
         try
         {
             var threadId = Guid.NewGuid().ToString("N");
-            Apply(AhpAction.NewThreadCreated(threadId, title, workspace));
+            Apply(AhpAction.NewThreadCreated(threadId, title, resolvedWorkspace, resolvedMode));
             return threadId;
         }
         finally
@@ -106,8 +108,9 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             }
 
             Apply(started);
-            var approvals = CreateGate(thread);
-            var request = new TurnRequest(threadId, turnId, thread.Workspace, text, new CodingLiteMode());
+            var pack = Modes.Resolve(thread.Mode);
+            var approvals = CreateGate(thread, pack);
+            var request = new TurnRequest(threadId, turnId, thread.Workspace, text, pack);
             _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
             return true;
         }
@@ -255,9 +258,14 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _ => error.ToString()
     };
 
-    private static ApprovalGate CreateGate(AhpThread thread)
+    private static ApprovalGate CreateGate(AhpThread thread, IMode mode)
     {
         var approvals = new ApprovalGate();
+        foreach (var kind in mode.DefaultGrants)
+        {
+            approvals.Grant(thread.Id, kind);
+        }
+
         foreach (var kindName in thread.GrantedKinds)
         {
             if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
