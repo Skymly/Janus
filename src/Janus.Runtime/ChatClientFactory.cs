@@ -46,7 +46,7 @@ public static class ChatClientFactory
             var settings = FromEnvironment();
             if (settings is not null)
             {
-                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode());
+                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClient());
             }
         }
 
