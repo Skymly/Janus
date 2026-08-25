@@ -613,3 +613,32 @@ let windowTitleIsNotPointOne () =
     Assert.False(windowTitle.Contains("0.1", StringComparison.Ordinal))
     Assert.False(String.IsNullOrWhiteSpace windowTitle)
 
+[<Fact>]
+let externalModeWalksAcpLoopback () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-ext-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        use host = new JanusHost(root, Janus.Protocols.Acp.HostEngines.Create(true))
+        use client = host.Subscribe()
+        let mutable model, _ = init client workspace
+        model <- fst (update (ModeChanged "external") model)
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        Assert.Equal("external", (requireThread threadId client).Mode)
+
+        model <- { model with Composer = "do 0.6" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "RunCommand" threadId client)
+        model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (client.FindActiveTurn threadId))
+
+        let turn = (requireThread threadId client).Turns.Head
+        Assert.Equal(TurnStatus.Completed, turn.Status)
+        match turn.Items |> List.tryFindBack (function AgentMessage _ -> true | _ -> false) with
+        | Some(AgentMessage(_, text)) -> Assert.Equal("janus-0.6", text)
+        | other -> failwithf "expected janus-0.6, got %A" other
+        view model ignore |> ignore
+    }

@@ -14,6 +14,7 @@
     <ProjectReference Include="..\Janus.Host\Janus.Host.csproj" />
     <ProjectReference Include="..\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />
+    <ProjectReference Include="..\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.1" />

@@ -24,18 +24,28 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         var sessionId = await client.SessionNewAsync(request.Workspace, cancellationToken).ConfigureAwait(false);
 
         var promptTask = client.PromptAsync(sessionId, request.UserText, cancellationToken);
+        using var cancel = cancellationToken.Register(() =>
+        {
+            _ = client.CancelAsync(sessionId, CancellationToken.None);
+        });
+
         while (!promptTask.IsCompleted)
         {
             JsonObject? notice;
             try
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                cts.CancelAfter(TimeSpan.FromMilliseconds(200));
-                notice = await client.TryReadNotificationAsync(cts.Token).ConfigureAwait(false);
+                var noticeTask = client.TryReadNotificationAsync(cancellationToken);
+                var finished = await Task.WhenAny((Task)promptTask, noticeTask).ConfigureAwait(false);
+                if (ReferenceEquals(finished, promptTask))
+                {
+                    break;
+                }
+
+                notice = await noticeTask.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                continue;
+                break;
             }
 
             if (notice is null)
@@ -54,10 +64,24 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                     approvalId,
                     ApprovalKind.RunCommand,
                     notice["params"]?["toolCall"]?["title"]?.GetValue<string>() ?? "external");
-                var decision = await approvals.WaitAsync(
-                    request.ThreadId, ApprovalKind.RunCommand, approvalId, cancellationToken).ConfigureAwait(false);
-                yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision);
-                var option = decision == ApprovalDecision.Decline ? "reject_once" : "allow_once";
+                ApprovalDecision? decision = null;
+                try
+                {
+                    decision = await approvals.WaitAsync(
+                        request.ThreadId, ApprovalKind.RunCommand, approvalId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                if (decision is null)
+                {
+                    yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                    yield break;
+                }
+
+                yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value);
+                var option = decision.Value == ApprovalDecision.Decline ? "reject_once" : "allow_once";
                 await client.RespondAsync(
                     notice["id"],
                     new { outcome = new { outcome = "selected", optionId = option } },
@@ -65,23 +89,46 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             }
             else if (method == "session/update")
             {
-                var title = notice["params"]?["update"]?["title"]?.GetValue<string>();
-                var text = notice["params"]?["update"]?["content"]?["text"]?.GetValue<string>()
-                    ?? notice["params"]?["update"]?["content"]?[0]?["content"]?["text"]?.GetValue<string>();
-                if (!string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(text))
+                var text = ReadUpdateText(notice);
+                if (!string.IsNullOrWhiteSpace(text))
                 {
                     yield return new AgentMessageEvent(
                         request.ThreadId,
                         request.TurnId,
                         request.TurnId + ":ext-msg",
-                        title ?? text ?? "");
+                        text);
                 }
             }
         }
 
-        var result = await promptTask.ConfigureAwait(false);
-        var stop = result["stopReason"]?.GetValue<string>();
-        if (stop == "cancelled")
+        JsonObject? result = null;
+        try
+        {
+            result = await promptTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        if (result is null)
+        {
+            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+            yield break;
+        }
+
+        var leftover = client.TryReadNotificationAsync(CancellationToken.None);
+        if (leftover.IsCompletedSuccessfully && leftover.Result is JsonObject late &&
+            late["method"]?.GetValue<string>() == "session/update")
+        {
+            var text = ReadUpdateText(late);
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                yield return new AgentMessageEvent(
+                    request.ThreadId, request.TurnId, request.TurnId + ":ext-msg", text);
+            }
+        }
+
+        if (result["stopReason"]?.GetValue<string>() == "cancelled")
         {
             yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
             yield break;
@@ -89,4 +136,9 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 
         yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
     }
+
+    private static string? ReadUpdateText(JsonObject notice) =>
+        notice["params"]?["update"]?["content"]?["text"]?.GetValue<string>()
+        ?? notice["params"]?["update"]?["content"]?[0]?["content"]?["text"]?.GetValue<string>()
+        ?? notice["params"]?["update"]?["title"]?.GetValue<string>();
 }
