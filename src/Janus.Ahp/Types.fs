@@ -66,6 +66,7 @@ type Thread =
     { Id: string
       Title: string
       Workspace: string
+      Mode: string
       ForkedFrom: string option
       Turns: Turn list }
 
@@ -100,7 +101,7 @@ module Session =
     let empty = { Id = "default"; Threads = [] }
 
 type Action =
-    | ThreadCreated of threadId: string * title: string * workspace: string
+    | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
     | TurnStarted of threadId: string * turnId: string * userText: string
     | ItemUpserted of threadId: string * turnId: string * item: Item
     | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision
@@ -118,6 +119,8 @@ type ReduceError =
     | TurnNotActive of threadId: string * turnId: string
     | ApprovalNotPending of approvalId: string
     | CannotRollbackPastStart of threadId: string
+
+
 
 
 

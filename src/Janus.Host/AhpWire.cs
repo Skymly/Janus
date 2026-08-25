@@ -127,6 +127,7 @@ internal sealed class ThreadSnapshotDto
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Workspace { get; set; } = "";
+    public string Mode { get; set; } = "coding";
     public string? ForkedFrom { get; set; }
     public TurnSnapshotDto[] Turns { get; set; } = [];
 }
@@ -176,6 +177,7 @@ internal static class AhpSnapshot
             Id = thread.Id,
             Title = thread.Title,
             Workspace = thread.Workspace,
+            Mode = thread.Mode,
             ForkedFrom = thread.ForkedFromOrNull,
             Turns = thread.Turns.Select(WriteTurn).ToArray()
         };
@@ -226,6 +228,7 @@ internal static class AhpSnapshot
             dto.Id,
             dto.Title,
             dto.Workspace,
+            string.IsNullOrWhiteSpace(dto.Mode) ? "coding" : dto.Mode,
             string.IsNullOrEmpty(dto.ForkedFrom) ? FSharpOption<string>.None : FSharpOption<string>.Some(dto.ForkedFrom),
             ListModule.OfSeq((dto.Turns ?? []).Select(ReadTurn)));
 

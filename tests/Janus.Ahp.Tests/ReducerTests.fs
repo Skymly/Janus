@@ -10,7 +10,7 @@ let private unwrap result =
 
 let private pendingWrite session =
     session
-    |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws")))
+    |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
     |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
     |> fun s ->
         unwrap (
@@ -20,7 +20,7 @@ let private pendingWrite session =
 
 let private twoCompletedTurns () =
     Session.empty
-    |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws")))
+    |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
     |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "first")))
     |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", AgentMessage("a1", "done first"))))
     |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
@@ -50,7 +50,7 @@ let private allIds (thread: Thread) =
 let openThreadStartTurnComplete () =
     let session =
         Session.empty
-        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
         |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
         |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", AgentMessage("a1", "done"))))
         |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
@@ -65,7 +65,7 @@ let openThreadStartTurnComplete () =
 let rejectSecondForegroundTurn () =
     let session =
         Session.empty
-        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
         |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
 
     match Reducer.reduce session (TurnStarted("t1", "turn2", "again")) with
@@ -74,7 +74,7 @@ let rejectSecondForegroundTurn () =
 
     let replayed =
         Reducer.replay
-            [ ThreadCreated("t1", "First", "ws")
+            [ ThreadCreated("t1", "First", "ws", "coding")
               TurnStarted("t1", "turn1", "hello")
               TurnStarted("t1", "turn2", "again") ]
 
@@ -105,7 +105,7 @@ let acceptForSessionMarksApprovalAndThreadGrant () =
 
     let replayed =
         Reducer.replay
-            [ ThreadCreated("t1", "First", "ws")
+            [ ThreadCreated("t1", "First", "ws", "coding")
               TurnStarted("t1", "turn1", "hello")
               ItemUpserted("t1", "turn1", Approval("ap1", "ap1", "WriteFile", "write file", Pending))
               ApprovalResolved("t1", "turn1", "ap1", AcceptForSession) ]
@@ -198,7 +198,7 @@ let forkCopiesPrefixWithNewIdsAndPointsAtSource () =
 
     let replayed =
         Reducer.replay
-            [ ThreadCreated("t1", "First", "ws")
+            [ ThreadCreated("t1", "First", "ws", "coding")
               TurnStarted("t1", "turn1", "first")
               ItemUpserted("t1", "turn1", AgentMessage("a1", "done first"))
               TurnCompleted("t1", "turn1")
@@ -222,7 +222,7 @@ let forkFailsWhenSourceTurnMissingOrForegroundTurnActive () =
 
     let active =
         Session.empty
-        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
         |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
 
     match Reducer.reduce active (ThreadForked("t2", "t1", "turn1")) with
@@ -245,7 +245,7 @@ let rollbackTruncatesLastCompletedTurnAndReplaysThePrefix () =
 
     let replayed =
         Reducer.replay
-            [ ThreadCreated("t1", "First", "ws")
+            [ ThreadCreated("t1", "First", "ws", "coding")
               TurnStarted("t1", "turn1", "first")
               ItemUpserted("t1", "turn1", AgentMessage("a1", "done first"))
               TurnCompleted("t1", "turn1")
@@ -260,7 +260,7 @@ let rollbackTruncatesLastCompletedTurnAndReplaysThePrefix () =
 
 [<Fact>]
 let rollbackFailsPastThreadStartOrWhileTurnInProgress () =
-    let emptyThread = unwrap (Reducer.reduce Session.empty (ThreadCreated("t1", "First", "ws")))
+    let emptyThread = unwrap (Reducer.reduce Session.empty (ThreadCreated("t1", "First", "ws", "coding")))
     match Reducer.reduce emptyThread (ThreadRolledBack("t1", 1)) with
     | Error(CannotRollbackPastStart "t1") -> ()
     | other -> failwithf "expected CannotRollbackPastStart, got %A" other
