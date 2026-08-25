@@ -18,8 +18,8 @@ let private waitFor (timeout: TimeSpan) condition =
             do! Task.Delay 30
     }
 
-let private hasPending (kindPart: string) threadId (host: JanusHost) =
-    match host.FindActiveTurn threadId with
+let private hasPending (kindPart: string) threadId (client: IAhpClient) =
+    match client.FindActiveTurn threadId with
     | null -> false
     | turn ->
         turn.Items
@@ -27,8 +27,8 @@ let private hasPending (kindPart: string) threadId (host: JanusHost) =
             | Approval(_, _, kind, _, Pending) when kind.Contains(kindPart) -> true
             | _ -> false)
 
-let private pendingId (kindPart: string) threadId (host: JanusHost) =
-    match host.FindActiveTurn threadId with
+let private pendingId (kindPart: string) threadId (client: IAhpClient) =
+    match client.FindActiveTurn threadId with
     | null -> failwith "No active turn."
     | turn ->
         turn.Items
@@ -36,8 +36,8 @@ let private pendingId (kindPart: string) threadId (host: JanusHost) =
             | Approval(_, approvalId, kind, _, Pending) when kind.Contains(kindPart) -> Some approvalId
             | _ -> None)
 
-let private requireThread threadId (host: JanusHost) =
-    match host.FindThread threadId with
+let private requireThread threadId (client: IAhpClient) =
+    match client.FindThread threadId with
     | null -> failwith "Thread missing."
     | thread -> thread
 
@@ -403,3 +403,144 @@ let elmishShellWalksDesktopControlPlane () =
         Assert.Contains(forkOnly, userTexts resumedFork.Turns[1])
         view resumedModel ignore |> ignore
     }
+
+let private lastTurn (threadId: string) (client: IAhpClient) =
+    match client.FindThread threadId with
+    | null -> failwith "Thread missing."
+    | thread ->
+        match List.tryLast thread.Turns with
+        | None -> failwith "Turn missing."
+        | Some turn -> turn
+
+let private hasAppliedFile threadId (client: IAhpClient) =
+    match client.FindThread threadId with
+    | null -> false
+    | thread ->
+        thread.Turns
+        |> List.collect (fun turn -> turn.Items)
+        |> List.exists (function
+            | FileChange(_, _, _, FileChangeStatus.Applied) -> true
+            | _ -> false)
+
+let private hasApprovalKind (kindPart: string) threadId (client: IAhpClient) =
+    match client.FindThread threadId with
+    | null -> false
+    | thread ->
+        thread.Turns
+        |> List.collect (fun turn -> turn.Items)
+        |> List.exists (function
+            | Approval(_, _, kind, _, _) when kind.Contains(kindPart) -> true
+            | _ -> false)
+
+[<Fact>]
+let dualClientWalksTurnApprovalSteerAndCancel () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-dual-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+        let firstUser = "在 README 末尾加一行 janus-0.3。"
+        let steerUser = "再写一行到 CHANGELOG。"
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use clientA = host.Subscribe()
+        use clientB = host.Subscribe()
+        let mutable a, _ = init clientA workspace
+        let mutable b, _ = init clientB workspace
+        a <- fst (update NewThread a)
+        let threadId = Option.get a.SelectedThreadId
+        Assert.True(b.SelectedThreadId.IsNone)
+
+        a <- { a with Composer = firstUser }
+        Assert.NotEqual<string>(a.Composer, b.Composer)
+
+        a <- fst (update Send a)
+        Assert.Equal("Turn started.", a.Status)
+        Assert.Equal("", a.Composer)
+        Assert.NotEqual<string>(a.Composer, b.Composer)
+
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
+        Assert.Equal<string list>([ firstUser ], userTexts (lastTurn threadId clientB))
+        Assert.True(hasPending "Write" threadId clientA)
+
+        let writeId = pendingId "Write" threadId clientB
+        b <- fst (update (Approve(threadId, writeId, true)) b)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            not (hasPending "Write" threadId clientA) && hasAppliedFile threadId clientA)
+        Assert.False(hasPending "Write" threadId clientA)
+        Assert.True(hasAppliedFile threadId clientB)
+
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+        a <- { a with Composer = steerUser }
+        a <- fst (update Send a)
+        Assert.Equal("Steered.", a.Status)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            userTexts (lastTurn threadId clientA) = [ firstUser; steerUser ]
+            && userTexts (lastTurn threadId clientB) = [ firstUser; steerUser ])
+
+        b <- fst (update (Cancel threadId) b)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            (lastTurn threadId clientA).Status = TurnStatus.Aborted
+            && (lastTurn threadId clientB).Status = TurnStatus.Aborted)
+
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
+
+[<Fact>]
+let coworkWriteSkipsApprovalWhileCodingStillAsks () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-mode-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use client = host.Subscribe()
+        let mutable model, _ = init client workspace
+        model <- fst (update NewThread model)
+        let codingId = Option.get model.SelectedThreadId
+
+        model <- fst (update (ModeChanged "cowork") model)
+        model <- fst (update NewThread model)
+        let coworkId = Option.get model.SelectedThreadId
+        Assert.Equal("cowork", (requireThread coworkId client).Mode)
+
+        model <- { model with Composer = "写一份 notes.md，第一行 janus-0.3-cowork。" }
+        model <- fst (update Send model)
+        Assert.Equal("Turn started.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" coworkId client)
+        Assert.False(hasPending "Write" coworkId client)
+        Assert.False(hasApprovalKind "Write" coworkId client)
+
+        model <- fst (update (Cancel coworkId) model)
+        model <- fst (update (SelectThread codingId) model)
+        model <- { model with Composer = "在 README 末尾加一行 janus-0.3。" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" codingId client)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let newCoworkThreadDoesNotNeedGitWorkspace () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-cowork-home-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory root |> ignore
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use client = host.Subscribe()
+        let missing = Path.Combine(root, "no-such-git")
+        let mutable model, _ = init client missing
+        model <- fst (update (ModeChanged "cowork") model)
+        model <- fst (update NewThread model)
+        Assert.Equal("Thread created.", model.Status)
+        let thread = requireThread (Option.get model.SelectedThreadId) client
+        Assert.Equal("cowork", thread.Mode)
+        Assert.Equal(CoWorkMode().DefaultWorkspace, thread.Workspace)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let windowTitleIsNotPointOne () =
+    Assert.False(windowTitle.Contains("0.1", StringComparison.Ordinal))
+    Assert.False(String.IsNullOrWhiteSpace windowTitle)

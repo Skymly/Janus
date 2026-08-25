@@ -11,10 +11,13 @@ open Elmish
 open Janus.Ahp
 open Janus.Host
 
+let windowTitle = "Janus"
+
 type Model =
     { Client: IAhpClient
       Workspace: string
       Composer: string
+      Mode: string
       SelectedThreadId: string option
       Status: string
       Revision: int }
@@ -23,6 +26,7 @@ type Msg =
     | Snapshot
     | WorkspaceChanged of string
     | ComposerChanged of string
+    | ModeChanged of string
     | SelectThread of string
     | NewThread
     | Send
@@ -41,6 +45,7 @@ let init (client: IAhpClient) workspace =
     { Client = client
       Workspace = workspace
       Composer = "Add janus-0.1 to the end of README.md, then run git diff."
+      Mode = "coding"
       SelectedThreadId = selected
       Status = "Ready"
       Revision = 0 },
@@ -52,11 +57,15 @@ let update (msg: Msg) (model: Model) =
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> { model with Composer = text }, Cmd.none
     | SelectThread id -> { model with SelectedThreadId = Some id }, Cmd.none
+    | ModeChanged mode -> { model with Mode = mode }, Cmd.none
+    | NewThread when model.Mode = "cowork" ->
+        let id = model.Client.CreateThread("Thread", "", "cowork")
+        { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | NewThread ->
         if String.IsNullOrWhiteSpace model.Workspace || not (Directory.Exists model.Workspace) then
             { model with Status = "Choose an existing workspace folder first." }, Cmd.none
         else
-            let id = model.Client.CreateThread("Thread", model.Workspace)
+            let id = model.Client.CreateThread("Thread", model.Workspace, "coding")
             { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | Send ->
         match model.SelectedThreadId with
@@ -180,6 +189,21 @@ let view (model: Model) dispatch =
                         TextBox.text model.Workspace
                         TextBox.onTextChanged (WorkspaceChanged >> dispatch)
                     ]
+                    TextBlock.create [ TextBlock.text ("Mode: " + model.Mode) ]
+                    StackPanel.create [
+                        StackPanel.orientation Orientation.Horizontal
+                        StackPanel.spacing 8.
+                        StackPanel.children [
+                            Button.create [
+                                Button.content "Coding"
+                                Button.onClick (fun _ -> dispatch (ModeChanged "coding"))
+                            ]
+                            Button.create [
+                                Button.content "CoWork"
+                                Button.onClick (fun _ -> dispatch (ModeChanged "cowork"))
+                            ]
+                        ]
+                    ]
                     Button.create [
                         Button.content "New thread"
                         Button.onClick (fun _ -> dispatch NewThread)
@@ -206,7 +230,7 @@ let view (model: Model) dispatch =
                                 let busy = thread.ActiveTurn.IsSome
                                 TextBlock.create [
                                     TextBlock.fontSize 18.
-                                    TextBlock.text (thread.Title + " — " + thread.Workspace)
+                                    TextBlock.text (thread.Title + " — " + thread.Mode + " — " + thread.Workspace)
                                 ]
                                 StackPanel.create [
                                     StackPanel.orientation Orientation.Horizontal
