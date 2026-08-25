@@ -238,6 +238,20 @@ let view (model: Model) dispatch =
                                     TextBlock.fontSize 18.
                                     TextBlock.text (thread.Title + " — " + thread.Mode + " — " + thread.Workspace)
                                 ]
+
+                                TextBlock.create [
+                                    TextBlock.fontWeight FontWeight.Bold
+                                    TextBlock.text "Changesets"
+                                ]
+                                for changeset in model.Client.Snapshot.ChangesetsFor thread.Id do
+                                    let files =
+                                        changeset.Files
+                                        |> List.map (fun file -> file.Path)
+                                        |> String.concat ", "
+                                    TextBlock.create [
+                                        TextBlock.textWrapping TextWrapping.Wrap
+                                        TextBlock.text (sprintf "Turn %s: %s" changeset.TurnId files)
+                                    ]
                                 StackPanel.create [
                                     StackPanel.orientation Orientation.Horizontal
                                     StackPanel.spacing 8.

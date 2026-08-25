@@ -540,6 +540,74 @@ let newCoworkThreadDoesNotNeedGitWorkspace () =
         view model ignore |> ignore
     }
 
+
+[<Fact>]
+let scriptedTurnExposesPlanAndChangesetToView () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-plan-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use client = host.Subscribe()
+        let mutable model, _ = init client workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "先列出计划然后执行。" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
+        model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
+        model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+
+        let thread = requireThread threadId client
+        match thread.Turns.Head.Items |> List.tryFind (function Plan _ -> true | _ -> false) with
+        | Some(Plan(_, title, steps)) ->
+            Assert.Equal("Edit README", title)
+            Assert.Equal(2, steps.Length)
+            Assert.Equal(PlanStepStatus.Completed, steps.Tail.Head.Status)
+        | other -> failwithf "expected Plan, got %A" other
+
+        let changeset = List.exactlyOne (client.Snapshot.ChangesetsFor threadId)
+        Assert.Contains(changeset.Files, fun file -> file.Path = "README.md")
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let dualClientSeesSamePlanAndChangeset () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-plan-dual-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use clientA = host.Subscribe()
+        use clientB = host.Subscribe()
+        let mutable a, _ = init clientA workspace
+        let mutable b, _ = init clientB workspace
+        a <- fst (update NewThread a)
+        let threadId = Option.get a.SelectedThreadId
+        a <- { a with Composer = "先列出计划然后执行。" }
+        a <- fst (update Send a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
+        b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+        a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            isNull (clientA.FindActiveTurn threadId) && isNull (clientB.FindActiveTurn threadId))
+
+        let planA = (requireThread threadId clientA).Turns.Head.Items |> List.pick (function Plan(_, title, steps) -> Some(title, steps) | _ -> None)
+        let planB = (requireThread threadId clientB).Turns.Head.Items |> List.pick (function Plan(_, title, steps) -> Some(title, steps) | _ -> None)
+        Assert.Equal(planA, planB)
+        Assert.Equal<string list>(
+            (clientA.Snapshot.ChangesetsFor threadId) |> List.collect (fun cs -> cs.Files |> List.map (fun file -> file.Path)),
+            (clientB.Snapshot.ChangesetsFor threadId) |> List.collect (fun cs -> cs.Files |> List.map (fun file -> file.Path)))
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
 [<Fact>]
 let windowTitleIsNotPointOne () =
     Assert.False(windowTitle.Contains("0.1", StringComparison.Ordinal))
