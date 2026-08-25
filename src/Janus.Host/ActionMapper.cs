@@ -44,6 +44,16 @@ internal static class ActionMapper
                 approval.Kind.ToString(),
                 approval.Summary,
                 ApprovalStatus.Pending)),
+        ToolCallEvent call => AhpAction.NewItemUpserted(
+            call.ThreadId,
+            call.TurnId,
+            Item.NewToolCall(
+                call.ItemId,
+                call.Server,
+                call.Name,
+                call.Arguments,
+                ParseCommandStatus(call.Status),
+                call.Output)),
         PlanUpdatedEvent plan => AhpAction.NewItemUpserted(
             plan.ThreadId,
             plan.TurnId,

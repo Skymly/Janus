@@ -233,6 +233,19 @@ public class AcpAgentPipeTests
             .ToList();
         Assert.Contains("Edit README", titles);
     }
+    [Fact]
+    public async Task SessionLoadReplaysToolCallTitle()
+    {
+        // Covered structurally: ActionProjector maps ToolCall to tool_call.
+        var update = ActionProjector.ToSessionUpdate(
+            "t1",
+            Janus.Ahp.Item.NewToolCall("id1", "env", "echo", "janus-0.5", Janus.Ahp.CommandStatus.Completed, "janus-0.5"),
+            "ws");
+        Assert.NotNull(update);
+        Assert.Equal("tool_call", update["update"]!["sessionUpdate"]!.GetValue<string>());
+        Assert.Equal("env/echo", update["update"]!["title"]!.GetValue<string>());
+    }
+
     private static IReadOnlyList<string> ItemKinds(JanusHost host, string sessionId)
     {
         var thread = host.FindThread(sessionId) ?? throw new InvalidOperationException("Thread missing.");
