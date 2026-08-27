@@ -139,27 +139,6 @@ let update (msg: Msg) (model: Model) =
             let status = if isNull error then "Could not rollback." else string error
             { model with Status = status }, Cmd.none
 
-let private itemText item =
-    match item with
-    | UserMessage(_, text) -> "User: " + text
-    | AgentMessage(_, text) -> "Agent: " + text
-    | Reasoning(_, text) -> "Reasoning: " + text
-    | CommandExecution(_, command, status, output) ->
-        sprintf "Command [%A]: %s%s%s" status command Environment.NewLine output
-    | FileChange(_, path, patch, status) ->
-        sprintf "File [%A]: %s%s%s" status path Environment.NewLine patch
-    | Approval(_, _, kind, summary, status) -> sprintf "Approval [%A] %s: %s" status kind summary
-    | ToolCall(_, server, name, arguments, status, output) ->
-        sprintf "Tool [%A] %s/%s %s%s%s" status server name arguments Environment.NewLine output
-    | Plan(_, title, steps) ->
-        let rendered =
-            steps
-            |> List.map (fun step -> sprintf "[%A] %s" step.Status step.Label)
-            |> String.concat "; "
-        sprintf "Plan: %s — %s" title rendered
-    | Compaction(_, summary, compactedThroughTurnId) ->
-        sprintf "Compaction through %s: %s" compactedThroughTurnId summary
-
 let view (model: Model) dispatch =
     let threads = model.Client.Snapshot.Threads
     let selected =
@@ -340,7 +319,7 @@ let view (model: Model) dispatch =
                                     for item in turn.Items do
                                         TextBlock.create [
                                             TextBlock.textWrapping TextWrapping.Wrap
-                                            TextBlock.text (itemText item)
+                                            TextBlock.text (Item.text item)
                                         ]
                                         match item, thread.ActiveTurn with
                                         | Approval(_, approvalId, _, _, ApprovalStatus.Pending), Some current when current.Id = turn.Id ->
