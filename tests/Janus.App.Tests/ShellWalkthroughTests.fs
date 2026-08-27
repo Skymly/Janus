@@ -799,3 +799,56 @@ let queueThenSteerThenSecondTurn () =
         | other -> failwithf "expected queued user message, got %A" other
         view model ignore |> ignore
     }
+
+[<Fact>]
+let dualClientAgreesOnQueuedSecondTurn () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-queue-dual-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use clientA = host.Subscribe()
+        use clientB = host.Subscribe()
+        let mutable a, _ = init clientA workspace
+        let mutable b, _ = init clientB workspace
+        a <- fst (update NewThread a)
+        let threadId = Option.get a.SelectedThreadId
+        b <- { b with SelectedThreadId = Some threadId }
+
+        a <- { a with Composer = "edit readme" }
+        a <- fst (update Send a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
+
+        a <- { a with Composer = "remember janus-0.8, do not write a file" }
+        a <- fst (update Queue a)
+        Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId clientB).QueuedTextOrNull)
+        Assert.Equal(1, (requireThread threadId clientA).Turns.Length)
+        Assert.Equal(1, (requireThread threadId clientB).Turns.Length)
+
+        a <- { a with Composer = "also CHANGELOG" }
+        a <- fst (update Send a)
+        Assert.Equal("Steered.", a.Status)
+
+        b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+        a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
+            let ta = requireThread threadId clientA
+            let tb = requireThread threadId clientB
+            ta.Turns.Length = 2 && tb.Turns.Length = 2 && String.IsNullOrEmpty ta.QueuedTextOrNull && String.IsNullOrEmpty tb.QueuedTextOrNull)
+
+        let textA =
+            (requireThread threadId clientA).Turns
+            |> List.item 1
+            |> fun turn -> turn.Items |> List.pick (function UserMessage(_, text) -> Some text | _ -> None)
+        let textB =
+            (requireThread threadId clientB).Turns
+            |> List.item 1
+            |> fun turn -> turn.Items |> List.pick (function UserMessage(_, text) -> Some text | _ -> None)
+        Assert.Contains("janus-0.8", textA)
+        Assert.Equal(textA, textB)
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
