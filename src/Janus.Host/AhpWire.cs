@@ -119,6 +119,7 @@ internal sealed class OkResult
 internal sealed class SessionSnapshotDto
 {
     public string Id { get; set; } = "";
+    public string? FocusedThreadId { get; set; }
     public ThreadSnapshotDto[] Threads { get; set; } = [];
     public ChangesetSnapshotDto[] Changesets { get; set; } = [];
 }
@@ -163,6 +164,7 @@ internal static class AhpSnapshot
         new()
         {
             Id = session.Id,
+            FocusedThreadId = OptionModule.ToObj(session.FocusedThreadId),
             Threads = session.Threads.Select(WriteThread).ToArray(),
             Changesets = session.Changesets.Select(WriteChangeset).ToArray()
         };
@@ -173,7 +175,7 @@ internal static class AhpSnapshot
         ListModule.OfSeq((dto.Threads ?? []).Select(ReadThread)),
         ListModule.OfSeq((dto.Changesets ?? []).Select(ReadChangeset)),
         ListModule.OfSeq(Array.Empty<Terminal>()),
-        FSharpOption<string>.None);
+        string.IsNullOrEmpty(dto.FocusedThreadId) ? FSharpOption<string>.None : FSharpOption<string>.Some(dto.FocusedThreadId));
 
     public static AhpAction ReadAction(JsonNode? node)
     {
