@@ -61,6 +61,26 @@ public class HostModeTests
     }
 
     [Fact]
+    public async Task ModeIsVisibleToBothInProcessClients()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-mode-fanout-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+
+        await using var host = new JanusHost(data, new ImmediateReplyEngine());
+        using var a = host.Subscribe();
+        using var b = host.Subscribe();
+        var coding = a.CreateThread("Repo", workspace, "coding");
+        var cowork = a.CreateThread("Notes", workspace, "cowork");
+
+        Assert.Equal("coding", a.FindThread(coding)!.Mode);
+        Assert.Equal(a.FindThread(coding)!.Mode, b.FindThread(coding)!.Mode);
+        Assert.Equal("cowork", a.FindThread(cowork)!.Mode);
+        Assert.Equal(a.FindThread(cowork)!.Mode, b.FindThread(cowork)!.Mode);
+        Assert.NotEqual(a.FindThread(coding)!.Mode, a.FindThread(cowork)!.Mode);
+    }
+
+    [Fact]
     public async Task OldThreadCreatedWithoutModeReplaysAsCoding()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mode-replay-" + Guid.NewGuid().ToString("N"));
