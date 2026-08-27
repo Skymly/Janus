@@ -13,6 +13,17 @@ open Janus.Host
 
 let windowTitle = "Janus"
 
+let threadLabel (session: Session) (thread: Thread) =
+    match thread.ForkedFrom with
+    | None -> thread.Title
+    | Some sourceId ->
+        let source =
+            match session.TryThread sourceId with
+            | Some sourceThread -> sourceThread.Title
+            | None -> sourceId
+        thread.Title + " (fork of " + source + ")"
+
+
 type Model =
     { Client: IAhpClient
       Workspace: string
@@ -236,7 +247,7 @@ let view (model: Model) dispatch =
                         threads
                         |> List.map (fun thread ->
                             Button.create [
-                                Button.content thread.Title
+                                Button.content (threadLabel model.Client.Snapshot thread)
                                 Button.onClick (fun _ -> dispatch (SelectThread thread.Id))
                             ]
                             :> Avalonia.FuncUI.Types.IView)
@@ -254,7 +265,7 @@ let view (model: Model) dispatch =
                                 let busy = thread.ActiveTurn.IsSome
                                 TextBlock.create [
                                     TextBlock.fontSize 18.
-                                    TextBlock.text (thread.Title + " — " + thread.Mode + " — " + thread.Workspace)
+                                    TextBlock.text (threadLabel model.Client.Snapshot thread + " — " + thread.Mode + " — " + thread.Workspace)
                                 ]
 
                                 TextBlock.create [
