@@ -28,6 +28,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         _host.TryStartTurn(threadId, text, out error);
 
+    public bool QueueTurn(string threadId, string text, out string? error) =>
+        _host.QueueTurn(threadId, text, out error);
+
     public bool Steer(string threadId, string text, out string? error) =>
         _host.Steer(threadId, text, out error);
 

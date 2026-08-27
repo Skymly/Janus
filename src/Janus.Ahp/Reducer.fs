@@ -115,7 +115,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   Workspace = workspace
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
                   ForkedFrom = None
-                  Turns = [] }
+                  Turns = []
+                  QueuedText = None }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
     | TurnStarted(threadId, turnId, userText) ->
@@ -204,7 +205,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Workspace = source.Workspace
                               Mode = source.Mode
                               ForkedFrom = Some sourceThreadId
-                              Turns = List.map (remapTurn threadId) prefix }
+                              Turns = List.map (remapTurn threadId) prefix
+                              QueuedText = None }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
@@ -234,6 +236,17 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                             next.Changesets
                             |> List.filter (fun changeset ->
                                 changeset.ThreadId <> threadId || keptIds.Contains changeset.TurnId) })
+
+    | ThreadPromptQueued(threadId, text) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            match thread.QueuedText with
+            | Some _ -> Error(QueueAlreadyPending threadId)
+            | None -> Ok(replaceThread session { thread with QueuedText = Some text }))
+
+    | ThreadPromptCleared(threadId) ->
+        requireThread session threadId
+        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = None })
 
 let apply session action =
     match reduce session action with

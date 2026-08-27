@@ -179,6 +179,10 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 return _host.TryStartTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var startError)
                     ? OkResult.Success()
                     : OkResult.Fail(startError);
+            case "turn/queue":
+                return _host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError)
+                    ? OkResult.Success()
+                    : OkResult.Fail(queueError);
             case "turn/steer":
                 return _host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError)
                     ? OkResult.Success()

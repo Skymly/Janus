@@ -70,6 +70,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         ReadOk(SendRequest("turn/start", new { threadId, text }), out error);
 
+    public bool QueueTurn(string threadId, string text, out string? error) =>
+        ReadOk(SendRequest("turn/queue", new { threadId, text }), out error);
+
     public bool Steer(string threadId, string text, out string? error) =>
         ReadOk(SendRequest("turn/steer", new { threadId, text }), out error);
 
