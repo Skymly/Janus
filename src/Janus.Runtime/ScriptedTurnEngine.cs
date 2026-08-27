@@ -22,6 +22,12 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         var planId = request.TurnId + ":plan";
 
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        var (_, compaction) = ModelContext.Build(request);
+        if (compaction is not null)
+        {
+            yield return compaction;
+        }
+
         yield return new PlanUpdatedEvent(
             request.ThreadId,
             request.TurnId,
