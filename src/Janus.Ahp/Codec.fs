@@ -327,4 +327,126 @@ let tryApproval item =
     | Approval(_, approvalId, kind, _, status) -> Some(struct (approvalId, kind, status))
     | _ -> None
 
+[<CLIMutable>]
+type TurnDto =
+    { Id: string
+      Status: string
+      Error: string
+      Items: ItemDto[] }
+
+[<CLIMutable>]
+type ThreadDto =
+    { Id: string
+      Title: string
+      Workspace: string
+      Mode: string
+      ForkedFrom: string
+      QueuedText: string
+      Turns: TurnDto[] }
+
+[<CLIMutable>]
+type ChangesetFileDto =
+    { Path: string
+      Patch: string
+      Status: string }
+
+[<CLIMutable>]
+type ChangesetDto =
+    { Id: string
+      ThreadId: string
+      TurnId: string
+      Files: ChangesetFileDto[] }
+
+[<CLIMutable>]
+type SessionDto =
+    { Id: string
+      FocusedThreadId: string
+      Threads: ThreadDto[]
+      Changesets: ChangesetDto[] }
+
+let emptySessionDto =
+    { Id = "default"
+      FocusedThreadId = ""
+      Threads = [||]
+      Changesets = [||] }
+
+let private arr xs =
+    if isNull (box xs) then [||] else xs
+
+let private parseTurnStatus status =
+    match status with
+    | "Completed" -> TurnStatus.Completed
+    | "Failed" -> TurnStatus.Failed
+    | "Aborted" -> TurnStatus.Aborted
+    | _ -> TurnStatus.InProgress
+
+let private turnToDto (turn: Turn) : TurnDto =
+    { Id = turn.Id
+      Status = string turn.Status
+      Error = Option.toObj turn.Error
+      Items = turn.Items |> List.map itemToDto |> List.toArray }
+
+let private turnFromDto (dto: TurnDto) : Turn =
+    { Id = dto.Id
+      Status = parseTurnStatus dto.Status
+      Items = arr dto.Items |> Array.map itemFromDto |> Array.toList
+      Error = if System.String.IsNullOrEmpty dto.Error then None else Some dto.Error }
+
+let private threadToDto (thread: Thread) : ThreadDto =
+    { Id = thread.Id
+      Title = thread.Title
+      Workspace = thread.Workspace
+      Mode = thread.Mode
+      ForkedFrom = Option.toObj thread.ForkedFrom
+      QueuedText = Option.toObj thread.QueuedText
+      Turns = thread.Turns |> List.map turnToDto |> List.toArray }
+
+let private threadFromDto (dto: ThreadDto) : Thread =
+    { Id = dto.Id
+      Title = dto.Title
+      Workspace = dto.Workspace
+      Mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
+      ForkedFrom = if System.String.IsNullOrEmpty dto.ForkedFrom then None else Some dto.ForkedFrom
+      Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList
+      QueuedText = if System.String.IsNullOrEmpty dto.QueuedText then None else Some dto.QueuedText }
+
+let private changesetToDto (changeset: Changeset) : ChangesetDto =
+    { Id = changeset.Id
+      ThreadId = changeset.ThreadId
+      TurnId = changeset.TurnId
+      Files =
+        changeset.Files
+        |> List.map (fun file ->
+            { Path = file.Path
+              Patch = file.Patch
+              Status = string file.Status })
+        |> List.toArray }
+
+let private changesetFromDto (dto: ChangesetDto) : Changeset =
+    { Id = dto.Id
+      ThreadId = dto.ThreadId
+      TurnId = dto.TurnId
+      Files =
+        arr dto.Files
+        |> Array.map (fun row ->
+            { Path = row.Path
+              Patch = row.Patch
+              Status = parseFileStatus row.Status } : ChangesetFile)
+        |> Array.toList }
+
+let sessionToDto (session: Session) : SessionDto =
+    { Id = session.Id
+      FocusedThreadId = Option.toObj session.FocusedThreadId
+      Threads = session.Threads |> List.map threadToDto |> List.toArray
+      Changesets = session.Changesets |> List.map changesetToDto |> List.toArray }
+
+let sessionFromDto (dto: SessionDto) : Session =
+    if isNull (box dto) then
+        Session.empty
+    else
+        { Id = if System.String.IsNullOrWhiteSpace dto.Id then "default" else dto.Id
+          Threads = arr dto.Threads |> Array.map threadFromDto |> Array.toList
+          Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.toList
+          Terminals = []
+          FocusedThreadId = if System.String.IsNullOrEmpty dto.FocusedThreadId then None else Some dto.FocusedThreadId }
 
