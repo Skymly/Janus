@@ -100,6 +100,41 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task FocusDoesNotBumpAcpProtocolOrRenameSessionId()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        Assert.False(initialized.ContainsKey("focusedThreadId"));
+        Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("focusedThreadId"));
+
+        var first = await fixture.RequestAsync("session/new", new
+        {
+            cwd = fixture.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.False(first.ContainsKey("focusedThreadId"));
+        var sessionA = first["sessionId"]!.GetValue<string>();
+        Assert.Equal(sessionA, fixture.Host.FindThread(sessionA)!.Id);
+
+        await fixture.PromptUntilDoneAsync(sessionA, [new { type = "text", text = "hello" }]);
+        Assert.Equal(sessionA, fixture.Host.FindThread(sessionA)!.Id);
+
+        var second = await fixture.RequestAsync("session/new", new
+        {
+            cwd = fixture.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        var sessionB = second["sessionId"]!.GetValue<string>();
+        Assert.Equal(sessionB, fixture.Host.FindThread(sessionB)!.Id);
+        Assert.NotEqual(sessionA, sessionB);
+        Assert.False(second.ContainsKey("focusedThreadId"));
+
+        var again = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, again["protocolVersion"]!.GetValue<int>());
+    }
+
+    [Fact]
     public async Task PromptApprovesOnceAndEndsTurn()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();
