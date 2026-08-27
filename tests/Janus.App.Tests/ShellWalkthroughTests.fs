@@ -751,3 +751,51 @@ let compactionRendersOnTurnAndSecondClient () =
             Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars)
             Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary)
     }
+
+[<Fact>]
+let queueThenSteerThenSecondTurn () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-queue-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        use client = host.Subscribe()
+        let mutable model, _ = init client workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+
+        model <- { model with Composer = "edit readme" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
+
+        model <- { model with Composer = "remember janus-0.8, do not write a file" }
+        model <- fst (update Queue model)
+        Assert.Equal("Queued next turn.", model.Status)
+        Assert.Equal("", model.Composer)
+        Assert.Equal(1, (requireThread threadId client).Turns.Length)
+        Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+
+        model <- { model with Composer = "also CHANGELOG" }
+        model <- fst (update Send model)
+        Assert.Equal("Steered.", model.Status)
+        Assert.Equal(1, (requireThread threadId client).Turns.Length)
+
+        model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
+        model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            (requireThread threadId client).Turns.Length = 2
+            && isNull (client.FindActiveTurn threadId) = false || (requireThread threadId client).Turns.Length = 2)
+
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
+            let thread = requireThread threadId client
+            thread.Turns.Length >= 2 && String.IsNullOrEmpty thread.QueuedTextOrNull)
+
+        let second = (requireThread threadId client).Turns |> List.item 1
+        match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
+        | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.8", text)
+        | other -> failwithf "expected queued user message, got %A" other
+        view model ignore |> ignore
+    }
