@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Janus.Host;
 using Janus.Runtime;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Protocols.Acp.Tests;
 
@@ -316,6 +317,54 @@ public class AcpAgentPipeTests
         }
     }
 
+
+    [Fact]
+    public async Task LoadProjectsCompactionFromModelSummary()
+    {
+        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
+        try
+        {
+            var data = Path.Combine(Path.GetTempPath(), "janus-acp-summarize-" + Guid.NewGuid().ToString("N"));
+            string sessionId;
+            var engine = new CodingLiteTurnEngine(new AcpSummarizingChatClient());
+            await using (var fixture = await AcpPipeFixture.StartAsync(data, engine))
+            {
+                var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+                Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("queue"));
+                var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+                sessionId = created["sessionId"]!.GetValue<string>();
+                var first = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "remember janus-0.9 " + new string('x', 40) }]);
+                Assert.Equal("end_turn", first.Result["stopReason"]!.GetValue<string>());
+                var second = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "continue" }]);
+                Assert.Equal("end_turn", second.Result["stopReason"]!.GetValue<string>());
+                var compaction = fixture.Host.FindThread(sessionId)!.Turns[1].Items.OfType<Janus.Ahp.Item.Compaction>().Single();
+                Assert.Equal("summary janus-0.9", compaction.summary);
+            }
+
+            await using var restarted = await AcpPipeFixture.StartAsync(data);
+            await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+            await restarted.RequestAsync("session/load", new
+            {
+                sessionId,
+                cwd = restarted.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            var titles = restarted.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update")
+                .Select(message => message["params"]!["update"]?["title"]?.GetValue<string>())
+                .Where(title => !string.IsNullOrWhiteSpace(title))
+                .ToList();
+            Assert.Contains("Compaction", titles);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+        }
+    }
+
     private static IReadOnlyList<string> ItemKinds(JanusHost host, string sessionId)
     {
         var thread = host.FindThread(sessionId) ?? throw new InvalidOperationException("Thread missing.");
@@ -330,6 +379,37 @@ public class AcpAgentPipeTests
         }
 
         return result["agentCapabilities"] is JsonObject capabilities && capabilities.ContainsKey("auth");
+    }
+}
+
+internal sealed class AcpSummarizingChatClient : IChatClient
+{
+    public ChatClientMetadata Metadata { get; } = new("acp-summarize");
+
+    public Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var blob = string.Join(" ", messages.Select(message => message.Text ?? ""));
+        var text = blob.Contains(ModelContext.SummarizeMarker, StringComparison.Ordinal) ? "summary janus-0.9" : "ok";
+        return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, text)]));
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        yield return new ChatResponseUpdate(ChatRole.Assistant, "ok");
+        await Task.CompletedTask;
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) =>
+        serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+    public void Dispose()
+    {
     }
 }
 
