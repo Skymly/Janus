@@ -288,8 +288,8 @@ let toDto action =
         { emptyDto with Type = "TurnCompleted"; ThreadId = threadId; TurnId = turnId }
     | TurnFailed(threadId, turnId, error) ->
         { emptyDto with Type = "TurnFailed"; ThreadId = threadId; TurnId = turnId; Text = error }
-    | TurnAborted(threadId, turnId) ->
-        { emptyDto with Type = "TurnAborted"; ThreadId = threadId; TurnId = turnId }
+    | TurnAborted(threadId, turnId, error) ->
+        { emptyDto with Type = "TurnAborted"; ThreadId = threadId; TurnId = turnId; Text = error }
     | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
         { emptyDto with
             Type = "ThreadForked"
@@ -315,7 +315,7 @@ let ofDto dto =
     | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
     | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)
-    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId)
+    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId, dto.Text)
     | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
     | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, dto.Text)
