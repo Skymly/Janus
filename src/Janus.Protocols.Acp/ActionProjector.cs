@@ -59,6 +59,15 @@ public static class ActionProjector
                     PlanStatus(plan.steps),
                     string.Join("\n", plan.steps.Select(step => $"[{step.Status}] {step.Label}")),
                     null)),
+            Item.Compaction compaction => SessionUpdate(
+                threadId,
+                ToolCall(
+                    compaction.id,
+                    "Compaction",
+                    "other",
+                    "completed",
+                    compaction.summary,
+                    null)),
             Item.CommandExecution command => SessionUpdate(
                 threadId,
                 ToolCall(command.id, command.command, "execute", CommandStatus(command.status), command.output, null)),

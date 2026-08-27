@@ -246,6 +246,73 @@ public class AcpAgentPipeTests
         Assert.Equal("env/echo", update["update"]!["title"]!.GetValue<string>());
     }
 
+    [Fact]
+    public void CompactionProjectsAsOtherToolCall()
+    {
+        var update = ActionProjector.ToSessionUpdate(
+            "t1",
+            Janus.Ahp.Item.NewCompaction("k1", "summary janus-0.7", "turn1"),
+            "ws");
+        Assert.NotNull(update);
+        Assert.Equal("tool_call", update["update"]!["sessionUpdate"]!.GetValue<string>());
+        Assert.Equal("Compaction", update["update"]!["title"]!.GetValue<string>());
+        Assert.Equal("other", update["update"]!["kind"]!.GetValue<string>());
+        var text = update["update"]!["content"]![0]!["content"]!["text"]!.GetValue<string>();
+        Assert.Equal("summary janus-0.7", text);
+    }
+
+    [Fact]
+    public async Task PromptAndLoadProjectCompactionToolCall()
+    {
+        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "summary janus-0.7");
+        try
+        {
+            var data = Path.Combine(Path.GetTempPath(), "janus-acp-compact-" + Guid.NewGuid().ToString("N"));
+            string sessionId;
+            await using (var fixture = await AcpPipeFixture.StartAsync(data))
+            {
+                await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+                var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+                sessionId = created["sessionId"]!.GetValue<string>();
+                var first = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+                Assert.Equal("end_turn", first.Result["stopReason"]!.GetValue<string>());
+                var second = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "continue" }]);
+                Assert.Equal("end_turn", second.Result["stopReason"]!.GetValue<string>());
+                Assert.Contains("tool_call", second.Updates);
+                var compaction = fixture.Host.FindThread(sessionId)!.Turns[1].Items.OfType<Janus.Ahp.Item.Compaction>().Single();
+                Assert.Equal("summary janus-0.7", compaction.summary);
+            }
+
+            await using var restarted = await AcpPipeFixture.StartAsync(data);
+            var initialized = await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("mcp"));
+            Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("fs"));
+            Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("terminal"));
+            await restarted.RequestAsync("session/load", new
+            {
+                sessionId,
+                cwd = restarted.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            var loaded = restarted.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update");
+            var titles = loaded
+                .Select(message => message["params"]!["update"]?["title"]?.GetValue<string>())
+                .Where(title => !string.IsNullOrWhiteSpace(title))
+                .ToList();
+            Assert.Contains("Compaction", titles);
+            var replayed = restarted.Host.FindThread(sessionId)!.Turns[1].Items.OfType<Janus.Ahp.Item.Compaction>().Single();
+            Assert.Equal("summary janus-0.7", replayed.summary);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+        }
+    }
+
     private static IReadOnlyList<string> ItemKinds(JanusHost host, string sessionId)
     {
         var thread = host.FindThread(sessionId) ?? throw new InvalidOperationException("Thread missing.");
