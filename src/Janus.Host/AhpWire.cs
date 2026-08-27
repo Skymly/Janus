@@ -153,6 +153,7 @@ internal sealed class TurnSnapshotDto
 {
     public string Id { get; set; } = "";
     public string Status { get; set; } = "";
+    public string? Error { get; set; }
     public Codec.ItemDto[] Items { get; set; } = [];
 }
 
@@ -196,6 +197,7 @@ internal static class AhpSnapshot
         {
             Id = turn.Id,
             Status = turn.Status.ToString(),
+            Error = turn.ErrorOrNull,
             Items = turn.Items.Select(Codec.itemToDto).ToArray()
         };
 
@@ -210,7 +212,11 @@ internal static class AhpSnapshot
             string.IsNullOrEmpty(dto.QueuedText) ? FSharpOption<string>.None : FSharpOption<string>.Some(dto.QueuedText));
 
     private static Turn ReadTurn(TurnSnapshotDto dto) =>
-        new(dto.Id, ReadTurnStatus(dto.Status), ListModule.OfSeq((dto.Items ?? []).Select(Codec.itemFromDto)), FSharpOption<string>.None);
+        new(
+            dto.Id,
+            ReadTurnStatus(dto.Status),
+            ListModule.OfSeq((dto.Items ?? []).Select(Codec.itemFromDto)),
+            string.IsNullOrEmpty(dto.Error) ? FSharpOption<string>.None : FSharpOption<string>.Some(dto.Error));
 
     private static TurnStatus ReadTurnStatus(string? status) => status switch
     {
