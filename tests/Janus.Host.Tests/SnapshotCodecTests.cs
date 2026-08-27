@@ -18,25 +18,7 @@ public class SnapshotCodecTests
             "p1",
             "Edit",
             ListModule.OfSeq([new PlanStep("s1", "Write", PlanStepStatus.Completed)]));
-        var turn = new Turn(
-            "turn2",
-            TurnStatus.Completed,
-            ListModule.OfSeq([compaction, call, plan]),
-            FSharpOption<string>.None);
-        var thread = new Janus.Ahp.Thread(
-            "t1",
-            "Demo",
-            "ws",
-            "coding",
-            FSharpOption<string>.None,
-            ListModule.OfSeq([turn]),
-            FSharpOption<string>.Some("queued next"));
-        var session = new Session(
-            "default",
-            ListModule.OfSeq([thread]),
-            ListModule.OfSeq(Array.Empty<Changeset>()),
-            ListModule.OfSeq(Array.Empty<Terminal>()),
-            FSharpOption<string>.None);
+        var session = SessionBuilder.WithItems("queued next", compaction, call, plan);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
         var restoredThread = restored.TryThreadOrNull("t1")!;
@@ -62,7 +44,7 @@ public class SnapshotCodecTests
         var upserted = Assert.IsType<Janus.Ahp.Action.ItemUpserted>(fromJsonl);
         var jsonlItem = Assert.IsType<Item.Compaction>(upserted.item);
 
-        var session = SessionWith(item);
+        var session = SessionBuilder.WithItems("", item);
         var fromSnapshot = AhpSnapshot.Read(AhpSnapshot.Write(session))
             .TryThreadOrNull("t1")!.Turns[0].Items.OfType<Item.Compaction>().Single();
 
@@ -75,8 +57,9 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotPreservesTitleAfterTurnStartedRetitle()
     {
-        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
-        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "remember janus-0.11")));
+        var started = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "remember janus-0.11"));
         Assert.Contains("janus-0.11", started.TryThreadOrNull("t1")!.Title);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(started));
@@ -87,9 +70,10 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotPreservesFailedTurnError()
     {
-        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
-        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
-        var failed = Unwrap(Reducer.reduce(started, AhpAction.NewTurnFailed("t1", "turn1", "boom janus-0.12")));
+        var failed = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello"),
+            AhpAction.NewTurnFailed("t1", "turn1", "boom janus-0.12"));
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(failed));
         Assert.Equal("boom janus-0.12", restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
         Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
@@ -98,9 +82,10 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotAndJsonlAgreeAbortedTurn()
     {
-        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
-        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
-        var aborted = Unwrap(Reducer.reduce(started, AhpAction.NewTurnAborted("t1", "turn1", "")));
+        var aborted = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello"),
+            AhpAction.NewTurnAborted("t1", "turn1", ""));
         Assert.True(aborted.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(aborted));
@@ -120,9 +105,10 @@ public class SnapshotCodecTests
     {
         foreach (var reason in new[] { "interrupted", "leftover" })
         {
-            var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
-            var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
-            var aborted = Unwrap(Reducer.reduce(started, AhpAction.NewTurnAborted("t1", "turn1", reason)));
+            var aborted = SessionBuilder.Reduce(
+                AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"),
+                AhpAction.NewTurnStarted("t1", "turn1", "hello"),
+                AhpAction.NewTurnAborted("t1", "turn1", reason));
             var restored = AhpSnapshot.Read(AhpSnapshot.Write(aborted));
             Assert.Equal(reason, restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
             Assert.True(restored.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
@@ -151,9 +137,10 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotPreservesFocusedThreadId()
     {
-        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "A", "ws", "coding")));
-        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
-        var withEmpty = Unwrap(Reducer.reduce(started, AhpAction.NewThreadCreated("t2", "B", "ws", "coding")));
+        var withEmpty = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "A", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello"),
+            AhpAction.NewThreadCreated("t2", "B", "ws", "coding"));
         Assert.Equal("t1", OptionModule.ToObj(withEmpty.FocusedThreadId));
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(withEmpty));
@@ -164,9 +151,9 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotWithoutFocusedThreadIdLoadsNone()
     {
-        var started = Unwrap(Reducer.reduce(
-            Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "A", "ws", "coding"))),
-            AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+        var started = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "A", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello"));
         var dto = AhpSnapshot.Write(started);
         dto.FocusedThreadId = null;
         var restored = AhpSnapshot.Read(dto);
@@ -177,9 +164,9 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotWithoutErrorFieldLoadsNone()
     {
-        var started = Unwrap(Reducer.reduce(
-            Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"))),
-            AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+        var started = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello"));
         var dto = AhpSnapshot.Write(started);
         dto.Threads[0].Turns[0].Error = null;
         var restored = AhpSnapshot.Read(dto);
@@ -189,10 +176,11 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotAndJsonlAgreeForkedFrom()
     {
-        var session = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "First", "ws", "coding")));
-        session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnStarted("t1", "turn1", "first")));
-        session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnCompleted("t1", "turn1")));
-        session = Unwrap(Reducer.reduce(session, AhpAction.NewThreadForked("t2", "t1", "turn1")));
+        var session = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "First", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "first"),
+            AhpAction.NewTurnCompleted("t1", "turn1"),
+            AhpAction.NewThreadForked("t2", "t1", "turn1"));
         Assert.Equal("t1", session.TryThreadOrNull("t2")!.ForkedFromOrNull);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
@@ -212,9 +200,10 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotAndJsonlAgreeQueuedText()
     {
-        var session = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "First", "ws", "coding")));
-        session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnStarted("t1", "turn1", "first")));
-        session = Unwrap(Reducer.reduce(session, AhpAction.NewThreadPromptQueued("t1", "remember janus-0.18")));
+        var session = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "First", "ws", "coding"),
+            AhpAction.NewTurnStarted("t1", "turn1", "first"),
+            AhpAction.NewThreadPromptQueued("t1", "remember janus-0.18"));
         Assert.Equal("remember janus-0.18", session.TryThreadOrNull("t1")!.QueuedTextOrNull);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
@@ -233,8 +222,9 @@ public class SnapshotCodecTests
     [Fact]
     public void SnapshotAndJsonlAgreeMode()
     {
-        var session = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "First", "ws", "coding")));
-        session = Unwrap(Reducer.reduce(session, AhpAction.NewThreadCreated("t2", "Notes", "ws", "cowork")));
+        var session = SessionBuilder.Reduce(
+            AhpAction.NewThreadCreated("t1", "First", "ws", "coding"),
+            AhpAction.NewThreadCreated("t2", "Notes", "ws", "cowork"));
         Assert.Equal("coding", session.TryThreadOrNull("t1")!.Mode);
         Assert.Equal("cowork", session.TryThreadOrNull("t2")!.Mode);
 
@@ -252,32 +242,4 @@ public class SnapshotCodecTests
         Assert.Equal("ThreadCreated", Codec.toDto(action).Type);
     }
 
-    private static Session Unwrap(Microsoft.FSharp.Core.FSharpResult<Session, ReduceError> result)
-    {
-        if (result.IsError)
-        {
-            throw new InvalidOperationException(result.ErrorValue.ToString());
-        }
-
-        return result.ResultValue;
-    }
-
-    private static Session SessionWith(Item item)
-    {
-        var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq([item]), FSharpOption<string>.None);
-        var thread = new Janus.Ahp.Thread(
-            "t1",
-            "Demo",
-            "ws",
-            "coding",
-            FSharpOption<string>.None,
-            ListModule.OfSeq([turn]),
-            FSharpOption<string>.None);
-        return new Session(
-            "default",
-            ListModule.OfSeq([thread]),
-            ListModule.OfSeq(Array.Empty<Changeset>()),
-            ListModule.OfSeq(Array.Empty<Terminal>()),
-            FSharpOption<string>.None);
-    }
 }
