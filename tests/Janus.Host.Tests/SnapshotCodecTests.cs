@@ -1,0 +1,89 @@
+using Janus.Ahp;
+using Janus.Host;
+using Microsoft.FSharp.Collections;
+using Microsoft.FSharp.Core;
+using AhpAction = Janus.Ahp.Action;
+
+namespace Janus.Host.Tests;
+
+public class SnapshotCodecTests
+{
+    [Fact]
+    public void SnapshotRoundtripKeepsCompactionQueueToolCallAndPlan()
+    {
+        var compaction = Item.NewCompaction("c1", "summary janus-0.10", "turn1");
+        var call = Item.NewToolCall("tc1", "env", "echo", "hi", CommandStatus.Completed, "hi");
+        var plan = Item.NewPlan(
+            "p1",
+            "Edit",
+            ListModule.OfSeq([new PlanStep("s1", "Write", PlanStepStatus.Completed)]));
+        var turn = new Turn(
+            "turn2",
+            TurnStatus.Completed,
+            ListModule.OfSeq([compaction, call, plan]));
+        var thread = new Janus.Ahp.Thread(
+            "t1",
+            "Demo",
+            "ws",
+            "coding",
+            FSharpOption<string>.None,
+            ListModule.OfSeq([turn]),
+            FSharpOption<string>.Some("queued next"));
+        var session = new Session(
+            "default",
+            ListModule.OfSeq([thread]),
+            ListModule.OfSeq(Array.Empty<Changeset>()),
+            ListModule.OfSeq(Array.Empty<Terminal>()));
+
+        var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
+        var restoredThread = restored.TryThreadOrNull("t1")!;
+        Assert.Equal("queued next", restoredThread.QueuedTextOrNull);
+        var items = restoredThread.Turns[0].Items;
+        var backCompaction = items.OfType<Item.Compaction>().Single();
+        Assert.Equal("summary janus-0.10", backCompaction.summary);
+        Assert.Equal("turn1", backCompaction.compactedThroughTurnId);
+        var backCall = items.OfType<Item.ToolCall>().Single();
+        Assert.Equal("env", backCall.server);
+        Assert.Equal("echo", backCall.name);
+        var backPlan = items.OfType<Item.Plan>().Single();
+        Assert.Equal("Edit", backPlan.title);
+        Assert.True(backPlan.steps[0].Status.IsCompleted);
+    }
+
+    [Fact]
+    public void JsonlAndSnapshotAgreeOnCompactionThroughTurn()
+    {
+        var item = Item.NewCompaction("c1", "summary", "turn1");
+        var action = AhpAction.NewItemUpserted("t1", "turn2", item);
+        var fromJsonl = Codec.ofDto(Codec.toDto(action));
+        var upserted = Assert.IsType<Janus.Ahp.Action.ItemUpserted>(fromJsonl);
+        var jsonlItem = Assert.IsType<Item.Compaction>(upserted.item);
+
+        var session = SessionWith(item);
+        var fromSnapshot = AhpSnapshot.Read(AhpSnapshot.Write(session))
+            .TryThreadOrNull("t1")!.Turns[0].Items.OfType<Item.Compaction>().Single();
+
+        Assert.Equal(jsonlItem.compactedThroughTurnId, fromSnapshot.compactedThroughTurnId);
+        Assert.Equal("turn1", fromSnapshot.compactedThroughTurnId);
+        Assert.Equal("", Codec.toDto(action).Kind);
+        Assert.Equal("turn1", Codec.toDto(action).CompactedThroughTurnId);
+    }
+
+    private static Session SessionWith(Item item)
+    {
+        var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq([item]));
+        var thread = new Janus.Ahp.Thread(
+            "t1",
+            "Demo",
+            "ws",
+            "coding",
+            FSharpOption<string>.None,
+            ListModule.OfSeq([turn]),
+            FSharpOption<string>.None);
+        return new Session(
+            "default",
+            ListModule.OfSeq([thread]),
+            ListModule.OfSeq(Array.Empty<Changeset>()),
+            ListModule.OfSeq(Array.Empty<Terminal>()));
+    }
+}

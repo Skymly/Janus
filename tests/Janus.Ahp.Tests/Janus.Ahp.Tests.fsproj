@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="ReducerTests.fs" />
     <Compile Include="ModeTests.fs" />
+    <Compile Include="CodecTests.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />

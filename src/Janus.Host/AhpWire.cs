@@ -153,22 +153,7 @@ internal sealed class TurnSnapshotDto
 {
     public string Id { get; set; } = "";
     public string Status { get; set; } = "";
-    public ItemSnapshotDto[] Items { get; set; } = [];
-}
-
-internal sealed class ItemSnapshotDto
-{
-    public string Kind { get; set; } = "";
-    public string Id { get; set; } = "";
-    public string Text { get; set; } = "";
-    public string Command { get; set; } = "";
-    public string Status { get; set; } = "";
-    public string Output { get; set; } = "";
-    public string Path { get; set; } = "";
-    public string Patch { get; set; } = "";
-    public string ApprovalId { get; set; } = "";
-    public string ApprovalKind { get; set; } = "";
-    public string Steps { get; set; } = "";
+    public Codec.ItemDto[] Items { get; set; } = [];
 }
 
 internal static class AhpSnapshot
@@ -211,65 +196,8 @@ internal static class AhpSnapshot
         {
             Id = turn.Id,
             Status = turn.Status.ToString(),
-            Items = turn.Items.Select(WriteItem).ToArray()
+            Items = turn.Items.Select(Codec.itemToDto).ToArray()
         };
-
-    private static ItemSnapshotDto WriteItem(Item item) => item switch
-    {
-        Item.UserMessage message => new ItemSnapshotDto { Kind = "UserMessage", Id = message.id, Text = message.text },
-        Item.AgentMessage message => new ItemSnapshotDto { Kind = "AgentMessage", Id = message.id, Text = message.text },
-        Item.Reasoning reasoning => new ItemSnapshotDto { Kind = "Reasoning", Id = reasoning.id, Text = reasoning.text },
-        Item.CommandExecution command => new ItemSnapshotDto
-        {
-            Kind = "CommandExecution",
-            Id = command.id,
-            Command = command.command,
-            Status = command.status.ToString(),
-            Output = command.output
-        },
-        Item.FileChange change => new ItemSnapshotDto
-        {
-            Kind = "FileChange",
-            Id = change.id,
-            Path = change.path,
-            Patch = change.patch,
-            Status = change.status.ToString()
-        },
-        Item.Approval approval => new ItemSnapshotDto
-        {
-            Kind = "Approval",
-            Id = approval.id,
-            ApprovalId = approval.approvalId,
-            ApprovalKind = approval.kind,
-            Text = approval.summary,
-            Status = approval.status.ToString()
-        },
-        Item.ToolCall call => new ItemSnapshotDto
-        {
-            Kind = "ToolCall",
-            Id = call.id,
-            Text = call.arguments,
-            Command = call.name,
-            Status = call.status.ToString(),
-            Output = call.output,
-            ApprovalKind = call.server
-        },
-        Item.Plan plan => new ItemSnapshotDto
-        {
-            Kind = "Plan",
-            Id = plan.id,
-            Text = plan.title,
-            Steps = string.Join("\n", plan.steps.Select(step => $"{step.Id}\t{step.Label}\t{step.Status}"))
-        },
-        Item.Compaction compaction => new ItemSnapshotDto
-        {
-            Kind = "Compaction",
-            Id = compaction.id,
-            Text = compaction.summary,
-            ApprovalKind = compaction.compactedThroughTurnId
-        },
-        _ => throw new InvalidOperationException("Unknown item.")
-    };
 
     private static Janus.Ahp.Thread ReadThread(ThreadSnapshotDto dto) =>
         new(
@@ -282,7 +210,7 @@ internal static class AhpSnapshot
             string.IsNullOrEmpty(dto.QueuedText) ? FSharpOption<string>.None : FSharpOption<string>.Some(dto.QueuedText));
 
     private static Turn ReadTurn(TurnSnapshotDto dto) =>
-        new(dto.Id, ReadTurnStatus(dto.Status), ListModule.OfSeq((dto.Items ?? []).Select(ReadItem)));
+        new(dto.Id, ReadTurnStatus(dto.Status), ListModule.OfSeq((dto.Items ?? []).Select(Codec.itemFromDto)));
 
     private static TurnStatus ReadTurnStatus(string? status) => status switch
     {
@@ -292,65 +220,12 @@ internal static class AhpSnapshot
         _ => TurnStatus.InProgress
     };
 
-    private static Item ReadItem(ItemSnapshotDto dto) => dto.Kind switch
-    {
-        "UserMessage" => Item.NewUserMessage(dto.Id, dto.Text ?? ""),
-        "AgentMessage" => Item.NewAgentMessage(dto.Id, dto.Text ?? ""),
-        "Reasoning" => Item.NewReasoning(dto.Id, dto.Text ?? ""),
-        "CommandExecution" => Item.NewCommandExecution(
-            dto.Id,
-            dto.Command ?? "",
-            ReadCommandStatus(dto.Status),
-            dto.Output ?? ""),
-        "FileChange" => Item.NewFileChange(
-            dto.Id,
-            dto.Path ?? "",
-            dto.Patch ?? "",
-            ReadFileStatus(dto.Status)),
-        "Approval" => Item.NewApproval(
-            dto.Id,
-            string.IsNullOrEmpty(dto.ApprovalId) ? dto.Id : dto.ApprovalId,
-            string.IsNullOrEmpty(dto.ApprovalKind) ? "write" : dto.ApprovalKind,
-            dto.Text ?? "",
-            ReadApprovalStatus(dto.Status)),
-        "ToolCall" => Item.NewToolCall(
-            dto.Id,
-            dto.ApprovalKind ?? "env",
-            dto.Command ?? "",
-            dto.Text ?? "",
-            ReadCommandStatus(dto.Status),
-            dto.Output ?? ""),
-        "Plan" => Item.NewPlan(
-            dto.Id,
-            dto.Text ?? "",
-            ListModule.OfSeq(ReadPlanSteps(dto.Steps))),
-        "Compaction" => Item.NewCompaction(dto.Id, dto.Text ?? "", dto.ApprovalKind ?? ""),
-        _ => throw new InvalidOperationException("Unknown item kind " + dto.Kind)
-    };
-
-    private static CommandStatus ReadCommandStatus(string? status) => status switch
-    {
-        "Completed" => CommandStatus.Completed,
-        "Failed" => CommandStatus.Failed,
-        "Declined" => CommandStatus.Declined,
-        _ => CommandStatus.Running
-    };
-
     private static FileChangeStatus ReadFileStatus(string? status) => status switch
     {
         "Applied" => FileChangeStatus.Applied,
         "Declined" => FileChangeStatus.Declined,
         _ => FileChangeStatus.Proposed
     };
-
-    private static ApprovalStatus ReadApprovalStatus(string? status) => status switch
-    {
-        "Accepted" => ApprovalStatus.Accepted,
-        "Declined" => ApprovalStatus.Declined,
-        "AcceptedForSession" => ApprovalStatus.AcceptedForSession,
-        _ => ApprovalStatus.Pending
-    };
-
     private static ChangesetSnapshotDto WriteChangeset(Changeset changeset) =>
         new()
         {
@@ -372,31 +247,4 @@ internal static class AhpSnapshot
             dto.TurnId ?? "",
             ListModule.OfSeq((dto.Files ?? []).Select(file =>
                 new ChangesetFile(file.Path ?? "", file.Patch ?? "", ReadFileStatus(file.Status)))));
-
-    private static IEnumerable<PlanStep> ReadPlanSteps(string? steps)
-    {
-        if (string.IsNullOrWhiteSpace(steps))
-        {
-            yield break;
-        }
-
-        foreach (var line in steps.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var parts = line.Split('\t');
-            if (parts.Length < 2)
-            {
-                continue;
-            }
-
-            var status = parts.Length > 2 ? ReadPlanStatus(parts[2]) : PlanStepStatus.Pending;
-            yield return new PlanStep(parts[0], parts[1], status);
-        }
-    }
-
-    private static PlanStepStatus ReadPlanStatus(string? status) => status switch
-    {
-        "InProgress" => PlanStepStatus.InProgress,
-        "Completed" => PlanStepStatus.Completed,
-        _ => PlanStepStatus.Pending
-    };
 }
