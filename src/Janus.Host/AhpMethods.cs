@@ -1,0 +1,99 @@
+using System.Text.Json.Nodes;
+using Janus.Ahp;
+
+namespace Janus.Host;
+
+internal static class AhpMethods
+{
+    public const string Initialize = "initialize";
+    public const string Subscribe = "session/subscribe";
+    public const string ThreadCreate = "thread/create";
+    public const string TurnStart = "turn/start";
+    public const string TurnQueue = "turn/queue";
+    public const string TurnSteer = "turn/steer";
+    public const string TurnInterrupt = "turn/interrupt";
+    public const string ApprovalResolve = "approval/resolve";
+    public const string ThreadFork = "thread/fork";
+    public const string ThreadRollback = "thread/rollback";
+
+    public static readonly string[] HostMethodNames =
+    [
+        ThreadCreate,
+        TurnStart,
+        TurnQueue,
+        TurnSteer,
+        TurnInterrupt,
+        ApprovalResolve,
+        ThreadFork,
+        ThreadRollback
+    ];
+
+    public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
+        method switch
+        {
+            ThreadCreate => new ThreadIdResult
+            {
+                ThreadId = host.CreateThread(ReadString(@params, "title"), ReadString(@params, "workspace"), ReadString(@params, "mode")),
+                Ok = true
+            },
+            TurnStart => host.TryStartTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var startError)
+                ? OkResult.Success()
+                : OkResult.Fail(startError),
+            TurnQueue => host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError)
+                ? OkResult.Success()
+                : OkResult.Fail(queueError),
+            TurnSteer => host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError)
+                ? OkResult.Success()
+                : OkResult.Fail(steerError),
+            TurnInterrupt => host.Interrupt(ReadString(@params, "threadId"), out var interruptError)
+                ? OkResult.Success()
+                : OkResult.Fail(interruptError),
+            ApprovalResolve => new OkResult
+            {
+                Ok = host.ResolveApproval(
+                    ReadString(@params, "threadId"),
+                    ReadString(@params, "approvalId"),
+                    ReadDecision(@params))
+            },
+            ThreadFork => Fork(host, @params),
+            ThreadRollback => host.RollbackThread(ReadString(@params, "threadId"), ReadCount(@params), out var rollbackError)
+                ? OkResult.Success()
+                : OkResult.Fail(rollbackError),
+            _ => OkResult.Fail("Unknown method: " + method)
+        };
+
+    private static ThreadIdResult Fork(IAhpClient host, JsonNode? @params)
+    {
+        var forked = host.ForkThread(ReadString(@params, "threadId"), ReadString(@params, "turnId"), out var forkError);
+        return new ThreadIdResult { ThreadId = forked, Ok = forked is not null, Error = forkError };
+    }
+
+    private static string ReadString(JsonNode? @params, string name) =>
+        @params?[name]?.GetValue<string>() ?? "";
+
+    private static int ReadCount(JsonNode? @params)
+    {
+        if (@params?["count"] is JsonValue count && count.TryGetValue<int>(out var value))
+        {
+            return value;
+        }
+
+        if (@params?["n"] is JsonValue n && n.TryGetValue<int>(out var nValue))
+        {
+            return nValue;
+        }
+
+        return 0;
+    }
+
+    private static Janus.Runtime.ApprovalDecision ReadDecision(JsonNode? @params)
+    {
+        var decision = @params?["decision"]?.GetValue<string>();
+        return decision switch
+        {
+            "Decline" => Janus.Runtime.ApprovalDecision.Decline,
+            "AcceptForSession" => Janus.Runtime.ApprovalDecision.AcceptForSession,
+            _ => Janus.Runtime.ApprovalDecision.Accept
+        };
+    }
+}

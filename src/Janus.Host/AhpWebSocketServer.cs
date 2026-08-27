@@ -156,96 +156,21 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
     private object Handle(Connection connection, string method, JsonNode? @params)
     {
-        switch (method)
+        if (method == AhpMethods.Initialize)
         {
-            case "initialize":
-                return new InitializeResult { SessionId = _host.Snapshot.Id };
-            case "session/subscribe":
-                lock (_sync)
-                {
-                    connection.Subscribed = true;
-                    return new SubscribeResult { Seq = _seq, Snapshot = AhpSnapshot.Write(_snapshot) };
-                }
-            case "thread/create":
-                return new ThreadIdResult
-                {
-                    ThreadId = _host.CreateThread(
-                        ReadString(@params, "title"),
-                        ReadString(@params, "workspace"),
-                        ReadString(@params, "mode")),
-                    Ok = true
-                };
-            case "turn/start":
-                return _host.TryStartTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var startError)
-                    ? OkResult.Success()
-                    : OkResult.Fail(startError);
-            case "turn/queue":
-                return _host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError)
-                    ? OkResult.Success()
-                    : OkResult.Fail(queueError);
-            case "turn/steer":
-                return _host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError)
-                    ? OkResult.Success()
-                    : OkResult.Fail(steerError);
-            case "turn/interrupt":
-                return _host.Interrupt(ReadString(@params, "threadId"), out var interruptError)
-                    ? OkResult.Success()
-                    : OkResult.Fail(interruptError);
-            case "approval/resolve":
-                return new OkResult
-                {
-                    Ok = _host.ResolveApproval(
-                        ReadString(@params, "threadId"),
-                        ReadString(@params, "approvalId"),
-                        ReadDecision(@params))
-                };
-            case "thread/fork":
+            return new InitializeResult { SessionId = _host.Snapshot.Id };
+        }
+
+        if (method == AhpMethods.Subscribe)
+        {
+            lock (_sync)
             {
-                var forked = _host.ForkThread(
-                    ReadString(@params, "threadId"),
-                    ReadString(@params, "turnId"),
-                    out var forkError);
-                return new ThreadIdResult { ThreadId = forked, Ok = forked is not null, Error = forkError };
+                connection.Subscribed = true;
+                return new SubscribeResult { Seq = _seq, Snapshot = AhpSnapshot.Write(_snapshot) };
             }
-            case "thread/rollback":
-                return _host.RollbackThread(
-                    ReadString(@params, "threadId"),
-                    ReadCount(@params),
-                    out var rollbackError)
-                    ? OkResult.Success()
-                    : OkResult.Fail(rollbackError);
-            default:
-                return OkResult.Fail("Unknown method: " + method);
-        }
-    }
-
-    private static string ReadString(JsonNode? @params, string name) =>
-        @params?[name]?.GetValue<string>() ?? "";
-
-    private static int ReadCount(JsonNode? @params)
-    {
-        if (@params?["count"] is JsonValue count && count.TryGetValue<int>(out var value))
-        {
-            return value;
         }
 
-        if (@params?["n"] is JsonValue n && n.TryGetValue<int>(out var nValue))
-        {
-            return nValue;
-        }
-
-        return 0;
-    }
-
-    private static Janus.Runtime.ApprovalDecision ReadDecision(JsonNode? @params)
-    {
-        var decision = @params?["decision"]?.GetValue<string>();
-        return decision switch
-        {
-            "Decline" => Janus.Runtime.ApprovalDecision.Decline,
-            "AcceptForSession" => Janus.Runtime.ApprovalDecision.AcceptForSession,
-            _ => Janus.Runtime.ApprovalDecision.Accept
-        };
+        return AhpMethods.Dispatch(_host, method, @params);
     }
 
     private static async Task<WebSocket> AcceptWebSocketAsync(TcpClient tcp, CancellationToken cancellationToken)
