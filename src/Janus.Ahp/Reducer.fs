@@ -78,7 +78,8 @@ let private remapItem threadId item =
 let private remapTurn threadId (turn: Turn) : Turn =
     { Id = remapId threadId turn.Id
       Status = turn.Status
-      Items = turn.Items |> List.map (remapItem threadId) }
+      Items = turn.Items |> List.map (remapItem threadId)
+      Error = turn.Error }
 
 let private prefixThrough turnId (turns: Turn list) : Turn list option =
     let rec loop (acc: Turn list) (rest: Turn list) =
@@ -136,7 +137,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                 let turn =
                     { Id = turnId
                       Status = TurnStatus.InProgress
-                      Items = [ UserMessage(turnId + ":user", userText) ] }
+                      Items = [ UserMessage(turnId + ":user", userText) ]
+                      Error = None }
                 let titled =
                     if System.String.IsNullOrWhiteSpace thread.Title || thread.Title = "Thread" then
                         titleFromUserText userText
@@ -182,13 +184,13 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.map (fun (thread, turn) ->
-            replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Completed }))
+            replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Completed; Error = None }))
 
-    | TurnFailed(threadId, turnId, _) ->
+    | TurnFailed(threadId, turnId, error) ->
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.map (fun (thread, turn) ->
-            replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Failed }))
+            replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Failed; Error = Some error }))
 
     | TurnAborted(threadId, turnId) ->
         requireThread session threadId

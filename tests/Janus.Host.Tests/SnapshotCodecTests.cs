@@ -20,7 +20,8 @@ public class SnapshotCodecTests
         var turn = new Turn(
             "turn2",
             TurnStatus.Completed,
-            ListModule.OfSeq([compaction, call, plan]));
+            ListModule.OfSeq([compaction, call, plan]),
+            FSharpOption<string>.None);
         var thread = new Janus.Ahp.Thread(
             "t1",
             "Demo",
@@ -93,7 +94,7 @@ public class SnapshotCodecTests
 
     private static Session SessionWith(Item item)
     {
-        var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq([item]));
+        var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq([item]), FSharpOption<string>.None);
         var thread = new Janus.Ahp.Thread(
             "t1",
             "Demo",

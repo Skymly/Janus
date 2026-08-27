@@ -210,7 +210,7 @@ internal static class AhpSnapshot
             string.IsNullOrEmpty(dto.QueuedText) ? FSharpOption<string>.None : FSharpOption<string>.Some(dto.QueuedText));
 
     private static Turn ReadTurn(TurnSnapshotDto dto) =>
-        new(dto.Id, ReadTurnStatus(dto.Status), ListModule.OfSeq((dto.Items ?? []).Select(Codec.itemFromDto)));
+        new(dto.Id, ReadTurnStatus(dto.Status), ListModule.OfSeq((dto.Items ?? []).Select(Codec.itemFromDto)), FSharpOption<string>.None);
 
     private static TurnStatus ReadTurnStatus(string? status) => status switch
     {

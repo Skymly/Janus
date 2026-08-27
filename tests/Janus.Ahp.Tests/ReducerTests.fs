@@ -564,3 +564,28 @@ let blankTitleIsTreatedAsDefault () =
         |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "  ", "ws", "coding")))
         |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "named")))
     Assert.Equal("named", (Option.get (session.TryThread "t1")).Title)
+
+[<Fact>]
+let turnFailedStoresErrorAndAllowsNextTurn () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnFailed("t1", "turn1", "boom janus-0.12")))
+    let turn = (Option.get (session.TryThread "t1")).Turns.Head
+    Assert.Equal(TurnStatus.Failed, turn.Status)
+    Assert.Equal(Some "boom janus-0.12", turn.Error)
+    let next = unwrap (Reducer.reduce session (TurnStarted("t1", "turn2", "again")))
+    Assert.Equal(2, (Option.get (next.TryThread "t1")).Turns.Length)
+    match Codec.ofDto (Codec.toDto (TurnFailed("t1", "turn1", "boom janus-0.12"))) with
+    | TurnFailed("t1", "turn1", "boom janus-0.12") -> ()
+    | other -> failwithf "codec %A" other
+
+[<Fact>]
+let turnCompletedHasNoError () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+    Assert.Equal(None, (Option.get (session.TryThread "t1")).Turns.Head.Error)
