@@ -23,9 +23,10 @@ let threadLabel (session: Session) (thread: Thread) =
                 | Some sourceThread -> sourceThread.Title
                 | None -> sourceId
             thread.Title + " (fork of " + source + ")"
+    let withMode = baseLabel + " — " + thread.Mode
     match thread.QueuedText with
-    | Some _ -> baseLabel + " (queued)"
-    | None -> baseLabel
+    | Some _ -> withMode + " (queued)"
+    | None -> withMode
 
 
 type Model =
@@ -269,7 +270,7 @@ let view (model: Model) dispatch =
                                 let busy = thread.ActiveTurn.IsSome
                                 TextBlock.create [
                                     TextBlock.fontSize 18.
-                                    TextBlock.text (threadLabel model.Client.Snapshot thread + " — " + thread.Mode + " — " + thread.Workspace)
+                                    TextBlock.text (threadLabel model.Client.Snapshot thread + " — " + thread.Workspace)
                                 ]
 
                                 TextBlock.create [
