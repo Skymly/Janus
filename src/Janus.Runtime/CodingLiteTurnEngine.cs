@@ -221,7 +221,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             if (!await ApproveAsync(ApprovalKind.McpTool, approvalId, "MCP " + name))
             {
                 await _emit(new ToolCallEvent(
-                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, "Declined", string.Empty));
+                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, CommandExecutionStatus.Declined, string.Empty));
                 return "User declined the MCP tool.";
             }
 
@@ -231,13 +231,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     ? throw new InvalidOperationException("MCP is not configured.")
                     : await _mcp.CallAsync(name, text, _cancellationToken);
                 await _emit(new ToolCallEvent(
-                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, "Completed", output));
+                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, CommandExecutionStatus.Completed, output));
                 return output;
             }
             catch (Exception ex)
             {
                 await _emit(new ToolCallEvent(
-                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, "Failed", ex.Message));
+                    _request.ThreadId, _request.TurnId, itemId, "env", name, text, CommandExecutionStatus.Failed, ex.Message));
                 return ex.Message;
             }
         }
@@ -266,7 +266,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             if (!await ApproveAsync(ApprovalKind.WriteFile, approvalId, $"Write {path}"))
             {
                 await _emit(new FileChangeEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, "Declined"));
+                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Declined));
                 return "User declined the write.";
             }
 
@@ -279,7 +279,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
 
             await File.WriteAllTextAsync(full, contents);
             await _emit(new FileChangeEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, "Applied"));
+                _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Applied));
             return "Wrote " + path;
         }
 
@@ -289,7 +289,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             if (!await ApproveAsync(ApprovalKind.RunCommand, approvalId, command))
             {
                 await _emit(new CommandExecutionEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, "Declined", string.Empty));
+                    _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Declined, string.Empty));
                 return "User declined the command.";
             }
 
@@ -316,10 +316,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 var output = await process.StandardOutput.ReadToEndAsync(_cancellationToken)
                     + await process.StandardError.ReadToEndAsync(_cancellationToken);
                 await process.WaitForExitAsync(_cancellationToken);
-                var status = process.ExitCode == 0 ? "Completed" : "Failed";
+                var status = process.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
                 await _emit(new CommandExecutionEvent(
                     _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, status, output));
-                return output.Length == 0 ? status : output;
+                return output.Length == 0 ? status.ToString() : output;
             }
             catch (OperationCanceledException)
             {
@@ -362,7 +362,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 var parts = raw.Split(new[] { '|', '\t', ':' }, 3, StringSplitOptions.TrimEntries);
                 if (parts.Length == 1)
                 {
-                    parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[0], "Pending"));
+                    parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[0], PlanStepStatus.Pending));
                     continue;
                 }
 
@@ -371,28 +371,28 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     var status = NormalizeStepStatus(parts[0]);
                     if (status is not null)
                     {
-                        parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[1], status));
+                        parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[1], status.Value));
                     }
                     else
                     {
-                        parsed.Add(new PlanStepState(parts[0], parts[1], "Pending"));
+                        parsed.Add(new PlanStepState(parts[0], parts[1], PlanStepStatus.Pending));
                     }
 
                     continue;
                 }
 
-                parsed.Add(new PlanStepState(parts[0], parts[1], NormalizeStepStatus(parts[2]) ?? "Pending"));
+                parsed.Add(new PlanStepState(parts[0], parts[1], NormalizeStepStatus(parts[2]) ?? PlanStepStatus.Pending));
             }
 
             return parsed;
         }
 
-        private static string? NormalizeStepStatus(string value) => value.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant() switch
+        private static PlanStepStatus? NormalizeStepStatus(string value) => value.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant() switch
         {
-            "pending" => "Pending",
-            "inprogress" => "InProgress",
-            "completed" => "Completed",
-            "complete" => "Completed",
+            "pending" => PlanStepStatus.Pending,
+            "inprogress" => PlanStepStatus.InProgress,
+            "completed" => PlanStepStatus.Completed,
+            "complete" => PlanStepStatus.Completed,
             _ => null
         };
         private static void TryKill(System.Diagnostics.Process process)

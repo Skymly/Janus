@@ -30,8 +30,8 @@ public class ScriptedTurnEngineTests
         Assert.True(approvals.TryResolve("turn1:cmd", true));
 
         await run;
-        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
-        Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == "Completed");
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
+        Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Completed);
         Assert.Contains(events, e => e is TurnCompletedEvent);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
@@ -91,7 +91,7 @@ public class ScriptedTurnEngineTests
         Assert.True(approvals.TryResolve("turn1:cmd", true));
 
         await run;
-        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
     [Fact]
@@ -114,12 +114,12 @@ public class ScriptedTurnEngineTests
         var plans = events.OfType<PlanUpdatedEvent>().ToList();
         Assert.Equal(3, plans.Count);
         Assert.Equal("Edit README", plans[0].Title);
-        Assert.Equal("InProgress", plans[0].Steps[0].Status);
-        Assert.Equal("Pending", plans[0].Steps[1].Status);
-        Assert.Equal("Completed", plans[1].Steps[0].Status);
-        Assert.Equal("InProgress", plans[1].Steps[1].Status);
-        Assert.Equal("Completed", plans[2].Steps[0].Status);
-        Assert.Equal("Completed", plans[2].Steps[1].Status);
+        Assert.Equal(PlanStepStatus.InProgress, plans[0].Steps[0].Status);
+        Assert.Equal(PlanStepStatus.Pending, plans[0].Steps[1].Status);
+        Assert.Equal(PlanStepStatus.Completed, plans[1].Steps[0].Status);
+        Assert.Equal(PlanStepStatus.InProgress, plans[1].Steps[1].Status);
+        Assert.Equal(PlanStepStatus.Completed, plans[2].Steps[0].Status);
+        Assert.Equal(PlanStepStatus.Completed, plans[2].Steps[1].Status);
 
         var firstPlan = events.FindIndex(e => e is PlanUpdatedEvent);
         var file = events.FindIndex(e => e is FileChangeEvent);

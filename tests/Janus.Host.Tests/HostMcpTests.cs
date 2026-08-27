@@ -131,14 +131,14 @@ public class HostMcpTests
                 if (decision == RuntimeDecision.Decline)
                 {
                     yield return new ToolCallEvent(
-                        request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", "Declined", "");
+                        request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", CommandExecutionStatus.Declined, "");
                     yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
                     yield break;
                 }
             }
 
             yield return new ToolCallEvent(
-                request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", "Completed", "janus-0.5");
+                request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", CommandExecutionStatus.Completed, "janus-0.5");
             yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
         }
     }
