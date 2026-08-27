@@ -24,7 +24,8 @@ type ActionDto =
       SourceThreadId: string
       Count: int
       Mode: string
-      Steps: string }
+      Steps: string
+      CompactedThroughTurnId: string }
 
 let emptyDto =
     { Type = ""
@@ -48,7 +49,40 @@ let emptyDto =
       SourceThreadId = ""
       Count = 0
       Mode = ""
-      Steps = "" }
+      Steps = ""
+      CompactedThroughTurnId = "" }
+
+
+[<CLIMutable>]
+type ItemDto =
+    { Kind: string
+      Id: string
+      Text: string
+      Command: string
+      Status: string
+      Output: string
+      Path: string
+      Patch: string
+      ApprovalId: string
+      ApprovalKind: string
+      Server: string
+      Steps: string
+      CompactedThroughTurnId: string }
+
+let emptyItemDto =
+    { Kind = ""
+      Id = ""
+      Text = ""
+      Command = ""
+      Status = ""
+      Output = ""
+      Path = ""
+      Patch = ""
+      ApprovalId = ""
+      ApprovalKind = ""
+      Server = ""
+      Steps = ""
+      CompactedThroughTurnId = "" }
 
 let private encodeSteps (steps: PlanStep list) =
     steps
@@ -106,48 +140,139 @@ let private parseDecision accepted decision =
     | "Accept" -> Accept
     | _ -> if accepted then Accept else Decline
 
+
+let itemToDto item =
+    match item with
+    | UserMessage(id, text) -> { emptyItemDto with Kind = "UserMessage"; Id = id; Text = text }
+    | AgentMessage(id, text) -> { emptyItemDto with Kind = "AgentMessage"; Id = id; Text = text }
+    | Reasoning(id, text) -> { emptyItemDto with Kind = "Reasoning"; Id = id; Text = text }
+    | CommandExecution(id, command, status, output) ->
+        { emptyItemDto with Kind = "CommandExecution"; Id = id; Command = command; Status = string status; Output = output }
+    | FileChange(id, path, patch, status) ->
+        { emptyItemDto with Kind = "FileChange"; Id = id; Path = path; Patch = patch; Status = string status }
+    | Approval(id, approvalId, kind, summary, status) ->
+        { emptyItemDto with
+            Kind = "Approval"
+            Id = id
+            Text = summary
+            Status = string status
+            ApprovalId = approvalId
+            ApprovalKind = kind }
+    | ToolCall(id, server, name, arguments, status, output) ->
+        { emptyItemDto with
+            Kind = "ToolCall"
+            Id = id
+            Text = arguments
+            Command = name
+            Status = string status
+            Output = output
+            Server = server }
+    | Compaction(id, summary, through) ->
+        { emptyItemDto with Kind = "Compaction"; Id = id; Text = summary; CompactedThroughTurnId = through }
+    | Plan(id, title, steps) ->
+        { emptyItemDto with Kind = "Plan"; Id = id; Text = title; Steps = encodeSteps steps }
+
+let private parseCommandStatus value =
+    match value with
+    | "Completed" -> CommandStatus.Completed
+    | "Failed" -> CommandStatus.Failed
+    | "Declined" -> CommandStatus.Declined
+    | _ -> CommandStatus.Running
+
+let private parseFileStatus value =
+    match value with
+    | "Applied" -> FileChangeStatus.Applied
+    | "Declined" -> FileChangeStatus.Declined
+    | _ -> FileChangeStatus.Proposed
+
+let private parseApprovalStatus value =
+    match value with
+    | "Accepted" -> ApprovalStatus.Accepted
+    | "Declined" -> ApprovalStatus.Declined
+    | "AcceptedForSession" -> ApprovalStatus.AcceptedForSession
+    | _ -> ApprovalStatus.Pending
+
+let itemFromDto (dto: ItemDto) =
+    let through =
+        if not (System.String.IsNullOrWhiteSpace dto.CompactedThroughTurnId) then dto.CompactedThroughTurnId
+        elif not (System.String.IsNullOrWhiteSpace dto.ApprovalKind) then dto.ApprovalKind
+        else ""
+    let server =
+        if not (System.String.IsNullOrWhiteSpace dto.Server) then dto.Server
+        elif not (System.String.IsNullOrWhiteSpace dto.ApprovalKind) then dto.ApprovalKind
+        else ""
+    match dto.Kind with
+    | "UserMessage" -> UserMessage(dto.Id, dto.Text)
+    | "AgentMessage" -> AgentMessage(dto.Id, dto.Text)
+    | "Reasoning" -> Reasoning(dto.Id, dto.Text)
+    | "CommandExecution" -> CommandExecution(dto.Id, dto.Command, parseCommandStatus dto.Status, dto.Output)
+    | "FileChange" -> FileChange(dto.Id, dto.Path, dto.Patch, parseFileStatus dto.Status)
+    | "Approval" ->
+        let approvalId = if System.String.IsNullOrWhiteSpace dto.ApprovalId then dto.Id else dto.ApprovalId
+        let kind = if System.String.IsNullOrWhiteSpace dto.ApprovalKind then "write" else dto.ApprovalKind
+        Approval(dto.Id, approvalId, kind, dto.Text, parseApprovalStatus dto.Status)
+    | "ToolCall" -> ToolCall(dto.Id, server, dto.Command, dto.Text, parseCommandStatus dto.Status, dto.Output)
+    | "Compaction" -> Compaction(dto.Id, dto.Text, through)
+    | "Plan" -> Plan(dto.Id, dto.Text, decodeSteps dto.Steps)
+    | other -> failwithf "Unknown item kind %s" other
+
+let actionDtoFromItem (dto: ActionDto) : ItemDto =
+    let through =
+        if not (System.String.IsNullOrWhiteSpace dto.CompactedThroughTurnId) then dto.CompactedThroughTurnId
+        elif dto.ItemKind = "Compaction" then dto.Kind
+        else ""
+    let approvalId, approvalKind, server =
+        match dto.ItemKind with
+        | "Approval" ->
+            let parts = dto.Kind.Split('|')
+            let id = if parts.Length > 0 && parts[0] <> "" then parts[0] else dto.ItemId
+            let kind = if parts.Length > 1 then parts[1] else "write"
+            id, kind, ""
+        | "ToolCall" -> "", "", dto.Kind
+        | _ -> dto.ApprovalId, "", ""
+    { emptyItemDto with
+        Kind = dto.ItemKind
+        Id = dto.ItemId
+        Text = dto.ItemText
+        Command = dto.Command
+        Status = dto.Status
+        Output = dto.Output
+        Path = dto.Path
+        Patch = dto.Patch
+        ApprovalId = approvalId
+        ApprovalKind = approvalKind
+        Server = server
+        Steps = dto.Steps
+        CompactedThroughTurnId = through }
+
 let toDto action =
     match action with
     | ThreadCreated(threadId, title, workspace, mode) ->
         { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace; Mode = mode }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
-    | ItemUpserted(threadId, turnId, ToolCall(id, server, name, arguments, status, output)) ->
-        { emptyDto with
-            Type = "ItemUpserted"
-            ThreadId = threadId
-            TurnId = turnId
-            ItemKind = "ToolCall"
-            ItemId = id
-            ItemText = arguments
-            Command = name
-            Status = string status
-            Output = output
-            Kind = server }
-    | ItemUpserted(threadId, turnId, Plan(id, title, steps)) ->
-        { emptyDto with
-            Type = "ItemUpserted"
-            ThreadId = threadId
-            TurnId = turnId
-            ItemKind = "Plan"
-            ItemId = id
-            ItemText = title
-            Steps = encodeSteps steps }
     | ItemUpserted(threadId, turnId, item) ->
-        let kind, id, text, command, status, output, path, patch, extra = itemToParts item
+        let itemDto = itemToDto item
+        let extraKind =
+            match item with
+            | ToolCall(_, server, _, _, _, _) -> server
+            | Approval(_, approvalId, kind, _, _) -> approvalId + "|" + kind
+            | _ -> ""
         { emptyDto with
             Type = "ItemUpserted"
             ThreadId = threadId
             TurnId = turnId
-            ItemKind = kind
-            ItemId = id
-            ItemText = text
-            Command = command
-            Status = status
-            Output = output
-            Path = path
-            Patch = patch
-            Kind = extra }
+            ItemKind = itemDto.Kind
+            ItemId = itemDto.Id
+            ItemText = itemDto.Text
+            Command = itemDto.Command
+            Status = itemDto.Status
+            Output = itemDto.Output
+            Path = itemDto.Path
+            Patch = itemDto.Patch
+            Kind = extraKind
+            Steps = itemDto.Steps
+            CompactedThroughTurnId = itemDto.CompactedThroughTurnId }
     | ApprovalResolved(threadId, turnId, approvalId, decision) ->
         let accepted, name = decisionParts decision
         { emptyDto with
@@ -178,50 +303,13 @@ let toDto action =
     | ThreadPromptCleared(threadId) ->
         { emptyDto with Type = "ThreadPromptCleared"; ThreadId = threadId }
 
-let private parseCommandStatus value =
-    match value with
-    | "Completed" -> CommandStatus.Completed
-    | "Failed" -> CommandStatus.Failed
-    | "Declined" -> CommandStatus.Declined
-    | _ -> CommandStatus.Running
-
-let private parseFileStatus value =
-    match value with
-    | "Applied" -> FileChangeStatus.Applied
-    | "Declined" -> FileChangeStatus.Declined
-    | _ -> FileChangeStatus.Proposed
-
-let private parseApprovalStatus value =
-    match value with
-    | "Accepted" -> ApprovalStatus.Accepted
-    | "Declined" -> ApprovalStatus.Declined
-    | "AcceptedForSession" -> ApprovalStatus.AcceptedForSession
-    | _ -> ApprovalStatus.Pending
-
-let private itemFromDto dto =
-    match dto.ItemKind with
-    | "UserMessage" -> UserMessage(dto.ItemId, dto.ItemText)
-    | "AgentMessage" -> AgentMessage(dto.ItemId, dto.ItemText)
-    | "Reasoning" -> Reasoning(dto.ItemId, dto.ItemText)
-    | "CommandExecution" -> CommandExecution(dto.ItemId, dto.Command, parseCommandStatus dto.Status, dto.Output)
-    | "FileChange" -> FileChange(dto.ItemId, dto.Path, dto.Patch, parseFileStatus dto.Status)
-    | "Approval" ->
-        let parts = dto.Kind.Split('|')
-        let approvalId = if parts.Length > 0 && parts[0] <> "" then parts[0] else dto.ItemId
-        let kind = if parts.Length > 1 then parts[1] else "write"
-        Approval(dto.ItemId, approvalId, kind, dto.ItemText, parseApprovalStatus dto.Status)
-    | "ToolCall" -> ToolCall(dto.ItemId, dto.Kind, dto.Command, dto.ItemText, parseCommandStatus dto.Status, dto.Output)
-    | "Compaction" -> Compaction(dto.ItemId, dto.ItemText, dto.Kind)
-    | "Plan" -> Plan(dto.ItemId, dto.ItemText, decodeSteps dto.Steps)
-    | other -> failwithf "Unknown item kind %s" other
-
 let ofDto dto =
     match dto.Type with
     | "ThreadCreated" ->
         let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
         ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode)
     | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, dto.Text)
-    | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto dto)
+    | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto (actionDtoFromItem dto))
     | "ApprovalResolved" ->
         ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, parseDecision dto.Accepted dto.Decision)
     | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)

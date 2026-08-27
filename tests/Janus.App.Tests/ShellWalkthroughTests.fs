@@ -422,7 +422,7 @@ let private hasAppliedFile threadId (client: IAhpClient) =
         thread.Turns
         |> List.collect (fun turn -> turn.Items)
         |> List.exists (function
-            | FileChange(_, _, _, FileChangeStatus.Applied) -> true
+            | FileChange(_, _, _, Janus.Ahp.FileChangeStatus.Applied) -> true
             | _ -> false)
 
 let private hasApprovalKind (kindPart: string) threadId (client: IAhpClient) =
@@ -570,7 +570,7 @@ let scriptedTurnExposesPlanAndChangesetToView () =
         | Some(Plan(_, title, steps)) ->
             Assert.Equal("Edit README", title)
             Assert.Equal(2, steps.Length)
-            Assert.Equal(PlanStepStatus.Completed, steps.Tail.Head.Status)
+            Assert.Equal(Janus.Ahp.PlanStepStatus.Completed, steps.Tail.Head.Status)
         | other -> failwithf "expected Plan, got %A" other
 
         let changeset = List.exactlyOne (client.Snapshot.ChangesetsFor threadId)
