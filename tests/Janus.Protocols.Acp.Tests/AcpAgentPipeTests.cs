@@ -33,6 +33,7 @@ public class AcpAgentPipeTests
         Assert.False(capabilities.ContainsKey("mcp"));
         Assert.False(capabilities.ContainsKey("mcpCapabilities"));
         Assert.False(capabilities.ContainsKey("auth"));
+        Assert.False(capabilities.ContainsKey("queue"));
         Assert.False(HasDeclaredAuth(result));
 
         var modeIds = capabilities["sessionModes"]!.AsArray()
@@ -132,6 +133,8 @@ public class AcpAgentPipeTests
             prompt = new object[] { new { type = "text", text = "second" } }
         }));
         Assert.Contains("progress", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(fixture.Host.FindThread(sessionId)!.QueuedTextOrNull);
+        Assert.Equal(1, fixture.Host.FindThread(sessionId)!.Turns.Length);
         await fixture.NotifyAsync("session/cancel", new { sessionId });
         var cancelled = await first;
         Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
