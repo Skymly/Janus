@@ -977,3 +977,40 @@ let initFallsBackToLastThreadWhenNeverTurned () =
         let reinit, _ = init host workspace
         Assert.Equal(Some threadB, reinit.SelectedThreadId)
     }
+
+let private readShared path =
+    use fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+    use reader = new StreamReader(fs)
+    reader.ReadToEnd()
+
+[<Fact>]
+let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-resume-abort-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        let rollout = Path.Combine(root, "rollout.jsonl")
+        let host = new JanusHost(root, ScriptedTurnEngine())
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "hello" }
+        model <- fst (update Send model)
+        Assert.Equal("Turn started.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> host.FindActiveTurn threadId <> null)
+        let crashJsonl = readShared rollout
+        view model ignore |> ignore
+        do! host.DisposeAsync().AsTask()
+        File.WriteAllText(rollout, crashJsonl)
+        use resumed = new JanusHost(root, ScriptedTurnEngine())
+        let mutable resumedModel, _ = init resumed workspace
+        Assert.Equal(Some threadId, resumedModel.SelectedThreadId)
+        Assert.Equal(TurnStatus.Aborted, (requireThread threadId resumed).Turns.Head.Status)
+        Assert.True(isNull (resumed.FindActiveTurn threadId))
+        resumedModel <- { resumedModel with Composer = "again after crash" }
+        resumedModel <- fst (update Send resumedModel)
+        Assert.Equal("Turn started.", resumedModel.Status)
+        Assert.Equal(2, (requireThread threadId resumed).Turns.Length)
+        view resumedModel ignore |> ignore
+        resumedModel <- fst (update (Cancel threadId) resumedModel)
+    }
