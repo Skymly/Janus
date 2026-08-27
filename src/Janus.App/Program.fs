@@ -40,10 +40,9 @@ type App(client: IAhpClient, workspace: string) =
 module Program =
     [<EntryPoint>]
     let main args =
-        let dataDir = LocalAhp.DefaultDataDirectory
         let fake, workspace = ProgramArgs.parse args
         let session =
-            LocalAhp.ListenOrAttachAsync(dataDir, HostEngines.Create(fake), LocalAhp.ResolvePort())
+            HostEngines.ListenOrAttachAsync(fake)
                 .GetAwaiter()
                 .GetResult()
         try
