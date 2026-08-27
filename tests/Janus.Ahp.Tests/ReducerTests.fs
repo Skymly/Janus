@@ -37,6 +37,7 @@ let private itemShape item =
     | FileChange(_, path, patch, status) -> sprintf "F:%s:%s:%A" path patch status
     | Approval(_, _, kind, summary, status) -> sprintf "P:%s:%s:%A" kind summary status
     | ToolCall(_, server, name, arguments, status, output) -> sprintf "T:%s/%s:%A:%s:%s" server name status arguments output
+    | Compaction(_, summary, compactedThroughTurnId) -> sprintf "K:%s:%s" compactedThroughTurnId summary
     | Plan(_, title, steps) ->
         let rendered =
             steps
@@ -449,3 +450,52 @@ let toolCallUpsertsAndForkRemapsId () =
     | ToolCall(id, "env", "echo", "janus-0.5", CommandStatus.Completed, "janus-0.5") ->
         Assert.Equal("t2:tc1", id)
     | other -> failwithf "expected remapped ToolCall, got %A" other
+
+[<Fact>]
+let compactionUpsertsCodecAndForkRemapsId () =
+    let first = Compaction("k1", "kept janus-0.7", "turn1")
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "remember")))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", first)))
+        |> fun s -> unwrap (Reducer.reduce s (ItemUpserted("t1", "turn1", Compaction("k1", "summary janus-0.7", "turn1"))))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+
+    match (Option.get (session.TryThread "t1")).Turns.Head.Items
+          |> List.find (function Compaction _ -> true | _ -> false) with
+    | Compaction("k1", "summary janus-0.7", "turn1") -> ()
+    | other -> failwithf "expected upserted Compaction, got %A" other
+
+    match Codec.ofDto (Codec.toDto (ItemUpserted("t1", "turn1", Compaction("k1", "summary janus-0.7", "turn1")))) with
+    | ItemUpserted("t1", "turn1", Compaction("k1", "summary janus-0.7", "turn1")) -> ()
+    | other -> failwithf "codec failed: %A" other
+
+    let sourceCompaction =
+        (Option.get (session.TryThread "t1")).Turns.Head.Items
+        |> List.find (function Compaction _ -> true | _ -> false)
+    let forked = unwrap (Reducer.reduce session (ThreadForked("t2", "t1", "turn1")))
+    match (Option.get (forked.TryThread "t1")).Turns.Head.Items
+          |> List.find (function Compaction _ -> true | _ -> false) with
+    | item when item = sourceCompaction -> ()
+    | other -> failwithf "source Compaction changed: %A" other
+
+    match (Option.get (forked.TryThread "t2")).Turns.Head.Items
+          |> List.find (function Compaction _ -> true | _ -> false) with
+    | Compaction(id, "summary janus-0.7", through) ->
+        Assert.Equal("t2:k1", id)
+        Assert.Equal("t2:turn1", through)
+    | other -> failwithf "expected remapped Compaction, got %A" other
+
+[<Fact>]
+let oldRolloutWithoutCompactionStillReplays () =
+    let session =
+        Reducer.replay
+            [ ThreadCreated("t1", "First", "ws", "coding")
+              TurnStarted("t1", "turn1", "hello")
+              ItemUpserted("t1", "turn1", AgentMessage("a1", "done"))
+              TurnCompleted("t1", "turn1") ]
+
+    let items = (Option.get (session.TryThread "t1")).Turns.Head.Items
+    Assert.Equal(2, items.Length)
+    Assert.Empty(items |> List.choose (function Compaction _ -> Some 1 | _ -> None))

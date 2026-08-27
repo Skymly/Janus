@@ -41,6 +41,7 @@ type Item =
     | Approval of id: string * approvalId: string * kind: string * summary: string * status: ApprovalStatus
     | Plan of id: string * title: string * steps: PlanStep list
     | ToolCall of id: string * server: string * name: string * arguments: string * status: CommandStatus * output: string
+    | Compaction of id: string * summary: string * compactedThroughTurnId: string
 
 module Item =
     let id item =
@@ -52,7 +53,8 @@ module Item =
         | FileChange(id, _, _, _)
         | Approval(id, _, _, _, _)
         | Plan(id, _, _)
-        | ToolCall(id, _, _, _, _, _) -> id
+        | ToolCall(id, _, _, _, _, _)
+        | Compaction(id, _, _) -> id
 
     let upsert items item =
         let itemId = id item
