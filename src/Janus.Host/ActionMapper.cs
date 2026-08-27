@@ -3,6 +3,11 @@ using Microsoft.FSharp.Collections;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
 using AhpDecision = Janus.Ahp.ApprovalDecision;
+using AhpCommandStatus = Janus.Ahp.CommandStatus;
+using AhpFileStatus = Janus.Ahp.FileChangeStatus;
+using AhpPlanStatus = Janus.Ahp.PlanStepStatus;
+using RuntimeFileStatus = Janus.Runtime.FileChangeStatus;
+using RuntimePlanStatus = Janus.Runtime.PlanStepStatus;
 
 namespace Janus.Host;
 
@@ -25,7 +30,7 @@ internal static class ActionMapper
             Item.NewCommandExecution(
                 command.ItemId,
                 command.Command,
-                ParseCommandStatus(command.Status),
+                ToAhp(command.Status),
                 command.Output)),
         FileChangeEvent change => AhpAction.NewItemUpserted(
             change.ThreadId,
@@ -34,7 +39,7 @@ internal static class ActionMapper
                 change.ItemId,
                 change.Path,
                 change.Patch,
-                ParseFileStatus(change.Status))),
+                ToAhp(change.Status))),
         ApprovalRequestedEvent approval => AhpAction.NewItemUpserted(
             approval.ThreadId,
             approval.TurnId,
@@ -52,7 +57,7 @@ internal static class ActionMapper
                 call.Server,
                 call.Name,
                 call.Arguments,
-                ParseCommandStatus(call.Status),
+                ToAhp(call.Status),
                 call.Output)),
         PlanUpdatedEvent plan => AhpAction.NewItemUpserted(
             plan.ThreadId,
@@ -85,29 +90,27 @@ internal static class ActionMapper
     };
 
     private static PlanStep ToPlanStep(PlanStepState step) =>
-        new(step.Id, step.Label, ParsePlanStatus(step.Status));
+        new(step.Id, step.Label, ToAhp(step.Status));
 
-    private static PlanStepStatus ParsePlanStatus(string status) => status switch
+    private static AhpCommandStatus ToAhp(CommandExecutionStatus status) => status switch
     {
-        "InProgress" => PlanStepStatus.InProgress,
-        "Completed" => PlanStepStatus.Completed,
-        _ => PlanStepStatus.Pending
+        CommandExecutionStatus.Completed => AhpCommandStatus.Completed,
+        CommandExecutionStatus.Failed => AhpCommandStatus.Failed,
+        CommandExecutionStatus.Declined => AhpCommandStatus.Declined,
+        _ => AhpCommandStatus.Running
     };
 
-    private static CommandStatus ParseCommandStatus(string status)
- => status switch
+    private static AhpFileStatus ToAhp(RuntimeFileStatus status) => status switch
     {
-        "Completed" => CommandStatus.Completed,
-        "Failed" => CommandStatus.Failed,
-        "Declined" => CommandStatus.Declined,
-        _ => CommandStatus.Running
+        RuntimeFileStatus.Applied => AhpFileStatus.Applied,
+        RuntimeFileStatus.Declined => AhpFileStatus.Declined,
+        _ => AhpFileStatus.Proposed
     };
 
-    private static FileChangeStatus ParseFileStatus(string status) => status switch
+    private static AhpPlanStatus ToAhp(RuntimePlanStatus status) => status switch
     {
-        "Applied" => FileChangeStatus.Applied,
-        "Declined" => FileChangeStatus.Declined,
-        _ => FileChangeStatus.Proposed
+        RuntimePlanStatus.InProgress => AhpPlanStatus.InProgress,
+        RuntimePlanStatus.Completed => AhpPlanStatus.Completed,
+        _ => AhpPlanStatus.Pending
     };
 }
-

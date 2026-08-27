@@ -7,6 +7,28 @@ public enum ApprovalKind
     McpTool
 }
 
+public enum CommandExecutionStatus
+{
+    Running,
+    Completed,
+    Failed,
+    Declined
+}
+
+public enum FileChangeStatus
+{
+    Proposed,
+    Applied,
+    Declined
+}
+
+public enum PlanStepStatus
+{
+    Pending,
+    InProgress,
+    Completed
+}
+
 public abstract record RuntimeEvent(string ThreadId, string TurnId);
 
 public sealed record TurnStartedEvent(string ThreadId, string TurnId, string UserText)
@@ -23,7 +45,7 @@ public sealed record CommandExecutionEvent(
     string TurnId,
     string ItemId,
     string Command,
-    string Status,
+    CommandExecutionStatus Status,
     string Output) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record FileChangeEvent(
@@ -32,7 +54,7 @@ public sealed record FileChangeEvent(
     string ItemId,
     string Path,
     string Patch,
-    string Status) : RuntimeEvent(ThreadId, TurnId);
+    FileChangeStatus Status) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record ApprovalRequestedEvent(
     string ThreadId,
@@ -64,10 +86,10 @@ public sealed record ToolCallEvent(
     string Server,
     string Name,
     string Arguments,
-    string Status,
+    CommandExecutionStatus Status,
     string Output) : RuntimeEvent(ThreadId, TurnId);
 
-public sealed record PlanStepState(string Id, string Label, string Status);
+public sealed record PlanStepState(string Id, string Label, PlanStepStatus Status);
 
 public sealed record PlanUpdatedEvent(
     string ThreadId,

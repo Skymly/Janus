@@ -34,8 +34,8 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             planId,
             "Edit README",
             [
-                new PlanStepState("s1", "Write README", "InProgress"),
-                new PlanStepState("s2", "Show git diff", "Pending")
+                new PlanStepState("s1", "Write README", PlanStepStatus.InProgress),
+                new PlanStepState("s2", "Show git diff", PlanStepStatus.Pending)
             ]);
 
         if (!approvals.IsGranted(request.ThreadId, ApprovalKind.WriteFile))
@@ -62,7 +62,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (writeDecision == ApprovalDecision.Decline)
             {
                 yield return new FileChangeEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, "Declined");
+                    request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
                 yield return new AgentMessageEvent(
                     request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
                 yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
@@ -79,15 +79,15 @@ public sealed class ScriptedTurnEngine : ITurnEngine
 
         File.WriteAllText(readme, previous + addition + Environment.NewLine);
         yield return new FileChangeEvent(
-            request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", "Applied");
+            request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", FileChangeStatus.Applied);
         yield return new PlanUpdatedEvent(
             request.ThreadId,
             request.TurnId,
             planId,
             "Edit README",
             [
-                new PlanStepState("s1", "Write README", "Completed"),
-                new PlanStepState("s2", "Show git diff", "InProgress")
+                new PlanStepState("s1", "Write README", PlanStepStatus.Completed),
+                new PlanStepState("s2", "Show git diff", PlanStepStatus.InProgress)
             ]);
 
         if (!approvals.IsGranted(request.ThreadId, ApprovalKind.RunCommand))
@@ -114,7 +114,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (commandDecision == ApprovalDecision.Decline)
             {
                 yield return new CommandExecutionEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", "Declined", string.Empty);
+                    request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
                 yield return new AgentMessageEvent(
                     request.ThreadId,
                     request.TurnId,
@@ -126,15 +126,15 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         }
 
         yield return new CommandExecutionEvent(
-            request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", "Completed", $"+ {addition}");
+            request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Completed, $"+ {addition}");
         yield return new PlanUpdatedEvent(
             request.ThreadId,
             request.TurnId,
             planId,
             "Edit README",
             [
-                new PlanStepState("s1", "Write README", "Completed"),
-                new PlanStepState("s2", "Show git diff", "Completed")
+                new PlanStepState("s1", "Write README", PlanStepStatus.Completed),
+                new PlanStepState("s2", "Show git diff", PlanStepStatus.Completed)
             ]);
         yield return new AgentMessageEvent(
             request.ThreadId,

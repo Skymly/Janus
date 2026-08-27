@@ -28,7 +28,7 @@ public class CodingLiteTurnEngineTests
         Assert.True(approvals.TryResolve(approval.ApprovalId, true));
         await run;
 
-        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
         Assert.Contains(events, e => e is TurnCompletedEvent);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
@@ -79,7 +79,7 @@ public class CodingLiteTurnEngineTests
         }
 
         Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent);
-        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
 
@@ -102,8 +102,8 @@ public class CodingLiteTurnEngineTests
         var plan = Assert.Single(events.OfType<PlanUpdatedEvent>());
         Assert.Equal("Ship the edit", plan.Title);
         Assert.Equal("Write README", plan.Steps[0].Label);
-        Assert.Equal("InProgress", plan.Steps[0].Status);
-        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == "Applied");
+        Assert.Equal(PlanStepStatus.InProgress, plan.Steps[0].Status);
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
     }
     private static async Task WaitFor(Func<bool> condition)
     {
@@ -291,7 +291,7 @@ public class CodingLiteTurnEngineTests
         Assert.Equal("env", call.Server);
         Assert.Equal("echo", call.Name);
         Assert.Equal("janus-0.5", call.Arguments);
-        Assert.Equal("Completed", call.Status);
+        Assert.Equal(CommandExecutionStatus.Completed, call.Status);
         Assert.Equal("janus-0.5", call.Output);
     }
 
