@@ -301,12 +301,7 @@ let view (model: Model) dispatch =
                                             TextBlock.create [
                                                 TextBlock.fontWeight FontWeight.Bold
                                                 TextBlock.verticalAlignment VerticalAlignment.Center
-                                                TextBlock.text (
-                                                let error =
-                                                    match turn.Error with
-                                                    | Some text -> " " + text
-                                                    | None -> ""
-                                                sprintf "Turn %s (%A)%s" turn.Id turn.Status error)
+                                                TextBlock.text (TurnRow.text turn)
 
                                             ]
                                             Button.create [

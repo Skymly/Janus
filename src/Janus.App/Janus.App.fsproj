@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="ProgramArgs.fs" />
     <Compile Include="ThreadLabel.fs" />
+    <Compile Include="TurnRow.fs" />
     <Compile Include="Shell.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
