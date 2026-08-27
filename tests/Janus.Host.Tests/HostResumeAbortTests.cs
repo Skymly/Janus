@@ -88,6 +88,8 @@ public class HostResumeAbortTests
         using var b = resumed.Subscribe();
         Assert.True(a.FindThread(threadId)!.Turns[0].Status.IsAborted);
         Assert.True(b.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.Equal("leftover", a.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal(a.FindThread(threadId)!.Turns[0].ErrorOrNull, b.FindThread(threadId)!.Turns[0].ErrorOrNull);
         Assert.Null(a.FindActiveTurn(threadId));
         Assert.Null(b.FindActiveTurn(threadId));
         Assert.Equal(a.FindThread(threadId)!.Turns[0].Id, b.FindThread(threadId)!.Turns[0].Id);

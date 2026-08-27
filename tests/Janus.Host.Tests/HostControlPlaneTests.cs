@@ -85,6 +85,34 @@ public class HostControlPlaneTests
     }
 
     [Fact]
+    public async Task InterruptAbortedErrorFansOutToBothInProcessClients()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-abort-fanout-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        using var a = host.Subscribe();
+        using var b = host.Subscribe();
+        var threadId = a.CreateThread("Demo", workspace);
+        Assert.True(a.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
+        Assert.True(a.Interrupt(threadId, out _));
+        await WaitFor(() =>
+        {
+            var current = a.FindThread(threadId);
+            return current is not null
+                && current.Turns.Length == 1
+                && current.Turns[0].Status.IsAborted;
+        });
+
+        Assert.Equal("interrupted", a.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal(a.FindThread(threadId)!.Turns[0].ErrorOrNull, b.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Null(a.FindActiveTurn(threadId));
+        Assert.Null(b.FindActiveTurn(threadId));
+    }
+
+    [Fact]
     public async Task LateCompletedFromPreviousTurnDoesNotDropCurrentSession()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-stale-terminal-" + Guid.NewGuid().ToString("N"));
