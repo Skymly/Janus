@@ -62,41 +62,41 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
 
     public string CreateThread(string title, string workspace, string? mode = null)
     {
-        var result = SendRequest("thread/create", new { title, workspace, mode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode });
+        var result = SendRequest(AhpMethods.ThreadCreate, new { title, workspace, mode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode });
         return result?["threadId"]?.GetValue<string>()
             ?? throw new InvalidOperationException("thread/create returned no threadId.");
     }
 
     public bool TryStartTurn(string threadId, string text, out string? error) =>
-        ReadOk(SendRequest("turn/start", new { threadId, text }), out error);
+        ReadOk(SendRequest(AhpMethods.TurnStart, new { threadId, text }), out error);
 
     public bool QueueTurn(string threadId, string text, out string? error) =>
-        ReadOk(SendRequest("turn/queue", new { threadId, text }), out error);
+        ReadOk(SendRequest(AhpMethods.TurnQueue, new { threadId, text }), out error);
 
     public bool Steer(string threadId, string text, out string? error) =>
-        ReadOk(SendRequest("turn/steer", new { threadId, text }), out error);
+        ReadOk(SendRequest(AhpMethods.TurnSteer, new { threadId, text }), out error);
 
     public bool Interrupt(string threadId, out string? error) =>
-        ReadOk(SendRequest("turn/interrupt", new { threadId }), out error);
+        ReadOk(SendRequest(AhpMethods.TurnInterrupt, new { threadId }), out error);
 
     public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
         ResolveApproval(threadId, approvalId, accept ? Janus.Runtime.ApprovalDecision.Accept : Janus.Runtime.ApprovalDecision.Decline);
 
     public bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision)
     {
-        var result = SendRequest("approval/resolve", new { threadId, approvalId, decision = decision.ToString() });
+        var result = SendRequest(AhpMethods.ApprovalResolve, new { threadId, approvalId, decision = decision.ToString() });
         return result?["ok"]?.GetValue<bool>() ?? false;
     }
 
     public string? ForkThread(string threadId, string turnId, out string? error)
     {
-        var result = SendRequest("thread/fork", new { threadId, turnId });
+        var result = SendRequest(AhpMethods.ThreadFork, new { threadId, turnId });
         error = result?["error"]?.GetValue<string>();
         return result?["threadId"]?.GetValue<string>();
     }
 
     public bool RollbackThread(string threadId, int n, out string? error) =>
-        ReadOk(SendRequest("thread/rollback", new { threadId, count = n }), out error);
+        ReadOk(SendRequest(AhpMethods.ThreadRollback, new { threadId, count = n }), out error);
 
     public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
 

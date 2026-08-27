@@ -1,0 +1,29 @@
+using Janus.Host;
+
+namespace Janus.Host.Tests;
+
+public class AhpMethodsTests
+{
+    [Fact]
+    public void HostMethodTableIsTheSingleAhpControlSurface()
+    {
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+        Assert.Equal(
+            [
+                AhpMethods.ThreadCreate,
+                AhpMethods.TurnStart,
+                AhpMethods.TurnQueue,
+                AhpMethods.TurnSteer,
+                AhpMethods.TurnInterrupt,
+                AhpMethods.ApprovalResolve,
+                AhpMethods.ThreadFork,
+                AhpMethods.ThreadRollback
+            ],
+            AhpMethods.HostMethodNames);
+        Assert.DoesNotContain(AhpMethods.Initialize, AhpMethods.HostMethodNames);
+        Assert.DoesNotContain(AhpMethods.Subscribe, AhpMethods.HostMethodNames);
+        var unknown = Assert.IsType<OkResult>(AhpMethods.Dispatch(null!, "nope", null));
+        Assert.False(unknown.Ok);
+        Assert.Contains("Unknown method", unknown.Error);
+    }
+}
