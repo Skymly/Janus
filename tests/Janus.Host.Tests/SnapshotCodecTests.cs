@@ -186,6 +186,29 @@ public class SnapshotCodecTests
         Assert.Null(restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
     }
 
+    [Fact]
+    public void SnapshotAndJsonlAgreeForkedFrom()
+    {
+        var session = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "First", "ws", "coding")));
+        session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnStarted("t1", "turn1", "first")));
+        session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnCompleted("t1", "turn1")));
+        session = Unwrap(Reducer.reduce(session, AhpAction.NewThreadForked("t2", "t1", "turn1")));
+        Assert.Equal("t1", session.TryThreadOrNull("t2")!.ForkedFromOrNull);
+
+        var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
+        Assert.Equal("t1", restored.TryThreadOrNull("t2")!.ForkedFromOrNull);
+        Assert.Null(restored.TryThreadOrNull("t1")!.ForkedFromOrNull);
+        Assert.Equal(session.TryThreadOrNull("t2")!.Title, restored.TryThreadOrNull("t2")!.Title);
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+
+        var action = AhpAction.NewThreadForked("t2", "t1", "turn1");
+        var fromJsonl = Assert.IsType<Janus.Ahp.Action.ThreadForked>(Codec.ofDto(Codec.toDto(action)));
+        Assert.Equal("t2", fromJsonl.threadId);
+        Assert.Equal("t1", fromJsonl.sourceThreadId);
+        Assert.Equal("turn1", fromJsonl.sourceTurnId);
+        Assert.Equal("t1", Codec.toDto(action).SourceThreadId);
+    }
+
     private static Session Unwrap(Microsoft.FSharp.Core.FSharpResult<Session, ReduceError> result)
     {
         if (result.IsError)
