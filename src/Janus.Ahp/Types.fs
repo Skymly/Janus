@@ -76,7 +76,11 @@ type TurnStatus =
 type Turn =
     { Id: string
       Status: TurnStatus
-      Items: Item list }
+      Items: Item list
+      Error: string option }
+
+    member this.ErrorOrNull =
+        this.Error |> Option.toObj
 
 type Thread =
     { Id: string
