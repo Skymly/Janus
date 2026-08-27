@@ -1,0 +1,26 @@
+namespace Janus.Protocols.Acp.Tests;
+
+public class AcpMethodsTests
+{
+    [Fact]
+    public void InboundTableKeepsProtocolV1AndInitializeFirst()
+    {
+        Assert.Equal(1, AcpMethods.ProtocolVersion);
+        Assert.Equal(
+            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel"],
+            AcpMethods.InboundNames);
+        Assert.True(AcpMethods.TryMatch("initialize", out var initialize));
+        Assert.False(AcpMethods.RequiresInitialize(initialize));
+        Assert.True(AcpMethods.TryMatch("session/new", out var sessionNew));
+        Assert.True(AcpMethods.RequiresInitialize(sessionNew));
+        Assert.True(AcpMethods.TryMatch("session/prompt", out var prompt));
+        Assert.True(AcpMethods.RequiresInitialize(prompt));
+        Assert.True(AcpMethods.TryMatch("session/load", out var load));
+        Assert.True(AcpMethods.RequiresInitialize(load));
+        Assert.True(AcpMethods.TryMatch("session/cancel", out var cancel));
+        Assert.True(AcpMethods.RequiresInitialize(cancel));
+        Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
+        Assert.False(AcpMethods.TryMatch("session/update", out _));
+        Assert.False(AcpMethods.TryMatch("session/request_permission", out _));
+    }
+}

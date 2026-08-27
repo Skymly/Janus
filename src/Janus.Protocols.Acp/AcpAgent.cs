@@ -63,24 +63,23 @@ public sealed class AcpAgent : IDisposable
 
     private async Task HandleLineAsync(string line, CancellationToken cancellationToken)
     {
-        JsonObject message;
+        JsonRpcNdjson.Envelope envelope;
         try
         {
-            message = JsonRpcNdjson.Parse(line);
+            envelope = JsonRpcNdjson.Read(line);
         }
         catch (Exception ex)
         {
-            await WriteAsync(JsonRpcNdjson.Failure(null, -32700, ex.Message), cancellationToken).ConfigureAwait(false);
+            await WriteAsync(JsonRpcNdjson.Failure(null, JsonRpcNdjson.ParseError, ex.Message), cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 
-        var id = message["id"];
-        var method = message["method"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(method))
+        if (!envelope.HasMethod)
         {
-            if (JsonRpcNdjson.TryGetIntId(id, out var replyId) && _clientReplies.TryRemove(replyId, out var waiter))
+            if (JsonRpcNdjson.TryGetIntId(envelope.Id, out var replyId) && _clientReplies.TryRemove(replyId, out var waiter))
             {
-                waiter.TrySetResult(message);
+                waiter.TrySetResult(envelope.Message);
             }
 
             return;
@@ -88,49 +87,73 @@ public sealed class AcpAgent : IDisposable
 
         try
         {
-            switch (method)
+            if (!AcpMethods.TryMatch(envelope.Method, out var inbound))
             {
-                case "initialize":
-                    _initialized = true;
-                    await WriteAsync(JsonRpcNdjson.Success(Clone(id), InitializeResult()), cancellationToken)
+                if (envelope.Id is null)
+                {
+                    return;
+                }
+
+                if (!_initialized)
+                {
+                    await WriteAsync(
+                            JsonRpcNdjson.Failure(Clone(envelope.Id), JsonRpcNdjson.ServerError, "initialize first."),
+                            cancellationToken)
                         .ConfigureAwait(false);
                     return;
-                case "session/new" when _initialized:
-                    await SessionNewAsync(id, message["params"], cancellationToken).ConfigureAwait(false);
-                    return;
-                case "session/load" when _initialized:
-                    await SessionLoadAsync(id, message["params"], cancellationToken).ConfigureAwait(false);
-                    return;
-                case "session/prompt" when _initialized:
-                    await SessionPromptAsync(id, message["params"], cancellationToken).ConfigureAwait(false);
-                    return;
-                case "session/cancel" when _initialized:
-                    SessionCancel(message["params"]);
-                    return;
+                }
+
+                await WriteAsync(
+                        JsonRpcNdjson.Failure(
+                            Clone(envelope.Id),
+                            JsonRpcNdjson.MethodNotFound,
+                            "Method not found: " + envelope.Method),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return;
             }
 
-            if (!_initialized)
+            if (AcpMethods.RequiresInitialize(inbound) && !_initialized)
             {
-                if (id is not null)
+                if (envelope.Id is not null)
                 {
-                    await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32000, "initialize first."), cancellationToken)
+                    await WriteAsync(
+                            JsonRpcNdjson.Failure(Clone(envelope.Id), JsonRpcNdjson.ServerError, "initialize first."),
+                            cancellationToken)
                         .ConfigureAwait(false);
                 }
 
                 return;
             }
 
-            if (id is not null)
+            switch (inbound)
             {
-                await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32601, "Method not found: " + method), cancellationToken)
-                    .ConfigureAwait(false);
+                case AcpInbound.Initialize:
+                    _initialized = true;
+                    await WriteAsync(JsonRpcNdjson.Success(Clone(envelope.Id), InitializeResult()), cancellationToken)
+                        .ConfigureAwait(false);
+                    return;
+                case AcpInbound.SessionNew:
+                    await SessionNewAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
+                case AcpInbound.SessionLoad:
+                    await SessionLoadAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
+                case AcpInbound.SessionPrompt:
+                    await SessionPromptAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
+                case AcpInbound.SessionCancel:
+                    SessionCancel(envelope.Params);
+                    return;
             }
         }
         catch (Exception ex)
         {
-            if (id is not null)
+            if (envelope.Id is not null)
             {
-                await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32603, ex.Message), cancellationToken)
+                await WriteAsync(
+                        JsonRpcNdjson.Failure(Clone(envelope.Id), JsonRpcNdjson.InternalError, ex.Message),
+                        cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -140,7 +163,7 @@ public sealed class AcpAgent : IDisposable
     {
         if (raw is not JsonObject @params || string.IsNullOrWhiteSpace(@params["cwd"]?.GetValue<string>()))
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32602, "cwd is required."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "cwd is required."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -173,7 +196,7 @@ public sealed class AcpAgent : IDisposable
     {
         if (raw is not JsonObject @params || string.IsNullOrWhiteSpace(@params["sessionId"]?.GetValue<string>()))
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32602, "sessionId is required."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -182,7 +205,7 @@ public sealed class AcpAgent : IDisposable
         var thread = _client.FindThread(sessionId);
         if (thread is null)
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32000, "Thread not found."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -190,7 +213,7 @@ public sealed class AcpAgent : IDisposable
         LogUnusedMcp(@params["mcpServers"]);
         foreach (var update in Replay(thread))
         {
-            await WriteAsync(JsonRpcNdjson.Notification("session/update", update), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -201,7 +224,7 @@ public sealed class AcpAgent : IDisposable
     {
         if (raw is not JsonObject @params || string.IsNullOrWhiteSpace(@params["sessionId"]?.GetValue<string>()))
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32602, "sessionId is required."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -209,7 +232,7 @@ public sealed class AcpAgent : IDisposable
         var sessionId = @params["sessionId"]!.GetValue<string>();
         if (_client.FindThread(sessionId) is null)
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32000, "Thread not found."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -217,7 +240,7 @@ public sealed class AcpAgent : IDisposable
         if (_client.IsTurnActive(sessionId) || _prompts.ContainsKey(sessionId))
         {
             await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), -32000, "A turn is already in progress."),
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "A turn is already in progress."),
                     cancellationToken)
                 .ConfigureAwait(false);
             return;
@@ -227,7 +250,7 @@ public sealed class AcpAgent : IDisposable
         if (string.IsNullOrWhiteSpace(text))
         {
             await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), -32602, "prompt must include text or a resource_link."),
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "prompt must include text or a resource_link."),
                     cancellationToken)
                 .ConfigureAwait(false);
             return;
@@ -237,7 +260,7 @@ public sealed class AcpAgent : IDisposable
         if (!_prompts.TryAdd(sessionId, pending))
         {
             await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), -32000, "A turn is already in progress."),
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "A turn is already in progress."),
                     cancellationToken)
                 .ConfigureAwait(false);
             return;
@@ -249,7 +272,7 @@ public sealed class AcpAgent : IDisposable
         }
 
         _prompts.TryRemove(sessionId, out _);
-        await WriteAsync(JsonRpcNdjson.Failure(Clone(id), -32000, error ?? "Unable to start turn."), cancellationToken)
+        await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Unable to start turn."), cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -279,7 +302,7 @@ public sealed class AcpAgent : IDisposable
             var workspace = threadId is null ? string.Empty : _client.FindThread(threadId)?.Workspace ?? string.Empty;
             if (ActionProjector.ToSessionUpdate(action, workspace) is { } update)
             {
-                await WriteAsync(JsonRpcNdjson.Notification("session/update", update), CancellationToken.None)
+                await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), CancellationToken.None)
                     .ConfigureAwait(false);
             }
 
@@ -314,7 +337,7 @@ public sealed class AcpAgent : IDisposable
         var requestId = Interlocked.Increment(ref _outboundId);
         var waiter = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         _clientReplies[requestId] = waiter;
-        await WriteAsync(JsonRpcNdjson.Request(requestId, "session/request_permission", permission), CancellationToken.None)
+        await WriteAsync(JsonRpcNdjson.Request(requestId, AcpMethods.SessionRequestPermission, permission), CancellationToken.None)
             .ConfigureAwait(false);
 
         JsonObject reply;
@@ -387,7 +410,7 @@ public sealed class AcpAgent : IDisposable
 
     private static JsonObject InitializeResult() => new()
     {
-        ["protocolVersion"] = 1,
+        ["protocolVersion"] = AcpMethods.ProtocolVersion,
         ["agentCapabilities"] = new JsonObject
         {
             ["loadSession"] = true,

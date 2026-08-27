@@ -60,7 +60,7 @@ internal sealed class LoopbackAcpAgent
                     continue;
                 }
 
-                await HandleAsync(JsonRpcNdjson.Parse(line), cancellationToken).ConfigureAwait(false);
+                await HandleAsync(JsonRpcNdjson.Read(line), cancellationToken).ConfigureAwait(false);
             }
         }
         catch
@@ -73,33 +73,33 @@ internal sealed class LoopbackAcpAgent
         }
     }
 
-    private async Task HandleAsync(JsonObject message, CancellationToken cancellationToken)
+    private async Task HandleAsync(JsonRpcNdjson.Envelope envelope, CancellationToken cancellationToken)
     {
-        var method = message["method"]?.GetValue<string>();
-        var id = message["id"];
-        if (method == "initialize")
+        var method = envelope.Method;
+        var id = envelope.Id;
+        if (method == AcpMethods.Initialize)
         {
             await WriteAsync(JsonRpcNdjson.Success(id?.DeepClone(), new JsonObject
             {
-                ["protocolVersion"] = 1,
+                ["protocolVersion"] = AcpMethods.ProtocolVersion,
                 ["agentCapabilities"] = new JsonObject { ["loadSession"] = false }
             }), cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        if (method == "session/new")
+        if (method == AcpMethods.SessionNew)
         {
             await WriteAsync(JsonRpcNdjson.Success(id?.DeepClone(), new JsonObject { ["sessionId"] = "loopback" }), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
-        if (method == "session/prompt")
+        if (method == AcpMethods.SessionPrompt)
         {
             _promptId = id?.DeepClone();
             await WriteAsync(JsonRpcNdjson.Request(
                 9001,
-                "session/request_permission",
+                AcpMethods.SessionRequestPermission,
                 new JsonObject
                 {
                     ["sessionId"] = "loopback",
@@ -114,7 +114,7 @@ internal sealed class LoopbackAcpAgent
             return;
         }
 
-        if (method == "session/cancel")
+        if (method == AcpMethods.SessionCancel)
         {
             if (_promptId is not null)
             {
@@ -128,11 +128,11 @@ internal sealed class LoopbackAcpAgent
 
         if (id is JsonValue value && value.TryGetValue<int>(out var inbound) && inbound == 9001)
         {
-            var option = message["result"]?["outcome"]?["optionId"]?.GetValue<string>() ?? "";
+            var option = envelope.Message["result"]?["outcome"]?["optionId"]?.GetValue<string>() ?? "";
             if (option != "reject_once")
             {
                 await WriteAsync(JsonRpcNdjson.Notification(
-                    "session/update",
+                    AcpMethods.SessionUpdate,
                     new JsonObject
                     {
                         ["sessionId"] = "loopback",

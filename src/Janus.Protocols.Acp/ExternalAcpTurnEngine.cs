@@ -54,7 +54,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             }
 
             var method = notice["method"]?.GetValue<string>();
-            if (method == "session/request_permission")
+            if (method == AcpMethods.SessionRequestPermission)
             {
                 var approvalId = request.TurnId + ":ext";
                 yield return new ApprovalRequestedEvent(
@@ -87,7 +87,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                     new { outcome = new { outcome = "selected", optionId = option } },
                     cancellationToken).ConfigureAwait(false);
             }
-            else if (method == "session/update")
+            else if (method == AcpMethods.SessionUpdate)
             {
                 var text = ReadUpdateText(notice);
                 if (!string.IsNullOrWhiteSpace(text))
@@ -118,7 +118,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 
         var leftover = client.TryReadNotificationAsync(CancellationToken.None);
         if (leftover.IsCompletedSuccessfully && leftover.Result is JsonObject late &&
-            late["method"]?.GetValue<string>() == "session/update")
+            late["method"]?.GetValue<string>() == AcpMethods.SessionUpdate)
         {
             var text = ReadUpdateText(late);
             if (!string.IsNullOrWhiteSpace(text))

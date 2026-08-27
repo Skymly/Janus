@@ -6,12 +6,28 @@ namespace Janus.Protocols.Acp;
 public static class JsonRpcNdjson
 {
     public const string Version = "2.0";
+    public const int ParseError = -32700;
+    public const int MethodNotFound = -32601;
+    public const int InvalidParams = -32602;
+    public const int InternalError = -32603;
+    public const int ServerError = -32000;
 
     public static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = false
     };
+
+    public readonly record struct Envelope(JsonObject Message, JsonNode? Id, string? Method, JsonNode? Params)
+    {
+        public bool HasMethod => !string.IsNullOrWhiteSpace(Method);
+    }
+
+    public static Envelope Read(string line)
+    {
+        var message = Parse(line);
+        return new Envelope(message, message["id"], message["method"]?.GetValue<string>(), message["params"]);
+    }
 
     public static JsonObject Request(int id, string method, JsonNode? @params) =>
         Request(JsonValue.Create(id), method, @params);
