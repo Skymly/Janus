@@ -1,0 +1,246 @@
+using Janus.Ahp;
+using Janus.Runtime;
+using AhpAction = Janus.Ahp.Action;
+using AhpThread = Janus.Ahp.Thread;
+
+namespace Janus.Host;
+
+internal sealed class TurnDirector : IAsyncDisposable
+{
+    private readonly ITurnEngine _engine;
+    private readonly Func<Session> _session;
+    private readonly Action<AhpAction> _apply;
+    private readonly Func<RuntimeEvent, Task> _onEvent;
+    private readonly Dictionary<string, TurnSession> _active = new();
+
+    public TurnDirector(
+        ITurnEngine engine,
+        Func<Session> session,
+        Action<AhpAction> apply,
+        Func<RuntimeEvent, Task> onEvent)
+    {
+        _engine = engine;
+        _session = session;
+        _apply = apply;
+        _onEvent = onEvent;
+    }
+
+    public bool TryStart(string threadId, string text, out string? error)
+    {
+        error = null;
+        var thread = _session().TryThreadOrNull(threadId);
+        if (thread is null)
+        {
+            error = "Thread not found.";
+            return false;
+        }
+
+        if (thread.ActiveTurnOrNull != null)
+        {
+            error = "A turn is already in progress.";
+            return false;
+        }
+
+        var turnId = Guid.NewGuid().ToString("N");
+        var started = AhpAction.NewTurnStarted(threadId, turnId, text);
+        var reduced = Reducer.reduce(_session(), started);
+        if (reduced.IsError)
+        {
+            error = reduced.ErrorValue.ToString();
+            return false;
+        }
+
+        _apply(started);
+        var pack = Modes.Resolve(thread.Mode);
+        var approvals = CreateGate(thread, pack);
+        var request = new TurnRequest(
+            threadId,
+            turnId,
+            thread.Workspace,
+            text,
+            pack,
+            ThreadHistory.FromCompleted(thread));
+        _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
+        return true;
+    }
+
+    public bool TryQueue(string threadId, string text, out string? error)
+    {
+        var thread = _session().TryThreadOrNull(threadId);
+        if (thread is null)
+        {
+            error = "Thread not found.";
+            return false;
+        }
+
+        if (thread.ActiveTurnOrNull is null)
+        {
+            return TryStart(threadId, text, out error);
+        }
+
+        var queued = AhpAction.NewThreadPromptQueued(threadId, text);
+        var reduced = Reducer.reduce(_session(), queued);
+        if (reduced.IsError)
+        {
+            error = Describe(reduced.ErrorValue);
+            return false;
+        }
+
+        _apply(queued);
+        error = null;
+        return true;
+    }
+
+    public bool TrySteer(string threadId, string text, out string? error)
+    {
+        var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
+        if (turn is null || !_active.TryGetValue(threadId, out var live))
+        {
+            error = "No active turn.";
+            return false;
+        }
+
+        var itemId = turn.Id + ":user:" + Guid.NewGuid().ToString("N");
+        _apply(AhpAction.NewItemUpserted(threadId, turn.Id, Item.NewUserMessage(itemId, text)));
+        live.PostSteer(text);
+        error = null;
+        return true;
+    }
+
+    public bool TryInterrupt(string threadId, out string? error)
+    {
+        if (_session().TryThreadOrNull(threadId)?.ActiveTurnOrNull is null || !_active.TryGetValue(threadId, out var live))
+        {
+            error = "No active turn.";
+            return false;
+        }
+
+        ClearQueue(threadId);
+        live.Cancel();
+        error = null;
+        return true;
+    }
+
+    public bool TryResolve(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, Action<string> discard)
+    {
+        var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
+        if (turn is null)
+        {
+            discard(approvalId);
+            return false;
+        }
+
+        if (!_active.TryGetValue(threadId, out var live) || !live.Approvals.TryResolve(approvalId, decision))
+        {
+            discard(approvalId);
+            return false;
+        }
+
+        _apply(AhpAction.NewApprovalResolved(threadId, turn.Id, approvalId, ActionMapper.ToAhp(decision)));
+        return true;
+    }
+
+    public void HandleRuntimeEvent(RuntimeEvent ev)
+    {
+        if (ev is TurnStartedEvent)
+        {
+            return;
+        }
+
+        var action = ActionMapper.FromEvent(ev);
+        if (action is null)
+        {
+            return;
+        }
+
+        if (ev is ApprovalRequestedEvent requested
+            && _active.TryGetValue(ev.ThreadId, out var live)
+            && live.Request.TurnId == ev.TurnId)
+        {
+            _ = live.Approvals.WaitAsync(
+                requested.ThreadId,
+                requested.Kind,
+                requested.ApprovalId,
+                CancellationToken.None);
+        }
+
+        var result = Reducer.reduce(_session(), action);
+        if (!result.IsError)
+        {
+            _apply(action);
+        }
+
+        if ((ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
+            && _active.TryGetValue(ev.ThreadId, out var ended)
+            && ended.Request.TurnId == ev.TurnId)
+        {
+            _active.Remove(ev.ThreadId);
+            if (ev is TurnCompletedEvent or TurnFailedEvent)
+            {
+                ConsumeQueue(ev.ThreadId);
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var session in _active.Values.ToArray())
+        {
+            await session.DisposeAsync();
+        }
+
+        _active.Clear();
+    }
+
+    private void ClearQueue(string threadId)
+    {
+        var thread = _session().TryThreadOrNull(threadId);
+        if (thread is null || thread.QueuedTextOrNull is null)
+        {
+            return;
+        }
+
+        _apply(AhpAction.NewThreadPromptCleared(threadId));
+    }
+
+    private void ConsumeQueue(string threadId)
+    {
+        var queued = _session().TryThreadOrNull(threadId)?.QueuedTextOrNull;
+        if (string.IsNullOrEmpty(queued))
+        {
+            return;
+        }
+
+        _apply(AhpAction.NewThreadPromptCleared(threadId));
+        _ = TryStart(threadId, queued, out _);
+    }
+
+    private static ApprovalGate CreateGate(AhpThread thread, IMode mode)
+    {
+        var approvals = new ApprovalGate();
+        foreach (var kind in mode.DefaultGrants)
+        {
+            approvals.Grant(thread.Id, kind);
+        }
+
+        foreach (var kindName in thread.GrantedKinds)
+        {
+            if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
+            {
+                approvals.Grant(thread.Id, kind);
+            }
+        }
+
+        return approvals;
+    }
+
+    private static string Describe(ReduceError error) => error switch
+    {
+        ReduceError.TurnAlreadyActive => "A turn is already in progress.",
+        ReduceError.ThreadNotFound => "Thread not found.",
+        ReduceError.TurnNotFound => "Turn not found.",
+        ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
+        ReduceError.QueueAlreadyPending => "A prompt is already queued.",
+        _ => error.ToString()
+    };
+}

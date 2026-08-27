@@ -9,19 +9,18 @@ namespace Janus.Host;
 
 public sealed class JanusHost : IAhpClient, IAsyncDisposable
 {
-    private readonly ITurnEngine _engine;
     private readonly RolloutStore _rollout;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, TurnSession> _active = new();
+    private readonly TurnDirector _turns;
     private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
 
     public JanusHost(string dataDirectory, ITurnEngine engine)
     {
-        _engine = engine;
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
         _session = Reducer.replay(Microsoft.FSharp.Collections.ListModule.OfSeq(_rollout.ReadAll()));
+        _turns = new TurnDirector(engine, () => _session, Apply, OnRuntimeEventAsync);
     }
 
     public Session Snapshot => _session;
@@ -84,7 +83,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _gate.Wait();
         try
         {
-            return StartTurnLocked(threadId, text, out error);
+            return _turns.TryStart(threadId, text, out error);
         }
         finally
         {
@@ -97,29 +96,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
-            {
-                error = "Thread not found.";
-                return false;
-            }
-
-            if (thread.ActiveTurnOrNull is null)
-            {
-                return StartTurnLocked(threadId, text, out error);
-            }
-
-            var queued = AhpAction.NewThreadPromptQueued(threadId, text);
-            var reduced = Reducer.reduce(_session, queued);
-            if (reduced.IsError)
-            {
-                error = Describe(reduced.ErrorValue);
-                return false;
-            }
-
-            Apply(queued);
-            error = null;
-            return true;
+            return _turns.TryQueue(threadId, text, out error);
         }
         finally
         {
@@ -127,62 +104,12 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
-    private bool StartTurnLocked(string threadId, string text, out string? error)
-    {
-        error = null;
-        var thread = FindThread(threadId);
-        if (thread is null)
-        {
-            error = "Thread not found.";
-            return false;
-        }
-
-        if (thread.ActiveTurnOrNull != null)
-        {
-            error = "A turn is already in progress.";
-            return false;
-        }
-
-        var turnId = Guid.NewGuid().ToString("N");
-        var started = AhpAction.NewTurnStarted(threadId, turnId, text);
-        var reduced = Reducer.reduce(_session, started);
-        if (reduced.IsError)
-        {
-            error = reduced.ErrorValue.ToString();
-            return false;
-        }
-
-        Apply(started);
-        var pack = Modes.Resolve(thread.Mode);
-        var approvals = CreateGate(thread, pack);
-        var request = new TurnRequest(
-            threadId,
-            turnId,
-            thread.Workspace,
-            text,
-            pack,
-            ThreadHistory.FromCompleted(thread));
-        _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
-        return true;
-    }
-
     public bool Steer(string threadId, string text, out string? error)
     {
         _gate.Wait();
         try
         {
-            var turn = FindActiveTurn(threadId);
-            if (turn is null || !_active.TryGetValue(threadId, out var session))
-            {
-                error = "No active turn.";
-                return false;
-            }
-
-            var itemId = turn.Id + ":user:" + Guid.NewGuid().ToString("N");
-            Apply(AhpAction.NewItemUpserted(threadId, turn.Id, Item.NewUserMessage(itemId, text)));
-            session.PostSteer(text);
-            error = null;
-            return true;
+            return _turns.TrySteer(threadId, text, out error);
         }
         finally
         {
@@ -242,16 +169,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _gate.Wait();
         try
         {
-            if (FindActiveTurn(threadId) is null || !_active.TryGetValue(threadId, out var session))
-            {
-                error = "No active turn.";
-                return false;
-            }
-
-            ClearQueueLocked(threadId);
-            session.Cancel();
-            error = null;
-            return true;
+            return _turns.TryInterrupt(threadId, out error);
         }
         finally
         {
@@ -267,22 +185,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            var turn = thread?.ActiveTurnOrNull;
-            if (turn is null)
-            {
-                LogDiscard(approvalId);
-                return false;
-            }
-
-            if (!_active.TryGetValue(threadId, out var session) || !session.Approvals.TryResolve(approvalId, decision))
-            {
-                LogDiscard(approvalId);
-                return false;
-            }
-
-            Apply(AhpAction.NewApprovalResolved(threadId, turn.Id, approvalId, ActionMapper.ToAhp(decision)));
-            return true;
+            return _turns.TryResolve(threadId, approvalId, decision, LogDiscard);
         }
         finally
         {
@@ -306,49 +209,6 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _ => error.ToString()
     };
 
-    private static ApprovalGate CreateGate(AhpThread thread, IMode mode)
-    {
-        var approvals = new ApprovalGate();
-        foreach (var kind in mode.DefaultGrants)
-        {
-            approvals.Grant(thread.Id, kind);
-        }
-
-        foreach (var kindName in thread.GrantedKinds)
-        {
-            if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
-            {
-                approvals.Grant(thread.Id, kind);
-            }
-        }
-
-        return approvals;
-    }
-
-    private void ClearQueueLocked(string threadId)
-    {
-        var thread = FindThread(threadId);
-        if (thread is null || thread.QueuedTextOrNull is null)
-        {
-            return;
-        }
-
-        Apply(AhpAction.NewThreadPromptCleared(threadId));
-    }
-
-    private void ConsumeQueueLocked(string threadId)
-    {
-        var thread = FindThread(threadId);
-        var queued = thread?.QueuedTextOrNull;
-        if (string.IsNullOrEmpty(queued))
-        {
-            return;
-        }
-
-        Apply(AhpAction.NewThreadPromptCleared(threadId));
-        _ = StartTurnLocked(threadId, queued, out _);
-    }
-
     private void LogDiscard(string approvalId)
     {
         DiscardedApprovals = [.. DiscardedApprovals, approvalId];
@@ -359,44 +219,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         await _gate.WaitAsync();
         try
         {
-            if (ev is TurnStartedEvent)
-            {
-                return;
-            }
-
-            var action = ActionMapper.FromEvent(ev);
-            if (action is null)
-            {
-                return;
-            }
-
-            if (ev is ApprovalRequestedEvent requested
-                && _active.TryGetValue(ev.ThreadId, out var live)
-                && live.Request.TurnId == ev.TurnId)
-            {
-                _ = live.Approvals.WaitAsync(
-                    requested.ThreadId,
-                    requested.Kind,
-                    requested.ApprovalId,
-                    CancellationToken.None);
-            }
-
-            var result = Reducer.reduce(_session, action);
-            if (!result.IsError)
-            {
-                Apply(action);
-            }
-
-            if ((ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
-                && _active.TryGetValue(ev.ThreadId, out var session)
-                && session.Request.TurnId == ev.TurnId)
-            {
-                _active.Remove(ev.ThreadId);
-                if (ev is TurnCompletedEvent or TurnFailedEvent)
-                {
-                    ConsumeQueueLocked(ev.ThreadId);
-                }
-            }
+            _turns.HandleRuntimeEvent(ev);
         }
         finally
         {
@@ -425,15 +248,8 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var session in _active.Values.ToArray())
-        {
-            await session.DisposeAsync();
-        }
-
-        _active.Clear();
+        await _turns.DisposeAsync();
         _subscribers.Clear();
         _gate.Dispose();
     }
 }
-
-
