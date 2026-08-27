@@ -57,6 +57,16 @@ public class ActionMapperTests
     }
 
     [Fact]
+    public void TurnAbortedMapsInterrupted()
+    {
+        var action = ActionMapper.FromEvent(new TurnAbortedEvent("t", "u"));
+        var aborted = Assert.IsType<AhpAction.TurnAborted>(action);
+        Assert.Equal("t", aborted.threadId);
+        Assert.Equal("u", aborted.turnId);
+        Assert.Equal("interrupted", aborted.error);
+    }
+
+    [Fact]
     public void CompactionStillMaps()
     {
         var action = ActionMapper.FromEvent(new CompactionEvent("t", "u", "c", "summary", "turn1"));
