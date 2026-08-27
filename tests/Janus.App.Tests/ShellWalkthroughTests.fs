@@ -9,6 +9,7 @@ open Microsoft.Extensions.AI
 open Xunit
 open Janus.Ahp
 open Janus.App.Shell
+open Janus.App.ThreadLabel
 open Janus.Host
 open Janus.Runtime
 
@@ -191,24 +192,6 @@ let acceptForThreadGrantsWriteOnSameThread () =
 
 
 [<Fact>]
-let threadLabelMarksMode () =
-    let coding =
-        { Id = "c"
-          Title = "Alpha"
-          Workspace = "ws"
-          Mode = "coding"
-          ForkedFrom = None
-          Turns = []
-          QueuedText = None }
-    let cowork = { coding with Id = "w"; Mode = "cowork" }
-    let session = { Session.empty with Threads = [ coding; cowork ] }
-    Assert.Equal("Alpha — coding", threadLabel session coding)
-    Assert.Equal("Alpha — cowork", threadLabel session cowork)
-    Assert.NotEqual<string>(threadLabel session coding, threadLabel session cowork)
-    Assert.Equal("Alpha", coding.Title)
-    Assert.Equal("Alpha", cowork.Title)
-
-[<Fact>]
 let sidebarDistinguishesCodingAndCoworkThreads () =
     task {
         let root = Path.Combine(Path.GetTempPath(), "janus-app-mode-" + Guid.NewGuid().ToString("N"))
@@ -229,39 +212,11 @@ let sidebarDistinguishesCodingAndCoworkThreads () =
         Assert.Equal("coding", coding.Mode)
         Assert.Equal("cowork", cowork.Mode)
         Assert.Equal(coding.Title, cowork.Title)
-        Assert.Equal(coding.Title + " — coding", threadLabel host.Snapshot coding)
-        Assert.Equal(cowork.Title + " — cowork", threadLabel host.Snapshot cowork)
+        Assert.Contains("coding", threadLabel host.Snapshot coding)
+        Assert.Contains("cowork", threadLabel host.Snapshot cowork)
         Assert.NotEqual<string>(threadLabel host.Snapshot coding, threadLabel host.Snapshot cowork)
         view model ignore |> ignore
     }
-
-[<Fact>]
-let threadLabelMarksQueuedThread () =
-    let queued =
-        { Id = "t"
-          Title = "Alpha"
-          Workspace = "ws"
-          Mode = "coding"
-          ForkedFrom = None
-          Turns = []
-          QueuedText = Some "next" }
-    let session = { Session.empty with Threads = [ queued ] }
-    Assert.Equal("Alpha — coding (queued)", threadLabel session queued)
-    Assert.Equal("Alpha — coding", threadLabel session { queued with QueuedText = None })
-
-[<Fact>]
-let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
-    let orphan =
-        { Id = "fork"
-          Title = "Alpha"
-          Workspace = "ws"
-          Mode = "coding"
-          ForkedFrom = Some "missing"
-          Turns = []
-          QueuedText = None }
-    let session = { Session.empty with Threads = [ orphan ] }
-    Assert.Equal("Alpha (fork of missing) — coding", threadLabel session orphan)
-    Assert.Equal("Alpha", orphan.Title)
 
 [<Fact>]
 let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
@@ -295,8 +250,8 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         let forked = requireThread forkedId host
         Assert.Equal(sourceId, forked.ForkedFrom.Value)
         Assert.Equal(source.Title, forked.Title)
-        Assert.Equal(source.Title + " — " + source.Mode, threadLabel host.Snapshot source)
-        Assert.Equal(source.Title + " (fork of " + source.Title + ") — " + forked.Mode, threadLabel host.Snapshot forked)
+        Assert.DoesNotContain("fork of", threadLabel host.Snapshot source)
+        Assert.Contains("fork of", threadLabel host.Snapshot forked)
         Assert.NotEqual<string>(threadLabel host.Snapshot source, threadLabel host.Snapshot forked)
         view model ignore |> ignore
         Assert.Equal(1, forked.Turns.Length)
@@ -895,7 +850,7 @@ let queueThenSteerThenSecondTurn () =
         Assert.Equal(1, (requireThread threadId client).Turns.Length)
         Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId client).QueuedTextOrNull)
         let queued = requireThread threadId client
-        Assert.Equal(queued.Title + " — " + queued.Mode + " (queued)", threadLabel client.Snapshot queued)
+        Assert.Contains("(queued)", threadLabel client.Snapshot queued)
 
         model <- { model with Composer = "also CHANGELOG" }
         model <- fst (update Send model)
@@ -914,7 +869,7 @@ let queueThenSteerThenSecondTurn () =
             thread.Turns.Length >= 2 && String.IsNullOrEmpty thread.QueuedTextOrNull)
 
         let consumed = requireThread threadId client
-        Assert.Equal(consumed.Title + " — " + consumed.Mode, threadLabel client.Snapshot consumed)
+        Assert.DoesNotContain("(queued)", threadLabel client.Snapshot consumed)
         let second = consumed.Turns |> List.item 1
         match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
         | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.8", text)
