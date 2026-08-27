@@ -68,16 +68,15 @@ public class HostModeTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
-        using var a = host.Subscribe();
-        using var b = host.Subscribe();
-        var coding = a.CreateThread("Repo", workspace, "coding");
-        var cowork = a.CreateThread("Notes", workspace, "cowork");
+        using var pair = new DualClient(host);
+        var coding = pair.A.CreateThread("Repo", workspace, "coding");
+        var cowork = pair.A.CreateThread("Notes", workspace, "cowork");
 
-        Assert.Equal("coding", a.FindThread(coding)!.Mode);
-        Assert.Equal(a.FindThread(coding)!.Mode, b.FindThread(coding)!.Mode);
-        Assert.Equal("cowork", a.FindThread(cowork)!.Mode);
-        Assert.Equal(a.FindThread(cowork)!.Mode, b.FindThread(cowork)!.Mode);
-        Assert.NotEqual(a.FindThread(coding)!.Mode, a.FindThread(cowork)!.Mode);
+        Assert.Equal("coding", pair.A.FindThread(coding)!.Mode);
+        pair.AssertSame(coding, thread => thread.Mode);
+        Assert.Equal("cowork", pair.A.FindThread(cowork)!.Mode);
+        pair.AssertSame(cowork, thread => thread.Mode);
+        Assert.NotEqual(pair.A.FindThread(coding)!.Mode, pair.A.FindThread(cowork)!.Mode);
     }
 
     [Fact]

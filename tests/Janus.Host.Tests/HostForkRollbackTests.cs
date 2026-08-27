@@ -57,18 +57,17 @@ public class HostForkRollbackTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
-        using var a = host.Subscribe();
-        using var b = host.Subscribe();
-        var threadId = a.CreateThread("Demo", workspace);
+        using var pair = new DualClient(host);
+        var threadId = pair.A.CreateThread("Demo", workspace);
         await CompleteTurn(host, threadId, "first");
-        var sourceTurnId = a.FindThread(threadId)!.Turns[0].Id;
-        var forkedId = a.ForkThread(threadId, sourceTurnId, out _);
+        var sourceTurnId = pair.A.FindThread(threadId)!.Turns[0].Id;
+        var forkedId = pair.A.ForkThread(threadId, sourceTurnId, out _);
 
-        Assert.Equal(threadId, a.FindThread(forkedId!)!.ForkedFromOrNull);
-        Assert.Equal(a.FindThread(forkedId!)!.ForkedFromOrNull, b.FindThread(forkedId!)!.ForkedFromOrNull);
-        Assert.Equal(a.FindThread(forkedId!)!.Title, b.FindThread(forkedId!)!.Title);
-        Assert.Null(a.FindThread(threadId)!.ForkedFromOrNull);
-        Assert.Null(b.FindThread(threadId)!.ForkedFromOrNull);
+        Assert.Equal(threadId, pair.A.FindThread(forkedId!)!.ForkedFromOrNull);
+        pair.AssertSame(forkedId!, thread => thread.ForkedFromOrNull);
+        pair.AssertSame(forkedId!, thread => thread.Title);
+        pair.AssertSame(threadId, thread => thread.ForkedFromOrNull);
+        Assert.Null(pair.A.FindThread(threadId)!.ForkedFromOrNull);
     }
 
     [Fact]
