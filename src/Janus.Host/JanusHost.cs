@@ -110,7 +110,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             Apply(started);
             var pack = Modes.Resolve(thread.Mode);
             var approvals = CreateGate(thread, pack);
-            var request = new TurnRequest(threadId, turnId, thread.Workspace, text, pack);
+            var request = new TurnRequest(
+                threadId,
+                turnId,
+                thread.Workspace,
+                text,
+                pack,
+                ThreadHistory.FromCompleted(thread));
             _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
             return true;
         }

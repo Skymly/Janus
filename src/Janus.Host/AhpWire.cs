@@ -259,6 +259,13 @@ internal static class AhpSnapshot
             Text = plan.title,
             Steps = string.Join("\n", plan.steps.Select(step => $"{step.Id}\t{step.Label}\t{step.Status}"))
         },
+        Item.Compaction compaction => new ItemSnapshotDto
+        {
+            Kind = "Compaction",
+            Id = compaction.id,
+            Text = compaction.summary,
+            ApprovalKind = compaction.compactedThroughTurnId
+        },
         _ => throw new InvalidOperationException("Unknown item.")
     };
 
@@ -314,6 +321,7 @@ internal static class AhpSnapshot
             dto.Id,
             dto.Text ?? "",
             ListModule.OfSeq(ReadPlanSteps(dto.Steps))),
+        "Compaction" => Item.NewCompaction(dto.Id, dto.Text ?? "", dto.ApprovalKind ?? ""),
         _ => throw new InvalidOperationException("Unknown item kind " + dto.Kind)
     };
 

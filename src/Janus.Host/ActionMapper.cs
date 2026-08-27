@@ -69,6 +69,10 @@ internal static class ActionMapper
         TurnCompletedEvent completed => AhpAction.NewTurnCompleted(completed.ThreadId, completed.TurnId),
         TurnFailedEvent failed => AhpAction.NewTurnFailed(failed.ThreadId, failed.TurnId, failed.Error),
         TurnAbortedEvent aborted => AhpAction.NewTurnAborted(aborted.ThreadId, aborted.TurnId),
+        CompactionEvent compaction => AhpAction.NewItemUpserted(
+            compaction.ThreadId,
+            compaction.TurnId,
+            Item.NewCompaction(compaction.ItemId, compaction.Summary, compaction.CompactedThroughTurnId)),
         _ => null
     };
 
