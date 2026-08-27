@@ -209,6 +209,33 @@ let threadLabelMarksMode () =
     Assert.Equal("Alpha", cowork.Title)
 
 [<Fact>]
+let sidebarDistinguishesCodingAndCoworkThreads () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-mode-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let codingId = Option.get model.SelectedThreadId
+        model <- fst (update (ModeChanged "cowork") model)
+        model <- fst (update NewThread model)
+        let coworkId = Option.get model.SelectedThreadId
+        Assert.NotEqual<string>(codingId, coworkId)
+
+        let coding = requireThread codingId host
+        let cowork = requireThread coworkId host
+        Assert.Equal("coding", coding.Mode)
+        Assert.Equal("cowork", cowork.Mode)
+        Assert.Equal(coding.Title, cowork.Title)
+        Assert.Equal(coding.Title + " — coding", threadLabel host.Snapshot coding)
+        Assert.Equal(cowork.Title + " — cowork", threadLabel host.Snapshot cowork)
+        Assert.NotEqual<string>(threadLabel host.Snapshot coding, threadLabel host.Snapshot cowork)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
 let threadLabelMarksQueuedThread () =
     let queued =
         { Id = "t"
