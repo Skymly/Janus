@@ -14,14 +14,18 @@ open Janus.Host
 let windowTitle = "Janus"
 
 let threadLabel (session: Session) (thread: Thread) =
-    match thread.ForkedFrom with
-    | None -> thread.Title
-    | Some sourceId ->
-        let source =
-            match session.TryThread sourceId with
-            | Some sourceThread -> sourceThread.Title
-            | None -> sourceId
-        thread.Title + " (fork of " + source + ")"
+    let baseLabel =
+        match thread.ForkedFrom with
+        | None -> thread.Title
+        | Some sourceId ->
+            let source =
+                match session.TryThread sourceId with
+                | Some sourceThread -> sourceThread.Title
+                | None -> sourceId
+            thread.Title + " (fork of " + source + ")"
+    match thread.QueuedText with
+    | Some _ -> baseLabel + " (queued)"
+    | None -> baseLabel
 
 
 type Model =
