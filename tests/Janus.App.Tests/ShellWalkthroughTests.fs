@@ -2,7 +2,10 @@ module Janus.App.Tests.ShellWalkthroughTests
 
 open System
 open System.IO
+open System.Threading
+open System.Threading.Channels
 open System.Threading.Tasks
+open Microsoft.Extensions.AI
 open Xunit
 open Janus.Ahp
 open Janus.App.Shell
@@ -641,4 +644,110 @@ let externalModeWalksAcpLoopback () =
         | Some(AgentMessage(_, text)) -> Assert.Equal("janus-0.6", text)
         | other -> failwithf "expected janus-0.6, got %A" other
         view model ignore |> ignore
+    }
+
+type CodewordChatClient() =
+    static member Reply(messages: ChatMessage seq) =
+        let blob =
+            messages
+            |> Seq.map (fun message -> match message.Text with null -> "" | text -> text)
+            |> String.concat " "
+        if blob.Contains("janus-0.7", StringComparison.Ordinal) then
+            "the codeword is janus-0.7"
+        else
+            "I do not know."
+
+    interface IChatClient with
+        member this.GetService(serviceType, _) =
+            if serviceType = typeof<ChatClientMetadata> then box (ChatClientMetadata("codeword")) else null
+        member _.Dispose() = ()
+        member _.GetResponseAsync(messages, _, _) =
+            let reply = ChatMessage(ChatRole.Assistant, CodewordChatClient.Reply messages)
+            Task.FromResult(ChatResponse(ResizeArray<ChatMessage>([ reply ])))
+        member _.GetStreamingResponseAsync(messages, _, ct) =
+            let channel = Channel.CreateUnbounded<ChatResponseUpdate>()
+            ignore (channel.Writer.TryWrite(ChatResponseUpdate(ChatRole.Assistant, CodewordChatClient.Reply messages)))
+            channel.Writer.Complete()
+            channel.Reader.ReadAllAsync(ct)
+
+[<Fact>]
+let codewordMemoryWalksFakeRuntime () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-codeword-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory root |> ignore
+        use host = new JanusHost(root, new CodingLiteTurnEngine(new CodewordChatClient()))
+        use client = host.Subscribe()
+        let mutable model, _ = init client root
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+
+        model <- { model with Composer = "remember the codeword janus-0.7, do not write a file" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+
+        model <- { model with Composer = "what is the codeword?" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+
+        let turn = (requireThread threadId client).Turns |> List.item 1
+        match turn.Items |> List.tryFindBack (function AgentMessage _ -> true | _ -> false) with
+        | Some(AgentMessage(_, text)) -> Assert.Contains("janus-0.7", text)
+        | other -> failwithf "expected codeword, got %A" other
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let compactionRendersOnTurnAndSecondClient () =
+    task {
+        let oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS")
+        let oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY")
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10")
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "summary janus-0.7")
+        try
+            let root = Path.Combine(Path.GetTempPath(), "janus-app-compact-" + Guid.NewGuid().ToString("N"))
+            let workspace = Path.Combine(root, "ws")
+            Directory.CreateDirectory workspace |> ignore
+            File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+            use host = new JanusHost(root, ScriptedTurnEngine())
+            use clientA = host.Subscribe()
+            use clientB = host.Subscribe()
+            let mutable a, _ = init clientA workspace
+            let mutable b, _ = init clientB workspace
+            a <- fst (update NewThread a)
+            let threadId = Option.get a.SelectedThreadId
+
+            a <- { a with Composer = "edit readme" }
+            a <- fst (update Send a)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
+            a <- fst (update (Approve(threadId, pendingId "Write" threadId clientA, true)) a)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+            a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (clientA.FindActiveTurn threadId))
+
+            a <- { a with Composer = "continue" }
+            a <- fst (update Send a)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
+            b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+            a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+                isNull (clientA.FindActiveTurn threadId) && isNull (clientB.FindActiveTurn threadId))
+
+            let compactionA =
+                (requireThread threadId clientA).Turns
+                |> List.collect (fun turn -> turn.Items)
+                |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
+            let compactionB =
+                (requireThread threadId clientB).Turns
+                |> List.collect (fun turn -> turn.Items)
+                |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
+            Assert.Equal("summary janus-0.7", compactionA)
+            Assert.Equal(compactionA, compactionB)
+            Assert.True(obj.ReferenceEquals(clientA.Snapshot, clientA.Snapshot))
+            view a ignore |> ignore
+            view b ignore |> ignore
+        finally
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars)
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary)
     }
