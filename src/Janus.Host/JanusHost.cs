@@ -19,9 +19,12 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     {
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
-        _session = Reducer.replay(Microsoft.FSharp.Collections.ListModule.OfSeq(_rollout.ReadAll()));
+        _session = HostResume.Replay(_rollout.ReadAll());
         _turns = new TurnDirector(engine, () => _session, Apply, OnRuntimeEventAsync);
-        AbortLeftoverInProgressTurns();
+        foreach (var action in HostResume.AbortLeftovers(_session))
+        {
+            Apply(action);
+        }
     }
 
     public Session Snapshot => _session;
@@ -225,25 +228,6 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         finally
         {
             _gate.Release();
-        }
-    }
-
-    private void AbortLeftoverInProgressTurns()
-    {
-        foreach (var thread in _session.Threads.ToArray())
-        {
-            var active = thread.ActiveTurnOrNull;
-            if (active is null)
-            {
-                continue;
-            }
-
-            if (thread.QueuedTextOrNull is not null)
-            {
-                Apply(AhpAction.NewThreadPromptCleared(thread.Id));
-            }
-
-            Apply(AhpAction.NewTurnAborted(thread.Id, active.Id));
         }
     }
 
