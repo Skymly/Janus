@@ -752,6 +752,43 @@ let compactionRendersOnTurnAndSecondClient () =
             Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary)
     }
 
+
+
+[<Fact>]
+let compactionRendersWithoutInjectedSummary () =
+    task {
+        let oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS")
+        let oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY")
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10")
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null)
+        try
+            let root = Path.Combine(Path.GetTempPath(), "janus-app-summarize-" + Guid.NewGuid().ToString("N"))
+            Directory.CreateDirectory root |> ignore
+            use host = new JanusHost(root, new CodingLiteTurnEngine(new CodewordChatClient()))
+            use client = host.Subscribe()
+            let mutable model, _ = init client root
+            model <- fst (update NewThread model)
+            let threadId = Option.get model.SelectedThreadId
+
+            model <- { model with Composer = "remember janus-0.7 " + String('x', 40) }
+            model <- fst (update Send model)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+
+            model <- { model with Composer = "continue" }
+            model <- fst (update Send model)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+
+            let summary =
+                (requireThread threadId client).Turns
+                |> List.collect (fun turn -> turn.Items)
+                |> List.pick (function Compaction(_, text, _) -> Some text | _ -> None)
+            Assert.False(String.IsNullOrWhiteSpace summary)
+            view model ignore |> ignore
+        finally
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars)
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary)
+    }
+
 [<Fact>]
 let queueThenSteerThenSecondTurn () =
     task {
