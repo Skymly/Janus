@@ -76,6 +76,30 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionNewReturnsThreadIdNotTitle()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        var created = await fixture.RequestAsync("session/new", new
+        {
+            cwd = fixture.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(thread.Id, sessionId);
+        Assert.NotEqual(thread.Title, sessionId);
+
+        await fixture.PromptUntilDoneAsync(sessionId, new object[]
+        {
+            new { type = "text", text = "remember janus-0.11" }
+        });
+        var after = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(sessionId, after.Id);
+        Assert.NotEqual(after.Title, after.Id);
+    }
+
+    [Fact]
     public async Task PromptApprovesOnceAndEndsTurn()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();
