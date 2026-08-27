@@ -518,3 +518,49 @@ let queuePendingIsNotAnItem () =
     match Reducer.reduce session (ThreadPromptQueued("t1", "again")) with
     | Error(QueueAlreadyPending "t1") -> ()
     | other -> failwithf "expected QueueAlreadyPending, got %A" other
+
+[<Fact>]
+let turnStartedRenamesDefaultThreadTitle () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "remember janus-0.11, do not write a file")))
+    Assert.Equal("remember janus-0.11, do not write a file", (Option.get (session.TryThread "t1")).Title)
+
+[<Fact>]
+let turnStartedLeavesCustomTitleAlone () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Mine", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "remember janus-0.11")))
+    Assert.Equal("Mine", (Option.get (session.TryThread "t1")).Title)
+
+[<Fact>]
+let secondTurnStartedDoesNotRename () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "first prompt")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn2", "second prompt")))
+    Assert.Equal("first prompt", (Option.get (session.TryThread "t1")).Title)
+
+[<Fact>]
+let turnStartedStripsNewlinesAndTruncatesTo60 () =
+    let prompt = "keep janus-0.11\n" + String.replicate 80 "x"
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", prompt)))
+    let title = (Option.get (session.TryThread "t1")).Title
+    Assert.DoesNotContain("\n", title)
+    Assert.Equal(60, title.Length)
+    Assert.StartsWith("keep janus-0.11", title)
+
+[<Fact>]
+let blankTitleIsTreatedAsDefault () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "  ", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "named")))
+    Assert.Equal("named", (Option.get (session.TryThread "t1")).Title)

@@ -103,6 +103,13 @@ let private applyApproval (turn: Turn) approvalId (status: ApprovalStatus) : Res
 
     if foundPending then Ok { turn with Items = items } else Error(ApprovalNotPending approvalId)
 
+
+let private titleFromUserText (userText: string) =
+    let oneLine =
+        userText.Replace("\r", "").Replace("\n", "").Trim()
+    if oneLine.Length <= 60 then oneLine
+    else oneLine.Substring(0, 60)
+
 let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
     match action with
     | ThreadCreated(threadId, title, workspace, mode) ->
@@ -130,7 +137,12 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                     { Id = turnId
                       Status = TurnStatus.InProgress
                       Items = [ UserMessage(turnId + ":user", userText) ] }
-                Ok(replaceThread session { thread with Turns = thread.Turns @ [ turn ] }))
+                let titled =
+                    if System.String.IsNullOrWhiteSpace thread.Title || thread.Title = "Thread" then
+                        titleFromUserText userText
+                    else
+                        thread.Title
+                Ok(replaceThread session { thread with Title = titled; Turns = thread.Turns @ [ turn ] }))
 
     | ItemUpserted(threadId, turnId, item) ->
         requireThread session threadId
