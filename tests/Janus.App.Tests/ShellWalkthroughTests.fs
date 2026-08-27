@@ -910,3 +910,22 @@ let firstSendRenamesSidebarTitleToJanus011 () =
         view model ignore |> ignore
         model <- fst (update (Cancel threadId) model)
     }
+
+[<Fact>]
+let failedTurnShowsErrorInView () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-error-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        use host = new JanusHost(root, FailingTurnEngine())
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "hello" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            let thread = requireThread threadId host
+            thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed && thread.Turns.Head.Error = Some FailingTurnEngine.Message)
+        Assert.Equal(Some FailingTurnEngine.Message, (requireThread threadId host).Turns.Head.Error)
+        view model ignore |> ignore
+    }
