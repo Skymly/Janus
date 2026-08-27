@@ -9,4 +9,7 @@
     <ProjectReference Include="..\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Janus.Protocols.Acp.Tests" />
+  </ItemGroup>
 </Project>

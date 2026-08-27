@@ -28,7 +28,7 @@ public sealed class AcpClient : IAsyncDisposable
 
     public async Task<JsonObject> InitializeAsync(CancellationToken cancellationToken)
     {
-        var result = await RequestAsync("initialize", new JsonObject { ["protocolVersion"] = 1 }, cancellationToken)
+        var result = await RequestAsync(AcpMethods.Initialize, new JsonObject { ["protocolVersion"] = AcpMethods.ProtocolVersion }, cancellationToken)
             .ConfigureAwait(false);
         return result?.AsObject() ?? [];
     }
@@ -36,7 +36,7 @@ public sealed class AcpClient : IAsyncDisposable
     public async Task<string> SessionNewAsync(string cwd, CancellationToken cancellationToken)
     {
         var result = await RequestAsync(
-            "session/new",
+            AcpMethods.SessionNew,
             new JsonObject { ["cwd"] = cwd, ["mcpServers"] = new JsonArray() },
             cancellationToken).ConfigureAwait(false);
         return result?["sessionId"]?.GetValue<string>()
@@ -46,7 +46,7 @@ public sealed class AcpClient : IAsyncDisposable
     public async Task<JsonObject> PromptAsync(string sessionId, string text, CancellationToken cancellationToken)
     {
         var result = await RequestAsync(
-            "session/prompt",
+            AcpMethods.SessionPrompt,
             new JsonObject
             {
                 ["sessionId"] = sessionId,
@@ -57,7 +57,7 @@ public sealed class AcpClient : IAsyncDisposable
     }
 
     public Task CancelAsync(string sessionId, CancellationToken cancellationToken) =>
-        NotifyAsync("session/cancel", new JsonObject { ["sessionId"] = sessionId }, cancellationToken);
+        NotifyAsync(AcpMethods.SessionCancel, new JsonObject { ["sessionId"] = sessionId }, cancellationToken);
 
     public async Task<JsonObject?> TryReadNotificationAsync(CancellationToken cancellationToken)
     {
@@ -134,14 +134,14 @@ public sealed class AcpClient : IAsyncDisposable
                     continue;
                 }
 
-                var message = JsonRpcNdjson.Parse(line);
-                if (message["method"] is not null)
+                var envelope = JsonRpcNdjson.Read(line);
+                if (envelope.HasMethod)
                 {
-                    await _updates.Writer.WriteAsync(message).ConfigureAwait(false);
+                    await _updates.Writer.WriteAsync(envelope.Message).ConfigureAwait(false);
                     continue;
                 }
 
-                if (message["id"] is JsonValue idValue && idValue.TryGetValue<int>(out var id))
+                if (JsonRpcNdjson.TryGetIntId(envelope.Id, out var id))
                 {
                     TaskCompletionSource<JsonNode?>? tcs;
                     lock (_pending)
@@ -149,7 +149,7 @@ public sealed class AcpClient : IAsyncDisposable
                         _pending.Remove(id, out tcs);
                     }
 
-                    tcs?.TrySetResult(message["result"]);
+                    tcs?.TrySetResult(envelope.Message["result"]);
                 }
             }
         }
