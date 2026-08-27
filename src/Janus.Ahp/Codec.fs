@@ -173,6 +173,10 @@ let toDto action =
             TurnId = sourceTurnId }
     | ThreadRolledBack(threadId, count) ->
         { emptyDto with Type = "ThreadRolledBack"; ThreadId = threadId; Count = count }
+    | ThreadPromptQueued(threadId, text) ->
+        { emptyDto with Type = "ThreadPromptQueued"; ThreadId = threadId; Text = text }
+    | ThreadPromptCleared(threadId) ->
+        { emptyDto with Type = "ThreadPromptCleared"; ThreadId = threadId }
 
 let private parseCommandStatus value =
     match value with
@@ -226,6 +230,8 @@ let ofDto dto =
     | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId)
     | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
+    | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, dto.Text)
+    | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =

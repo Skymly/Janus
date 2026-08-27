@@ -499,3 +499,22 @@ let oldRolloutWithoutCompactionStillReplays () =
     let items = (Option.get (session.TryThread "t1")).Turns.Head.Items
     Assert.Equal(2, items.Length)
     Assert.Empty(items |> List.choose (function Compaction _ -> Some 1 | _ -> None))
+
+[<Fact>]
+let queuePendingIsNotAnItem () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadPromptQueued("t1", "janus-0.8")))
+    let thread = Option.get (session.TryThread "t1")
+    Assert.Equal(Some "janus-0.8", thread.QueuedText)
+    Assert.Equal(1, thread.Turns.Length)
+    match Codec.ofDto (Codec.toDto (ThreadPromptQueued("t1", "janus-0.8"))) with
+    | ThreadPromptQueued("t1", "janus-0.8") -> ()
+    | other -> failwithf "codec %A" other
+    let cleared = unwrap (Reducer.reduce session (ThreadPromptCleared "t1"))
+    Assert.Equal(None, (Option.get (cleared.TryThread "t1")).QueuedText)
+    match Reducer.reduce session (ThreadPromptQueued("t1", "again")) with
+    | Error(QueueAlreadyPending "t1") -> ()
+    | other -> failwithf "expected QueueAlreadyPending, got %A" other

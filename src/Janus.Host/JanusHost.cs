@@ -84,7 +84,19 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _gate.Wait();
         try
         {
-            error = null;
+            return StartTurnLocked(threadId, text, out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool QueueTurn(string threadId, string text, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
             var thread = FindThread(threadId);
             if (thread is null)
             {
@@ -92,38 +104,66 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            if (thread.ActiveTurnOrNull != null)
+            if (thread.ActiveTurnOrNull is null)
             {
-                error = "A turn is already in progress.";
-                return false;
+                return StartTurnLocked(threadId, text, out error);
             }
 
-            var turnId = Guid.NewGuid().ToString("N");
-            var started = AhpAction.NewTurnStarted(threadId, turnId, text);
-            var reduced = Reducer.reduce(_session, started);
+            var queued = AhpAction.NewThreadPromptQueued(threadId, text);
+            var reduced = Reducer.reduce(_session, queued);
             if (reduced.IsError)
             {
-                error = reduced.ErrorValue.ToString();
+                error = Describe(reduced.ErrorValue);
                 return false;
             }
 
-            Apply(started);
-            var pack = Modes.Resolve(thread.Mode);
-            var approvals = CreateGate(thread, pack);
-            var request = new TurnRequest(
-                threadId,
-                turnId,
-                thread.Workspace,
-                text,
-                pack,
-                ThreadHistory.FromCompleted(thread));
-            _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
+            Apply(queued);
+            error = null;
             return true;
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private bool StartTurnLocked(string threadId, string text, out string? error)
+    {
+        error = null;
+        var thread = FindThread(threadId);
+        if (thread is null)
+        {
+            error = "Thread not found.";
+            return false;
+        }
+
+        if (thread.ActiveTurnOrNull != null)
+        {
+            error = "A turn is already in progress.";
+            return false;
+        }
+
+        var turnId = Guid.NewGuid().ToString("N");
+        var started = AhpAction.NewTurnStarted(threadId, turnId, text);
+        var reduced = Reducer.reduce(_session, started);
+        if (reduced.IsError)
+        {
+            error = reduced.ErrorValue.ToString();
+            return false;
+        }
+
+        Apply(started);
+        var pack = Modes.Resolve(thread.Mode);
+        var approvals = CreateGate(thread, pack);
+        var request = new TurnRequest(
+            threadId,
+            turnId,
+            thread.Workspace,
+            text,
+            pack,
+            ThreadHistory.FromCompleted(thread));
+        _active[threadId] = new TurnSession(_engine, request, approvals, OnRuntimeEventAsync);
+        return true;
     }
 
     public bool Steer(string threadId, string text, out string? error)
@@ -208,6 +248,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
+            ClearQueueLocked(threadId);
             session.Cancel();
             error = null;
             return true;
@@ -261,6 +302,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         ReduceError.ThreadNotFound => "Thread not found.",
         ReduceError.TurnNotFound => "Turn not found.",
         ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
+        ReduceError.QueueAlreadyPending => "A prompt is already queued.",
         _ => error.ToString()
     };
 
@@ -281,6 +323,30 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
 
         return approvals;
+    }
+
+    private void ClearQueueLocked(string threadId)
+    {
+        var thread = FindThread(threadId);
+        if (thread is null || thread.QueuedTextOrNull is null)
+        {
+            return;
+        }
+
+        Apply(AhpAction.NewThreadPromptCleared(threadId));
+    }
+
+    private void ConsumeQueueLocked(string threadId)
+    {
+        var thread = FindThread(threadId);
+        var queued = thread?.QueuedTextOrNull;
+        if (string.IsNullOrEmpty(queued))
+        {
+            return;
+        }
+
+        Apply(AhpAction.NewThreadPromptCleared(threadId));
+        _ = StartTurnLocked(threadId, queued, out _);
     }
 
     private void LogDiscard(string approvalId)
@@ -326,6 +392,10 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 && session.Request.TurnId == ev.TurnId)
             {
                 _active.Remove(ev.ThreadId);
+                if (ev is TurnCompletedEvent or TurnFailedEvent)
+                {
+                    ConsumeQueueLocked(ev.ThreadId);
+                }
             }
         }
         finally

@@ -17,6 +17,8 @@ public interface IAhpClient
 
     bool TryStartTurn(string threadId, string text, out string? error);
 
+    bool QueueTurn(string threadId, string text, out string? error);
+
     bool Steer(string threadId, string text, out string? error);
 
     bool Interrupt(string threadId, out string? error);
