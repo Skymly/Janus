@@ -191,6 +191,24 @@ let acceptForThreadGrantsWriteOnSameThread () =
 
 
 [<Fact>]
+let threadLabelMarksMode () =
+    let coding =
+        { Id = "c"
+          Title = "Alpha"
+          Workspace = "ws"
+          Mode = "coding"
+          ForkedFrom = None
+          Turns = []
+          QueuedText = None }
+    let cowork = { coding with Id = "w"; Mode = "cowork" }
+    let session = { Session.empty with Threads = [ coding; cowork ] }
+    Assert.Equal("Alpha — coding", threadLabel session coding)
+    Assert.Equal("Alpha — cowork", threadLabel session cowork)
+    Assert.NotEqual<string>(threadLabel session coding, threadLabel session cowork)
+    Assert.Equal("Alpha", coding.Title)
+    Assert.Equal("Alpha", cowork.Title)
+
+[<Fact>]
 let threadLabelMarksQueuedThread () =
     let queued =
         { Id = "t"
@@ -201,8 +219,8 @@ let threadLabelMarksQueuedThread () =
           Turns = []
           QueuedText = Some "next" }
     let session = { Session.empty with Threads = [ queued ] }
-    Assert.Equal("Alpha (queued)", threadLabel session queued)
-    Assert.Equal("Alpha", threadLabel session { queued with QueuedText = None })
+    Assert.Equal("Alpha — coding (queued)", threadLabel session queued)
+    Assert.Equal("Alpha — coding", threadLabel session { queued with QueuedText = None })
 
 [<Fact>]
 let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
@@ -215,7 +233,7 @@ let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
           Turns = []
           QueuedText = None }
     let session = { Session.empty with Threads = [ orphan ] }
-    Assert.Equal("Alpha (fork of missing)", threadLabel session orphan)
+    Assert.Equal("Alpha (fork of missing) — coding", threadLabel session orphan)
     Assert.Equal("Alpha", orphan.Title)
 
 [<Fact>]
@@ -250,8 +268,8 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         let forked = requireThread forkedId host
         Assert.Equal(sourceId, forked.ForkedFrom.Value)
         Assert.Equal(source.Title, forked.Title)
-        Assert.Equal(source.Title, threadLabel host.Snapshot source)
-        Assert.Equal(source.Title + " (fork of " + source.Title + ")", threadLabel host.Snapshot forked)
+        Assert.Equal(source.Title + " — " + source.Mode, threadLabel host.Snapshot source)
+        Assert.Equal(source.Title + " (fork of " + source.Title + ") — " + forked.Mode, threadLabel host.Snapshot forked)
         Assert.NotEqual<string>(threadLabel host.Snapshot source, threadLabel host.Snapshot forked)
         view model ignore |> ignore
         Assert.Equal(1, forked.Turns.Length)
@@ -850,7 +868,7 @@ let queueThenSteerThenSecondTurn () =
         Assert.Equal(1, (requireThread threadId client).Turns.Length)
         Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId client).QueuedTextOrNull)
         let queued = requireThread threadId client
-        Assert.Equal(queued.Title + " (queued)", threadLabel client.Snapshot queued)
+        Assert.Equal(queued.Title + " — " + queued.Mode + " (queued)", threadLabel client.Snapshot queued)
 
         model <- { model with Composer = "also CHANGELOG" }
         model <- fst (update Send model)
@@ -869,7 +887,7 @@ let queueThenSteerThenSecondTurn () =
             thread.Turns.Length >= 2 && String.IsNullOrEmpty thread.QueuedTextOrNull)
 
         let consumed = requireThread threadId client
-        Assert.Equal(consumed.Title, threadLabel client.Snapshot consumed)
+        Assert.Equal(consumed.Title + " — " + consumed.Mode, threadLabel client.Snapshot consumed)
         let second = consumed.Turns |> List.item 1
         match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
         | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.8", text)
