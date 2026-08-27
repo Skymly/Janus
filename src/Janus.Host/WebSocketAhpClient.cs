@@ -274,7 +274,7 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
             return;
         }
 
-        var dto = result["snapshot"].Deserialize<SessionSnapshotDto>(AhpJson.Options) ?? new SessionSnapshotDto();
+        var dto = result["snapshot"].Deserialize<Codec.SessionDto>(AhpJson.Options) ?? Codec.emptySessionDto;
         var seq = result["seq"]?.GetValue<long>() ?? 0;
         var gap = false;
         lock (_state)
