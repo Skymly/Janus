@@ -343,6 +343,45 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task LoadAfterCodingAndCoworkKeepsSessionIdAndProtocolV1()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-mode-load-" + Guid.NewGuid().ToString("N"));
+        string codingId;
+        string coworkId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            var coding = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            codingId = coding["sessionId"]!.GetValue<string>();
+            var cowork = await first.RequestAsync("session/new", new { cwd = first.Workspace, mode = "cowork", mcpServers = Array.Empty<object>() });
+            coworkId = cowork["sessionId"]!.GetValue<string>();
+            Assert.Equal("coding", first.Host.FindThread(codingId)!.Mode);
+            Assert.Equal("cowork", first.Host.FindThread(coworkId)!.Mode);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        var again = await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, again["protocolVersion"]!.GetValue<int>());
+        await restarted.RequestAsync("session/load", new
+        {
+            sessionId = codingId,
+            cwd = restarted.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        await restarted.RequestAsync("session/load", new
+        {
+            sessionId = coworkId,
+            cwd = restarted.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal(codingId, restarted.Host.FindThread(codingId)!.Id);
+        Assert.Equal("coding", restarted.Host.FindThread(codingId)!.Mode);
+        Assert.Equal(coworkId, restarted.Host.FindThread(coworkId)!.Id);
+        Assert.Equal("cowork", restarted.Host.FindThread(coworkId)!.Mode);
+    }
+
+    [Fact]
     public async Task PromptAndLoadProjectPlanToolCall()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-plan-" + Guid.NewGuid().ToString("N"));
