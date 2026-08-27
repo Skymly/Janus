@@ -65,6 +65,33 @@ public class HostResumeAbortTests
             turn => turn.Items.OfType<Item.UserMessage>().Any(item => item.text == "queued next"));
     }
 
+    [Fact]
+    public async Task ResumeAbortedTurnIsVisibleToBothInProcessClients()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-resume-abort-fanout-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        var rollout = Path.Combine(data, "rollout.jsonl");
+        string threadId;
+        string crashJsonl;
+        await using (var host = new JanusHost(data, new HangingTurnEngine()))
+        {
+            threadId = host.CreateThread("Demo", workspace);
+            Assert.True(host.TryStartTurn(threadId, "hello", out _));
+            crashJsonl = await File.ReadAllTextAsync(rollout);
+        }
+
+        await File.WriteAllTextAsync(rollout, crashJsonl);
+        await using var resumed = new JanusHost(data, new CompletingTurnEngine());
+        using var a = resumed.Subscribe();
+        using var b = resumed.Subscribe();
+        Assert.True(a.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.True(b.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.Null(a.FindActiveTurn(threadId));
+        Assert.Null(b.FindActiveTurn(threadId));
+        Assert.Equal(a.FindThread(threadId)!.Turns[0].Id, b.FindThread(threadId)!.Turns[0].Id);
+    }
+
     private sealed class HangingTurnEngine : ITurnEngine
     {
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(
