@@ -238,6 +238,8 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         Assert.Equal(source.Title, forked.Title)
         Assert.Equal(source.Title, threadLabel host.Snapshot source)
         Assert.Equal(source.Title + " (fork of " + source.Title + ")", threadLabel host.Snapshot forked)
+        Assert.NotEqual<string>(threadLabel host.Snapshot source, threadLabel host.Snapshot forked)
+        view model ignore |> ignore
         Assert.Equal(1, forked.Turns.Length)
         Assert.Equal<string list>(sourcePrefix, userTexts forked.Turns.Head)
         Assert.Equal(1, source.Turns.Length)
