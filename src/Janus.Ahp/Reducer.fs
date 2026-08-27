@@ -72,6 +72,8 @@ let private remapItem threadId item =
     | Plan(id, title, steps) -> Plan(mapId id, title, steps)
     | ToolCall(id, server, name, arguments, status, output) ->
         ToolCall(mapId id, server, name, arguments, status, output)
+    | Compaction(id, summary, compactedThroughTurnId) ->
+        Compaction(mapId id, summary, mapId compactedThroughTurnId)
 
 let private remapTurn threadId (turn: Turn) : Turn =
     { Id = remapId threadId turn.Id

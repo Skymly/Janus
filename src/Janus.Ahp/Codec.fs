@@ -88,6 +88,8 @@ let private itemToParts item =
         "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
     | ToolCall(id, server, name, arguments, status, output) ->
         "ToolCall", id, arguments, name, string status, output, "", "", server
+    | Compaction(id, summary, compactedThroughTurnId) ->
+        "Compaction", id, summary, "", "", "", "", "", compactedThroughTurnId
     | Plan(id, title, _) ->
         "Plan", id, title, "", "", "", "", "", ""
 
@@ -205,6 +207,7 @@ let private itemFromDto dto =
         let kind = if parts.Length > 1 then parts[1] else "write"
         Approval(dto.ItemId, approvalId, kind, dto.ItemText, parseApprovalStatus dto.Status)
     | "ToolCall" -> ToolCall(dto.ItemId, dto.Kind, dto.Command, dto.ItemText, parseCommandStatus dto.Status, dto.Output)
+    | "Compaction" -> Compaction(dto.ItemId, dto.ItemText, dto.Kind)
     | "Plan" -> Plan(dto.ItemId, dto.ItemText, decodeSteps dto.Steps)
     | other -> failwithf "Unknown item kind %s" other
 

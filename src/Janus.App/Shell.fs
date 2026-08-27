@@ -140,6 +140,8 @@ let private itemText item =
             |> List.map (fun step -> sprintf "[%A] %s" step.Status step.Label)
             |> String.concat "; "
         sprintf "Plan: %s — %s" title rendered
+    | Compaction(_, summary, compactedThroughTurnId) ->
+        sprintf "Compaction through %s: %s" compactedThroughTurnId summary
 
 let view (model: Model) dispatch =
     let threads = model.Client.Snapshot.Threads
