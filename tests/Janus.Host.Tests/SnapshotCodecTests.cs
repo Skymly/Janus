@@ -95,6 +95,32 @@ public class SnapshotCodecTests
     }
 
     [Fact]
+    public void SnapshotPreservesFocusedThreadId()
+    {
+        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "A", "ws", "coding")));
+        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+        var withEmpty = Unwrap(Reducer.reduce(started, AhpAction.NewThreadCreated("t2", "B", "ws", "coding")));
+        Assert.Equal("t1", OptionModule.ToObj(withEmpty.FocusedThreadId));
+
+        var restored = AhpSnapshot.Read(AhpSnapshot.Write(withEmpty));
+        Assert.Equal("t1", OptionModule.ToObj(restored.FocusedThreadId));
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+    }
+
+    [Fact]
+    public void SnapshotWithoutFocusedThreadIdLoadsNone()
+    {
+        var started = Unwrap(Reducer.reduce(
+            Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "A", "ws", "coding"))),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+        var dto = AhpSnapshot.Write(started);
+        dto.FocusedThreadId = null;
+        var restored = AhpSnapshot.Read(dto);
+        Assert.Null(OptionModule.ToObj(restored.FocusedThreadId));
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+    }
+
+    [Fact]
     public void SnapshotWithoutErrorFieldLoadsNone()
     {
         var started = Unwrap(Reducer.reduce(
