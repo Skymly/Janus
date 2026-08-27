@@ -929,3 +929,51 @@ let failedTurnShowsErrorInView () =
         Assert.Equal(Some FailingTurnEngine.Message, (requireThread threadId host).Turns.Head.Error)
         view model ignore |> ignore
     }
+
+[<Fact>]
+let initSelectsFocusedThreadNotLaterEmptyThread () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-focus-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        use host = new JanusHost(root, FailingTurnEngine())
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadA = Option.get model.SelectedThreadId
+        model <- { model with Composer = "hello" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            let thread = requireThread threadA host
+            thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
+        model <- fst (update NewThread model)
+        let threadB = Option.get model.SelectedThreadId
+        Assert.NotEqual<string>(threadA, threadB)
+        Assert.Equal(Some threadB, model.SelectedThreadId)
+        Assert.Equal(Some threadA, host.Snapshot.FocusedThreadId)
+
+        model <- fst (update (SelectThread threadB) model)
+        Assert.Equal(Some threadB, model.SelectedThreadId)
+        Assert.Equal(Some threadA, host.Snapshot.FocusedThreadId)
+
+        let reinit, _ = init host workspace
+        Assert.Equal(Some threadA, reinit.SelectedThreadId)
+        view reinit ignore |> ignore
+    }
+
+[<Fact>]
+let initFallsBackToLastThreadWhenNeverTurned () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-focus-tryLast-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        use host = new JanusHost(root, FailingTurnEngine())
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadA = Option.get model.SelectedThreadId
+        model <- fst (update NewThread model)
+        let threadB = Option.get model.SelectedThreadId
+        Assert.NotEqual<string>(threadA, threadB)
+        Assert.Equal(None, host.Snapshot.FocusedThreadId)
+        let reinit, _ = init host workspace
+        Assert.Equal(Some threadB, reinit.SelectedThreadId)
+    }

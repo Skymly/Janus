@@ -38,10 +38,14 @@ type Msg =
     | Rollback of threadId: string
 
 let init (client: IAhpClient) workspace =
+    let threads = client.Snapshot.Threads
     let selected =
-        client.Snapshot.Threads
-        |> List.tryLast
-        |> Option.map (fun thread -> thread.Id)
+        match client.Snapshot.FocusedThreadId with
+        | Some id when threads |> List.exists (fun thread -> thread.Id = id) -> Some id
+        | _ ->
+            threads
+            |> List.tryLast
+            |> Option.map (fun thread -> thread.Id)
 
     { Client = client
       Workspace = workspace
