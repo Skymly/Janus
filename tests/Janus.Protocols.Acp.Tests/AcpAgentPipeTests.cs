@@ -233,6 +233,45 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task LoadAfterCancelKeepsSessionIdAndProtocolV1()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-abort-load-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            Assert.Equal(sessionId, first.Host.FindThread(sessionId)!.Id);
+            var promptTask = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "edit readme" } }
+            });
+            await first.WaitForAsync(message =>
+                message["method"]?.GetValue<string>() == "session/request_permission");
+            await first.NotifyAsync("session/cancel", new { sessionId });
+            var prompt = await promptTask;
+            Assert.Equal("cancelled", prompt["stopReason"]!.GetValue<string>());
+            Assert.True(first.Host.FindThread(sessionId)!.Turns[0].Status.IsAborted);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        var again = await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, again["protocolVersion"]!.GetValue<int>());
+        await restarted.RequestAsync("session/load", new
+        {
+            sessionId,
+            cwd = restarted.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal(sessionId, restarted.Host.FindThread(sessionId)!.Id);
+        Assert.True(restarted.Host.FindThread(sessionId)!.Turns[0].Status.IsAborted);
+        Assert.Null(restarted.Host.FindActiveTurn(sessionId));
+    }
+
+    [Fact]
     public async Task SessionLoadReplaysFinalItemsAfterRestart()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-load-" + Guid.NewGuid().ToString("N"));
