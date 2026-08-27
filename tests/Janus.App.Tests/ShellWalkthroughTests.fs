@@ -10,6 +10,7 @@ open Xunit
 open Janus.Ahp
 open Janus.App.Shell
 open Janus.App.ThreadLabel
+open Janus.App.TurnRow
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Host
 open Janus.Runtime
@@ -106,6 +107,7 @@ let cancelAbortsTurnAndSendWorksAgain () =
             let thread = requireThread threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
         Assert.Equal(Some "interrupted", (requireThread threadId host).Turns.Head.Error)
+        Assert.Contains("interrupted", text (requireThread threadId host).Turns.Head)
         view model ignore |> ignore
 
         model <- fst (update (Approve(threadId, approvalId, true)) model)
@@ -1005,6 +1007,7 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         Assert.Equal(Some threadId, resumedModel.SelectedThreadId)
         Assert.Equal(TurnStatus.Aborted, (requireThread threadId resumed).Turns.Head.Status)
         Assert.Equal(Some "leftover", (requireThread threadId resumed).Turns.Head.Error)
+        Assert.Contains("leftover", text (requireThread threadId resumed).Turns.Head)
         Assert.True(isNull (resumed.FindActiveTurn threadId))
         resumedModel <- { resumedModel with Composer = "again after crash" }
         resumedModel <- fst (update Send resumedModel)
