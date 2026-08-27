@@ -69,6 +69,28 @@ public class SnapshotCodecTests
         Assert.Equal("turn1", Codec.toDto(action).CompactedThroughTurnId);
     }
 
+    [Fact]
+    public void SnapshotPreservesTitleAfterTurnStartedRetitle()
+    {
+        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
+        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "remember janus-0.11")));
+        Assert.Contains("janus-0.11", started.TryThreadOrNull("t1")!.Title);
+
+        var restored = AhpSnapshot.Read(AhpSnapshot.Write(started));
+        Assert.Equal(started.TryThreadOrNull("t1")!.Title, restored.TryThreadOrNull("t1")!.Title);
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+    }
+
+    private static Session Unwrap(Microsoft.FSharp.Core.FSharpResult<Session, ReduceError> result)
+    {
+        if (result.IsError)
+        {
+            throw new InvalidOperationException(result.ErrorValue.ToString());
+        }
+
+        return result.ResultValue;
+    }
+
     private static Session SessionWith(Item item)
     {
         var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq([item]));
