@@ -88,16 +88,15 @@ public class HostQueueTests
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        using var a = host.Subscribe();
-        using var b = host.Subscribe();
-        var threadId = a.CreateThread("Demo", workspace);
-        Assert.True(a.TryStartTurn(threadId, "edit readme", out _));
+        using var pair = new DualClient(host);
+        var threadId = pair.A.CreateThread("Demo", workspace);
+        Assert.True(pair.A.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasWrite(host, threadId));
-        Assert.True(a.QueueTurn(threadId, "remember janus-0.18", out _));
-        Assert.Equal("remember janus-0.18", a.FindThread(threadId)!.QueuedTextOrNull);
-        Assert.Equal(a.FindThread(threadId)!.QueuedTextOrNull, b.FindThread(threadId)!.QueuedTextOrNull);
-        Assert.Equal(1, a.FindThread(threadId)!.Turns.Length);
-        Assert.Equal(1, b.FindThread(threadId)!.Turns.Length);
+        Assert.True(pair.A.QueueTurn(threadId, "remember janus-0.18", out _));
+        Assert.Equal("remember janus-0.18", pair.A.FindThread(threadId)!.QueuedTextOrNull);
+        pair.AssertSame(threadId, thread => thread.QueuedTextOrNull);
+        Assert.Equal(1, pair.A.FindThread(threadId)!.Turns.Length);
+        Assert.Equal(1, pair.B.FindThread(threadId)!.Turns.Length);
     }
 
     [Fact]
