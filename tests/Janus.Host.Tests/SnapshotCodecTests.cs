@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Janus.Ahp;
 using Janus.Host;
 using Microsoft.FSharp.Collections;
@@ -111,6 +112,40 @@ public class SnapshotCodecTests
         var fromJsonl = Assert.IsType<Janus.Ahp.Action.TurnAborted>(Codec.ofDto(Codec.toDto(action)));
         Assert.Equal("t1", fromJsonl.threadId);
         Assert.Equal("turn1", fromJsonl.turnId);
+        Assert.Equal("", fromJsonl.error);
+    }
+
+    [Fact]
+    public void SnapshotAndJsonlAgreeAbortedTurnError()
+    {
+        foreach (var reason in new[] { "interrupted", "leftover" })
+        {
+            var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
+            var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+            var aborted = Unwrap(Reducer.reduce(started, AhpAction.NewTurnAborted("t1", "turn1", reason)));
+            var restored = AhpSnapshot.Read(AhpSnapshot.Write(aborted));
+            Assert.Equal(reason, restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
+            Assert.True(restored.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
+            Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+
+            var action = AhpAction.NewTurnAborted("t1", "turn1", reason);
+            var fromJsonl = Assert.IsType<Janus.Ahp.Action.TurnAborted>(Codec.ofDto(Codec.toDto(action)));
+            Assert.Equal(reason, fromJsonl.error);
+            Assert.Equal(reason, Codec.toDto(action).Text);
+        }
+    }
+
+    [Fact]
+    public void JsonlTurnAbortedWithoutTextLoadsEmptyError()
+    {
+        var dto = JsonSerializer.Deserialize<Codec.ActionDto>(
+            """{"type":"TurnAborted","threadId":"t1","turnId":"turn1"}""",
+            AhpJson.Options);
+        var action = Assert.IsType<Janus.Ahp.Action.TurnAborted>(Codec.ofDto(dto!));
+        Assert.Equal("t1", action.threadId);
+        Assert.Equal("turn1", action.turnId);
+        Assert.Equal("", action.error);
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
     }
 
     [Fact]

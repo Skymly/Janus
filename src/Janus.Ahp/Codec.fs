@@ -315,7 +315,7 @@ let ofDto dto =
     | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
     | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)
-    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId, dto.Text)
+    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId, if isNull dto.Text then "" else dto.Text)
     | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
     | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, dto.Text)
