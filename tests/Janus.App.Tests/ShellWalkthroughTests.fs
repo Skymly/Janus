@@ -191,6 +191,20 @@ let acceptForThreadGrantsWriteOnSameThread () =
 
 
 [<Fact>]
+let threadLabelMarksQueuedThread () =
+    let queued =
+        { Id = "t"
+          Title = "Alpha"
+          Workspace = "ws"
+          Mode = "coding"
+          ForkedFrom = None
+          Turns = []
+          QueuedText = Some "next" }
+    let session = { Session.empty with Threads = [ queued ] }
+    Assert.Equal("Alpha (queued)", threadLabel session queued)
+    Assert.Equal("Alpha", threadLabel session { queued with QueuedText = None })
+
+[<Fact>]
 let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
     let orphan =
         { Id = "fork"
