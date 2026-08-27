@@ -5,6 +5,7 @@ namespace Janus.Runtime;
 public static class ModelContext
 {
     public const int DefaultCompactChars = 32000;
+    public const string SummarizeMarker = "Summarize the following conversation for later turns:";
 
     public static int CompactChars()
     {
@@ -18,39 +19,18 @@ public static class ModelContext
         return string.IsNullOrWhiteSpace(summary) ? null : summary;
     }
 
-    public static (List<ChatMessage> Messages, CompactionEvent? Compaction) Build(TurnRequest request)
+    public static (List<ChatMessage> Messages, CompactionEvent? Compaction) Build(
+        TurnRequest request,
+        string? summaryOverride = null)
     {
-        var history = request.Prior;
-        var lastCompact = -1;
-        for (var i = 0; i < history.Count; i++)
-        {
-            if (history[i].Kind == "Compaction")
-            {
-                lastCompact = i;
-            }
-        }
-
-        var messages = new List<ChatMessage>();
-        if (lastCompact >= 0)
-        {
-            messages.Add(new ChatMessage(ChatRole.Assistant, history[lastCompact].Text));
-        }
-
-        var start = lastCompact + 1;
-        for (var i = start; i < history.Count; i++)
-        {
-            var mapped = Map(history[i]);
-            if (mapped is not null)
-            {
-                messages.Add(mapped);
-            }
-        }
-
-        var mappedChars = messages.Sum(message => (message.Text ?? "").Length);
+        var prefix = PrefixMessages(request);
+        var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
         CompactionEvent? compaction = null;
-        var summary = InjectedSummary();
+        var summary = InjectedSummary() ?? summaryOverride;
+        var messages = prefix;
         if (mappedChars > CompactChars() && summary is not null)
         {
+            var history = request.Prior;
             var through = history.Count == 0 ? request.TurnId : history[^1].TurnId;
             if (string.IsNullOrEmpty(through))
             {
@@ -71,6 +51,55 @@ public static class ModelContext
 
         messages.Add(new ChatMessage(ChatRole.User, request.UserText));
         return (messages, compaction);
+    }
+
+    public static bool ShouldAttemptModelSummary(TurnRequest request)
+    {
+        if (InjectedSummary() is not null)
+        {
+            return false;
+        }
+
+        var prefix = PrefixMessages(request);
+        var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
+        return mappedChars > CompactChars();
+    }
+
+    public static List<ChatMessage> SummarizeRequest(TurnRequest request)
+    {
+        var body = string.Join("\n", PrefixMessages(request).Select(message =>
+            (message.Role == ChatRole.Assistant ? "Assistant: " : "User: ") + (message.Text ?? "")));
+        return [new ChatMessage(ChatRole.User, SummarizeMarker + "\n" + body)];
+    }
+
+    public static List<ChatMessage> PrefixMessages(TurnRequest request)
+    {
+        var history = request.Prior;
+        var lastCompact = -1;
+        for (var i = 0; i < history.Count; i++)
+        {
+            if (history[i].Kind == "Compaction")
+            {
+                lastCompact = i;
+            }
+        }
+
+        var messages = new List<ChatMessage>();
+        if (lastCompact >= 0)
+        {
+            messages.Add(new ChatMessage(ChatRole.Assistant, history[lastCompact].Text));
+        }
+
+        for (var i = lastCompact + 1; i < history.Count; i++)
+        {
+            var mapped = Map(history[i]);
+            if (mapped is not null)
+            {
+                messages.Add(mapped);
+            }
+        }
+
+        return messages;
     }
 
     private static ChatMessage? Map(HistoryItem item) => item.Kind switch

@@ -202,13 +202,106 @@ public class HistoryCompactionTests
         Assert.Equal(3, messages.Count);
     }
 
+    [Fact]
+    public async Task ModelSummarizeCompactsWithoutInjectedSummary()
+    {
+        await EnvLock.WaitAsync();
+        try
+        {
+            var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+            var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
+            try
+            {
+                var client = new RecordingChatClient("summary janus-0.9");
+                var engine = new CodingLiteTurnEngine(client);
+                var history = new[]
+                {
+                    new HistoryItem("UserMessage", "remember janus-0.9 " + new string('x', 40), "turn1"),
+                    new HistoryItem("AgentMessage", "ok", "turn1")
+                };
+                var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what is the codeword?", new CodingLiteMode(), history);
+                var events = new List<RuntimeEvent>();
+                await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+                {
+                    events.Add(ev);
+                }
+
+                var compaction = Assert.Single(events.OfType<CompactionEvent>());
+                Assert.Equal("summary janus-0.9", compaction.Summary);
+                var summarize = Assert.Single(client.ResponseCalls);
+                Assert.Contains(ModelContext.SummarizeMarker, summarize[0].Text);
+                Assert.True(client.ResponseOptions[0] is null || client.ResponseOptions[0]!.Tools is null || client.ResponseOptions[0]!.Tools!.Count == 0);
+                var sent = Assert.Single(client.Calls);
+                Assert.Equal("summary janus-0.9", sent[0].Text);
+                Assert.Equal("what is the codeword?", sent[^1].Text);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+                Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+            }
+        }
+        finally
+        {
+            EnvLock.Release();
+        }
+    }
+
+    [Fact]
+    public async Task FailedSummarizeSkipsCompaction()
+    {
+        await EnvLock.WaitAsync();
+        try
+        {
+            var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+            var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
+            try
+            {
+                var client = new RecordingChatClient("kept prefix") { ThrowOnResponse = true };
+                var engine = new CodingLiteTurnEngine(client);
+                var history = new[]
+                {
+                    new HistoryItem("UserMessage", new string('x', 40), "turn1"),
+                    new HistoryItem("AgentMessage", "ok", "turn1")
+                };
+                var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "next", new CodingLiteMode(), history);
+                var events = new List<RuntimeEvent>();
+                await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+                {
+                    events.Add(ev);
+                }
+
+                Assert.DoesNotContain(events, e => e is CompactionEvent);
+                var sent = Assert.Single(client.Calls);
+                Assert.Contains(sent, m => (m.Text ?? "").Contains("xxxx"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+                Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+            }
+        }
+        finally
+        {
+            EnvLock.Release();
+        }
+    }
+
     private sealed class RecordingChatClient : IChatClient
     {
         private readonly string _reply;
 
         public RecordingChatClient(string reply) => _reply = reply;
 
+        public bool ThrowOnResponse { get; init; }
+
         public List<List<ChatMessage>> Calls { get; } = [];
+        public List<List<ChatMessage>> ResponseCalls { get; } = [];
+        public List<ChatOptions?> ResponseOptions { get; } = [];
 
         public ChatClientMetadata Metadata { get; } = new("recording");
 
@@ -217,7 +310,13 @@ public class HistoryCompactionTests
             ChatOptions? options = null,
             CancellationToken cancellationToken = default)
         {
-            Calls.Add(messages.ToList());
+            ResponseCalls.Add(messages.ToList());
+            ResponseOptions.Add(options);
+            if (ThrowOnResponse)
+            {
+                throw new InvalidOperationException("summarize failed");
+            }
+
             return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, _reply)]));
         }
 

@@ -81,6 +81,26 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 .Build();
 
             var (messages, compaction) = ModelContext.Build(request);
+            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request))
+            {
+                try
+                {
+                    var summarized = await _client.GetResponseAsync(
+                        ModelContext.SummarizeRequest(request),
+                        new ChatOptions { Tools = [] },
+                        cancellationToken).ConfigureAwait(false);
+                    var summary = summarized.Text;
+                    if (!string.IsNullOrWhiteSpace(summary))
+                    {
+                        (messages, compaction) = ModelContext.Build(request, summary);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Keep full prefix; do not compact.
+                }
+            }
+
             if (compaction is not null)
             {
                 await writer.WriteAsync(compaction, cancellationToken);
