@@ -138,6 +138,8 @@ let cancelAbortsTurnAndSendWorksAgain () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
+        Assert.Equal(Some "interrupted", (requireThread threadId host).Turns.Head.Error)
+        view model ignore |> ignore
 
         model <- fst (update (Approve(threadId, approvalId, true)) model)
         Assert.Equal("discard approval " + approvalId, model.Status)
@@ -1006,6 +1008,7 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         let mutable resumedModel, _ = init resumed workspace
         Assert.Equal(Some threadId, resumedModel.SelectedThreadId)
         Assert.Equal(TurnStatus.Aborted, (requireThread threadId resumed).Turns.Head.Status)
+        Assert.Equal(Some "leftover", (requireThread threadId resumed).Turns.Head.Error)
         Assert.True(isNull (resumed.FindActiveTurn threadId))
         resumedModel <- { resumedModel with Composer = "again after crash" }
         resumedModel <- fst (update Send resumedModel)
