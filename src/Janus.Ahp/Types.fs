@@ -219,7 +219,7 @@ type Action =
     | ApprovalDiscarded of threadId: string * turnId: string * approvalId: string
     | TurnCompleted of threadId: string * turnId: string
     | TurnFailed of threadId: string * turnId: string * error: string
-    | TurnAborted of threadId: string * turnId: string
+    | TurnAborted of threadId: string * turnId: string * error: string
     | ThreadForked of threadId: string * sourceThreadId: string * sourceTurnId: string
     | ThreadRolledBack of threadId: string * count: int
     | ThreadPromptQueued of threadId: string * text: string

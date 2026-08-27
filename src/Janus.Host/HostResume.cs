@@ -25,7 +25,7 @@ internal static class HostResume
                 extras.Add(AhpAction.NewThreadPromptCleared(thread.Id));
             }
 
-            extras.Add(AhpAction.NewTurnAborted(thread.Id, active.Id));
+            extras.Add(AhpAction.NewTurnAborted(thread.Id, active.Id, ""));
         }
 
         return extras;

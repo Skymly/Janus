@@ -99,7 +99,7 @@ public class SnapshotCodecTests
     {
         var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
         var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
-        var aborted = Unwrap(Reducer.reduce(started, AhpAction.NewTurnAborted("t1", "turn1")));
+        var aborted = Unwrap(Reducer.reduce(started, AhpAction.NewTurnAborted("t1", "turn1", "")));
         Assert.True(aborted.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(aborted));
@@ -107,7 +107,7 @@ public class SnapshotCodecTests
         Assert.Null(restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
         Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
 
-        var action = AhpAction.NewTurnAborted("t1", "turn1");
+        var action = AhpAction.NewTurnAborted("t1", "turn1", "");
         var fromJsonl = Assert.IsType<Janus.Ahp.Action.TurnAborted>(Codec.ofDto(Codec.toDto(action)));
         Assert.Equal("t1", fromJsonl.threadId);
         Assert.Equal("turn1", fromJsonl.turnId);

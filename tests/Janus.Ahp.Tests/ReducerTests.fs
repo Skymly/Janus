@@ -152,7 +152,7 @@ let acceptForSessionOnCompletedTurnDoesNotGrant () =
 let acceptForSessionOnAbortedTurnDoesNotGrant () =
     let session =
         pendingWrite Session.empty
-        |> fun s -> unwrap (Reducer.reduce s (TurnAborted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnAborted("t1", "turn1", "")))
 
     let before = Option.get (session.TryThread "t1")
     match Reducer.reduce session (ApprovalResolved("t1", "turn1", "ap1", AcceptForSession)) with
@@ -580,6 +580,37 @@ let turnFailedStoresErrorAndAllowsNextTurn () =
     match Codec.ofDto (Codec.toDto (TurnFailed("t1", "turn1", "boom janus-0.12"))) with
     | TurnFailed("t1", "turn1", "boom janus-0.12") -> ()
     | other -> failwithf "codec %A" other
+
+[<Fact>]
+let turnAbortedStoresErrorAndBlankHasNone () =
+    let interrupted =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnAborted("t1", "turn1", "interrupted")))
+    let turn = (Option.get (interrupted.TryThread "t1")).Turns.Head
+    Assert.Equal(TurnStatus.Aborted, turn.Status)
+    Assert.Equal(Some "interrupted", turn.Error)
+    let leftover =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnAborted("t1", "turn1", "leftover")))
+    Assert.Equal(Some "leftover", (Option.get (leftover.TryThread "t1")).Turns.Head.Error)
+    let blank =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnAborted("t1", "turn1", "")))
+    Assert.Equal(None, (Option.get (blank.TryThread "t1")).Turns.Head.Error)
+    let next = unwrap (Reducer.reduce interrupted (TurnStarted("t1", "turn2", "again")))
+    Assert.Equal(2, (Option.get (next.TryThread "t1")).Turns.Length)
+    match Codec.ofDto (Codec.toDto (TurnAborted("t1", "turn1", "interrupted"))) with
+    | TurnAborted("t1", "turn1", "interrupted") -> ()
+    | other -> failwithf "codec %A" other
+    match Codec.ofDto { Codec.emptyDto with Type = "TurnAborted"; ThreadId = "t1"; TurnId = "turn1" } with
+    | TurnAborted("t1", "turn1", "") -> ()
+    | other -> failwithf "legacy %A" other
 
 [<Fact>]
 let turnCompletedHasNoError () =
