@@ -50,6 +50,28 @@ public class HostForkRollbackTests
     }
 
     [Fact]
+    public async Task ForkedFromIsVisibleToBothInProcessClients()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-fork-fanout-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+
+        await using var host = new JanusHost(data, new ImmediateReplyEngine());
+        using var a = host.Subscribe();
+        using var b = host.Subscribe();
+        var threadId = a.CreateThread("Demo", workspace);
+        await CompleteTurn(host, threadId, "first");
+        var sourceTurnId = a.FindThread(threadId)!.Turns[0].Id;
+        var forkedId = a.ForkThread(threadId, sourceTurnId, out _);
+
+        Assert.Equal(threadId, a.FindThread(forkedId!)!.ForkedFromOrNull);
+        Assert.Equal(a.FindThread(forkedId!)!.ForkedFromOrNull, b.FindThread(forkedId!)!.ForkedFromOrNull);
+        Assert.Equal(a.FindThread(forkedId!)!.Title, b.FindThread(forkedId!)!.Title);
+        Assert.Null(a.FindThread(threadId)!.ForkedFromOrNull);
+        Assert.Null(b.FindThread(threadId)!.ForkedFromOrNull);
+    }
+
+    [Fact]
     public async Task RollbackThenNewHostSeesTruncatedPrefixAndJsonlIsAppendOnly()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-rollback-" + Guid.NewGuid().ToString("N"));
