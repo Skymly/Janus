@@ -308,6 +308,38 @@ public class AcpAgentPipeTests
         Assert.Equal(firstItems.Count, replayed.Count);
     }
 
+    [Fact]
+    public async Task LoadAfterForkKeepsSessionIdAndProtocolV1()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-fork-load-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        string forkedId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            var turnId = first.Host.FindThread(sessionId)!.Turns[0].Id;
+            forkedId = first.Host.ForkThread(sessionId, turnId, out _)!;
+            Assert.Equal(sessionId, first.Host.FindThread(forkedId)!.ForkedFromOrNull);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        var again = await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, again["protocolVersion"]!.GetValue<int>());
+        await restarted.RequestAsync("session/load", new
+        {
+            sessionId,
+            cwd = restarted.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal(sessionId, restarted.Host.FindThread(sessionId)!.Id);
+        Assert.Equal(sessionId, restarted.Host.FindThread(forkedId)!.ForkedFromOrNull);
+        Assert.Null(restarted.Host.FindActiveTurn(sessionId));
+    }
 
     [Fact]
     public async Task PromptAndLoadProjectPlanToolCall()
