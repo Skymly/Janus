@@ -78,3 +78,10 @@ public sealed record PlanUpdatedEvent(
 
 public sealed record TurnAbortedEvent(string ThreadId, string TurnId)
     : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record CompactionEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string Summary,
+    string CompactedThroughTurnId) : RuntimeEvent(ThreadId, TurnId);

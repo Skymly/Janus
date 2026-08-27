@@ -80,7 +80,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 .UseFunctionInvocation()
                 .Build();
 
-            var messages = new List<ChatMessage> { new(ChatRole.User, request.UserText) };
+            var (messages, compaction) = ModelContext.Build(request);
+            if (compaction is not null)
+            {
+                await writer.WriteAsync(compaction, cancellationToken);
+            }
             var agentText = new StringBuilder();
             var agentItemId = request.TurnId + ":agent";
 
