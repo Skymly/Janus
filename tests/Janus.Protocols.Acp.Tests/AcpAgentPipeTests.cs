@@ -177,7 +177,8 @@ public class AcpAgentPipeTests
     public async Task PromptFailsWhenForegroundTurnExists()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();
-        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
         var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
         var sessionId = created["sessionId"]!.GetValue<string>();
         var first = fixture.RequestAsync("session/prompt", new
