@@ -1,7 +1,5 @@
 using System.Text;
-using Janus.Host;
 using Janus.Protocols.Acp;
-using Janus.Runtime;
 
 namespace Janus.Cli;
 
@@ -12,24 +10,18 @@ public static class Program
         var command = args.Length > 0 ? args[0] : "";
         var fake = args.Contains("--fake", StringComparer.OrdinalIgnoreCase)
             || Environment.GetEnvironmentVariable("JANUS_FAKE") == "1";
-        var dataDirectory = LocalAhp.DefaultDataDirectory;
-        var port = LocalAhp.ResolvePort();
-
         if (string.Equals(command, "host", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
-                await using var session = await LocalAhp.ListenAsync(
-                    dataDirectory,
-                    HostEngines.Create(fake),
-                    port);
+                await using var session = await HostEngines.ListenAsync(fake);
                 using var cts = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, eventArgs) =>
                 {
                     eventArgs.Cancel = true;
                     cts.Cancel();
                 };
-                await Console.Out.WriteLineAsync($"janus host listening on 127.0.0.1:{port}");
+                await Console.Out.WriteLineAsync($"janus host listening on 127.0.0.1:{session.Port}");
                 try
                 {
                     await Task.Delay(Timeout.Infinite, cts.Token);
@@ -59,10 +51,7 @@ public static class Program
 
         try
         {
-            await using var session = await LocalAhp.ListenOrAttachAsync(
-                dataDirectory,
-                HostEngines.Create(fake),
-                port);
+            await using var session = await HostEngines.ListenOrAttachAsync(fake);
             using var agent = new AcpAgent(session.Client, message => Console.Error.WriteLine(message));
             using var acpCts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, eventArgs) =>

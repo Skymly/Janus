@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
+using Janus.Protocols.Acp;
 
 namespace Janus.Host.Tests;
 
@@ -73,6 +74,19 @@ public class LocalAhpWebSocketTests
         Assert.Equal(SnapshotItems(hostThread), SnapshotItems(clientThread));
         Assert.Equal(hostThread.Turns[0].Id, clientThread.Turns[0].Id);
         Assert.Equal(UserTexts(hostThread.Turns[0]), UserTexts(clientThread.Turns[0]));
+    }
+
+    [Fact]
+    public async Task CompositionRootOpensOneFakeHost()
+    {
+        var (data, workspace, port) = NewEndpoint("composition-root");
+        await using var session = await HostEngines.ListenOrAttachAsync(fake: true, data, port);
+        Assert.True(session.OwnsHost);
+        Assert.NotNull(session.Host);
+        Assert.Equal(port, session.Port);
+        var threadId = session.Client.CreateThread("Demo", workspace);
+        Assert.NotNull(session.Host.FindThread(threadId));
+        Assert.Equal(threadId, session.Client.FindThread(threadId)!.Id);
     }
 
     [Fact]
