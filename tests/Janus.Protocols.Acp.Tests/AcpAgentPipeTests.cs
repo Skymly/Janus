@@ -192,6 +192,9 @@ public class AcpAgentPipeTests
         Assert.Contains(permission["params"]!["toolCall"]!["toolCallId"]!.GetValue<string>(), fixture.Host.DiscardedApprovals);
         Assert.DoesNotContain("janus-0.1", File.ReadAllText(Path.Combine(fixture.Workspace, "README.md")));
         Assert.Null(fixture.Host.FindActiveTurn(sessionId));
+        var cancelled = fixture.Host.FindThread(sessionId)!.Turns[0];
+        Assert.True(cancelled.Status.IsAborted);
+        Assert.Null(cancelled.ErrorOrNull);
     }
 
     [Fact]
