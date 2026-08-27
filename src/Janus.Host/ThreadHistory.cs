@@ -31,14 +31,14 @@ internal static class ThreadHistory
 
     private static HistoryItem? Map(Item item, string turnId) => item switch
     {
-        Item.UserMessage message => new HistoryItem("UserMessage", message.text, turnId),
-        Item.AgentMessage message => new HistoryItem("AgentMessage", message.text, turnId),
-        Item.Reasoning reasoning => new HistoryItem("Reasoning", reasoning.text, turnId),
-        Item.CommandExecution command => new HistoryItem("CommandExecution", command.command + " " + command.output, turnId),
-        Item.FileChange change => new HistoryItem("FileChange", change.path + " " + change.patch, turnId),
-        Item.ToolCall call => new HistoryItem("ToolCall", call.name + " " + call.arguments, turnId),
-        Item.Plan plan => new HistoryItem("Plan", plan.title, turnId),
-        Item.Compaction compaction => new HistoryItem("Compaction", compaction.summary, compaction.compactedThroughTurnId),
+        Item.UserMessage message => HistoryItem.User(turnId, message.text),
+        Item.AgentMessage message => HistoryItem.Agent(turnId, message.text),
+        Item.Reasoning reasoning => HistoryItem.Reasoning(turnId, reasoning.text),
+        Item.CommandExecution command => HistoryItem.Command(turnId, command.command + " " + command.output),
+        Item.FileChange change => HistoryItem.FileChange(turnId, change.path + " " + change.patch),
+        Item.ToolCall call => HistoryItem.ToolCall(turnId, call.name + " " + call.arguments),
+        Item.Plan plan => HistoryItem.Plan(turnId, plan.title),
+        Item.Compaction compaction => HistoryItem.Compaction(turnId, compaction.summary, compaction.compactedThroughTurnId),
         Item.Approval => null,
         _ => null
     };

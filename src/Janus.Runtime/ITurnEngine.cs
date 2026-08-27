@@ -1,7 +1,5 @@
 namespace Janus.Runtime;
 
-public sealed record HistoryItem(string Kind, string Text, string TurnId = "");
-
 public sealed record TurnRequest(
     string ThreadId,
     string TurnId,

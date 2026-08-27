@@ -23,8 +23,8 @@ public class HostHistoryTests
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
         Assert.True(host.TryStartTurn(threadId, "what is the codeword?", out _));
-        Assert.DoesNotContain(capture.Last!.Prior, item => item.Text == "what is the codeword?");
-        Assert.Contains(capture.Last.Prior, item => item.Kind == "UserMessage" && item.Text.Contains("janus-0.7"));
+        Assert.DoesNotContain(capture.Last!.Prior, item => item is UserMessageHistory current && current.Text == "what is the codeword?");
+        Assert.Contains(capture.Last.Prior, item => item is UserMessageHistory remembered && remembered.Text.Contains("janus-0.7"));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
         var turn2 = host.FindThread(threadId)!.Turns[1];
