@@ -889,3 +889,24 @@ let dualClientAgreesOnQueuedSecondTurn () =
         view a ignore |> ignore
         view b ignore |> ignore
     }
+
+[<Fact>]
+let firstSendRenamesSidebarTitleToJanus011 () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-title-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        use host = new JanusHost(root, ScriptedTurnEngine())
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        Assert.Equal("Thread", (requireThread threadId host).Title)
+        model <- { model with Composer = "remember janus-0.11, do not write a file" }
+        model <- fst (update Send model)
+        Assert.Equal("Turn started.", model.Status)
+        let title = (requireThread threadId host).Title
+        Assert.Contains("janus-0.11", title)
+        Assert.NotEqual<string>("Thread", title)
+        view model ignore |> ignore
+        model <- fst (update (Cancel threadId) model)
+    }
