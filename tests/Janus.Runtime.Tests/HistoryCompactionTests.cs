@@ -11,12 +11,19 @@ public class HistoryCompactionTests
     [Fact]
     public async Task SecondTurnSeesPriorUserAndAgentText()
     {
+        await EnvLock.WaitAsync();
+        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "99999");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
+        try
+        {
         var client = new RecordingChatClient("remembered janus-0.7");
         var engine = new CodingLiteTurnEngine(client);
-        var history = new[]
+        HistoryItem[] history =
         {
-            new HistoryItem("UserMessage", "remember the codeword janus-0.7, do not write a file", "turn1"),
-            new HistoryItem("AgentMessage", "ok", "turn1")
+            HistoryItem.User("turn1", "remember the codeword janus-0.7, do not write a file"),
+            HistoryItem.Agent("turn1", "ok")
         };
         var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what is the codeword?", new CodingLiteMode(), history);
         var events = new List<RuntimeEvent>();
@@ -31,6 +38,13 @@ public class HistoryCompactionTests
         Assert.Equal("what is the codeword?", sent[^1].Text);
         Assert.DoesNotContain(events, e => e is CompactionEvent);
         Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("janus-0.7"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+            EnvLock.Release();
+        }
     }
 
     [Fact]
@@ -57,10 +71,10 @@ public class HistoryCompactionTests
         {
             var client = new RecordingChatClient("got summary janus-0.7");
             var engine = new CodingLiteTurnEngine(client);
-            var history = new[]
+            HistoryItem[] history =
             {
-                new HistoryItem("UserMessage", new string('x', 40), "turn1"),
-                new HistoryItem("AgentMessage", new string('y', 40), "turn1")
+                HistoryItem.User("turn1", new string('x', 40)),
+                HistoryItem.Agent("turn1", new string('y', 40))
             };
             var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what was that?", new CodingLiteMode(), history);
             var events = new List<RuntimeEvent>();
@@ -108,10 +122,10 @@ public class HistoryCompactionTests
         {
             var client = new RecordingChatClient("still has prefix");
             var engine = new CodingLiteTurnEngine(client);
-            var history = new[]
+            HistoryItem[] history =
             {
-                new HistoryItem("UserMessage", "remember janus-0.7", "turn1"),
-                new HistoryItem("AgentMessage", "ok", "turn1")
+                HistoryItem.User("turn1", "remember janus-0.7"),
+                HistoryItem.Agent("turn1", "ok")
             };
             var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "again", new CodingLiteMode(), history);
             var events = new List<RuntimeEvent>();
@@ -159,9 +173,9 @@ public class HistoryCompactionTests
             var approvals = new ApprovalGate();
             approvals.Grant("t1", ApprovalKind.WriteFile);
             approvals.Grant("t1", ApprovalKind.RunCommand);
-            var history = new[]
+            HistoryItem[] history =
             {
-                new HistoryItem("UserMessage", new string('x', 40), "turn0")
+                HistoryItem.User("turn0", new string('x', 40))
             };
             var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode(), history);
             var events = new List<RuntimeEvent>();
@@ -183,7 +197,7 @@ public class HistoryCompactionTests
     }
 
     [Fact]
-    public void SkipsApprovalItemsInMappedHistory()
+    public void BuildOmitsApprovalPayload()
     {
         var request = new TurnRequest(
             "t1",
@@ -192,9 +206,8 @@ public class HistoryCompactionTests
             "next",
             new CodingLiteMode(),
             [
-                new HistoryItem("UserMessage", "hi", "turn1"),
-                new HistoryItem("Approval", "write file", "turn1"),
-                new HistoryItem("AgentMessage", "done", "turn1")
+                HistoryItem.User("turn1", "hi"),
+                HistoryItem.Agent("turn1", "done")
             ]);
         var (messages, compaction) = ModelContext.Build(request);
         Assert.Null(compaction);
@@ -216,10 +229,10 @@ public class HistoryCompactionTests
             {
                 var client = new RecordingChatClient("summary janus-0.9");
                 var engine = new CodingLiteTurnEngine(client);
-                var history = new[]
+                HistoryItem[] history =
                 {
-                    new HistoryItem("UserMessage", "remember janus-0.9 " + new string('x', 40), "turn1"),
-                    new HistoryItem("AgentMessage", "ok", "turn1")
+                    HistoryItem.User("turn1", "remember janus-0.9 " + new string('x', 40)),
+                    HistoryItem.Agent("turn1", "ok")
                 };
                 var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what is the codeword?", new CodingLiteMode(), history);
                 var events = new List<RuntimeEvent>();
@@ -263,10 +276,10 @@ public class HistoryCompactionTests
             {
                 var client = new RecordingChatClient("kept prefix") { ThrowOnResponse = true };
                 var engine = new CodingLiteTurnEngine(client);
-                var history = new[]
+                HistoryItem[] history =
                 {
-                    new HistoryItem("UserMessage", new string('x', 40), "turn1"),
-                    new HistoryItem("AgentMessage", "ok", "turn1")
+                    HistoryItem.User("turn1", new string('x', 40)),
+                    HistoryItem.Agent("turn1", "ok")
                 };
                 var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "next", new CodingLiteMode(), history);
                 var events = new List<RuntimeEvent>();

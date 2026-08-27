@@ -31,7 +31,7 @@ public static class ModelContext
         if (mappedChars > CompactChars() && summary is not null)
         {
             var history = request.Prior;
-            var through = history.Count == 0 ? request.TurnId : history[^1].TurnId;
+            var through = history.Count == 0 ? request.TurnId : ThroughTurnId(history[^1]);
             if (string.IsNullOrEmpty(through))
             {
                 through = request.TurnId;
@@ -78,16 +78,16 @@ public static class ModelContext
         var lastCompact = -1;
         for (var i = 0; i < history.Count; i++)
         {
-            if (history[i].Kind == "Compaction")
+            if (history[i] is CompactionHistory)
             {
                 lastCompact = i;
             }
         }
 
         var messages = new List<ChatMessage>();
-        if (lastCompact >= 0)
+        if (lastCompact >= 0 && history[lastCompact] is CompactionHistory compacted)
         {
-            messages.Add(new ChatMessage(ChatRole.Assistant, history[lastCompact].Text));
+            messages.Add(new ChatMessage(ChatRole.Assistant, compacted.Summary));
         }
 
         for (var i = lastCompact + 1; i < history.Count; i++)
@@ -102,11 +102,19 @@ public static class ModelContext
         return messages;
     }
 
-    private static ChatMessage? Map(HistoryItem item) => item.Kind switch
+    private static string ThroughTurnId(HistoryItem item) =>
+        item is CompactionHistory compaction ? compaction.CompactedThroughTurnId : item.TurnId;
+
+    private static ChatMessage? Map(HistoryItem item) => item switch
     {
-        "Approval" => null,
-        "UserMessage" => new ChatMessage(ChatRole.User, item.Text),
-        "AgentMessage" or "Reasoning" or "Compaction" => new ChatMessage(ChatRole.Assistant, item.Text),
-        _ => new ChatMessage(ChatRole.User, item.Kind + ": " + item.Text)
+        UserMessageHistory user => new ChatMessage(ChatRole.User, user.Text),
+        AgentMessageHistory agent => new ChatMessage(ChatRole.Assistant, agent.Text),
+        ReasoningHistory reasoning => new ChatMessage(ChatRole.Assistant, reasoning.Text),
+        CompactionHistory compaction => new ChatMessage(ChatRole.Assistant, compaction.Summary),
+        CommandExecutionHistory command => new ChatMessage(ChatRole.User, "CommandExecution: " + command.Text),
+        FileChangeHistory file => new ChatMessage(ChatRole.User, "FileChange: " + file.Text),
+        ToolCallHistory call => new ChatMessage(ChatRole.User, "ToolCall: " + call.Text),
+        PlanHistory plan => new ChatMessage(ChatRole.User, "Plan: " + plan.Text),
+        _ => null
     };
 }

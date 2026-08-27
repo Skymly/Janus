@@ -20,10 +20,10 @@ public class SummarizeFixtureTests
         {
             var client = new SplitCallChatClient();
             var engine = new CodingLiteTurnEngine(client);
-            var history = new[]
+            HistoryItem[] history =
             {
-                new HistoryItem("UserMessage", "remember janus-0.9 " + new string('x', 40), "turn1"),
-                new HistoryItem("AgentMessage", "ok", "turn1")
+                HistoryItem.User("turn1", "remember janus-0.9 " + new string('x', 40)),
+                HistoryItem.Agent("turn1", "ok")
             };
             var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what is the codeword?", new CodingLiteMode(), history);
             await foreach (var _ in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
