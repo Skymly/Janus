@@ -129,7 +129,8 @@ type Session =
     { Id: string
       Threads: Thread list
       Changesets: Changeset list
-      Terminals: Terminal list }
+      Terminals: Terminal list
+      FocusedThreadId: string option }
 
     member this.TryThread threadId =
         this.Threads |> List.tryFind (fun thread -> thread.Id = threadId)
@@ -145,7 +146,8 @@ module Session =
         { Id = "default"
           Threads = []
           Changesets = []
-          Terminals = [] }
+          Terminals = []
+          FocusedThreadId = None }
 
 type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string * mode: string

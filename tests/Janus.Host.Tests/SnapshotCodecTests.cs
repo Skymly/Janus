@@ -34,7 +34,8 @@ public class SnapshotCodecTests
             "default",
             ListModule.OfSeq([thread]),
             ListModule.OfSeq(Array.Empty<Changeset>()),
-            ListModule.OfSeq(Array.Empty<Terminal>()));
+            ListModule.OfSeq(Array.Empty<Terminal>()),
+            FSharpOption<string>.None);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
         var restoredThread = restored.TryThreadOrNull("t1")!;
@@ -130,6 +131,7 @@ public class SnapshotCodecTests
             "default",
             ListModule.OfSeq([thread]),
             ListModule.OfSeq(Array.Empty<Changeset>()),
-            ListModule.OfSeq(Array.Empty<Terminal>()));
+            ListModule.OfSeq(Array.Empty<Terminal>()),
+            FSharpOption<string>.None);
     }
 }
