@@ -80,6 +80,7 @@ public class HostControlPlaneTests
         Assert.Contains(approvalId, host.DiscardedApprovals);
         Assert.Equal(before, SnapshotItems(host.FindThread(threadId)!.Turns[0]));
         Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.Equal("interrupted", host.FindThread(threadId)!.Turns[0].ErrorOrNull);
         Assert.Null(host.FindActiveTurn(threadId));
     }
 

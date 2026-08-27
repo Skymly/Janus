@@ -28,6 +28,7 @@ public class HostResumeAbortTests
         await using var resumed = new JanusHost(data, new CompletingTurnEngine());
         var turn = resumed.FindThread(threadId)!.Turns[0];
         Assert.True(turn.Status.IsAborted);
+        Assert.Equal("leftover", turn.ErrorOrNull);
         Assert.Null(resumed.FindActiveTurn(threadId));
         Assert.True(resumed.TryStartTurn(threadId, "again", out var error));
         Assert.True(string.IsNullOrWhiteSpace(error));

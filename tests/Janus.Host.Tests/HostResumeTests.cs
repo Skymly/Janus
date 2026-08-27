@@ -16,10 +16,12 @@ public class HostResumeTests
         var extras = HostResume.AbortLeftovers(session);
         Assert.Equal(2, extras.Count);
         Assert.True(extras[0].IsThreadPromptCleared);
-        Assert.True(extras[1].IsTurnAborted);
+        var aborted = Assert.IsType<AhpAction.TurnAborted>(extras[1]);
+        Assert.Equal("leftover", aborted.error);
 
         var resumed = extras.Aggregate(session, (current, action) => Unwrap(Reducer.reduce(current, action)));
         Assert.True(resumed.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
+        Assert.Equal("leftover", resumed.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
         Assert.Null(resumed.TryThreadOrNull("t1")!.QueuedTextOrNull);
         Assert.Equal(1, resumed.TryThreadOrNull("t1")!.Turns.Length);
     }
@@ -40,6 +42,7 @@ public class HostResumeTests
         }
 
         Assert.True(session.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
+        Assert.Equal("leftover", session.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
         Assert.Null(session.TryThreadOrNull("t1")!.ActiveTurnOrNull);
     }
 

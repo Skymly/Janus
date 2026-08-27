@@ -229,7 +229,7 @@ public class AcpAgentPipeTests
         Assert.Null(fixture.Host.FindActiveTurn(sessionId));
         var cancelled = fixture.Host.FindThread(sessionId)!.Turns[0];
         Assert.True(cancelled.Status.IsAborted);
-        Assert.Null(cancelled.ErrorOrNull);
+        Assert.Equal("interrupted", cancelled.ErrorOrNull);
     }
 
     [Fact]
