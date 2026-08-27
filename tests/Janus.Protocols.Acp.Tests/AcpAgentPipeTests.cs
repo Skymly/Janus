@@ -255,6 +255,7 @@ public class AcpAgentPipeTests
             var prompt = await promptTask;
             Assert.Equal("cancelled", prompt["stopReason"]!.GetValue<string>());
             Assert.True(first.Host.FindThread(sessionId)!.Turns[0].Status.IsAborted);
+            Assert.Equal("interrupted", first.Host.FindThread(sessionId)!.Turns[0].ErrorOrNull);
         }
 
         await using var restarted = await AcpPipeFixture.StartAsync(data);
@@ -268,6 +269,7 @@ public class AcpAgentPipeTests
         });
         Assert.Equal(sessionId, restarted.Host.FindThread(sessionId)!.Id);
         Assert.True(restarted.Host.FindThread(sessionId)!.Turns[0].Status.IsAborted);
+        Assert.Equal("interrupted", restarted.Host.FindThread(sessionId)!.Turns[0].ErrorOrNull);
         Assert.Null(restarted.Host.FindActiveTurn(sessionId));
     }
 
