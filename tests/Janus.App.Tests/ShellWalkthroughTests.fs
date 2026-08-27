@@ -189,6 +189,21 @@ let acceptForThreadGrantsWriteOnSameThread () =
         view model ignore |> ignore
     }
 
+
+[<Fact>]
+let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
+    let orphan =
+        { Id = "fork"
+          Title = "Alpha"
+          Workspace = "ws"
+          Mode = "coding"
+          ForkedFrom = Some "missing"
+          Turns = []
+          QueuedText = None }
+    let session = { Session.empty with Threads = [ orphan ] }
+    Assert.Equal("Alpha (fork of missing)", threadLabel session orphan)
+    Assert.Equal("Alpha", orphan.Title)
+
 [<Fact>]
 let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
     task {
@@ -220,6 +235,9 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         let source = requireThread sourceId host
         let forked = requireThread forkedId host
         Assert.Equal(sourceId, forked.ForkedFrom.Value)
+        Assert.Equal(source.Title, forked.Title)
+        Assert.Equal(source.Title, threadLabel host.Snapshot source)
+        Assert.Equal(source.Title + " (fork of " + source.Title + ")", threadLabel host.Snapshot forked)
         Assert.Equal(1, forked.Turns.Length)
         Assert.Equal<string list>(sourcePrefix, userTexts forked.Turns.Head)
         Assert.Equal(1, source.Turns.Length)
