@@ -849,6 +849,8 @@ let queueThenSteerThenSecondTurn () =
         Assert.Equal("", model.Composer)
         Assert.Equal(1, (requireThread threadId client).Turns.Length)
         Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+        let queued = requireThread threadId client
+        Assert.Equal(queued.Title + " (queued)", threadLabel client.Snapshot queued)
 
         model <- { model with Composer = "also CHANGELOG" }
         model <- fst (update Send model)
@@ -866,7 +868,9 @@ let queueThenSteerThenSecondTurn () =
             let thread = requireThread threadId client
             thread.Turns.Length >= 2 && String.IsNullOrEmpty thread.QueuedTextOrNull)
 
-        let second = (requireThread threadId client).Turns |> List.item 1
+        let consumed = requireThread threadId client
+        Assert.Equal(consumed.Title, threadLabel client.Snapshot consumed)
+        let second = consumed.Turns |> List.item 1
         match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
         | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.8", text)
         | other -> failwithf "expected queued user message, got %A" other
