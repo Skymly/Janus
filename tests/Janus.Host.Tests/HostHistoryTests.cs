@@ -71,6 +71,44 @@ public class HostHistoryTests
         }
     }
 
+
+    [Fact]
+    public async Task CompactWithoutInjectedSummarySurvivesRollout()
+    {
+        await EnvLock.WaitAsync();
+        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
+        try
+        {
+            var data = Path.Combine(Path.GetTempPath(), "janus-host-summarize-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(data);
+            string threadId;
+            await using (var host = new JanusHost(data, new CodingLiteTurnEngine(new SummarizingChatClient())))
+            {
+                threadId = host.CreateThread("Demo", data);
+                Assert.True(host.TryStartTurn(threadId, "remember janus-0.9 " + new string('x', 40), out _));
+                await WaitFor(() => host.FindActiveTurn(threadId) is null);
+                Assert.True(host.TryStartTurn(threadId, "what is the codeword?", out _));
+                await WaitFor(() => host.FindActiveTurn(threadId) is null);
+
+                var compaction = host.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
+                Assert.Equal("summary janus-0.9", compaction.summary);
+            }
+
+            await using var resumed = new JanusHost(data, new CodingLiteTurnEngine(new SummarizingChatClient()));
+            var replayed = resumed.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
+            Assert.Equal("summary janus-0.9", replayed.summary);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+            EnvLock.Release();
+        }
+    }
+
     private static async Task WaitFor(Func<bool> condition)
     {
         var start = DateTime.UtcNow;
@@ -136,6 +174,39 @@ public class HostHistoryTests
         {
             var blob = string.Join(" ", messages.Select(message => message.Text ?? ""));
             return blob.Contains("janus-0.7", StringComparison.Ordinal) ? "the codeword is janus-0.7" : "I do not know.";
+        }
+    }
+
+    private sealed class SummarizingChatClient : IChatClient
+    {
+        public ChatClientMetadata Metadata { get; } = new("summarize");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            var blob = string.Join(" ", messages.Select(message => message.Text ?? ""));
+            var text = blob.Contains(ModelContext.SummarizeMarker, StringComparison.Ordinal)
+                ? "summary janus-0.9"
+                : "the codeword is janus-0.9";
+            return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, text)]));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "the codeword is janus-0.9");
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
         }
     }
 }
