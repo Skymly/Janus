@@ -209,6 +209,27 @@ public class SnapshotCodecTests
         Assert.Equal("t1", Codec.toDto(action).SourceThreadId);
     }
 
+    [Fact]
+    public void SnapshotAndJsonlAgreeQueuedText()
+    {
+        var session = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "First", "ws", "coding")));
+        session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnStarted("t1", "turn1", "first")));
+        session = Unwrap(Reducer.reduce(session, AhpAction.NewThreadPromptQueued("t1", "remember janus-0.18")));
+        Assert.Equal("remember janus-0.18", session.TryThreadOrNull("t1")!.QueuedTextOrNull);
+
+        var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));
+        Assert.Equal("remember janus-0.18", restored.TryThreadOrNull("t1")!.QueuedTextOrNull);
+        Assert.Equal(session.TryThreadOrNull("t1")!.QueuedTextOrNull, restored.TryThreadOrNull("t1")!.QueuedTextOrNull);
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+
+        var action = AhpAction.NewThreadPromptQueued("t1", "remember janus-0.18");
+        var fromJsonl = Assert.IsType<Janus.Ahp.Action.ThreadPromptQueued>(Codec.ofDto(Codec.toDto(action)));
+        Assert.Equal("t1", fromJsonl.threadId);
+        Assert.Equal("remember janus-0.18", fromJsonl.text);
+        Assert.Equal("remember janus-0.18", Codec.toDto(action).Text);
+        Assert.Equal("ThreadPromptQueued", Codec.toDto(action).Type);
+    }
+
     private static Session Unwrap(Microsoft.FSharp.Core.FSharpResult<Session, ReduceError> result)
     {
         if (result.IsError)
