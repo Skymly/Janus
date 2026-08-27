@@ -172,7 +172,8 @@ internal static class AhpSnapshot
         dto.Id ?? "default",
         ListModule.OfSeq((dto.Threads ?? []).Select(ReadThread)),
         ListModule.OfSeq((dto.Changesets ?? []).Select(ReadChangeset)),
-        ListModule.OfSeq(Array.Empty<Terminal>()));
+        ListModule.OfSeq(Array.Empty<Terminal>()),
+        FSharpOption<string>.None);
 
     public static AhpAction ReadAction(JsonNode? node)
     {

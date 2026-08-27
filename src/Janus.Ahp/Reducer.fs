@@ -144,7 +144,9 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                         titleFromUserText userText
                     else
                         thread.Title
-                Ok(replaceThread session { thread with Title = titled; Turns = thread.Turns @ [ turn ] }))
+                Ok
+                    { replaceThread session { thread with Title = titled; Turns = thread.Turns @ [ turn ] } with
+                        FocusedThreadId = Some threadId })
 
     | ItemUpserted(threadId, turnId, item) ->
         requireThread session threadId

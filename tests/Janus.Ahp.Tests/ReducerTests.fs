@@ -589,3 +589,38 @@ let turnCompletedHasNoError () =
         |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
         |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
     Assert.Equal(None, (Option.get (session.TryThread "t1")).Turns.Head.Error)
+
+[<Fact>]
+let focusedThreadIdIsNoneUntilFirstTurnStarted () =
+    Assert.Equal(None, Session.empty.FocusedThreadId)
+    let created =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+    Assert.Equal(None, created.FocusedThreadId)
+
+[<Fact>]
+let turnStartedSetsFocusedThreadId () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+    Assert.Equal(Some "t1", session.FocusedThreadId)
+
+[<Fact>]
+let threadCreatedLeavesFocusedThreadId () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t2", "Second", "ws", "coding")))
+    Assert.Equal(Some "t1", session.FocusedThreadId)
+
+[<Fact>]
+let replayTurnStartedRestoresFocusedThreadId () =
+    let session =
+        Reducer.replay
+            [ ThreadCreated("t1", "A", "ws", "coding")
+              TurnStarted("t1", "turn1", "hello")
+              TurnCompleted("t1", "turn1")
+              ThreadCreated("t2", "B", "ws", "coding") ]
+    Assert.Equal(Some "t1", session.FocusedThreadId)
