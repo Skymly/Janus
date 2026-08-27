@@ -30,6 +30,7 @@ type Msg =
     | SelectThread of string
     | NewThread
     | Send
+    | Queue
     | Cancel of threadId: string
     | Approve of threadId: string * approvalId: string * accepted: bool
     | AcceptForThread of threadId: string * approvalId: string
@@ -86,6 +87,18 @@ let update (msg: Msg) (model: Model) =
                 { model with Composer = ""; Status = "Turn started."; Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not start turn." else string error
+                { model with Status = status }, Cmd.none
+    | Queue ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some _ when String.IsNullOrWhiteSpace model.Composer ->
+            { model with Status = "Write a prompt first." }, Cmd.none
+        | Some threadId ->
+            let mutable error = null
+            if model.Client.QueueTurn(threadId, model.Composer, &error) then
+                { model with Composer = ""; Status = "Queued next turn."; Revision = model.Revision + 1 }, Cmd.none
+            else
+                let status = if isNull error then "Could not queue." else string error
                 { model with Status = status }, Cmd.none
     | Cancel threadId ->
         let mutable error = null
@@ -156,7 +169,12 @@ let view (model: Model) dispatch =
             TextBlock.create [
                 DockPanel.dock Dock.Bottom
                 TextBlock.margin 8.
-                TextBlock.text (sprintf "%s  (rev %d)" model.Status model.Revision)
+                TextBlock.text (
+                    let queued =
+                        match selected with
+                        | Some thread when not (String.IsNullOrEmpty thread.QueuedTextOrNull) -> "  queued: " + thread.QueuedTextOrNull
+                        | _ -> ""
+                    sprintf "%s%s  (rev %d)" model.Status queued model.Revision)
             ]
             StackPanel.create [
                 DockPanel.dock Dock.Bottom
@@ -175,6 +193,14 @@ let view (model: Model) dispatch =
                         Button.content "Send"
                         Button.isEnabled (not sendingDisabled)
                         Button.onClick (fun _ -> dispatch Send)
+                    ]
+                    Button.create [
+                        Button.content "Queue"
+                        Button.isEnabled (
+                            match selected with
+                            | Some thread -> thread.ActiveTurn.IsSome && not (String.IsNullOrWhiteSpace model.Composer)
+                            | None -> false)
+                        Button.onClick (fun _ -> dispatch Queue)
                     ]
                     Button.create [
                         Button.content "Cancel"
