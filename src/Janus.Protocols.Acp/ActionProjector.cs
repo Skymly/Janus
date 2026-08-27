@@ -27,66 +27,99 @@ public static class ActionProjector
 
     public static JsonObject? ToSessionUpdate(string threadId, Item item, string workspace)
     {
-        return item switch
+        var surface = ItemModule.surface(item);
+        if (surface.Role.IsApprovalView && surface.Status == "Pending")
         {
-            Item.UserMessage user => SessionUpdate(threadId, MessageChunk("user_message_chunk", user.id, user.text)),
-            Item.AgentMessage agent => SessionUpdate(threadId, MessageChunk("agent_message_chunk", agent.id, agent.text)),
-            Item.Reasoning reasoning => SessionUpdate(threadId, MessageChunk("agent_thought_chunk", reasoning.id, reasoning.text)),
-            Item.FileChange file => SessionUpdate(
+            return null;
+        }
+
+        if (surface.Role.IsUserText)
+        {
+            return SessionUpdate(threadId, MessageChunk("user_message_chunk", surface.Id, surface.Detail));
+        }
+
+        if (surface.Role.IsAgentText)
+        {
+            return SessionUpdate(threadId, MessageChunk("agent_message_chunk", surface.Id, surface.Detail));
+        }
+
+        if (surface.Role.IsThought)
+        {
+            return SessionUpdate(threadId, MessageChunk("agent_thought_chunk", surface.Id, surface.Detail));
+        }
+
+        if (surface.Role.IsFileEdit)
+        {
+            return SessionUpdate(
                 threadId,
                 ToolCall(
-                    file.id,
-                    "Edit " + file.path,
+                    surface.Id,
+                    "Edit " + surface.Title,
                     "edit",
-                    FileStatus(file.status),
-                    file.patch,
-                    AbsolutePath(workspace, file.path))),
-            Item.ToolCall call => SessionUpdate(
+                    MapFileStatus(surface.Status),
+                    surface.Detail,
+                    AbsolutePath(workspace, surface.Path)));
+        }
+
+        if (surface.Role.IsToolUse)
+        {
+            return SessionUpdate(
                 threadId,
                 ToolCall(
-                    call.id,
-                    call.server + "/" + call.name,
+                    surface.Id,
+                    surface.Title,
                     "other",
-                    CommandStatus(call.status),
-                    string.IsNullOrEmpty(call.output) ? call.arguments : call.output,
-                    null)),
-            Item.Plan plan => SessionUpdate(
+                    MapCommandStatus(surface.Status),
+                    string.IsNullOrEmpty(surface.Detail) ? surface.Kind : surface.Detail,
+                    null));
+        }
+
+        if (surface.Role.IsPlanView)
+        {
+            return SessionUpdate(
+                threadId,
+                ToolCall(surface.Id, surface.Title, "think", MapPlanStatus(surface.Status), surface.Detail, null));
+        }
+
+        if (surface.Role.IsCompact)
+        {
+            return SessionUpdate(
+                threadId,
+                ToolCall(surface.Id, "Compaction", "other", "completed", surface.Detail, null));
+        }
+
+        if (surface.Role.IsCommandLine)
+        {
+            return SessionUpdate(
+                threadId,
+                ToolCall(surface.Id, surface.Title, "execute", MapCommandStatus(surface.Status), surface.Detail, null));
+        }
+
+        if (surface.Role.IsApprovalView)
+        {
+            return SessionUpdate(
                 threadId,
                 ToolCall(
-                    plan.id,
-                    plan.title,
-                    "think",
-                    PlanStatus(plan.steps),
-                    string.Join("\n", plan.steps.Select(step => $"[{step.Status}] {step.Label}")),
-                    null)),
-            Item.Compaction compaction => SessionUpdate(
-                threadId,
-                ToolCall(
-                    compaction.id,
-                    "Compaction",
-                    "other",
-                    "completed",
-                    compaction.summary,
-                    null)),
-            Item.CommandExecution command => SessionUpdate(
-                threadId,
-                ToolCall(command.id, command.command, "execute", CommandStatus(command.status), command.output, null)),
-            Item.Approval approval when !approval.status.IsPending => SessionUpdate(
-                threadId,
-                ToolCall(
-                    approval.id,
-                    approval.summary,
-                    ToolKind(approval.kind),
-                    approval.status.IsDeclined ? "failed" : "completed",
-                    approval.summary,
-                    null)),
-            _ => null
-        };
+                    surface.Id,
+                    surface.Title,
+                    ToolKind(surface.Kind),
+                    surface.Status == "Declined" ? "failed" : "completed",
+                    surface.Detail,
+                    null));
+        }
+
+        return null;
     }
 
     public static JsonObject? ToPermissionParams(AhpAction action)
     {
-        if (action is not AhpAction.ItemUpserted upserted || upserted.item is not Item.Approval approval || !approval.status.IsPending)
+        if (action is not AhpAction.ItemUpserted upserted)
+        {
+            return null;
+        }
+
+        var surface = ItemModule.surface(upserted.item);
+        if (!surface.Role.IsApprovalView || surface.Status != "Pending")
         {
             return null;
         }
@@ -96,9 +129,9 @@ public static class ActionProjector
             ["sessionId"] = upserted.threadId,
             ["toolCall"] = new JsonObject
             {
-                ["toolCallId"] = approval.approvalId,
-                ["title"] = approval.summary,
-                ["kind"] = ToolKind(approval.kind),
+                ["toolCallId"] = surface.ApprovalId,
+                ["title"] = surface.Title,
+                ["kind"] = ToolKind(surface.Kind),
                 ["status"] = "pending"
             },
             ["options"] = CreatePermissionOptions()
@@ -195,56 +228,27 @@ public static class ActionProjector
     private static string ToolKind(string approvalKind) =>
         approvalKind.Contains("Command", StringComparison.OrdinalIgnoreCase) ? "execute" : approvalKind.Contains("Mcp", StringComparison.OrdinalIgnoreCase) ? "other" : "edit";
 
-    private static string FileStatus(FileChangeStatus status)
+    private static string MapFileStatus(string status) => status switch
     {
-        if (status.IsApplied)
-        {
-            return "completed";
-        }
+        "Applied" => "completed",
+        "Declined" => "failed",
+        _ => "pending"
+    };
 
-        if (status.IsDeclined)
-        {
-            return "failed";
-        }
-
-        return "pending";
-    }
-
-    private static string CommandStatus(CommandStatus status)
+    private static string MapCommandStatus(string status) => status switch
     {
-        if (status.IsCompleted)
-        {
-            return "completed";
-        }
+        "Completed" => "completed",
+        "Failed" or "Declined" => "failed",
+        _ => "in_progress"
+    };
 
-        if (status.IsFailed || status.IsDeclined)
-        {
-            return "failed";
-        }
-
-        return "in_progress";
-    }
+    private static string MapPlanStatus(string status) => status switch
+    {
+        "Completed" => "completed",
+        "InProgress" => "in_progress",
+        _ => "pending"
+    };
 
     private static string AbsolutePath(string workspace, string path) =>
         Path.IsPathRooted(path) ? path : Path.GetFullPath(Path.Combine(workspace, path));
-
-    private static string PlanStatus(Microsoft.FSharp.Collections.FSharpList<PlanStep> steps)
-    {
-        if (steps.Length == 0)
-        {
-            return "pending";
-        }
-
-        if (steps.All(step => step.Status.IsCompleted))
-        {
-            return "completed";
-        }
-
-        if (steps.Any(step => step.Status.IsInProgress))
-        {
-            return "in_progress";
-        }
-
-        return "pending";
-    }
 }

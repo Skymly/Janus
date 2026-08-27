@@ -43,6 +43,27 @@ type Item =
     | ToolCall of id: string * server: string * name: string * arguments: string * status: CommandStatus * output: string
     | Compaction of id: string * summary: string * compactedThroughTurnId: string
 
+type ItemRole =
+    | UserText
+    | AgentText
+    | Thought
+    | CommandLine
+    | FileEdit
+    | ToolUse
+    | PlanView
+    | Compact
+    | ApprovalView
+
+type ItemSurface =
+    { Id: string
+      Role: ItemRole
+      Title: string
+      Detail: string
+      Status: string
+      Kind: string
+      Path: string
+      ApprovalId: string }
+
 module Item =
     let id item =
         match item with
@@ -66,6 +87,47 @@ module Item =
             | head :: tail -> loop (head :: acc) found tail
 
         loop [] false items
+
+    let surface item : ItemSurface =
+        match item with
+        | UserMessage(id, text) ->
+            { Id = id; Role = UserText; Title = "User"; Detail = text; Status = ""; Kind = ""; Path = ""; ApprovalId = "" }
+        | AgentMessage(id, text) ->
+            { Id = id; Role = AgentText; Title = "Agent"; Detail = text; Status = ""; Kind = ""; Path = ""; ApprovalId = "" }
+        | Reasoning(id, text) ->
+            { Id = id; Role = Thought; Title = "Reasoning"; Detail = text; Status = ""; Kind = ""; Path = ""; ApprovalId = "" }
+        | CommandExecution(id, command, status, output) ->
+            { Id = id; Role = CommandLine; Title = command; Detail = output; Status = string status; Kind = ""; Path = ""; ApprovalId = "" }
+        | FileChange(id, path, patch, status) ->
+            { Id = id; Role = FileEdit; Title = path; Detail = patch; Status = string status; Kind = ""; Path = path; ApprovalId = "" }
+        | Approval(id, approvalId, kind, summary, status) ->
+            { Id = id; Role = ApprovalView; Title = summary; Detail = summary; Status = string status; Kind = kind; Path = ""; ApprovalId = approvalId }
+        | Plan(id, title, steps) ->
+            let rendered =
+                steps
+                |> List.map (fun step -> sprintf "[%A] %s" step.Status step.Label)
+                |> String.concat "; "
+            let status =
+                if List.isEmpty steps then "Pending"
+                elif List.forall (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.Completed) steps then "Completed"
+                elif List.exists (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.InProgress) steps then "InProgress"
+                else "Pending"
+            { Id = id; Role = PlanView; Title = title; Detail = rendered; Status = status; Kind = ""; Path = ""; ApprovalId = "" }
+        | ToolCall(id, server, name, arguments, status, output) ->
+            { Id = id; Role = ToolUse; Title = server + "/" + name; Detail = output; Status = string status; Kind = arguments; Path = ""; ApprovalId = "" }
+        | Compaction(id, summary, compactedThroughTurnId) ->
+            { Id = id; Role = Compact; Title = "Compaction"; Detail = summary; Status = "Completed"; Kind = compactedThroughTurnId; Path = ""; ApprovalId = "" }
+
+    let text item =
+        let s = surface item
+        match s.Role with
+        | UserText | AgentText | Thought -> s.Title + ": " + s.Detail
+        | CommandLine -> sprintf "Command [%s]: %s%s%s" s.Status s.Title System.Environment.NewLine s.Detail
+        | FileEdit -> sprintf "File [%s]: %s%s%s" s.Status s.Title System.Environment.NewLine s.Detail
+        | ApprovalView -> sprintf "Approval [%s] %s: %s" s.Status s.Kind s.Detail
+        | ToolUse -> sprintf "Tool [%s] %s %s%s%s" s.Status s.Title s.Kind System.Environment.NewLine s.Detail
+        | PlanView -> sprintf "Plan: %s — %s" s.Title s.Detail
+        | Compact -> sprintf "Compaction through %s: %s" s.Kind s.Detail
 
 type TurnStatus =
     | InProgress
