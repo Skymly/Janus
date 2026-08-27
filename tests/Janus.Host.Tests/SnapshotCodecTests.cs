@@ -82,6 +82,29 @@ public class SnapshotCodecTests
         Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
     }
 
+    [Fact]
+    public void SnapshotPreservesFailedTurnError()
+    {
+        var created = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding")));
+        var started = Unwrap(Reducer.reduce(created, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+        var failed = Unwrap(Reducer.reduce(started, AhpAction.NewTurnFailed("t1", "turn1", "boom janus-0.12")));
+        var restored = AhpSnapshot.Read(AhpSnapshot.Write(failed));
+        Assert.Equal("boom janus-0.12", restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
+        Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
+    }
+
+    [Fact]
+    public void SnapshotWithoutErrorFieldLoadsNone()
+    {
+        var started = Unwrap(Reducer.reduce(
+            Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "Thread", "ws", "coding"))),
+            AhpAction.NewTurnStarted("t1", "turn1", "hello")));
+        var dto = AhpSnapshot.Write(started);
+        dto.Threads[0].Turns[0].Error = null;
+        var restored = AhpSnapshot.Read(dto);
+        Assert.Null(restored.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
+    }
+
     private static Session Unwrap(Microsoft.FSharp.Core.FSharpResult<Session, ReduceError> result)
     {
         if (result.IsError)
