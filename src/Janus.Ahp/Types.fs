@@ -151,13 +151,15 @@ type Thread =
       Mode: string
       ForkedFrom: string option
       Turns: Turn list
-      QueuedText: string option }
+      QueuedText: string list }
 
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj
 
     member this.QueuedTextOrNull =
-        this.QueuedText |> Option.toObj
+        match this.QueuedText with
+        | [] -> null
+        | head :: _ -> head
 
     member this.ActiveTurn =
         this.Turns |> List.tryFind (fun turn -> turn.Status = InProgress)
@@ -224,6 +226,7 @@ type Action =
     | ThreadRolledBack of threadId: string * count: int
     | ThreadPromptQueued of threadId: string * text: string
     | ThreadPromptCleared of threadId: string
+    | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
 
 type ReduceError =

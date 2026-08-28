@@ -302,6 +302,8 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptQueued"; ThreadId = threadId; Text = text }
     | ThreadPromptCleared(threadId) ->
         { emptyDto with Type = "ThreadPromptCleared"; ThreadId = threadId }
+    | ThreadPromptConsumed(threadId) ->
+        { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
 
@@ -322,6 +324,7 @@ let ofDto dto =
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
     | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, dto.Text)
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
+    | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
     | other -> failwithf "Unknown action type %s" other
 
@@ -345,6 +348,7 @@ type ThreadDto =
       Mode: string
       ForkedFrom: string
       QueuedText: string
+      QueuedTexts: string[]
       Turns: TurnDto[] }
 
 [<CLIMutable>]
@@ -401,7 +405,8 @@ let private threadToDto (thread: Thread) : ThreadDto =
       Workspace = thread.Workspace
       Mode = thread.Mode
       ForkedFrom = Option.toObj thread.ForkedFrom
-      QueuedText = Option.toObj thread.QueuedText
+      QueuedText = match thread.QueuedText with [] -> "" | head :: _ -> head
+      QueuedTexts = List.toArray thread.QueuedText
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
 let private threadFromDto (dto: ThreadDto) : Thread =
@@ -411,7 +416,11 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       Mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
       ForkedFrom = if System.String.IsNullOrEmpty dto.ForkedFrom then None else Some dto.ForkedFrom
       Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList
-      QueuedText = if System.String.IsNullOrEmpty dto.QueuedText then None else Some dto.QueuedText }
+      QueuedText =
+        let extras = arr dto.QueuedTexts
+        if extras.Length > 0 then extras |> Array.toList
+        elif System.String.IsNullOrEmpty dto.QueuedText then []
+        else [ dto.QueuedText ] }
 
 let private changesetToDto (changeset: Changeset) : ChangesetDto =
     { Id = changeset.Id

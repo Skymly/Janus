@@ -1131,3 +1131,47 @@ let retryDoesNothingOnCompletedTurn () =
         view model ignore |> ignore
     }
 
+
+[<Fact>]
+let queueTwoPromptsRunsFifo () =
+    task {
+        use harness = new Harness("janus-app-queue-two-", ScriptedTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "edit readme" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+        model <- { model with Composer = "queue-one" }
+        model <- fst (update Queue model)
+        Assert.Equal("Queued next turn.", model.Status)
+        model <- { model with Composer = "queue-two" }
+        model <- fst (update Queue model)
+        Assert.Equal("Queued next turn.", model.Status)
+        Assert.Equal(2, (requireThread threadId host).QueuedText.Length)
+        Assert.Contains("(queued)", threadLabel host.Snapshot (requireThread threadId host))
+        use other = host.Subscribe()
+        Assert.Equal(2, (requireThread threadId other).QueuedText.Length)
+        do! waitFor (TimeSpan.FromSeconds 12.0) (fun () ->
+            if hasPending "Write" threadId host then
+                update (Approve(threadId, pendingId "Write" threadId host, true)) model |> ignore
+            if hasPending "RunCommand" threadId host then
+                update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model |> ignore
+            let thread = requireThread threadId host
+            thread.Turns.Length = 3 && String.IsNullOrEmpty thread.QueuedTextOrNull)
+        let thread = requireThread threadId host
+        Assert.DoesNotContain("(queued)", threadLabel host.Snapshot thread)
+        let text1 =
+            thread.Turns
+            |> List.item 1
+            |> fun turn -> turn.Items |> List.pick (function UserMessage(_, text) -> Some text | _ -> None)
+        let text2 =
+            thread.Turns
+            |> List.item 2
+            |> fun turn -> turn.Items |> List.pick (function UserMessage(_, text) -> Some text | _ -> None)
+        Assert.Equal("queue-one", text1)
+        Assert.Equal("queue-two", text2)
+        view model ignore |> ignore
+    }

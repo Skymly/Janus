@@ -211,7 +211,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
-        _apply(AhpAction.NewThreadPromptCleared(threadId));
+        _apply(AhpAction.NewThreadPromptConsumed(threadId));
         _ = TryStart(threadId, queued, out _);
     }
 
