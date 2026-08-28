@@ -1055,3 +1055,79 @@ let userCanSetThreadTitle () =
         view model ignore |> ignore
     }
 
+[<Fact>]
+let retryFailedTurnStartsWithOriginalPrompt () =
+    task {
+        use harness = new Harness("janus-app-retry-fail-", FailingTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "remember janus-0.22, do not write a file" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            let thread = requireThread threadId host
+            thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
+        model <- fst (update (Retry threadId) model)
+        Assert.Equal("Turn started.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
+        let thread = requireThread threadId host
+        Assert.Equal(Failed, thread.Turns.Head.Status)
+        Assert.Equal<string list>([ "remember janus-0.22, do not write a file" ], userTexts thread.Turns[1])
+        use other = host.Subscribe()
+        Assert.Equal(2, (requireThread threadId other).Turns.Length)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let retryAbortedTurnIgnoresSteerText () =
+    task {
+        use harness = new Harness("janus-app-retry-abort-", ScriptedTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "original janus-0.22 prompt" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+        model <- { model with Composer = "steer should not retry" }
+        model <- fst (update Send model)
+        Assert.Equal("Steered.", model.Status)
+        model <- fst (update (Cancel threadId) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            let thread = requireThread threadId host
+            thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
+        model <- fst (update (Retry threadId) model)
+        Assert.Equal("Turn started.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
+        let second = (requireThread threadId host).Turns[1]
+        Assert.Equal<string list>([ "original janus-0.22 prompt" ], userTexts second)
+        Assert.DoesNotContain("steer should not retry", userTexts second)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let retryDoesNothingOnCompletedTurn () =
+    task {
+        use harness = new Harness("janus-app-retry-done-", ScriptedTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+        model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
+        model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
+        Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
+        model <- fst (update (Retry threadId) model)
+        Assert.Equal("Nothing to retry.", model.Status)
+        Assert.Equal(1, (requireThread threadId host).Turns.Length)
+        view model ignore |> ignore
+    }
+

@@ -39,6 +39,7 @@ type Msg =
     | AcceptForThread of threadId: string * approvalId: string
     | Fork of threadId: string * turnId: string
     | Rollback of threadId: string
+    | Retry of threadId: string
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -66,7 +67,14 @@ let init (client: IAhpClient) workspace =
       Revision = 0 },
     Cmd.none
 
+let private firstUserText (turn: Turn) =
+    turn.Items
+    |> List.tryPick (function
+        | UserMessage(_, text) -> Some text
+        | _ -> None)
+
 let update (msg: Msg) (model: Model) =
+
     match msg with
     | Snapshot -> { model with Revision = model.Revision + 1 }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
@@ -164,6 +172,24 @@ let update (msg: Msg) (model: Model) =
         else
             let status = if isNull error then "Could not rollback." else string error
             { model with Status = status }, Cmd.none
+    | Retry threadId ->
+        match model.Client.FindThread threadId with
+        | null -> { model with Status = "Thread missing." }, Cmd.none
+        | thread when thread.ActiveTurn.IsSome ->
+            { model with Status = "A turn is already in progress." }, Cmd.none
+        | thread ->
+            match List.tryLast thread.Turns with
+            | Some turn when (turn.Status = Failed || turn.Status = Aborted) ->
+                match firstUserText turn with
+                | None -> { model with Status = "Nothing to retry." }, Cmd.none
+                | Some text ->
+                    let mutable error = null
+                    if model.Client.TryStartTurn(threadId, text, &error) then
+                        { model with Status = "Turn started."; Revision = model.Revision + 1 }, Cmd.none
+                    else
+                        let status = if isNull error then "Could not start turn." else string error
+                        { model with Status = status }, Cmd.none
+            | _ -> { model with Status = "Nothing to retry." }, Cmd.none
 
 let view (model: Model) dispatch =
     let threads = model.Client.Snapshot.Threads
@@ -350,6 +376,14 @@ let view (model: Model) dispatch =
                                                 Button.isEnabled (not busy && turn.Status = Completed)
                                                 Button.onClick (fun _ -> dispatch (Fork(thread.Id, turn.Id)))
                                             ]
+                                            match List.tryLast thread.Turns with
+                                            | Some last when last.Id = turn.Id && (turn.Status = Failed || turn.Status = Aborted) ->
+                                                Button.create [
+                                                    Button.content "Retry"
+                                                    Button.isEnabled (not busy && (firstUserText turn).IsSome)
+                                                    Button.onClick (fun _ -> dispatch (Retry thread.Id))
+                                                ]
+                                            | _ -> ()
                                         ]
                                     ]
                                     for item in turn.Items do
