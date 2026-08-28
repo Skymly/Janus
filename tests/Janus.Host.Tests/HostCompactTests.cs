@@ -16,20 +16,20 @@ public class HostCompactTests
             using var pair = new DualClient(host);
             var threadId = pair.A.CreateThread("Demo", workspace);
             Assert.True(pair.A.TryStartTurn(threadId, "edit readme", out _));
-            await WaitFor(() => HasWrite(host, threadId));
+            await HostTurns.WaitFor(() => HostTurns.HasWrite(host, threadId));
             Assert.False(host.CompactThread(threadId, out var busyError));
             Assert.Contains("progress", busyError, StringComparison.OrdinalIgnoreCase);
-            Assert.True(host.ResolveApproval(threadId, FindWrite(host, threadId), true));
-            await WaitFor(() => HasCommand(host, threadId) || host.FindActiveTurn(threadId) is null);
-            if (HasCommand(host, threadId))
+            Assert.True(host.ResolveApproval(threadId, HostTurns.FindWrite(host, threadId), true));
+            await HostTurns.WaitFor(() => HostTurns.HasCommand(host, threadId) || host.FindActiveTurn(threadId) is null);
+            if (HostTurns.HasCommand(host, threadId))
             {
-                Assert.True(host.ResolveApproval(threadId, FindCommand(host, threadId), true));
+                Assert.True(host.ResolveApproval(threadId, HostTurns.FindCommand(host, threadId), true));
             }
 
-            await WaitFor(() => host.FindActiveTurn(threadId) is null);
+            await HostTurns.WaitFor(() => host.FindActiveTurn(threadId) is null);
             Assert.True(host.CompactThread(threadId, out _));
-            await WaitFor(() => host.FindThread(threadId)!.Turns.Length == 2);
-            await WaitFor(() => host.FindThread(threadId)!.Turns[1].Items.Any(item => item is Item.Compaction));
+            await HostTurns.WaitFor(() => host.FindThread(threadId)!.Turns.Length == 2);
+            await HostTurns.WaitFor(() => host.FindThread(threadId)!.Turns[1].Items.Any(item => item is Item.Compaction));
             var compaction = host.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().First();
             Assert.False(string.IsNullOrWhiteSpace(compaction.summary));
             pair.AssertSame(threadId, thread => thread.Turns.Length);
@@ -46,67 +46,5 @@ public class HostCompactTests
         var threadId = host.CreateThread("Demo", workspace);
         Assert.False(host.CompactThread(threadId, out var error));
         Assert.Contains("Nothing to compact", error);
-    }
-
-    private static bool HasWrite(JanusHost host, string threadId) => HasKind(host, threadId, "Write");
-    private static bool HasCommand(JanusHost host, string threadId) => HasKind(host, threadId, "RunCommand");
-    private static string FindWrite(JanusHost host, string threadId) => FindKind(host, threadId, "Write");
-    private static string FindCommand(JanusHost host, string threadId) => FindKind(host, threadId, "RunCommand");
-
-    private static bool HasKind(JanusHost host, string threadId, string kindPart)
-    {
-        var turn = host.FindActiveTurn(threadId);
-        if (turn is null)
-        {
-            return false;
-        }
-
-        foreach (var item in turn.Items)
-        {
-            var approval = Codec.tryApproval(item);
-            if (approval != null)
-            {
-                var (_, kind, _) = approval.Value;
-                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static string FindKind(JanusHost host, string threadId, string kindPart)
-    {
-        var turn = host.FindActiveTurn(threadId) ?? throw new InvalidOperationException("No active turn.");
-        foreach (var item in turn.Items)
-        {
-            var approval = Codec.tryApproval(item);
-            if (approval != null)
-            {
-                var (approvalId, kind, _) = approval.Value;
-                if (kind.Contains(kindPart, StringComparison.OrdinalIgnoreCase))
-                {
-                    return approvalId;
-                }
-            }
-        }
-
-        throw new InvalidOperationException(kindPart);
-    }
-
-    private static async Task WaitFor(Func<bool> condition)
-    {
-        var start = DateTime.UtcNow;
-        while (!condition())
-        {
-            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(8))
-            {
-                throw new TimeoutException("Condition not met.");
-            }
-
-            await Task.Delay(30);
-        }
     }
 }
