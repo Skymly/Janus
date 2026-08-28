@@ -19,6 +19,7 @@ type Model =
       Composer: string
       Mode: string
       SelectedThreadId: string option
+      TitleDraft: string
       Status: string
       Revision: int }
 
@@ -28,6 +29,8 @@ type Msg =
     | ComposerChanged of string
     | ModeChanged of string
     | SelectThread of string
+    | TitleDraftChanged of string
+    | SetTitle
     | NewThread
     | Send
     | Queue
@@ -52,6 +55,13 @@ let init (client: IAhpClient) workspace =
       Composer = "Add janus-0.1 to the end of README.md, then run git diff."
       Mode = "coding"
       SelectedThreadId = selected
+      TitleDraft =
+        match selected with
+        | Some id ->
+            match client.FindThread id with
+            | null -> "Thread"
+            | thread -> thread.Title
+        | None -> ""
       Status = "Ready"
       Revision = 0 },
     Cmd.none
@@ -61,18 +71,34 @@ let update (msg: Msg) (model: Model) =
     | Snapshot -> { model with Revision = model.Revision + 1 }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> { model with Composer = text }, Cmd.none
-    | SelectThread id -> { model with SelectedThreadId = Some id }, Cmd.none
+    | SelectThread id ->
+        let title =
+            match model.Client.FindThread id with
+            | null -> ""
+            | thread -> thread.Title
+        { model with SelectedThreadId = Some id; TitleDraft = title }, Cmd.none
+    | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
+    | SetTitle ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let mutable error = null
+            if model.Client.SetThreadTitle(threadId, model.TitleDraft, &error) then
+                { model with Status = "Title updated."; Revision = model.Revision + 1 }, Cmd.none
+            else
+                let status = if isNull error then "Could not set title." else string error
+                { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
     | NewThread when model.Mode = "cowork" ->
         let id = model.Client.CreateThread("Thread", "", "cowork")
-        { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
+        { model with SelectedThreadId = Some id; TitleDraft = "Thread"; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | NewThread ->
         if String.IsNullOrWhiteSpace model.Workspace || not (Directory.Exists model.Workspace) then
             { model with Status = "Choose an existing workspace folder first." }, Cmd.none
         else
             let mode = if String.IsNullOrWhiteSpace model.Mode then "coding" else model.Mode
             let id = model.Client.CreateThread("Thread", model.Workspace, mode)
-            { model with SelectedThreadId = Some id; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
+            { model with SelectedThreadId = Some id; TitleDraft = "Thread"; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | Send ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -255,6 +281,21 @@ let view (model: Model) dispatch =
                                 TextBlock.create [
                                     TextBlock.fontSize 18.
                                     TextBlock.text (ThreadLabel.threadLabel model.Client.Snapshot thread + " — " + thread.Workspace)
+                                ]
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing 8.
+                                    StackPanel.children [
+                                        TextBox.create [
+                                            TextBox.width 320.
+                                            TextBox.text model.TitleDraft
+                                            TextBox.onTextChanged (TitleDraftChanged >> dispatch)
+                                        ]
+                                        Button.create [
+                                            Button.content "Set title"
+                                            Button.onClick (fun _ -> dispatch SetTitle)
+                                        ]
+                                    ]
                                 ]
 
                                 TextBlock.create [

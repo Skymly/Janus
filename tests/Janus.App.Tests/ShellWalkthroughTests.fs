@@ -1016,3 +1016,42 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         view resumedModel ignore |> ignore
         resumedModel <- fst (update (Cancel threadId) resumedModel)
     }
+
+[<Fact>]
+let userCanSetThreadTitle () =
+    task {
+        use harness = new Harness("janus-app-title-", FailingTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "remember janus-0.11, do not write a file" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            let thread = requireThread threadId host
+            thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
+        Assert.Equal("remember janus-0.11, do not write a file", (requireThread threadId host).Title)
+        Assert.Contains("remember janus-0.11", threadLabel host.Snapshot (requireThread threadId host))
+
+        model <- fst (update (TitleDraftChanged "janus-0.21") model)
+        model <- fst (update SetTitle model)
+        Assert.Equal("Title updated.", model.Status)
+        Assert.Equal("janus-0.21", (requireThread threadId host).Title)
+        Assert.Contains("janus-0.21", threadLabel host.Snapshot (requireThread threadId host))
+
+        use other = host.Subscribe()
+        Assert.Equal("janus-0.21", (requireThread threadId other).Title)
+
+        model <- fst (update (TitleDraftChanged "   ") model)
+        model <- fst (update SetTitle model)
+        Assert.Contains("blank", model.Status)
+        Assert.Equal("janus-0.21", (requireThread threadId host).Title)
+
+        model <- { model with Composer = "second prompt" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
+        Assert.Equal("janus-0.21", (requireThread threadId host).Title)
+        view model ignore |> ignore
+    }
+

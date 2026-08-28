@@ -17,7 +17,8 @@ public class AhpMethodsTests
                 AhpMethods.TurnInterrupt,
                 AhpMethods.ApprovalResolve,
                 AhpMethods.ThreadFork,
-                AhpMethods.ThreadRollback
+                AhpMethods.ThreadRollback,
+                AhpMethods.ThreadSetTitle
             ],
             AhpMethods.HostMethodNames);
         Assert.DoesNotContain(AhpMethods.Initialize, AhpMethods.HostMethodNames);

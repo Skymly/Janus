@@ -265,6 +265,16 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         requireThread session threadId
         |> Result.map (fun thread -> replaceThread session { thread with QueuedText = None })
 
+    | ThreadTitleSet(threadId, title) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            let cleaned =
+                title.Replace("\r", "").Replace("\n", "").Trim()
+            if System.String.IsNullOrWhiteSpace cleaned then
+                Error(EmptyTitle threadId)
+            else
+                Ok(replaceThread session { thread with Title = cleaned }))
+
 let apply session action =
     match reduce session action with
     | Ok next -> next

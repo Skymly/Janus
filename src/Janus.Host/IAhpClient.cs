@@ -31,6 +31,8 @@ public interface IAhpClient
 
     bool RollbackThread(string threadId, int n, out string? error);
 
+    bool SetThreadTitle(string threadId, string title, out string? error);
+
     bool IsTurnActive(string threadId);
 
     AhpThread? FindThread(string threadId);

@@ -224,6 +224,7 @@ type Action =
     | ThreadRolledBack of threadId: string * count: int
     | ThreadPromptQueued of threadId: string * text: string
     | ThreadPromptCleared of threadId: string
+    | ThreadTitleSet of threadId: string * title: string
 
 type ReduceError =
     | ThreadNotFound of threadId: string
@@ -233,3 +234,4 @@ type ReduceError =
     | ApprovalNotPending of approvalId: string
     | CannotRollbackPastStart of threadId: string
     | QueueAlreadyPending of threadId: string
+    | EmptyTitle of threadId: string
