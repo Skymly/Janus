@@ -1175,3 +1175,44 @@ let queueTwoPromptsRunsFifo () =
         Assert.Equal("queue-two", text2)
         view model ignore |> ignore
     }
+
+
+[<Fact>]
+let compactIdleShortThreadShowsCompaction () =
+    task {
+        use harness = new Harness("janus-app-compact-", ScriptedTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with Composer = "edit readme" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+        model <- fst (update (Compact threadId) model)
+        Assert.Contains("progress", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 12.0) (fun () ->
+            if hasPending "Write" threadId host then
+                host.ResolveApproval(threadId, pendingId "Write" threadId host, true) |> ignore
+            if hasPending "RunCommand" threadId host then
+                host.ResolveApproval(threadId, pendingId "RunCommand" threadId host, true) |> ignore
+            isNull (host.FindActiveTurn threadId))
+        model <- fst (update (Compact threadId) model)
+        Assert.Equal("Compact started.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 12.0) (fun () ->
+            if hasPending "Write" threadId host then
+                host.ResolveApproval(threadId, pendingId "Write" threadId host, true) |> ignore
+            if hasPending "RunCommand" threadId host then
+                host.ResolveApproval(threadId, pendingId "RunCommand" threadId host, true) |> ignore
+            let thread = requireThread threadId host
+            thread.Turns.Length >= 2
+            && (thread.Turns
+                |> List.exists (fun turn ->
+                    turn.Items |> List.exists (function Compaction _ -> true | _ -> false))))
+        use other = host.Subscribe()
+        Assert.True(
+            (requireThread threadId other).Turns
+            |> List.exists (fun turn ->
+                turn.Items |> List.exists (function Compaction _ -> true | _ -> false)))
+        view model ignore |> ignore
+    }

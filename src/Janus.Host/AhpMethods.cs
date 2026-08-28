@@ -16,6 +16,7 @@ internal static class AhpMethods
     public const string ThreadFork = "thread/fork";
     public const string ThreadRollback = "thread/rollback";
     public const string ThreadSetTitle = "thread/set-title";
+    public const string ThreadCompact = "thread/compact";
 
     public static readonly string[] HostMethodNames =
     [
@@ -27,7 +28,8 @@ internal static class AhpMethods
         ApprovalResolve,
         ThreadFork,
         ThreadRollback,
-        ThreadSetTitle
+        ThreadSetTitle,
+        ThreadCompact
     ];
 
     public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
@@ -64,6 +66,9 @@ internal static class AhpMethods
             ThreadSetTitle => host.SetThreadTitle(ReadString(@params, "threadId"), ReadString(@params, "title"), out var titleError)
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
+            ThreadCompact => host.CompactThread(ReadString(@params, "threadId"), out var compactError)
+                ? OkResult.Success()
+                : OkResult.Fail(compactError),
             _ => OkResult.Fail("Unknown method: " + method)
         };
 

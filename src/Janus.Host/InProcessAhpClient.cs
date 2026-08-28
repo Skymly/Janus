@@ -52,6 +52,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool SetThreadTitle(string threadId, string title, out string? error) =>
         _host.SetThreadTitle(threadId, title, out error);
 
+    public bool CompactThread(string threadId, out string? error) =>
+        _host.CompactThread(threadId, out error);
+
     public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
 
     public AhpThread? FindThread(string threadId) => _snapshot.TryThreadOrNull(threadId);

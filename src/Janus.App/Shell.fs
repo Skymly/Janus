@@ -40,6 +40,7 @@ type Msg =
     | Fork of threadId: string * turnId: string
     | Rollback of threadId: string
     | Retry of threadId: string
+    | Compact of threadId: string
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -190,6 +191,13 @@ let update (msg: Msg) (model: Model) =
                         let status = if isNull error then "Could not start turn." else string error
                         { model with Status = status }, Cmd.none
             | _ -> { model with Status = "Nothing to retry." }, Cmd.none
+    | Compact threadId ->
+        let mutable error = null
+        if model.Client.CompactThread(threadId, &error) then
+            { model with Status = "Compact started."; Revision = model.Revision + 1 }, Cmd.none
+        else
+            let status = if isNull error then "Could not compact." else string error
+            { model with Status = status }, Cmd.none
 
 let view (model: Model) dispatch =
     let threads = model.Client.Snapshot.Threads
@@ -357,6 +365,11 @@ let view (model: Model) dispatch =
                                             Button.content "Rollback last turn"
                                             Button.isEnabled (not busy && not thread.Turns.IsEmpty)
                                             Button.onClick (fun _ -> dispatch (Rollback thread.Id))
+                                        ]
+                                        Button.create [
+                                            Button.content "Compact"
+                                            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
+                                            Button.onClick (fun _ -> dispatch (Compact thread.Id))
                                         ]
                                     ]
                                 ]

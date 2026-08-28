@@ -25,7 +25,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         _onEvent = onEvent;
     }
 
-    public bool TryStart(string threadId, string text, out string? error)
+    public bool TryStart(string threadId, string text, out string? error) =>
+        TryStart(threadId, text, forceCompact: false, out error);
+
+    public bool TryStart(string threadId, string text, bool forceCompact, out string? error)
     {
         error = null;
         var thread = _session().TryThreadOrNull(threadId);
@@ -59,7 +62,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             thread.Workspace,
             text,
             pack,
-            ThreadHistory.FromCompleted(thread));
+            ThreadHistory.FromCompleted(thread),
+            forceCompact);
         _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
         return true;
     }
