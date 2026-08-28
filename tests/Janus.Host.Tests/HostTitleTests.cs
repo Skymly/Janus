@@ -66,6 +66,56 @@ public class HostTitleTests
         Assert.Equal("janus-0.11 first", host.FindThread(threadId)!.Title);
     }
 
+    [Fact]
+    public async Task SetTitleFansOutAndSurvivesResume()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-set-title-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        string threadId;
+        await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
+        using (var clients = new DualClient(host))
+        {
+            threadId = clients.A.CreateThread("Thread", workspace);
+            Assert.True(clients.A.SetThreadTitle(threadId, "janus-0.21", out _));
+            Assert.Equal("janus-0.21", clients.A.FindThread(threadId)!.Title);
+            clients.AssertSame(threadId, thread => thread.Title);
+        }
+
+        await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Equal("janus-0.21", resumed.FindThread(threadId)!.Title);
+    }
+
+    [Fact]
+    public async Task LaterTurnDoesNotOverwriteSetTitle()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-keep-title-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        await using var host = new JanusHost(data, new FailingTurnEngine());
+        var threadId = host.CreateThread("Thread", workspace);
+        Assert.True(host.TryStartTurn(threadId, "first prompt", out _));
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+        Assert.Equal("first prompt", host.FindThread(threadId)!.Title);
+        Assert.True(host.SetThreadTitle(threadId, "janus-0.21", out _));
+        Assert.True(host.TryStartTurn(threadId, "second prompt", out _));
+        await WaitFor(() => host.FindThread(threadId)!.Turns.Length == 2);
+        Assert.Equal("janus-0.21", host.FindThread(threadId)!.Title);
+    }
+
+    [Fact]
+    public async Task SetTitleRejectsBlank()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-blank-title-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        var threadId = host.CreateThread("Mine", workspace);
+        Assert.False(host.SetThreadTitle(threadId, "  \n ", out var error));
+        Assert.Contains("blank", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Mine", host.FindThread(threadId)!.Title);
+    }
+
     private static bool HasWrite(JanusHost host, string threadId) => HasKind(host, threadId, "Write");
     private static bool HasCommand(JanusHost host, string threadId) => HasKind(host, threadId, "RunCommand");
     private static string FindWrite(JanusHost host, string threadId) => FindKind(host, threadId, "Write");

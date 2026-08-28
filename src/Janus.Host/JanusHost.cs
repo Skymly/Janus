@@ -168,6 +168,29 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool SetThreadTitle(string threadId, string title, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var setTitle = AhpAction.NewThreadTitleSet(threadId, title);
+            var reduced = Reducer.reduce(_session, setTitle);
+            if (reduced.IsError)
+            {
+                error = Describe(reduced.ErrorValue);
+                return false;
+            }
+
+            Apply(setTitle);
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool Interrupt(string threadId, out string? error)
     {
         _gate.Wait();
@@ -210,6 +233,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         ReduceError.TurnNotFound => "Turn not found.",
         ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
         ReduceError.QueueAlreadyPending => "A prompt is already queued.",
+        ReduceError.EmptyTitle => "Title must not be blank.",
         _ => error.ToString()
     };
 

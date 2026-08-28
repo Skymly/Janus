@@ -655,3 +655,58 @@ let replayTurnStartedRestoresFocusedThreadId () =
               TurnCompleted("t1", "turn1")
               ThreadCreated("t2", "B", "ws", "coding") ]
     Assert.Equal(Some "t1", session.FocusedThreadId)
+
+[<Fact>]
+let threadTitleSetWritesTitle () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadTitleSet("t1", "janus-0.21")))
+    Assert.Equal("janus-0.21", (Option.get (session.TryThread "t1")).Title)
+
+[<Fact>]
+let threadTitleSetRejectsBlankAndLeavesTitle () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Mine", "ws", "coding")))
+    match Reducer.reduce session (ThreadTitleSet("t1", "  \n\t ")) with
+    | Error(EmptyTitle "t1") ->
+        Assert.Equal("Mine", (Option.get (session.TryThread "t1")).Title)
+        Assert.Equal("Mine", (Option.get ((Reducer.apply session (ThreadTitleSet("t1", "   "))).TryThread "t1")).Title)
+    | other -> failwithf "expected EmptyTitle, got %A" other
+
+[<Fact>]
+let threadTitleSetFlattensNewlinesWithoutClipping () =
+    let title = "janus-0.21 keep\n" + String.replicate 70 "x"
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadTitleSet("t1", title)))
+    let written = (Option.get (session.TryThread "t1")).Title
+    Assert.DoesNotContain("\n", written)
+    Assert.StartsWith("janus-0.21 keep", written)
+    Assert.True(written.Length > 60)
+
+[<Fact>]
+let turnStartedDoesNotOverwriteSetTitle () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadTitleSet("t1", "janus-0.21")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "first prompt")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn2", "second prompt")))
+    Assert.Equal("janus-0.21", (Option.get (session.TryThread "t1")).Title)
+
+[<Fact>]
+let threadTitleSetRoundtripsCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadTitleSet("t1", "janus-0.21"))) with
+    | ThreadTitleSet("t1", "janus-0.21") -> ()
+    | other -> failwithf "codec %A" other
+
+[<Fact>]
+let threadTitleSetMissingThreadIsNotFound () =
+    match Reducer.reduce Session.empty (ThreadTitleSet("missing", "janus-0.21")) with
+    | Error(ThreadNotFound "missing") -> ()
+    | other -> failwithf "expected ThreadNotFound, got %A" other
+

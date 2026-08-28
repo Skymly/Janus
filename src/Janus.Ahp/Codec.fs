@@ -302,6 +302,8 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptQueued"; ThreadId = threadId; Text = text }
     | ThreadPromptCleared(threadId) ->
         { emptyDto with Type = "ThreadPromptCleared"; ThreadId = threadId }
+    | ThreadTitleSet(threadId, title) ->
+        { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
 
 let ofDto dto =
     match dto.Type with
@@ -320,6 +322,7 @@ let ofDto dto =
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
     | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, dto.Text)
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
+    | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
