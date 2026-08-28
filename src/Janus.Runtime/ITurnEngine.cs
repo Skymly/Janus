@@ -6,7 +6,8 @@ public sealed record TurnRequest(
     string Workspace,
     string UserText,
     IMode Mode,
-    IReadOnlyList<HistoryItem>? History = null)
+    IReadOnlyList<HistoryItem>? History = null,
+    bool ForceCompact = false)
 {
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
 }

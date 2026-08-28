@@ -27,8 +27,13 @@ public static class ModelContext
         var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
         CompactionEvent? compaction = null;
         var summary = InjectedSummary() ?? summaryOverride;
+        if (request.ForceCompact && summary is null)
+        {
+            summary = "Compacted.";
+        }
+
         var messages = prefix;
-        if (mappedChars > CompactChars() && summary is not null)
+        if ((request.ForceCompact || mappedChars > CompactChars()) && summary is not null)
         {
             var history = request.Prior;
             var through = history.Count == 0 ? request.TurnId : ThroughTurnId(history[^1]);
@@ -62,7 +67,7 @@ public static class ModelContext
 
         var prefix = PrefixMessages(request);
         var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
-        return mappedChars > CompactChars();
+        return request.ForceCompact || mappedChars > CompactChars();
     }
 
     public static List<ChatMessage> SummarizeRequest(TurnRequest request)

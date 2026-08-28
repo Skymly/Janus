@@ -191,6 +191,38 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool CompactThread(string threadId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = _session.TryThreadOrNull(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            if (thread.ActiveTurnOrNull is not null)
+            {
+                error = "A turn is already in progress.";
+                return false;
+            }
+
+            if (thread.Turns.Length == 0)
+            {
+                error = "Nothing to compact.";
+                return false;
+            }
+
+            return _turns.TryStart(threadId, "Compact", forceCompact: true, out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool Interrupt(string threadId, out string? error)
     {
         _gate.Wait();

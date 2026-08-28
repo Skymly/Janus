@@ -114,6 +114,32 @@ public class ModelContextTests
         }
     }
 
+    [Fact]
+    public async Task ForceCompactIgnoresCharThreshold()
+    {
+        await EnvLock.WaitAsync();
+        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "32000");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "forced-summary");
+        try
+        {
+            var history = new HistoryItem[] { HistoryItem.User("turn1", "hi"), HistoryItem.Agent("turn1", "ok") };
+            var request = new TurnRequest("t1", "turn9", Path.GetTempPath(), "next", new CodingLiteMode(), history, true);
+            Assert.False(ModelContext.ShouldAttemptModelSummary(request));
+            var (messages, compaction) = ModelContext.Build(request);
+            Assert.Equal("forced-summary", compaction!.Summary);
+            Assert.Equal("forced-summary", messages[0].Text);
+            Assert.Equal("next", messages[^1].Text);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+            EnvLock.Release();
+        }
+    }
+
     private static TurnRequest Request(params HistoryItem[] history) =>
         new("t1", "turn9", Path.GetTempPath(), "next", new CodingLiteMode(), history);
 }
