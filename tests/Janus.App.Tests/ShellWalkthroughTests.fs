@@ -1154,11 +1154,7 @@ let queueTwoPromptsRunsFifo () =
         Assert.Contains("(queued)", threadLabel host.Snapshot (requireThread threadId host))
         use other = host.Subscribe()
         Assert.Equal(2, (requireThread threadId other).QueuedText.Length)
-        do! waitFor (TimeSpan.FromSeconds 12.0) (fun () ->
-            if hasPending "Write" threadId host then
-                update (Approve(threadId, pendingId "Write" threadId host, true)) model |> ignore
-            if hasPending "RunCommand" threadId host then
-                update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model |> ignore
+        do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length = 3 && String.IsNullOrEmpty thread.QueuedTextOrNull)
         let thread = requireThread threadId host
@@ -1191,19 +1187,11 @@ let compactIdleShortThreadShowsCompaction () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         model <- fst (update (Compact threadId) model)
         Assert.Contains("progress", model.Status)
-        do! waitFor (TimeSpan.FromSeconds 12.0) (fun () ->
-            if hasPending "Write" threadId host then
-                host.ResolveApproval(threadId, pendingId "Write" threadId host, true) |> ignore
-            if hasPending "RunCommand" threadId host then
-                host.ResolveApproval(threadId, pendingId "RunCommand" threadId host, true) |> ignore
+        do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
             isNull (host.FindActiveTurn threadId))
         model <- fst (update (Compact threadId) model)
         Assert.Equal("Compact started.", model.Status)
-        do! waitFor (TimeSpan.FromSeconds 12.0) (fun () ->
-            if hasPending "Write" threadId host then
-                host.ResolveApproval(threadId, pendingId "Write" threadId host, true) |> ignore
-            if hasPending "RunCommand" threadId host then
-                host.ResolveApproval(threadId, pendingId "RunCommand" threadId host, true) |> ignore
+        do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length >= 2
             && (thread.Turns

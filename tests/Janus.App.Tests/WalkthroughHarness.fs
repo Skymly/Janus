@@ -53,3 +53,11 @@ let requireThread threadId (client: IAhpClient) =
     match client.FindThread threadId with
     | null -> failwith "Thread missing."
     | thread -> thread
+
+let waitForDraining timeout threadId (client: IAhpClient) condition =
+    waitFor timeout (fun () ->
+        if hasPending "Write" threadId client then
+            client.ResolveApproval(threadId, pendingId "Write" threadId client, true) |> ignore
+        if hasPending "RunCommand" threadId client then
+            client.ResolveApproval(threadId, pendingId "RunCommand" threadId client, true) |> ignore
+        condition ())
