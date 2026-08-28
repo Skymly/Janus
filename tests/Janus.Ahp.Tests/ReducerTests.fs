@@ -508,16 +508,17 @@ let queuePendingIsNotAnItem () =
         |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hello")))
         |> fun s -> unwrap (Reducer.reduce s (ThreadPromptQueued("t1", "janus-0.8")))
     let thread = Option.get (session.TryThread "t1")
-    Assert.Equal(Some "janus-0.8", thread.QueuedText)
+    Assert.Equal<string list>([ "janus-0.8" ], thread.QueuedText)
     Assert.Equal(1, thread.Turns.Length)
     match Codec.ofDto (Codec.toDto (ThreadPromptQueued("t1", "janus-0.8"))) with
     | ThreadPromptQueued("t1", "janus-0.8") -> ()
     | other -> failwithf "codec %A" other
-    let cleared = unwrap (Reducer.reduce session (ThreadPromptCleared "t1"))
-    Assert.Equal(None, (Option.get (cleared.TryThread "t1")).QueuedText)
-    match Reducer.reduce session (ThreadPromptQueued("t1", "again")) with
-    | Error(QueueAlreadyPending "t1") -> ()
-    | other -> failwithf "expected QueueAlreadyPending, got %A" other
+    let two = unwrap (Reducer.reduce session (ThreadPromptQueued("t1", "again")))
+    Assert.Equal<string list>([ "janus-0.8"; "again" ], (Option.get (two.TryThread "t1")).QueuedText)
+    let consumed = unwrap (Reducer.reduce two (ThreadPromptConsumed "t1"))
+    Assert.Equal<string list>([ "again" ], (Option.get (consumed.TryThread "t1")).QueuedText)
+    let cleared = unwrap (Reducer.reduce two (ThreadPromptCleared "t1"))
+    Assert.Equal<string list>([], (Option.get (cleared.TryThread "t1")).QueuedText)
 
 [<Fact>]
 let turnStartedRenamesDefaultThreadTitle () =

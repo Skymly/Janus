@@ -14,5 +14,5 @@ let threadLabel (session: Session) (thread: Thread) =
             thread.Title + " (fork of " + source + ")"
     let withMode = baseLabel + " — " + thread.Mode
     match thread.QueuedText with
-    | Some _ -> withMode + " (queued)"
-    | None -> withMode
+    | [] -> withMode
+    | _ -> withMode + " (queued)"

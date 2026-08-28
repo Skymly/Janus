@@ -124,7 +124,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
                   ForkedFrom = None
                   Turns = []
-                  QueuedText = None }
+                  QueuedText = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
     | TurnStarted(threadId, turnId, userText) ->
@@ -223,7 +223,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Mode = source.Mode
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix
-                              QueuedText = None }
+                              QueuedText = [] }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
@@ -256,14 +256,18 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
 
     | ThreadPromptQueued(threadId, text) ->
         requireThread session threadId
-        |> Result.bind (fun thread ->
-            match thread.QueuedText with
-            | Some _ -> Error(QueueAlreadyPending threadId)
-            | None -> Ok(replaceThread session { thread with QueuedText = Some text }))
+        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = thread.QueuedText @ [ text ] })
 
     | ThreadPromptCleared(threadId) ->
         requireThread session threadId
-        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = None })
+        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = [] })
+
+    | ThreadPromptConsumed(threadId) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            match thread.QueuedText with
+            | [] -> session
+            | _ :: rest -> replaceThread session { thread with QueuedText = rest })
 
     | ThreadTitleSet(threadId, title) ->
         requireThread session threadId

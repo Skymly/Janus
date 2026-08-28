@@ -21,8 +21,9 @@ public class HostQueueTests
         var thread = host.FindThread(threadId)!;
         Assert.Equal(1, thread.Turns.Length);
         Assert.Equal("remember janus-0.8, do not write a file", thread.QueuedTextOrNull);
-        Assert.False(host.QueueTurn(threadId, "second queue", out var error));
-        Assert.Contains("queued", error, StringComparison.OrdinalIgnoreCase);
+        Assert.True(host.QueueTurn(threadId, "second queue", out _));
+        Assert.Equal(2, host.FindThread(threadId)!.QueuedText.Length);
+        Assert.Equal("second queue", host.FindThread(threadId)!.QueuedText[1]);
         Assert.Equal(1, host.FindThread(threadId)!.Turns.Length);
     }
 
@@ -167,6 +168,42 @@ public class HostQueueTests
         Assert.Null(thread.QueuedTextOrNull);
         Assert.Contains("janus-0.8", thread.Turns[1].Items.OfType<Item.UserMessage>().First().text);
         Assert.DoesNotContain(thread.Turns[0].Items.OfType<Item.UserMessage>(), message => message.text.Contains("janus-0.8"));
+    }
+
+    [Fact]
+    public async Task TwoQueuedPromptsRunFifo()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-queue-fifo-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(data, "ws");
+        Directory.CreateDirectory(workspace);
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        using var pair = new DualClient(host);
+        var threadId = pair.A.CreateThread("Demo", workspace);
+        Assert.True(pair.A.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasWrite(host, threadId));
+        Assert.True(pair.A.QueueTurn(threadId, "queue-one", out _));
+        Assert.True(pair.A.QueueTurn(threadId, "queue-two", out _));
+        Assert.Equal(2, pair.A.FindThread(threadId)!.QueuedText.Length);
+        pair.AssertSame(threadId, thread => thread.QueuedText.Length);
+        await WaitFor(() =>
+        {
+            if (HasWrite(host, threadId))
+            {
+                host.ResolveApproval(threadId, FindWrite(host, threadId), true);
+            }
+
+            if (HasCommand(host, threadId))
+            {
+                host.ResolveApproval(threadId, FindCommand(host, threadId), true);
+            }
+
+            return pair.A.FindThread(threadId)!.Turns.Length == 3
+                && pair.A.FindThread(threadId)!.QueuedTextOrNull is null;
+        });
+        var turns = pair.A.FindThread(threadId)!.Turns;
+        Assert.Contains("queue-one", turns[1].Items.OfType<Item.UserMessage>().First().text);
+        Assert.Contains("queue-two", turns[2].Items.OfType<Item.UserMessage>().First().text);
+        pair.AssertSame(threadId, thread => thread.Turns.Length);
     }
 
     private static bool HasWrite(JanusHost host, string threadId) => HasKind(host, threadId, "Write");

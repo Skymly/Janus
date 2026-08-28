@@ -28,8 +28,8 @@ internal static class SessionBuilder
     {
         var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq(items), FSharpOption<string>.None);
         var queued = string.IsNullOrEmpty(queuedText)
-            ? FSharpOption<string>.None
-            : FSharpOption<string>.Some(queuedText);
+            ? ListModule.Empty<string>()
+            : ListModule.OfSeq(new[] { queuedText });
         var thread = new Janus.Ahp.Thread(
             "t1",
             "Demo",
