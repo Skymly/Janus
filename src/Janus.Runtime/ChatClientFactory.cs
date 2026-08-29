@@ -46,28 +46,34 @@ public static class ChatClientFactory
             var settings = FromEnvironment();
             if (settings is not null)
             {
-                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClient());
+                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClients());
             }
         }
 
         return new ScriptedTurnEngine();
     }
 
-    public static IMcpClient? CreateMcpClient()
+    public static IMcpClient? CreateMcpClient() =>
+        CreateMcpClients().FirstOrDefault();
+
+    public static IReadOnlyList<IMcpClient> CreateMcpClients()
     {
-        var command = FirstNonEmpty("JANUS_MCP_COMMAND");
-        if (string.IsNullOrWhiteSpace(command))
+        var clients = new List<IMcpClient>();
+        if (IsEcho(FirstNonEmpty("JANUS_MCP_COMMAND")))
         {
-            return null;
+            clients.Add(new EchoMcpClient("env"));
         }
 
-        if (string.Equals(command, "echo", StringComparison.OrdinalIgnoreCase))
+        if (IsEcho(FirstNonEmpty("JANUS_MCP_COMMAND_2")))
         {
-            return new EchoMcpClient();
+            clients.Add(new EchoMcpClient("env2"));
         }
 
-        return null;
+        return clients;
     }
+
+    private static bool IsEcho(string? command) =>
+        string.Equals(command, "echo", StringComparison.OrdinalIgnoreCase);
 
     private static string? FirstNonEmpty(params string[] names)
     {

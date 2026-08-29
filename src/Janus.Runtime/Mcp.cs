@@ -13,7 +13,12 @@ public interface IMcpClient : IAsyncDisposable
 
 public sealed class EchoMcpClient : IMcpClient
 {
-    public string ServerName => "env";
+    public EchoMcpClient(string serverName = "env")
+    {
+        ServerName = string.IsNullOrWhiteSpace(serverName) ? "env" : serverName;
+    }
+
+    public string ServerName { get; }
 
     public Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<McpTool>>([new McpTool("echo", "Echo the given text back unchanged.")]);

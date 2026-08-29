@@ -42,13 +42,14 @@ public class WorkspaceToolsTests
     public async Task McpEchoProducesToolCallAfterApproval()
     {
         var (_, request, approvals, events, _) = Create();
-        var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, new EchoMcpClient());
-        var call = tools.CallMcpAsync("echo", "janus-0.5");
+        var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, [new EchoMcpClient()]);
+        var call = tools.CallMcpAsync("env", "echo", "janus-0.5");
         await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any());
         Assert.Equal(ApprovalKind.McpTool, events.OfType<ApprovalRequestedEvent>().Single().Kind);
         Assert.True(approvals.TryResolve(events.OfType<ApprovalRequestedEvent>().Single().ApprovalId, true));
         Assert.Equal("janus-0.5", await call);
         var tool = Assert.Single(events.OfType<ToolCallEvent>());
+        Assert.Equal("env", tool.Server);
         Assert.Equal("echo", tool.Name);
         Assert.Equal(CommandExecutionStatus.Completed, tool.Status);
         Assert.Equal("janus-0.5", tool.Output);
