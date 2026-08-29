@@ -23,7 +23,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
         var sessionId = await client.SessionNewAsync(request.Workspace, cancellationToken).ConfigureAwait(false);
 
-        var promptTask = client.PromptAsync(sessionId, request.UserText, cancellationToken);
+        var promptTask = client.PromptAsync(sessionId, BuildPrompt(request), cancellationToken);
         using var cancel = cancellationToken.Register(() =>
         {
             _ = client.CancelAsync(sessionId, CancellationToken.None);
@@ -135,6 +135,27 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         }
 
         yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+    }
+
+    public static string BuildPrompt(TurnRequest request)
+    {
+        var parts = new List<string>();
+        foreach (var item in request.Prior)
+        {
+            var text = item switch
+            {
+                UserMessageHistory user => user.Text,
+                AgentMessageHistory agent => agent.Text,
+                _ => null
+            };
+            if (!string.IsNullOrEmpty(text))
+            {
+                parts.Add(text);
+            }
+        }
+
+        parts.Add(request.UserText);
+        return string.Join("\n", parts);
     }
 
     private static string? ReadUpdateText(JsonObject notice) =>

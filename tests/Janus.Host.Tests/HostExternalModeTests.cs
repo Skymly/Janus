@@ -30,6 +30,62 @@ public class HostExternalModeTests
         Assert.Equal("janus-0.6", replayed);
     }
 
+    [Fact]
+    public async Task ExternalSecondTurnPromptIncludesPriorUserText()
+    {
+        while (LoopbackAcp.PromptTexts.TryDequeue(out _))
+        {
+        }
+
+        var data = Path.Combine(Path.GetTempPath(), "janus-ext-prior-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        string threadId;
+        await using (var host = new JanusHost(data, HostEngines.Create(fake: true)))
+        {
+            threadId = host.CreateThread("Ext", data, "external");
+            await RunExternalTurn(host, threadId, "remember janus-0.27");
+            var firstPrompt = LastPrompt();
+            Assert.Equal("remember janus-0.27", firstPrompt);
+            Assert.DoesNotContain("what is the codeword?", firstPrompt);
+
+            using var observer = host.Subscribe();
+            await RunExternalTurn(host, threadId, "what is the codeword?");
+            var secondPrompt = LastPrompt();
+            Assert.Contains("remember janus-0.27", secondPrompt);
+            Assert.Contains("what is the codeword?", secondPrompt);
+            Assert.Contains("remember janus-0.27", observer.FindThread(threadId)!.Turns[0].Items.OfType<Item.UserMessage>().First().text);
+        }
+
+        while (LoopbackAcp.PromptTexts.TryDequeue(out _))
+        {
+        }
+
+        await using var resumed = new JanusHost(data, HostEngines.Create(fake: true));
+        await RunExternalTurn(resumed, threadId, "say the codeword again");
+        var resumedPrompt = LastPrompt();
+        Assert.Contains("remember janus-0.27", resumedPrompt);
+        Assert.Contains("say the codeword again", resumedPrompt);
+    }
+
+    private static async Task RunExternalTurn(JanusHost host, string threadId, string text)
+    {
+        Assert.True(host.TryStartTurn(threadId, text, out _));
+        await WaitFor(() => HasApproval(host, threadId));
+        Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId), true));
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+    }
+
+    private static string LastPrompt()
+    {
+        string? last = null;
+        while (LoopbackAcp.PromptTexts.TryDequeue(out var prompt))
+        {
+            last = prompt;
+        }
+
+        return last ?? throw new InvalidOperationException("no loopback prompt");
+    }
+
     private static bool HasApproval(JanusHost host, string threadId) =>
         host.FindActiveTurn(threadId)?.Items.Any(item => Codec.tryApproval(item) != null) == true;
 

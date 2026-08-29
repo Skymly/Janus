@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -6,6 +7,8 @@ namespace Janus.Protocols.Acp;
 
 public static class LoopbackAcp
 {
+    public static ConcurrentQueue<string> PromptTexts { get; } = new();
+
     public static Task<AcpClient> ConnectAsync(CancellationToken cancellationToken)
     {
         var toAgent = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
@@ -97,6 +100,20 @@ internal sealed class LoopbackAcpAgent
         if (method == AcpMethods.SessionPrompt)
         {
             _promptId = id?.DeepClone();
+            var texts = new List<string>();
+            if (envelope.Params?["prompt"] is JsonArray parts)
+            {
+                foreach (var part in parts)
+                {
+                    var text = part?["text"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        texts.Add(text);
+                    }
+                }
+            }
+
+            LoopbackAcp.PromptTexts.Enqueue(string.Join("\n", texts));
             await WriteAsync(JsonRpcNdjson.Request(
                 9001,
                 AcpMethods.SessionRequestPermission,
