@@ -67,6 +67,64 @@ public class HostExternalModeTests
         Assert.Contains("say the codeword again", resumedPrompt);
     }
 
+    [Fact]
+    public async Task ExternalCompactWritesCompactionAndNextPromptStartsWithSummary()
+    {
+        while (LoopbackAcp.PromptTexts.TryDequeue(out _))
+        {
+        }
+
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "summary janus-0.29");
+        try
+        {
+            var data = Path.Combine(Path.GetTempPath(), "janus-ext-compact-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(data);
+            string threadId;
+            await using (var host = new JanusHost(data, HostEngines.Create(fake: true)))
+            {
+                threadId = host.CreateThread("Ext", data, "external");
+                await RunExternalTurn(host, threadId, "remember janus-0.29");
+                _ = LastPrompt();
+
+                Assert.True(host.TryStartTurn(threadId, "busy", out _));
+                await WaitFor(() => HasApproval(host, threadId));
+                Assert.False(host.CompactThread(threadId, out _));
+                Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId), true));
+                await WaitFor(() => host.FindActiveTurn(threadId) is null);
+                _ = LastPrompt();
+
+                using var observer = host.Subscribe();
+                Assert.True(host.CompactThread(threadId, out _));
+                await WaitFor(() => HasApproval(host, threadId));
+                Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId), true));
+                await WaitFor(() => host.FindActiveTurn(threadId) is null);
+                var compactPrompt = LastPrompt();
+                Assert.Contains("summary janus-0.29", compactPrompt);
+                Assert.Contains(
+                    host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+                    item => item.summary.Contains("janus-0.29"));
+                Assert.Contains(
+                    observer.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+                    item => item.summary.Contains("janus-0.29"));
+
+                await RunExternalTurn(host, threadId, "after compact");
+                var nextPrompt = LastPrompt();
+                Assert.StartsWith("summary janus-0.29", nextPrompt);
+                Assert.Contains("after compact", nextPrompt);
+            }
+
+            await using var resumed = new JanusHost(data, HostEngines.Create(fake: true));
+            Assert.Contains(
+                resumed.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+                item => item.summary.Contains("janus-0.29"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+        }
+    }
+
     private static async Task RunExternalTurn(JanusHost host, string threadId, string text)
     {
         Assert.True(host.TryStartTurn(threadId, text, out _));

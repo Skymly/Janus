@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
 using Janus.Runtime;
 
 namespace Janus.Protocols.Acp;
@@ -19,11 +20,17 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        var (messages, compaction) = ModelContext.Build(request);
+        if (compaction is not null)
+        {
+            yield return compaction;
+        }
+
         await using var client = await _connect(cancellationToken).ConfigureAwait(false);
         await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
         var sessionId = await client.SessionNewAsync(request.Workspace, cancellationToken).ConfigureAwait(false);
 
-        var promptTask = client.PromptAsync(sessionId, BuildPrompt(request), cancellationToken);
+        var promptTask = client.PromptAsync(sessionId, BuildPrompt(messages, request.UserText), cancellationToken);
         using var cancel = cancellationToken.Register(() =>
         {
             _ = client.CancelAsync(sessionId, CancellationToken.None);
@@ -139,22 +146,18 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 
     public static string BuildPrompt(TurnRequest request)
     {
-        var parts = new List<string>();
-        foreach (var item in request.Prior)
+        var (messages, _) = ModelContext.Build(request);
+        return BuildPrompt(messages, request.UserText);
+    }
+
+    private static string BuildPrompt(IReadOnlyList<ChatMessage> messages, string userText)
+    {
+        var parts = messages.Select(message => message.Text ?? "").Where(text => text.Length > 0).ToList();
+        if (parts.Count == 0)
         {
-            var text = item switch
-            {
-                UserMessageHistory user => user.Text,
-                AgentMessageHistory agent => agent.Text,
-                _ => null
-            };
-            if (!string.IsNullOrEmpty(text))
-            {
-                parts.Add(text);
-            }
+            return userText;
         }
 
-        parts.Add(request.UserText);
         return string.Join("\n", parts);
     }
 
