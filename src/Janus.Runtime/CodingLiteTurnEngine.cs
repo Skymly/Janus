@@ -9,9 +9,14 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
 {
     private readonly IChatClient _client;
     private readonly IMode _mode;
-    private readonly IMcpClient? _mcp;
+    private readonly IReadOnlyList<IMcpClient> _mcp;
 
     public CodingLiteTurnEngine(IChatClient client, IMode? mode = null, IMcpClient? mcp = null)
+        : this(client, mode, mcp is null ? Array.Empty<IMcpClient>() : [mcp])
+    {
+    }
+
+    public CodingLiteTurnEngine(IChatClient client, IMode? mode, IReadOnlyList<IMcpClient> mcp)
     {
         _mode = mode ?? new CodingLiteMode();
         _client = client;
@@ -64,14 +69,19 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     AIFunctionFactory.Create(ctx.UpdatePlanAsync)
                 ]
             };
-            if (_mcp is not null)
+            foreach (var client in _mcp)
             {
-                foreach (var tool in await _mcp.ListToolsAsync(cancellationToken).ConfigureAwait(false))
+                var capturedClient = client;
+                foreach (var tool in await client.ListToolsAsync(cancellationToken).ConfigureAwait(false))
                 {
                     var captured = tool;
                     options.Tools!.Add(AIFunctionFactory.Create(
-                        (string text) => ctx.CallMcpAsync(captured.Name, text),
-                        new AIFunctionFactoryOptions { Name = "mcp_" + captured.Name, Description = captured.Description }));
+                        (string text) => ctx.CallMcpAsync(capturedClient.ServerName, captured.Name, text),
+                        new AIFunctionFactoryOptions
+                        {
+                            Name = McpFunctionName(capturedClient, captured),
+                            Description = captured.Description
+                        }));
                 }
             }
 
@@ -147,6 +157,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             writer.TryComplete();
         }
     }
+
+    internal static string McpFunctionName(IMcpClient client, McpTool tool) =>
+        client.ServerName == "env" ? "mcp_" + tool.Name : "mcp_" + client.ServerName + "_" + tool.Name;
 
     private sealed class SteerInjectingChatClient : DelegatingChatClient
     {

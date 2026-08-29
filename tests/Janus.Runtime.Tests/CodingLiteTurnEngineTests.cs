@@ -316,6 +316,31 @@ public class CodingLiteTurnEngineTests
         Assert.Contains(events, e => e is ToolCallEvent call && call.Output == "janus-0.5");
     }
 
+    [Fact]
+    public async Task TwoEchoMcpServersEmitDistinctToolCalls()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-coding-mcp-two-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.McpTool);
+        var engine = new CodingLiteTurnEngine(
+            new TwoEchoMcpChatClient(),
+            new CodingLiteMode(),
+            [new EchoMcpClient("env"), new EchoMcpClient("env2")]);
+        var request = new TurnRequest("t1", "turn1", workspace, "echo both", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        var calls = events.OfType<ToolCallEvent>().ToList();
+        Assert.Contains(calls, call => call.Server == "env" && call.Name == "echo" && call.Output == "from-env");
+        Assert.Contains(calls, call => call.Server == "env2" && call.Name == "echo" && call.Output == "from-env2");
+        Assert.Equal(2, calls.Count);
+    }
+
     private sealed class EchoMcpChatClient : IChatClient
     {
         private bool _called;
@@ -366,6 +391,68 @@ public class CodingLiteTurnEngineTests
                 "call-echo",
                 name,
                 new Dictionary<string, object?> { ["text"] = "janus-0.5" });
+        }
+    }
+
+    private sealed class TwoEchoMcpChatClient : IChatClient
+    {
+        private int _calls;
+
+        public ChatClientMetadata Metadata { get; } = new("scripted-mcp-two");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(options).ToList())]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private IEnumerable<AIContent> Collect(ChatOptions? options)
+        {
+            var names = options?.Tools?.OfType<AIFunction>().Select(tool => tool.Name).ToList() ?? [];
+            Assert.Contains("mcp_echo", names);
+            Assert.Contains("mcp_env2_echo", names);
+            Assert.DoesNotContain(names, name => name != "mcp_echo" && name.EndsWith("mcp_echo", StringComparison.Ordinal));
+            if (_calls == 0)
+            {
+                _calls++;
+                yield return new FunctionCallContent(
+                    "call-echo-env",
+                    "mcp_echo",
+                    new Dictionary<string, object?> { ["text"] = "from-env" });
+                yield break;
+            }
+
+            if (_calls == 1)
+            {
+                _calls++;
+                yield return new FunctionCallContent(
+                    "call-echo-env2",
+                    "mcp_env2_echo",
+                    new Dictionary<string, object?> { ["text"] = "from-env2" });
+                yield break;
+            }
+
+            yield return new TextContent("echoed both");
         }
     }
 }

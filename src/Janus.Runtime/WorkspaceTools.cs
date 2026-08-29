@@ -6,46 +6,46 @@ public sealed class WorkspaceTools
     private readonly ApprovalGate _approvals;
     private readonly Func<RuntimeEvent, Task> _emit;
     private readonly CancellationToken _cancellationToken;
-    private readonly IMcpClient? _mcp;
+    private readonly IReadOnlyList<IMcpClient> _mcp;
 
     public WorkspaceTools(
         TurnRequest request,
         ApprovalGate approvals,
         Func<RuntimeEvent, Task> emit,
         CancellationToken cancellationToken,
-        IMcpClient? mcp = null)
+        IReadOnlyList<IMcpClient>? mcp = null)
     {
         _request = request;
         _approvals = approvals;
         _emit = emit;
         _cancellationToken = cancellationToken;
-        _mcp = mcp;
+        _mcp = mcp ?? [];
     }
 
-    public async Task<string> CallMcpAsync(string name, string text)
+    public async Task<string> CallMcpAsync(string server, string name, string text)
     {
         var approvalId = Guid.NewGuid().ToString("N");
         var itemId = approvalId + ":mcp";
-        if (!await ApproveAsync(ApprovalKind.McpTool, approvalId, "MCP " + name))
+        if (!await ApproveAsync(ApprovalKind.McpTool, approvalId, "MCP " + server + "/" + name))
         {
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, "env", name, text, CommandExecutionStatus.Declined, string.Empty));
+                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Declined, string.Empty));
             return "User declined the MCP tool.";
         }
 
         try
         {
-            var output = _mcp is null
-                ? throw new InvalidOperationException("MCP is not configured.")
-                : await _mcp.CallAsync(name, text, _cancellationToken);
+            var client = _mcp.FirstOrDefault(item => item.ServerName == server)
+                ?? throw new InvalidOperationException("MCP server not configured: " + server);
+            var output = await client.CallAsync(name, text, _cancellationToken);
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, "env", name, text, CommandExecutionStatus.Completed, output));
+                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Completed, output));
             return output;
         }
         catch (Exception ex)
         {
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, "env", name, text, CommandExecutionStatus.Failed, ex.Message));
+                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Failed, ex.Message));
             return ex.Message;
         }
     }
