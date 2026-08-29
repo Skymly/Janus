@@ -37,6 +37,12 @@ public class HostExternalModeTests
         {
         }
 
+        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
+        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
+        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", null);
+        try
+        {
         var data = Path.Combine(Path.GetTempPath(), "janus-ext-prior-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         string threadId;
@@ -65,6 +71,12 @@ public class HostExternalModeTests
         var resumedPrompt = LastPrompt();
         Assert.Contains("remember janus-0.27", resumedPrompt);
         Assert.Contains("say the codeword again", resumedPrompt);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
+            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
+        }
     }
 
     [Fact]

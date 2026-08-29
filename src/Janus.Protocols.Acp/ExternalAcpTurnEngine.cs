@@ -20,17 +20,27 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-        var (messages, compaction) = ModelContext.Build(request);
-        if (compaction is not null)
+        string prompt;
+        if (request.ForceCompact)
         {
-            yield return compaction;
+            var (messages, compaction) = ModelContext.Build(request);
+            if (compaction is not null)
+            {
+                yield return compaction;
+            }
+
+            prompt = Join(messages);
+        }
+        else
+        {
+            prompt = BuildPrompt(request);
         }
 
         await using var client = await _connect(cancellationToken).ConfigureAwait(false);
         await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
         var sessionId = await client.SessionNewAsync(request.Workspace, cancellationToken).ConfigureAwait(false);
 
-        var promptTask = client.PromptAsync(sessionId, BuildPrompt(messages, request.UserText), cancellationToken);
+        var promptTask = client.PromptAsync(sessionId, prompt, cancellationToken);
         using var cancel = cancellationToken.Register(() =>
         {
             _ = client.CancelAsync(sessionId, CancellationToken.None);
@@ -146,18 +156,47 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 
     public static string BuildPrompt(TurnRequest request)
     {
-        var (messages, _) = ModelContext.Build(request);
-        return BuildPrompt(messages, request.UserText);
-    }
-
-    private static string BuildPrompt(IReadOnlyList<ChatMessage> messages, string userText)
-    {
-        var parts = messages.Select(message => message.Text ?? "").Where(text => text.Length > 0).ToList();
-        if (parts.Count == 0)
+        if (request.ForceCompact)
         {
-            return userText;
+            var (messages, _) = ModelContext.Build(request);
+            return Join(messages);
         }
 
+        var parts = new List<string>();
+        string? summary = null;
+        foreach (var item in request.Prior)
+        {
+            if (item is CompactionHistory compacted)
+            {
+                summary = compacted.Summary;
+                parts.Clear();
+                continue;
+            }
+
+            var text = item switch
+            {
+                UserMessageHistory user => user.Text,
+                AgentMessageHistory agent => agent.Text,
+                _ => null
+            };
+            if (!string.IsNullOrEmpty(text))
+            {
+                parts.Add(text);
+            }
+        }
+
+        if (summary is not null)
+        {
+            parts.Insert(0, summary);
+        }
+
+        parts.Add(request.UserText);
+        return string.Join("\n", parts);
+    }
+
+    private static string Join(IReadOnlyList<ChatMessage> messages)
+    {
+        var parts = messages.Select(message => message.Text ?? "").Where(text => text.Length > 0).ToList();
         return string.Join("\n", parts);
     }
 
