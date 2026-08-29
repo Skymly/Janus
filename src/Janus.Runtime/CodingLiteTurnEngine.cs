@@ -69,20 +69,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     AIFunctionFactory.Create(ctx.UpdatePlanAsync)
                 ]
             };
-            foreach (var client in _mcp)
+            foreach (var binding in await McpCatalog.BindAsync(_mcp, cancellationToken).ConfigureAwait(false))
             {
-                var capturedClient = client;
-                foreach (var tool in await client.ListToolsAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    var captured = tool;
-                    options.Tools!.Add(AIFunctionFactory.Create(
-                        (string text) => ctx.CallMcpAsync(capturedClient.ServerName, captured.Name, text),
-                        new AIFunctionFactoryOptions
-                        {
-                            Name = McpFunctionName(capturedClient, captured),
-                            Description = captured.Description
-                        }));
-                }
+                var captured = binding;
+                options.Tools!.Add(AIFunctionFactory.Create(
+                    (string text) => ctx.CallMcpAsync(captured.Server, captured.Name, text),
+                    new AIFunctionFactoryOptions
+                    {
+                        Name = captured.FunctionName,
+                        Description = captured.Tool.Description
+                    }));
             }
 
             var invoker = new SteerInjectingChatClient(_client, mailbox)
@@ -157,9 +153,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
             writer.TryComplete();
         }
     }
-
-    internal static string McpFunctionName(IMcpClient client, McpTool tool) =>
-        client.ServerName == "env" ? "mcp_" + tool.Name : "mcp_" + client.ServerName + "_" + tool.Name;
 
     private sealed class SteerInjectingChatClient : DelegatingChatClient
     {
