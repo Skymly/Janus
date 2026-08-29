@@ -13,7 +13,8 @@ public sealed class AcpAgent : IDisposable
     private readonly IAhpClient _client;
     private readonly Action<string>? _log;
     private readonly SemaphoreSlim _write = new(1, 1);
-    private readonly ConcurrentDictionary<string, PendingPrompt> _prompts = new();
+    private readonly ConcurrentDictionary<string, ConcurrentQueue<PendingPrompt>> _prompts = new();
+    private readonly object _promptGate = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _clientReplies = new();
     private StreamWriter? _output;
     private bool _initialized;
@@ -237,15 +238,6 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        if (_client.IsTurnActive(sessionId) || _prompts.ContainsKey(sessionId))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "A turn is already in progress."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
         var text = PromptText.Flatten(@params["prompt"]);
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -257,22 +249,45 @@ public sealed class AcpAgent : IDisposable
         }
 
         var pending = new PendingPrompt(Clone(id) ?? JsonValue.Create(0)!);
-        if (!_prompts.TryAdd(sessionId, pending))
+        string? error = null;
+        var queued = false;
+        lock (_promptGate)
         {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "A turn is already in progress."),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            var busy = _client.IsTurnActive(sessionId) || HasPending(sessionId);
+            if (busy)
+            {
+                if (!_client.QueueTurn(sessionId, text, out error))
+                {
+                    queued = false;
+                }
+                else
+                {
+                    Enqueue(sessionId, pending);
+                    queued = true;
+                }
+            }
+            else
+            {
+                Enqueue(sessionId, pending);
+                if (!_client.TryStartTurn(sessionId, text, out error))
+                {
+                    TryDequeue(sessionId, out _);
+                }
+                else
+                {
+                    queued = true;
+                }
+            }
+        }
+
+        if (queued)
+        {
             return;
         }
 
-        if (_client.TryStartTurn(sessionId, text, out var error))
-        {
-            return;
-        }
-
-        _prompts.TryRemove(sessionId, out _);
-        await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Unable to start turn."), cancellationToken)
+        await WriteAsync(
+                JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Unable to start turn."),
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -312,7 +327,9 @@ public sealed class AcpAgent : IDisposable
             }
             else if (action is AhpAction.TurnAborted aborted)
             {
-                await CompletePromptAsync(aborted.threadId, "cancelled").ConfigureAwait(false);
+                while (await CompletePromptAsync(aborted.threadId, "cancelled").ConfigureAwait(false))
+                {
+                }
             }
             else if (action is AhpAction.TurnFailed failed)
             {
@@ -364,17 +381,32 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private async Task CompletePromptAsync(string sessionId, string stopReason)
+    private async Task<bool> CompletePromptAsync(string sessionId, string stopReason)
     {
-        if (!_prompts.TryRemove(sessionId, out var pending))
+        if (!TryDequeue(sessionId, out var pending) || pending is null)
         {
-            return;
+            return false;
         }
 
         await WriteAsync(
                 JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason }),
                 CancellationToken.None)
             .ConfigureAwait(false);
+        return true;
+    }
+
+    private bool HasPending(string sessionId) =>
+        _prompts.TryGetValue(sessionId, out var queue) && !queue.IsEmpty;
+
+    private void Enqueue(string sessionId, PendingPrompt pending)
+    {
+        _prompts.GetOrAdd(sessionId, _ => new ConcurrentQueue<PendingPrompt>()).Enqueue(pending);
+    }
+
+    private bool TryDequeue(string sessionId, out PendingPrompt? pending)
+    {
+        pending = null;
+        return _prompts.TryGetValue(sessionId, out var queue) && queue.TryDequeue(out pending);
     }
 
     private IEnumerable<JsonObject> Replay(AhpThread thread)

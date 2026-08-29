@@ -185,11 +185,12 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
-    public async Task PromptFailsWhenForegroundTurnExists()
+    public async Task PromptQueuesWhenForegroundTurnExists()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();
         var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
         Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("queue"));
         var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
         var sessionId = created["sessionId"]!.GetValue<string>();
         var first = fixture.RequestAsync("session/prompt", new
@@ -199,17 +200,76 @@ public class AcpAgentPipeTests
         });
 
         await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.RequestAsync("session/prompt", new
+        var second = fixture.RequestAsync("session/prompt", new
         {
             sessionId,
             prompt = new object[] { new { type = "text", text = "second" } }
-        }));
-        Assert.Contains("progress", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Null(fixture.Host.FindThread(sessionId)!.QueuedTextOrNull);
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "second");
+        using var observer = fixture.Host.Subscribe();
+        Assert.Equal("second", observer.FindThread(sessionId)!.QueuedTextOrNull);
         Assert.Equal(1, fixture.Host.FindThread(sessionId)!.Turns.Length);
+        Assert.False(second.IsCompleted);
+
         await fixture.NotifyAsync("session/cancel", new { sessionId });
         var cancelled = await first;
         Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+        var queuedRpc = await second;
+        Assert.Equal("cancelled", queuedRpc["stopReason"]!.GetValue<string>());
+        Assert.Null(fixture.Host.FindThread(sessionId)!.QueuedTextOrNull);
+        Assert.Equal(1, fixture.Host.FindThread(sessionId)!.Turns.Length);
+    }
+
+    [Fact]
+    public async Task PromptQueueRunsFifoThenResumes()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-queue-fifo-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.False(initialized["agentCapabilities"]!.AsObject().ContainsKey("queue"));
+            var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var first = fixture.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "edit readme" } }
+            });
+            await WaitForHost(() => fixture.Host.IsTurnActive(sessionId));
+            var second = fixture.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "queue-second" } }
+            });
+            await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "queue-second");
+
+            var firstResult = await DrainPromptAsync(fixture, first);
+            Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+            var secondResult = await DrainPromptAsync(fixture, second);
+            Assert.Equal("end_turn", secondResult["stopReason"]!.GetValue<string>());
+
+            var thread = fixture.Host.FindThread(sessionId)!;
+            Assert.Equal(2, thread.Turns.Length);
+            Assert.Null(thread.QueuedTextOrNull);
+            var firstUser = thread.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
+            var secondUser = thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
+            Assert.Contains("edit readme", firstUser);
+            Assert.Equal("queue-second", secondUser);
+        }
+
+        await using var resumed = await AcpPipeFixture.StartAsync(data);
+        await resumed.RequestAsync("initialize", new { protocolVersion = 1 });
+        await resumed.RequestAsync("session/load", new
+        {
+            sessionId,
+            cwd = resumed.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        var replayed = resumed.Host.FindThread(sessionId)!;
+        Assert.Equal(2, replayed.Turns.Length);
+        Assert.Equal("queue-second", replayed.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
     }
 
     [Fact]
@@ -549,6 +609,50 @@ public class AcpAgentPipeTests
             Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
             Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
         }
+    }
+
+    private static async Task WaitForHost(Func<bool> ready)
+    {
+        var start = DateTime.UtcNow;
+        while (DateTime.UtcNow - start < TimeSpan.FromSeconds(8))
+        {
+            if (ready())
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+
+        throw new TimeoutException("Host state not reached.");
+    }
+
+    private static async Task<JsonObject> DrainPromptAsync(AcpPipeFixture fixture, Task<JsonObject> prompt)
+    {
+        while (!prompt.IsCompleted)
+        {
+            JsonObject message;
+            try
+            {
+                message = await fixture.WaitForAsync(
+                    m => m["method"]?.GetValue<string>() is "session/update" or "session/request_permission",
+                    TimeSpan.FromMilliseconds(200));
+            }
+            catch (TimeoutException)
+            {
+                continue;
+            }
+
+            if (message["method"]?.GetValue<string>() == "session/request_permission")
+            {
+                await fixture.RespondAsync(message["id"]!, new
+                {
+                    outcome = new { outcome = "selected", optionId = "allow_once" }
+                });
+            }
+        }
+
+        return await prompt;
     }
 
     private static IReadOnlyList<string> ItemKinds(JanusHost host, string sessionId)
