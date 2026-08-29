@@ -35,9 +35,7 @@ public sealed class WorkspaceTools
 
         try
         {
-            var client = _mcp.FirstOrDefault(item => item.ServerName == server)
-                ?? throw new InvalidOperationException("MCP server not configured: " + server);
-            var output = await client.CallAsync(name, text, _cancellationToken);
+            var output = await McpCatalog.CallAsync(_mcp, server, name, text, _cancellationToken);
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Completed, output));
             return output;
