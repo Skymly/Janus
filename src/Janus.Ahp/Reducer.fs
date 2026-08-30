@@ -311,6 +311,12 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             replaceThread session
                 { thread with McpBindings = ThreadMcp.clear })
 
+    | ThreadMcpDetached(threadId, name) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            replaceThread session
+                { thread with McpBindings = ThreadMcp.detach thread.McpBindings name })
+
 let apply session action =
     match reduce session action with
     | Ok next -> next

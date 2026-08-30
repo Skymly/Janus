@@ -64,6 +64,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool ClearThreadMcp(string threadId, out string? error) =>
         _host.ClearThreadMcp(threadId, out error);
 
+    public bool DetachThreadMcp(string threadId, string name, out string? error) =>
+        _host.DetachThreadMcp(threadId, name, out error);
+
     public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
 
     public AhpThread? FindThread(string threadId) => _snapshot.TryThreadOrNull(threadId);

@@ -1556,3 +1556,77 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Equal(4, afterClear.Length)
     }
+
+[<Fact>]
+let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        let mutable workspace = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-mcp-detach-", new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
+                let host = harness.Host
+                data <- harness.Root
+                workspace <- harness.Workspace
+                let mutable model, _ = init host workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with McpName = "desk2"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with McpName = "nope" }
+                model <- fst (update Detach model)
+                Assert.Equal("MCP detached.", model.Status)
+                model <- { model with Composer = "echo both" }
+                model <- fst (update Send model)
+                let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
+                model <- next
+                let first =
+                    (requireThread threadId host).Turns.Head.Items
+                    |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+                    |> List.sort
+                Assert.Equal<string list>([ "desk"; "desk2" ], first)
+                model <- { model with McpName = "desk2" }
+                model <- fst (update Detach model)
+                Assert.Equal("MCP detached.", model.Status)
+                model <- { model with Composer = "echo leftover" }
+                model <- fst (update Send model)
+                let! afterDetach = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
+                model <- afterDetach
+                let second =
+                    (requireThread threadId host).Turns
+                    |> List.last
+                    |> fun turn -> turn.Items
+                    |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+                Assert.Equal<string list>([ "desk" ], second)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
+        let mutable model, _ = init resumed workspace
+        model <- fst (update (SelectThread threadId) model)
+        model <- { model with Composer = "echo after resume" }
+        model <- fst (update Send model)
+        let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
+        model <- next
+        let last =
+            (requireThread threadId resumed).Turns
+            |> List.last
+            |> fun turn -> turn.Items
+            |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+        Assert.Equal<string list>([ "desk" ], last)
+        model <- fst (update ClearMcp model)
+        Assert.Equal("MCP cleared.", model.Status)
+        model <- { model with Composer = "echo after clear" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
+        let afterClear =
+            (requireThread threadId resumed).Turns
+            |> List.last
+            |> fun turn -> turn.Items
+            |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+        Assert.Empty afterClear
+    }

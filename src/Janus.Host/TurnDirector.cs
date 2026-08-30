@@ -212,6 +212,36 @@ internal sealed class TurnDirector : IAsyncDisposable
         clients.Add(client);
     }
 
+    public void DetachMcp(string threadId, string name)
+    {
+        if (!_threadMcp.TryGetValue(threadId, out var clients))
+        {
+            return;
+        }
+
+        var remaining = new List<IMcpClient>();
+        foreach (var client in clients)
+        {
+            if (client.ServerName == name)
+            {
+                _ = client.DisposeAsync();
+            }
+            else
+            {
+                remaining.Add(client);
+            }
+        }
+
+        if (remaining.Count == 0)
+        {
+            _threadMcp.Remove(threadId);
+        }
+        else
+        {
+            _threadMcp[threadId] = remaining;
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         foreach (var session in _active.Values.ToArray())

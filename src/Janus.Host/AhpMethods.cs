@@ -20,6 +20,7 @@ internal static class AhpMethods
     public const string ThreadCompact = "thread/compact";
     public const string ThreadMcpAttach = "thread/mcp-attach";
     public const string ThreadMcpClear = "thread/mcp-clear";
+    public const string ThreadMcpDetach = "thread/mcp-detach";
 
     public static readonly string[] HostMethodNames =
     [
@@ -35,7 +36,8 @@ internal static class AhpMethods
         ThreadDelete,
         ThreadCompact,
         ThreadMcpAttach,
-        ThreadMcpClear
+        ThreadMcpClear,
+        ThreadMcpDetach
     ];
 
     public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
@@ -89,6 +91,12 @@ internal static class AhpMethods
             ThreadMcpClear => host.ClearThreadMcp(ReadString(@params, "threadId"), out var clearError)
                 ? OkResult.Success()
                 : OkResult.Fail(clearError),
+            ThreadMcpDetach => host.DetachThreadMcp(
+                    ReadString(@params, "threadId"),
+                    ReadString(@params, "name"),
+                    out var detachError)
+                ? OkResult.Success()
+                : OkResult.Fail(detachError),
             _ => OkResult.Fail("Unknown method: " + method)
         };
 
