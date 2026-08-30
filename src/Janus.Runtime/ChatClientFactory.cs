@@ -59,17 +59,25 @@ public static class ChatClientFactory
     public static IReadOnlyList<IMcpClient> CreateMcpClients()
     {
         var clients = new List<IMcpClient>();
-        if (IsEcho(FirstNonEmpty("JANUS_MCP_COMMAND")))
-        {
-            clients.Add(new EchoMcpClient("env"));
-        }
-
-        if (IsEcho(FirstNonEmpty("JANUS_MCP_COMMAND_2")))
-        {
-            clients.Add(new EchoMcpClient("env2"));
-        }
-
+        AddClient(clients, FirstNonEmpty("JANUS_MCP_COMMAND"), FirstNonEmpty("JANUS_MCP_ARGS"), "env");
+        AddClient(clients, FirstNonEmpty("JANUS_MCP_COMMAND_2"), FirstNonEmpty("JANUS_MCP_ARGS_2"), "env2");
         return clients;
+    }
+
+    private static void AddClient(List<IMcpClient> clients, string? command, string? arguments, string serverName)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return;
+        }
+
+        if (IsEcho(command))
+        {
+            clients.Add(new EchoMcpClient(serverName));
+            return;
+        }
+
+        clients.Add(McpStdioClient.Start(command, arguments, serverName));
     }
 
     private static bool IsEcho(string? command) =>
