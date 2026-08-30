@@ -436,8 +436,8 @@ let private threadToDto (thread: Thread) : ThreadDto =
       Workspace = thread.Workspace
       Mode = thread.Mode
       ForkedFrom = Option.toObj thread.ForkedFrom
-      QueuedText = match thread.QueuedText with [] -> "" | head :: _ -> head
-      QueuedTexts = List.toArray thread.QueuedText
+      QueuedText = match ThreadQueue.head thread.QueuedText with null -> "" | text -> text
+      QueuedTexts = ThreadQueue.encode thread.QueuedText
       McpName = mcpName
       McpCommand = mcpCommand
       McpArgs = mcpArgs
@@ -454,11 +454,7 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       Mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
       ForkedFrom = if System.String.IsNullOrEmpty dto.ForkedFrom then None else Some dto.ForkedFrom
       Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList
-      QueuedText =
-        let extras = arr dto.QueuedTexts
-        if extras.Length > 0 then extras |> Array.toList
-        elif System.String.IsNullOrEmpty dto.QueuedText then []
-        else [ dto.QueuedText ]
+      QueuedText = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
       McpBindings =
         let rows =
             arr dto.McpBindings

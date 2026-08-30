@@ -281,7 +281,8 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     private void ConsumeQueue(string threadId)
     {
-        var queued = _session().TryThreadOrNull(threadId)?.QueuedTextOrNull;
+        var thread = _session().TryThreadOrNull(threadId);
+        var queued = thread is null ? null : ThreadQueue.head(thread.QueuedText);
         if (string.IsNullOrEmpty(queued))
         {
             return;

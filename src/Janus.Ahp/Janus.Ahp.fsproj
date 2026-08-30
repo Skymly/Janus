@@ -4,6 +4,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="ThreadQueue.fs" />
     <Compile Include="Types.fs" />
     <Compile Include="ThreadMcp.fs" />
     <Compile Include="Reducer.fs" />
