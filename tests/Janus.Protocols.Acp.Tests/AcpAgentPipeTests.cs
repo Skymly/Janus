@@ -28,7 +28,7 @@ public class AcpAgentPipeTests
         var prompt = capabilities["promptCapabilities"]?.AsObject();
         Assert.True(prompt!["image"]!.GetValue<bool>());
         Assert.False(prompt?["audio"]?.GetValue<bool>() == true);
-        Assert.False(prompt?["embeddedContext"]?.GetValue<bool>() == true);
+        Assert.True(prompt!["embeddedContext"]!.GetValue<bool>());
 
         Assert.False(capabilities.ContainsKey("fs"));
         Assert.False(capabilities.ContainsKey("terminal"));
@@ -388,6 +388,30 @@ public class AcpAgentPipeTests
 
         var again = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
         Assert.Equal(1, again["protocolVersion"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task SessionPromptAcceptsResourceBlock()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-resource-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.True(initialized["agentCapabilities"]!["promptCapabilities"]!["embeddedContext"]!.GetValue<bool>());
+            var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "resource", resource = new { uri = "file:///note.txt", mimeType = "text/plain", text = "janus-0.57" } }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            var userText = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
+            Assert.Contains("janus-0.57", userText);
+            using var observer = fixture.Host.Subscribe();
+            Assert.Contains("janus-0.57", observer.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        }
+
+        await using var restarted = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Contains("janus-0.57", restarted.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
     }
 
     [Fact]
