@@ -287,13 +287,15 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            error = null;
             var client = ChatClientFactory.TryCreateClient(command, arguments, name);
-            if (client is not null)
+            if (client is null)
             {
-                _turns.AttachMcp(threadId, client);
+                error = "Could not attach MCP.";
+                return false;
             }
 
+            error = null;
+            _turns.AttachMcp(threadId, client);
             return true;
         }
         finally

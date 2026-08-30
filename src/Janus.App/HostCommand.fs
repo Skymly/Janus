@@ -1,5 +1,6 @@
 module Janus.App.HostCommand
 
+open System
 open Janus.Host
 
 let private finish ok (error: string) okStatus failStatus =
@@ -23,3 +24,10 @@ let compact (client: IAhpClient) threadId =
 let startTurn (client: IAhpClient) threadId text =
     let mutable error = null
     finish (client.TryStartTurn(threadId, text, &error)) error "Turn started." "Could not start turn."
+
+let attachMcp (client: IAhpClient) threadId name command arguments =
+    let server = if String.IsNullOrWhiteSpace name then "desktop" else name.Trim()
+    let args = if String.IsNullOrWhiteSpace arguments then null else arguments
+    let mutable error = null
+    ignore (client.ClearThreadMcp(threadId, &error))
+    finish (client.AttachThreadMcp(threadId, server, command, args, &error)) error "MCP attached." "Could not attach MCP."
