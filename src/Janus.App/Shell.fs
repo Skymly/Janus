@@ -44,6 +44,7 @@ type Msg =
     | NewThread
     | Send
     | Queue
+    | ClearQueue
     | Cancel of threadId: string
     | Approve of threadId: string * approvalId: string * accepted: bool
     | AcceptForThread of threadId: string * approvalId: string
@@ -191,6 +192,12 @@ let update (msg: Msg) (model: Model) =
             else
                 let status = if isNull error then "Could not queue." else string error
                 { model with Status = status }, Cmd.none
+    | ClearQueue ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.clearQueue model.Client threadId
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | Cancel threadId ->
         let mutable error = null
         if model.Client.Interrupt(threadId, &error) then
@@ -288,6 +295,11 @@ let view (model: Model) dispatch =
                             | Some thread -> thread.ActiveTurn.IsSome && not (String.IsNullOrWhiteSpace model.Composer)
                             | None -> false)
                         Button.onClick (fun _ -> dispatch Queue)
+                    ]
+                    Button.create [
+                        Button.content "Clear Queue"
+                        Button.isEnabled selected.IsSome
+                        Button.onClick (fun _ -> dispatch ClearQueue)
                     ]
                     Button.create [
                         Button.content "Cancel"

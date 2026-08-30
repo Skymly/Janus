@@ -259,10 +259,9 @@ internal sealed class TurnDirector : IAsyncDisposable
     private IReadOnlyList<IMcpClient> McpFor(string threadId) =>
         _threadMcp.TryGetValue(threadId, out var clients) ? clients : [];
 
-    private void ClearQueue(string threadId)
+    public void ClearQueue(string threadId)
     {
-        var thread = _session().TryThreadOrNull(threadId);
-        if (thread is null || thread.QueuedTextOrNull is null)
+        if (_session().TryThreadOrNull(threadId) is null)
         {
             return;
         }

@@ -23,6 +23,8 @@ public interface IAhpClient
 
     bool Interrupt(string threadId, out string? error);
 
+    bool ClearQueue(string threadId, out string? error);
+
     bool ResolveApproval(string threadId, string approvalId, bool accept);
 
     bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision);

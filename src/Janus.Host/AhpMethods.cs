@@ -10,6 +10,7 @@ internal static class AhpMethods
     public const string ThreadCreate = "thread/create";
     public const string TurnStart = "turn/start";
     public const string TurnQueue = "turn/queue";
+    public const string TurnQueueClear = "turn/queue-clear";
     public const string TurnSteer = "turn/steer";
     public const string TurnInterrupt = "turn/interrupt";
     public const string ApprovalResolve = "approval/resolve";
@@ -27,6 +28,7 @@ internal static class AhpMethods
         ThreadCreate,
         TurnStart,
         TurnQueue,
+        TurnQueueClear,
         TurnSteer,
         TurnInterrupt,
         ApprovalResolve,
@@ -54,6 +56,9 @@ internal static class AhpMethods
             TurnQueue => host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError)
                 ? OkResult.Success()
                 : OkResult.Fail(queueError),
+            TurnQueueClear => host.ClearQueue(ReadString(@params, "threadId"), out var clearQueueError)
+                ? OkResult.Success()
+                : OkResult.Fail(clearQueueError),
             TurnSteer => host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError)
                 ? OkResult.Success()
                 : OkResult.Fail(steerError),
