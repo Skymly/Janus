@@ -464,7 +464,7 @@ public sealed class AcpAgent : IDisposable
         ["agentCapabilities"] = new JsonObject
         {
             ["loadSession"] = true,
-            ["promptCapabilities"] = new JsonObject { ["image"] = true, ["audio"] = true, ["embeddedContext"] = true },
+            ["promptCapabilities"] = PromptContent.Capabilities(),
             ["sessionCapabilities"] = new JsonObject
             {
                 ["resume"] = new JsonObject()
