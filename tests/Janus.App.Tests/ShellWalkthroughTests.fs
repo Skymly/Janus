@@ -1361,3 +1361,96 @@ let userCanCallDesktopMcpAfterHostResumeWithoutAttach () =
         Assert.All(calls, fun server -> Assert.Equal("desk", server))
         view model ignore |> ignore
     }
+
+type DeskEchoWhenPresentChatClient() =
+    let collect (messages: ChatMessage seq) (options: ChatOptions) =
+        let hasTool =
+            match options with
+            | null -> false
+            | o when isNull o.Tools -> false
+            | o ->
+                o.Tools
+                |> Seq.exists (function
+                    | :? AIFunction as fn when fn.Name = "mcp_desk_echo" -> true
+                    | _ -> false)
+        let already =
+            messages
+            |> Seq.collect (fun message ->
+                match box message.Contents with
+                | null -> Seq.empty
+                | _ -> message.Contents :> _)
+            |> Seq.exists (function
+                | :? FunctionResultContent -> true
+                | _ -> false)
+        if hasTool && not already then
+            let args = System.Collections.Generic.Dictionary<string, obj>()
+            args["text"] <- "janus-0.38"
+            [ FunctionCallContent("call-desk-echo", "mcp_desk_echo", args) :> AIContent ]
+        else
+            [ TextContent("done") :> AIContent ]
+
+    interface IChatClient with
+        member this.GetService(serviceType, _) =
+            if serviceType = typeof<ChatClientMetadata> then box (ChatClientMetadata("desk-when-present")) else null
+        member _.Dispose() = ()
+        member _.GetResponseAsync(messages, options, _) =
+            let msg = ChatMessage(ChatRole.Assistant, ResizeArray(collect messages options))
+            Task.FromResult(ChatResponse(ResizeArray([ msg ])))
+        member _.GetStreamingResponseAsync(messages, options, ct) =
+            let channel = Channel.CreateUnbounded<ChatResponseUpdate>()
+            for content in collect messages options do
+                ignore (channel.Writer.TryWrite(ChatResponseUpdate(ChatRole.Assistant, ResizeArray([ content ]))))
+            channel.Writer.Complete()
+            channel.Reader.ReadAllAsync(ct)
+
+[<Fact>]
+let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        let mutable workspace = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-mcp-clear-", new CodingLiteTurnEngine(new DeskEchoWhenPresentChatClient()))
+                let host = harness.Host
+                data <- harness.Root
+                workspace <- harness.Workspace
+                let mutable model, _ = init host workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with Composer = "echo please" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
+                Assert.True(
+                    (requireThread threadId host).Turns.Head.Items
+                    |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
+                model <- fst (update ClearMcp model)
+                Assert.Equal("MCP cleared.", model.Status)
+                model <- { model with Composer = "echo again" }
+                model <- fst (update Send model)
+                Assert.Equal("Turn started.", model.Status)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
+                let servers =
+                    (requireThread threadId host).Turns
+                    |> List.collect (fun turn -> turn.Items)
+                    |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+                Assert.Equal<string list>([ "desk" ], servers)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, new CodingLiteTurnEngine(new DeskEchoWhenPresentChatClient()))
+        let mutable model, _ = init resumed workspace
+        model <- fst (update (SelectThread threadId) model)
+        model <- { model with Composer = "echo after resume" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
+        let servers =
+            (requireThread threadId resumed).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+        Assert.Equal<string list>([ "desk" ], servers)
+    }

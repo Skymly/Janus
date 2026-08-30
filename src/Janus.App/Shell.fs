@@ -38,6 +38,7 @@ type Msg =
     | McpCommandChanged of string
     | McpArgsChanged of string
     | Attach
+    | ClearMcp
     | Delete of threadId: string
     | NewThread
     | Send
@@ -106,6 +107,12 @@ let update (msg: Msg) (model: Model) =
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.attachMcp model.Client threadId model.McpName model.McpCommand model.McpArgs
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | ClearMcp ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.clearMcp model.Client threadId
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | SetTitle ->
         match model.SelectedThreadId with
@@ -391,6 +398,10 @@ let view (model: Model) dispatch =
                                         Button.create [
                                             Button.content "Attach MCP"
                                             Button.onClick (fun _ -> dispatch Attach)
+                                        ]
+                                        Button.create [
+                                            Button.content "Clear MCP"
+                                            Button.onClick (fun _ -> dispatch ClearMcp)
                                         ]
                                     ]
                                 ]
