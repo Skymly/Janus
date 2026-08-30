@@ -14,7 +14,8 @@ internal enum AcpInbound
     SessionRollback,
     SessionSetTitle,
     SessionSetCwd,
-    SessionCompact
+    SessionCompact,
+    SessionForgetGrant
 }
 
 internal static class AcpMethods
@@ -33,6 +34,7 @@ internal static class AcpMethods
     public const string SessionSetTitle = "session/set_title";
     public const string SessionSetCwd = "session/set_cwd";
     public const string SessionCompact = "session/compact";
+    public const string SessionForgetGrant = "session/forget_grant";
     public const string SessionUpdate = "session/update";
     public const string SessionRequestPermission = "session/request_permission";
 
