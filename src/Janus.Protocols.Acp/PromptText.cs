@@ -37,6 +37,10 @@ public static class PromptText
                     }
 
                     break;
+                case "audio":
+                    var audioMime = content["mimeType"]?.GetValue<string>();
+                    parts.Add(string.IsNullOrWhiteSpace(audioMime) ? "audio" : audioMime);
+                    break;
                 case "image":
                     var mime = content["mimeType"]?.GetValue<string>();
                     parts.Add(string.IsNullOrWhiteSpace(mime) ? "image" : mime);
