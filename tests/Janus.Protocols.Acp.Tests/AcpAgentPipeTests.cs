@@ -482,6 +482,82 @@ public class AcpAgentPipeTests
         Assert.Equal(renamed, restarted.Host.FindThread(sessionId)!.Title);
     }
     [Fact]
+    public async Task SessionSetCwdChangesExistingThreadWorkspace()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-set-cwd-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        string folderA;
+        string folderB;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["setCwd"]);
+
+            folderA = first.Workspace;
+            folderB = Path.Combine(data, "ws-b");
+            Directory.CreateDirectory(folderB);
+            File.WriteAllText(Path.Combine(folderB, "README.md"), "other" + Environment.NewLine);
+
+            var created = await first.RequestAsync("session/new", new { cwd = folderA, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            Assert.Equal(folderA, first.Host.FindThread(sessionId)!.Workspace);
+
+            var blank = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_cwd", new { sessionId, cwd = "  " }));
+            Assert.Contains("workspace", blank.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(folderA, first.Host.FindThread(sessionId)!.Workspace);
+
+            var missingFolder = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_cwd", new { sessionId, cwd = Path.Combine(data, "missing-ws") }));
+            Assert.Contains("workspace", missingFolder.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(folderA, first.Host.FindThread(sessionId)!.Workspace);
+
+            var set = await first.RequestAsync("session/set_cwd", new { sessionId, cwd = folderB });
+            Assert.Empty(set);
+            Assert.Equal(folderB, first.Host.FindThread(sessionId)!.Workspace);
+
+            var listed = await first.RequestAsync("session/list", new { });
+            var row = listed["sessions"]!.AsArray().Single(session => session!["sessionId"]!.GetValue<string>() == sessionId)!;
+            Assert.Equal(folderB, row["cwd"]!.GetValue<string>());
+
+            var prompt = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            Assert.DoesNotContain("janus-0.1", File.ReadAllText(Path.Combine(folderA, "README.md")));
+            Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(folderB, "README.md")));
+
+            var busyPrompt = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "edit readme" } }
+            });
+            await WaitForHost(() => first.Host.IsTurnActive(sessionId));
+            var busy = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_cwd", new { sessionId, cwd = folderA }));
+            Assert.Contains("progress", busy.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(folderB, first.Host.FindThread(sessionId)!.Workspace);
+            await first.NotifyAsync("session/cancel", new { sessionId });
+            var cancelled = await busyPrompt;
+            Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+
+            using var observer = first.Host.Subscribe();
+            Assert.Equal(folderB, observer.FindThread(sessionId)!.Workspace);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_cwd", new { cwd = folderA }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_cwd", new { sessionId = "missing", cwd = folderA }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(folderB, restarted.Host.FindThread(sessionId)!.Workspace);
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));

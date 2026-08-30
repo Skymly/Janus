@@ -12,7 +12,8 @@ internal enum AcpInbound
     SessionFork,
     SessionList,
     SessionRollback,
-    SessionSetTitle
+    SessionSetTitle,
+    SessionSetCwd
 }
 
 internal static class AcpMethods
@@ -29,6 +30,7 @@ internal static class AcpMethods
     public const string SessionList = "session/list";
     public const string SessionRollback = "session/rollback";
     public const string SessionSetTitle = "session/set_title";
+    public const string SessionSetCwd = "session/set_cwd";
     public const string SessionUpdate = "session/update";
     public const string SessionRequestPermission = "session/request_permission";
 

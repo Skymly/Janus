@@ -7,7 +7,7 @@ public class AcpMethodsTests
     {
         Assert.Equal(1, AcpMethods.ProtocolVersion);
         Assert.Equal(
-            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume", "session/fork", "session/list", "session/rollback", "session/set_title"],
+            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume", "session/fork", "session/list", "session/rollback", "session/set_title", "session/set_cwd"],
             AcpMethods.InboundNames);
         Assert.True(AcpMethods.TryMatch("initialize", out var initialize));
         Assert.False(AcpMethods.RequiresInitialize(initialize));
@@ -31,6 +31,8 @@ public class AcpMethodsTests
         Assert.True(AcpMethods.RequiresInitialize(rollback));
         Assert.True(AcpMethods.TryMatch("session/set_title", out var setTitle));
         Assert.True(AcpMethods.RequiresInitialize(setTitle));
+        Assert.True(AcpMethods.TryMatch("session/set_cwd", out var setCwd));
+        Assert.True(AcpMethods.RequiresInitialize(setCwd));
 
         var capabilities = SessionInbound.Capabilities();
         Assert.NotNull(capabilities["resume"]);
@@ -38,7 +40,8 @@ public class AcpMethodsTests
         Assert.NotNull(capabilities["list"]);
         Assert.NotNull(capabilities["rollback"]);
         Assert.NotNull(capabilities["setTitle"]);
-        Assert.Equal(5, capabilities.Count);
+        Assert.NotNull(capabilities["setCwd"]);
+        Assert.Equal(6, capabilities.Count);
         Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
         Assert.False(AcpMethods.TryMatch("session/update", out _));
         Assert.False(AcpMethods.TryMatch("session/request_permission", out _));
