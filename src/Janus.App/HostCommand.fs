@@ -25,6 +25,10 @@ let compact (client: IAhpClient) threadId =
     let mutable error = null
     finish (client.CompactThread(threadId, &error)) error "Compact started." "Could not compact."
 
+let rollbackTwo (client: IAhpClient) threadId =
+    let mutable error = null
+    finish (client.RollbackThread(threadId, 2, &error)) error "Rolled back two turns." "Could not rollback."
+
 let startTurn (client: IAhpClient) threadId text =
     let mutable error = null
     finish (client.TryStartTurn(threadId, text, &error)) error "Turn started." "Could not start turn."

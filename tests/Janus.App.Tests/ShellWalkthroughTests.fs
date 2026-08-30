@@ -374,6 +374,64 @@ let rollbackLatestTurnSurvivesReload () =
     }
 
 [<Fact>]
+let rollbackTwoTurnsSurvivesReload () =
+    task {
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-rollback2-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+
+        let sourceId =
+            task {
+                use host = new JanusHost(root, ScriptedTurnEngine())
+                let mutable model, _ = init host workspace
+                model <- fst (update NewThread model)
+                let threadId = Option.get model.SelectedThreadId
+
+                model <- fst (update (RollbackTwo threadId) model)
+                Assert.Equal("Cannot rollback past the start of the thread.", model.Status)
+                Assert.Equal(0, (requireThread threadId host).Turns.Length)
+
+                model <- { model with Composer = "first turn" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
+
+                model <- fst (update (RollbackTwo threadId) model)
+                Assert.Equal("Cannot rollback past the start of the thread.", model.Status)
+                Assert.Equal(1, (requireThread threadId host).Turns.Length)
+
+                model <- { model with Composer = "second turn" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
+
+                Assert.Equal(2, (requireThread threadId host).Turns.Length)
+                model <- fst (update (RollbackTwo threadId) model)
+                Assert.Equal("Rolled back two turns.", model.Status)
+                let thread = requireThread threadId host
+                Assert.Equal(0, thread.Turns.Length)
+                use observer = host.Subscribe()
+                Assert.Equal(0, (requireThread threadId observer).Turns.Length)
+                view model ignore |> ignore
+                return threadId
+            }
+
+        let! threadId = sourceId
+        use resumed = new JanusHost(root, ScriptedTurnEngine())
+        let model, _ = init resumed workspace
+        let thread = requireThread threadId resumed
+        Assert.Equal(0, thread.Turns.Length)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
 let forkAndRollbackFailWhileTurnInProgress () =
     task {
         let root = Path.Combine(Path.GetTempPath(), "janus-app-busy-" + Guid.NewGuid().ToString("N"))

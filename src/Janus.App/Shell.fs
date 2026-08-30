@@ -54,6 +54,7 @@ type Msg =
     | AcceptForThread of threadId: string * approvalId: string
     | Fork of threadId: string * turnId: string
     | Rollback of threadId: string
+    | RollbackTwo of threadId: string
     | Retry of threadId: string
     | Compact of threadId: string
 
@@ -269,6 +270,9 @@ let update (msg: Msg) (model: Model) =
         else
             let status = if isNull error then "Could not rollback." else string error
             { model with Status = status }, Cmd.none
+    | RollbackTwo threadId ->
+        let ok, status = HostCommand.rollbackTwo model.Client threadId
+        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | Retry threadId ->
         match model.Client.FindThread threadId with
         | null -> { model with Status = "Thread missing." }, Cmd.none
@@ -517,6 +521,11 @@ let view (model: Model) dispatch =
                                             Button.content "Rollback last turn"
                                             Button.isEnabled (not busy && not thread.Turns.IsEmpty)
                                             Button.onClick (fun _ -> dispatch (Rollback thread.Id))
+                                        ]
+                                        Button.create [
+                                            Button.content "Rollback 2 turns"
+                                            Button.isEnabled (not busy)
+                                            Button.onClick (fun _ -> dispatch (RollbackTwo thread.Id))
                                         ]
                                         Button.create [
                                             Button.content "Compact"
