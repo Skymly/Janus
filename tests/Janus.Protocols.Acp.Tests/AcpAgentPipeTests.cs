@@ -622,6 +622,58 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionForgetGrantRevokesAllowAlways()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-forget-grant-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["forgetGrant"]);
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+
+            var none = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/forget_grant", new { sessionId }));
+            Assert.Contains("Nothing to forget", none.Message, StringComparison.OrdinalIgnoreCase);
+
+            var granted = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }], optionId: "allow_always");
+            Assert.Equal("end_turn", granted.Result["stopReason"]!.GetValue<string>());
+            Assert.True(granted.Permissions > 0);
+
+            var skipped = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", skipped.Result["stopReason"]!.GetValue<string>());
+            Assert.Equal(0, skipped.Permissions);
+
+            var forgot = await first.RequestAsync("session/forget_grant", new { sessionId });
+            Assert.Empty(forgot);
+
+            using var observer = first.Host.Subscribe();
+            Assert.Empty(Janus.Ahp.ThreadGrants.live(observer.FindThread(sessionId)!));
+
+            var asked = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", asked.Result["stopReason"]!.GetValue<string>());
+            Assert.True(asked.Permissions > 0);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/forget_grant", new { }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/forget_grant", new { sessionId = "missing" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        var again = await restarted.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+        Assert.Equal("end_turn", again.Result["stopReason"]!.GetValue<string>());
+        Assert.True(again.Permissions > 0);
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));

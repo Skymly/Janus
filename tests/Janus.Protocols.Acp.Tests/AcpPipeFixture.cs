@@ -144,7 +144,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
     public Task RespondAsync(JsonNode? id, object result) =>
         SendAsync(JsonRpcNdjson.Success(id?.DeepClone(), Serialize(result)));
 
-    public async Task<PromptRun> PromptUntilDoneAsync(string sessionId, object[] prompt, bool approve = true)
+    public async Task<PromptRun> PromptUntilDoneAsync(string sessionId, object[] prompt, bool approve = true, string optionId = "allow_once")
     {
         var promptTask = RequestAsync("session/prompt", new { sessionId, prompt });
         var updates = new List<string>();
@@ -181,7 +181,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
                 {
                     await RespondAsync(message["id"]!, new
                     {
-                        outcome = new { outcome = "selected", optionId = "allow_once" }
+                        outcome = new { outcome = "selected", optionId }
                     });
                 }
             }
