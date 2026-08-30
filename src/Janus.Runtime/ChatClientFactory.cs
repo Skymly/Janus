@@ -64,6 +64,29 @@ public static class ChatClientFactory
         return clients;
     }
 
+    public static IMcpClient? TryCreateClient(string? command, string? arguments, string serverName)
+    {
+        var name = string.IsNullOrWhiteSpace(serverName) ? "acp" : serverName;
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return null;
+        }
+
+        if (IsEcho(command))
+        {
+            return new EchoMcpClient(name);
+        }
+
+        try
+        {
+            return McpStdioClient.Start(command, arguments, name);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static void AddClient(List<IMcpClient> clients, string? command, string? arguments, string serverName)
     {
         if (string.IsNullOrWhiteSpace(command))

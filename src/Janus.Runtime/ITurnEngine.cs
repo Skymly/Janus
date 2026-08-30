@@ -7,9 +7,12 @@ public sealed record TurnRequest(
     string UserText,
     IMode Mode,
     IReadOnlyList<HistoryItem>? History = null,
-    bool ForceCompact = false)
+    bool ForceCompact = false,
+    IReadOnlyList<IMcpClient>? ExtraMcp = null)
 {
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
+
+    public IReadOnlyList<IMcpClient> Extra => ExtraMcp ?? [];
 }
 
 public interface ITurnEngine

@@ -104,6 +104,12 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool CompactThread(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadCompact, new { threadId }), out error);
 
+    public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadMcpAttach, new { threadId, name, command, arguments }), out error);
+
+    public bool ClearThreadMcp(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadMcpClear, new { threadId }), out error);
+
     public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
 
     public AhpThread? FindThread(string threadId) => Snapshot.TryThreadOrNull(threadId);

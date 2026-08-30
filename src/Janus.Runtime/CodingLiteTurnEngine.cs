@@ -32,12 +32,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
 
         var channel = Channel.CreateUnbounded<RuntimeEvent>();
+        var mcp = CombineMcp(request);
         var ctx = new WorkspaceTools(
             request,
             approvals,
             ev => channel.Writer.WriteAsync(ev, cancellationToken).AsTask(),
             cancellationToken,
-            _mcp);
+            mcp);
 
         var producer = Task.Run(() => ProduceAsync(request, ctx, mailbox, channel.Writer, cancellationToken), cancellationToken);
 
@@ -69,7 +70,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     AIFunctionFactory.Create(ctx.UpdatePlanAsync)
                 ]
             };
-            foreach (var binding in await McpCatalog.BindAsync(_mcp, cancellationToken).ConfigureAwait(false))
+            foreach (var binding in await McpCatalog.BindAsync(CombineMcp(request), cancellationToken).ConfigureAwait(false))
             {
                 var captured = binding;
                 options.Tools!.Add(AIFunctionFactory.Create(
@@ -152,6 +153,21 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         {
             writer.TryComplete();
         }
+    }
+
+    private IReadOnlyList<IMcpClient> CombineMcp(TurnRequest request)
+    {
+        if (request.Extra.Count == 0)
+        {
+            return _mcp;
+        }
+
+        if (_mcp.Count == 0)
+        {
+            return request.Extra;
+        }
+
+        return _mcp.Concat(request.Extra).ToArray();
     }
 
     private sealed class SteerInjectingChatClient : DelegatingChatClient
