@@ -263,7 +263,7 @@ let update (msg: Msg) (model: Model) =
             { model with Status = "A turn is already in progress." }, Cmd.none
         | thread ->
             match List.tryLast thread.Turns with
-            | Some turn when (turn.Status = Failed || turn.Status = Aborted) ->
+            | Some turn when (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed) ->
                 match firstUserText turn with
                 | None -> { model with Status = "Nothing to retry." }, Cmd.none
                 | Some text ->
@@ -529,7 +529,7 @@ let view (model: Model) dispatch =
                                                 Button.onClick (fun _ -> dispatch (Fork(thread.Id, turn.Id)))
                                             ]
                                             match List.tryLast thread.Turns with
-                                            | Some last when last.Id = turn.Id && (turn.Status = Failed || turn.Status = Aborted) ->
+                                            | Some last when last.Id = turn.Id && (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed) ->
                                                 Button.create [
                                                     Button.content "Retry"
                                                     Button.isEnabled (not busy && (firstUserText turn).IsSome)
