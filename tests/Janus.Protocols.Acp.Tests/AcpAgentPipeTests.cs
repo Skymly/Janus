@@ -26,7 +26,7 @@ public class AcpAgentPipeTests
         Assert.True(capabilities["loadSession"]!.GetValue<bool>());
 
         var prompt = capabilities["promptCapabilities"]?.AsObject();
-        Assert.False(prompt?["image"]?.GetValue<bool>() == true);
+        Assert.True(prompt!["image"]!.GetValue<bool>());
         Assert.False(prompt?["audio"]?.GetValue<bool>() == true);
         Assert.False(prompt?["embeddedContext"]?.GetValue<bool>() == true);
 
@@ -391,6 +391,30 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionPromptAcceptsImageBlock()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-image-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.True(initialized["agentCapabilities"]!["promptCapabilities"]!["image"]!.GetValue<bool>());
+            var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "image", mimeType = "image/png", data = "aa" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            var userText = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
+            Assert.Contains("image/png", userText);
+            using var observer = fixture.Host.Subscribe();
+            Assert.Contains("image/png", observer.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        }
+
+        await using var restarted = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Contains("image/png", restarted.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+    }
+
+    [Fact]
     public async Task PromptApprovesOnceAndEndsTurn()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();
@@ -426,6 +450,7 @@ public class AcpAgentPipeTests
         Assert.Contains("edit readme", userText);
         Assert.Contains("README.md", userText);
         Assert.Contains("file:///README.md", userText);
+        Assert.Contains("image/png", userText);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(fixture.Workspace, "README.md")));
     }
 
