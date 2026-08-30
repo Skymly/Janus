@@ -8,11 +8,16 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 {
     private readonly Func<CancellationToken, Task<AcpClient>> _connect;
     private readonly CompactSettings _compact;
+    private readonly IChatClient? _summarize;
 
-    public ExternalAcpTurnEngine(Func<CancellationToken, Task<AcpClient>> connect, CompactSettings? compact = null)
+    public ExternalAcpTurnEngine(
+        Func<CancellationToken, Task<AcpClient>> connect,
+        CompactSettings? compact = null,
+        IChatClient? summarize = null)
     {
         _connect = connect;
         _compact = compact ?? CompactSettings.FromEnvironment();
+        _summarize = summarize;
     }
 
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
@@ -26,6 +31,26 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         if (request.ForceCompact)
         {
             var (messages, compaction) = ModelContext.Build(request, compact: _compact);
+            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request, _compact) && _summarize is not null)
+            {
+                try
+                {
+                    var summarized = await _summarize.GetResponseAsync(
+                        ModelContext.SummarizeRequest(request),
+                        new ChatOptions { Tools = [] },
+                        cancellationToken).ConfigureAwait(false);
+                    var summary = summarized.Text;
+                    if (!string.IsNullOrWhiteSpace(summary))
+                    {
+                        (messages, compaction) = ModelContext.Build(request, summary, _compact);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Keep full prefix; do not compact.
+                }
+            }
+
             if (compaction is not null)
             {
                 yield return compaction;

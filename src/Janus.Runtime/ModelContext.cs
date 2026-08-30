@@ -17,11 +17,6 @@ public static class ModelContext
         var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
         CompactionEvent? compaction = null;
         var summary = compact.Summary ?? summaryOverride;
-        if (request.ForceCompact && summary is null)
-        {
-            summary = "Compacted.";
-        }
-
         var messages = prefix;
         if ((request.ForceCompact || mappedChars > compact.Chars) && summary is not null)
         {

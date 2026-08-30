@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Protocols.Acp;
 using Janus.Runtime;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
@@ -100,5 +102,104 @@ public class HostExternalModeTests
         Assert.Contains(
             resumed.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
             item => item.summary.Contains("janus-0.29"));
+    }
+
+    [Fact]
+    public async Task ExternalForceCompactWithoutInjectedSummaryUsesModelSummarize()
+    {
+        HostExternal.ClearPrompts();
+        var summarize = new ExternalForceSummarizeClient("summary janus-force-ext");
+        var engine = new CompositeTurnEngine(
+            ChatClientFactory.CreateEngine(forceFake: true),
+            new ExternalAcpTurnEngine(
+                LoopbackAcp.ConnectAsync,
+                new CompactSettings(CompactSettings.DefaultChars, null),
+                summarize));
+        var data = Path.Combine(Path.GetTempPath(), "janus-ext-force-summarize-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        string threadId;
+        await using (var host = new JanusHost(data, engine))
+        {
+            threadId = host.CreateThread("Ext", data, "external");
+            await HostExternal.RunTurn(host, threadId, "remember janus-force-ext");
+            _ = HostExternal.LastPrompt();
+
+            Assert.True(host.CompactThread(threadId, out _));
+            await HostExternal.DrainTurn(host, threadId);
+            var compactPrompt = HostExternal.LastPrompt();
+            Assert.StartsWith("summary janus-force-ext", compactPrompt);
+            Assert.DoesNotContain("Compacted.", compactPrompt);
+            var compaction = Assert.Single(
+                host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>());
+            Assert.Equal("summary janus-force-ext", compaction.summary);
+            Assert.True(summarize.SawSummarizeMarker);
+        }
+
+        await using var resumed = new JanusHost(data, engine);
+        Assert.Contains(
+            resumed.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+            item => item.summary == "summary janus-force-ext");
+    }
+
+    [Fact]
+    public async Task ExternalForceCompactWithoutSummarizeClientSkipsWithoutStub()
+    {
+        HostExternal.ClearPrompts();
+        var engine = new CompositeTurnEngine(
+            ChatClientFactory.CreateEngine(forceFake: true),
+            new ExternalAcpTurnEngine(
+                LoopbackAcp.ConnectAsync,
+                new CompactSettings(CompactSettings.DefaultChars, null)));
+        var data = Path.Combine(Path.GetTempPath(), "janus-ext-force-skip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        await using var host = new JanusHost(data, engine);
+        var threadId = host.CreateThread("Ext", data, "external");
+        await HostExternal.RunTurn(host, threadId, "remember skip");
+        _ = HostExternal.LastPrompt();
+
+        Assert.True(host.CompactThread(threadId, out _));
+        await HostExternal.DrainTurn(host, threadId);
+        var compactPrompt = HostExternal.LastPrompt();
+        Assert.DoesNotContain("Compacted.", compactPrompt);
+        Assert.DoesNotContain(
+            host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items),
+            item => item is Item.Compaction);
+    }
+
+    private sealed class ExternalForceSummarizeClient : IChatClient
+    {
+        private readonly string _summary;
+
+        public ExternalForceSummarizeClient(string summary) => _summary = summary;
+
+        public bool SawSummarizeMarker { get; private set; }
+
+        public ChatClientMetadata Metadata { get; } = new("ext-force-summarize");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            var blob = string.Join("\n", messages.Select(m => m.Text ?? ""));
+            SawSummarizeMarker = blob.Contains(ModelContext.SummarizeMarker, StringComparison.Ordinal);
+            return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, _summary)]));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "unused");
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
     }
 }

@@ -175,6 +175,57 @@ public class HistoryCompactionTests
         Assert.Contains(sent, m => (m.Text ?? "").Contains("xxxx"));
     }
 
+    [Fact]
+    public async Task ForceCompactWithoutInjectedSummaryRunsModelSummarize()
+    {
+        var client = new RecordingChatClient("summary from force compact");
+        var engine = new CodingLiteTurnEngine(client, compact: new CompactSettings(32000, null));
+        HistoryItem[] history =
+        {
+            HistoryItem.User("turn1", "remember janus-force"),
+            HistoryItem.Agent("turn1", "ok")
+        };
+        var request = new TurnRequest(
+            "t1", "turn2", Path.GetTempPath(), "Compact", new CodingLiteMode(), history, ForceCompact: true);
+        var events = new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        var compaction = Assert.Single(events.OfType<CompactionEvent>());
+        Assert.Equal("summary from force compact", compaction.Summary);
+        var summarize = Assert.Single(client.ResponseCalls);
+        Assert.Contains(ModelContext.SummarizeMarker, summarize[0].Text);
+        var sent = Assert.Single(client.Calls);
+        Assert.Equal("summary from force compact", sent[0].Text);
+        Assert.Equal("Compact", sent[^1].Text);
+    }
+
+    [Fact]
+    public async Task ForceCompactFailedSummarizeSkipsWithoutStub()
+    {
+        var client = new RecordingChatClient("kept prefix") { ThrowOnResponse = true };
+        var engine = new CodingLiteTurnEngine(client, compact: new CompactSettings(32000, null));
+        HistoryItem[] history =
+        {
+            HistoryItem.User("turn1", "remember janus-force"),
+            HistoryItem.Agent("turn1", "ok")
+        };
+        var request = new TurnRequest(
+            "t1", "turn2", Path.GetTempPath(), "Compact", new CodingLiteMode(), history, ForceCompact: true);
+        var events = new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.DoesNotContain(events, e => e is CompactionEvent);
+        Assert.DoesNotContain(events, e => e is CompactionEvent c && c.Summary == "Compacted.");
+        var sent = Assert.Single(client.Calls);
+        Assert.Contains(sent, m => (m.Text ?? "").Contains("remember janus-force"));
+    }
+
     private sealed class RecordingChatClient : IChatClient
     {
         private readonly string _reply;
