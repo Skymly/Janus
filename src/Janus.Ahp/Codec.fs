@@ -424,6 +424,7 @@ let private turnFromDto (dto: TurnDto) : Turn =
       Error = if System.String.IsNullOrEmpty dto.Error then None else Some dto.Error }
 
 let private threadToDto (thread: Thread) : ThreadDto =
+    let mcpName, mcpCommand, mcpArgs = ThreadMcp.legacyHead thread.McpBindings
     { Id = thread.Id
       Title = thread.Title
       Workspace = thread.Workspace
@@ -431,14 +432,13 @@ let private threadToDto (thread: Thread) : ThreadDto =
       ForkedFrom = Option.toObj thread.ForkedFrom
       QueuedText = match thread.QueuedText with [] -> "" | head :: _ -> head
       QueuedTexts = List.toArray thread.QueuedText
-      McpName = match thread.McpBindings with [] -> "" | head :: _ -> head.Name
-      McpCommand = match thread.McpBindings with [] -> "" | head :: _ -> head.Command
-      McpArgs = match thread.McpBindings with [] -> "" | head :: _ -> head.Args
+      McpName = mcpName
+      McpCommand = mcpCommand
+      McpArgs = mcpArgs
       McpBindings =
-        thread.McpBindings
-        |> List.map (fun binding ->
+        ThreadMcp.encode thread.McpBindings
+        |> Array.map (fun binding ->
             { Name = binding.Name; Command = binding.Command; Args = binding.Args })
-        |> List.toArray
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
 let private threadFromDto (dto: ThreadDto) : Thread =
@@ -454,19 +454,10 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         elif System.String.IsNullOrEmpty dto.QueuedText then []
         else [ dto.QueuedText ]
       McpBindings =
-        let toBinding name command args : ThreadMcpBinding =
-            { Name = if isNull name then "" else name
-              Command = if isNull command then "" else command
-              Args = if isNull args then "" else args }
-        let listed = arr dto.McpBindings
-        if listed.Length > 0 then
-            listed
-            |> Array.map (fun row -> toBinding row.Name row.Command row.Args)
-            |> Array.toList
-        elif System.String.IsNullOrWhiteSpace dto.McpCommand then
-            []
-        else
-            [ toBinding dto.McpName dto.McpCommand dto.McpArgs ] }
+        let rows =
+            arr dto.McpBindings
+            |> Array.map (fun row -> ThreadMcp.binding row.Name row.Command row.Args)
+        ThreadMcp.decode rows dto.McpName dto.McpCommand dto.McpArgs }
 
 let private changesetToDto (changeset: Changeset) : ChangesetDto =
     { Id = changeset.Id

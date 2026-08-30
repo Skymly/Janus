@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Types.fs" />
+    <Compile Include="ThreadMcp.fs" />
     <Compile Include="Reducer.fs" />
     <Compile Include="Codec.fs" />
   </ItemGroup>
