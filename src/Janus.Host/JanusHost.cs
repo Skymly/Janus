@@ -25,6 +25,8 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         {
             Apply(action);
         }
+
+        RehydrateMcp();
     }
 
     public Session Snapshot => _session;
@@ -296,6 +298,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
             error = null;
             _turns.AttachMcp(threadId, client);
+            Apply(AhpAction.NewThreadMcpAttached(threadId, name, command, arguments ?? ""));
             return true;
         }
         finally
@@ -311,6 +314,11 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         {
             error = null;
             _turns.ClearMcp(threadId);
+            if (FindThread(threadId) is not null)
+            {
+                Apply(AhpAction.NewThreadMcpCleared(threadId));
+            }
+
             return true;
         }
         finally
@@ -335,6 +343,26 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         ReduceError.EmptyTitle => "Title must not be blank.",
         _ => error.ToString()
     };
+
+    private void RehydrateMcp()
+    {
+        foreach (var thread in _session.Threads)
+        {
+            if (string.IsNullOrWhiteSpace(thread.McpCommand))
+            {
+                continue;
+            }
+
+            var client = ChatClientFactory.TryCreateClient(
+                thread.McpCommand,
+                string.IsNullOrWhiteSpace(thread.McpArgs) ? null : thread.McpArgs,
+                thread.McpName);
+            if (client is not null)
+            {
+                _turns.AttachMcp(thread.Id, client);
+            }
+        }
+    }
 
     private void LogDiscard(string approvalId)
     {

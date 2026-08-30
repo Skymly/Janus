@@ -1316,3 +1316,48 @@ let userCanAttachLocalMcpOnSelectedThread () =
             (requireThread threadId resumed).Turns.Head.Items
             |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
     }
+
+[<Fact>]
+let userCanCallDesktopMcpAfterHostResumeWithoutAttach () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        let mutable workspace = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-mcp-resume-", new CodingLiteTurnEngine(new DesktopEchoChatClient()))
+                let host = harness.Host
+                data <- harness.Root
+                workspace <- harness.Workspace
+                let mutable model, _ = init host workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with Composer = "echo please" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
+                Assert.True(
+                    (requireThread threadId host).Turns.Head.Items
+                    |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
+            }
+        use resumed = new JanusHost(data, new CodingLiteTurnEngine(new DesktopEchoChatClient()))
+        let mutable model, _ = init resumed workspace
+        model <- fst (update (SelectThread threadId) model)
+        model <- { model with Composer = "echo again" }
+        model <- fst (update Send model)
+        Assert.Equal("Turn started.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId resumed)
+        model <- fst (update (Approve(threadId, pendingId "Mcp" threadId resumed, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
+        let calls =
+            (requireThread threadId resumed).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+        Assert.Equal(2, calls.Length)
+        Assert.All(calls, fun server -> Assert.Equal("desk", server))
+        view model ignore |> ignore
+    }

@@ -124,7 +124,10 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
                   ForkedFrom = None
                   Turns = []
-                  QueuedText = [] }
+                  QueuedText = []
+                  McpName = ""
+                  McpCommand = ""
+                  McpArgs = "" }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
     | TurnStarted(threadId, turnId, userText) ->
@@ -223,7 +226,10 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Mode = source.Mode
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix
-                              QueuedText = [] }
+                              QueuedText = []
+                              McpName = source.McpName
+                              McpCommand = source.McpCommand
+                              McpArgs = source.McpArgs }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
@@ -295,6 +301,24 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                         Threads = remaining
                         Changesets = session.Changesets |> List.filter (fun changeset -> changeset.ThreadId <> threadId)
                         FocusedThreadId = focus })
+
+    | ThreadMcpAttached(threadId, name, command, arguments) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            replaceThread session
+                { thread with
+                    McpName = name
+                    McpCommand = command
+                    McpArgs = arguments })
+
+    | ThreadMcpCleared threadId ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            replaceThread session
+                { thread with
+                    McpName = ""
+                    McpCommand = ""
+                    McpArgs = "" })
 
 let apply session action =
     match reduce session action with

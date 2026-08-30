@@ -308,6 +308,15 @@ let toDto action =
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
     | ThreadDeleted threadId ->
         { emptyDto with Type = "ThreadDeleted"; ThreadId = threadId }
+    | ThreadMcpAttached(threadId, name, command, arguments) ->
+        { emptyDto with
+            Type = "ThreadMcpAttached"
+            ThreadId = threadId
+            Title = name
+            Command = command
+            Text = arguments }
+    | ThreadMcpCleared threadId ->
+        { emptyDto with Type = "ThreadMcpCleared"; ThreadId = threadId }
 
 let ofDto dto =
     match dto.Type with
@@ -329,6 +338,8 @@ let ofDto dto =
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
     | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
+    | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, dto.Text)
+    | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
@@ -352,6 +363,9 @@ type ThreadDto =
       ForkedFrom: string
       QueuedText: string
       QueuedTexts: string[]
+      McpName: string
+      McpCommand: string
+      McpArgs: string
       Turns: TurnDto[] }
 
 [<CLIMutable>]
@@ -410,6 +424,9 @@ let private threadToDto (thread: Thread) : ThreadDto =
       ForkedFrom = Option.toObj thread.ForkedFrom
       QueuedText = match thread.QueuedText with [] -> "" | head :: _ -> head
       QueuedTexts = List.toArray thread.QueuedText
+      McpName = thread.McpName
+      McpCommand = thread.McpCommand
+      McpArgs = thread.McpArgs
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
 let private threadFromDto (dto: ThreadDto) : Thread =
@@ -423,7 +440,10 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         let extras = arr dto.QueuedTexts
         if extras.Length > 0 then extras |> Array.toList
         elif System.String.IsNullOrEmpty dto.QueuedText then []
-        else [ dto.QueuedText ] }
+        else [ dto.QueuedText ]
+      McpName = if isNull dto.McpName then "" else dto.McpName
+      McpCommand = if isNull dto.McpCommand then "" else dto.McpCommand
+      McpArgs = if isNull dto.McpArgs then "" else dto.McpArgs }
 
 let private changesetToDto (changeset: Changeset) : ChangesetDto =
     { Id = changeset.Id

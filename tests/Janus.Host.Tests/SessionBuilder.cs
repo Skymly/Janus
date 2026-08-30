@@ -37,7 +37,10 @@ internal static class SessionBuilder
             "coding",
             FSharpOption<string>.None,
             ListModule.OfSeq([turn]),
-            queued);
+            queued,
+            "",
+            "",
+            "");
         return new Session(
             "default",
             ListModule.OfSeq([thread]),

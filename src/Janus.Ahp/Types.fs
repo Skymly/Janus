@@ -151,7 +151,10 @@ type Thread =
       Mode: string
       ForkedFrom: string option
       Turns: Turn list
-      QueuedText: string list }
+      QueuedText: string list
+      McpName: string
+      McpCommand: string
+      McpArgs: string }
 
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj
@@ -229,6 +232,8 @@ type Action =
     | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
     | ThreadDeleted of threadId: string
+    | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string
+    | ThreadMcpCleared of threadId: string
 
 type ReduceError =
     | ThreadNotFound of threadId: string
