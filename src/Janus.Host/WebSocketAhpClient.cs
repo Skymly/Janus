@@ -107,6 +107,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool SetThreadTitle(string threadId, string title, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadSetTitle, new { threadId, title }), out error);
 
+    public bool SetThreadWorkspace(string threadId, string workspace, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetWorkspace, new { threadId, workspace }), out error);
+
     public bool DeleteThread(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadDelete, new { threadId }), out error);
 

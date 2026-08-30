@@ -18,6 +18,7 @@ internal static class AhpMethods
     public const string ThreadFork = "thread/fork";
     public const string ThreadRollback = "thread/rollback";
     public const string ThreadSetTitle = "thread/set-title";
+    public const string ThreadSetWorkspace = "thread/set-workspace";
     public const string ThreadDelete = "thread/delete";
     public const string ThreadCompact = "thread/compact";
     public const string ThreadMcpAttach = "thread/mcp-attach";
@@ -37,6 +38,7 @@ internal static class AhpMethods
         ThreadFork,
         ThreadRollback,
         ThreadSetTitle,
+        ThreadSetWorkspace,
         ThreadDelete,
         ThreadCompact,
         ThreadMcpAttach,
@@ -84,6 +86,12 @@ internal static class AhpMethods
             ThreadSetTitle => host.SetThreadTitle(ReadString(@params, "threadId"), ReadString(@params, "title"), out var titleError)
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
+            ThreadSetWorkspace => host.SetThreadWorkspace(
+                    ReadString(@params, "threadId"),
+                    ReadString(@params, "workspace"),
+                    out var workspaceError)
+                ? OkResult.Success()
+                : OkResult.Fail(workspaceError),
             ThreadDelete => host.DeleteThread(ReadString(@params, "threadId"), out var deleteError)
                 ? OkResult.Success()
                 : OkResult.Fail(deleteError),

@@ -34,6 +34,7 @@ type Msg =
     | SelectThread of string
     | TitleDraftChanged of string
     | SetTitle
+    | SetWorkspace
     | McpNameChanged of string
     | McpCommandChanged of string
     | McpArgsChanged of string
@@ -128,6 +129,12 @@ let update (msg: Msg) (model: Model) =
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.setTitle model.Client threadId model.TitleDraft
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | SetWorkspace ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.setWorkspace model.Client threadId model.Workspace
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | Delete threadId ->
         let ok, status = HostCommand.delete model.Client threadId
@@ -396,6 +403,11 @@ let view (model: Model) dispatch =
                                         Button.create [
                                             Button.content "Set title"
                                             Button.onClick (fun _ -> dispatch SetTitle)
+                                        ]
+                                        Button.create [
+                                            Button.content "Set workspace"
+                                            Button.isEnabled (not busy)
+                                            Button.onClick (fun _ -> dispatch SetWorkspace)
                                         ]
                                         Button.create [
                                             Button.content "Delete"

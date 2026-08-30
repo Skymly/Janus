@@ -234,6 +234,7 @@ type Action =
     | ThreadPromptCleared of threadId: string
     | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
+    | ThreadWorkspaceSet of threadId: string * workspace: string
     | ThreadDeleted of threadId: string
     | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string
     | ThreadMcpCleared of threadId: string

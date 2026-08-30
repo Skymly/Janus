@@ -37,6 +37,8 @@ public interface IAhpClient
 
     bool SetThreadTitle(string threadId, string title, out string? error);
 
+    bool SetThreadWorkspace(string threadId, string workspace, out string? error);
+
     bool DeleteThread(string threadId, out string? error);
 
     bool CompactThread(string threadId, out string? error);

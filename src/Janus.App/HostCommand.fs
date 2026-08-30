@@ -13,6 +13,10 @@ let setTitle (client: IAhpClient) threadId title =
     let mutable error = null
     finish (client.SetThreadTitle(threadId, title, &error)) error "Title updated." "Could not set title."
 
+let setWorkspace (client: IAhpClient) threadId workspace =
+    let mutable error = null
+    finish (client.SetThreadWorkspace(threadId, workspace, &error)) error "Workspace updated." "Could not set workspace."
+
 let delete (client: IAhpClient) threadId =
     let mutable error = null
     finish (client.DeleteThread(threadId, &error)) error "Thread deleted." "Could not delete thread."
