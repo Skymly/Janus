@@ -201,43 +201,53 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
-    public void ClearMcp(string threadId)
-    {
-        if (!_threadMcp.Remove(threadId, out var clients))
-        {
-            return;
-        }
+    /// <summary>Remove thread MCP clients from the map. Caller disposes outside the Host gate.</summary>
+    public IReadOnlyList<IMcpClient> TakeMcp(string threadId) =>
+        _threadMcp.Remove(threadId, out var clients) ? clients : [];
 
-        foreach (var client in clients)
-        {
-            _ = client.DisposeAsync();
-        }
-    }
-
-    public void AttachMcp(string threadId, IMcpClient client)
+    /// <summary>Attach, replacing same-name clients. Caller disposes the returned list outside the Host gate.</summary>
+    public IReadOnlyList<IMcpClient> AttachReplacing(string threadId, IMcpClient client)
     {
         if (!_threadMcp.TryGetValue(threadId, out var clients))
         {
-            clients = [];
-            _threadMcp[threadId] = clients;
+            _threadMcp[threadId] = [client];
+            return [];
         }
 
-        clients.Add(client);
+        var replaced = new List<IMcpClient>();
+        var remaining = new List<IMcpClient>();
+        foreach (var existing in clients)
+        {
+            if (existing.ServerName == client.ServerName)
+            {
+                replaced.Add(existing);
+            }
+            else
+            {
+                remaining.Add(existing);
+            }
+        }
+
+        remaining.Add(client);
+        _threadMcp[threadId] = remaining;
+        return replaced;
     }
 
-    public void DetachMcp(string threadId, string name)
+    /// <summary>Detach by server name. Caller disposes the returned list outside the Host gate.</summary>
+    public IReadOnlyList<IMcpClient> DetachByName(string threadId, string name)
     {
         if (!_threadMcp.TryGetValue(threadId, out var clients))
         {
-            return;
+            return [];
         }
 
+        var detached = new List<IMcpClient>();
         var remaining = new List<IMcpClient>();
         foreach (var client in clients)
         {
             if (client.ServerName == name)
             {
-                _ = client.DisposeAsync();
+                detached.Add(client);
             }
             else
             {
@@ -253,19 +263,43 @@ internal sealed class TurnDirector : IAsyncDisposable
         {
             _threadMcp[threadId] = remaining;
         }
+
+        return detached;
+    }
+
+    public IReadOnlyList<IMcpClient> TakeAllMcp()
+    {
+        if (_threadMcp.Count == 0)
+        {
+            return [];
+        }
+
+        var all = new List<IMcpClient>();
+        foreach (var clients in _threadMcp.Values)
+        {
+            all.AddRange(clients);
+        }
+
+        _threadMcp.Clear();
+        return all;
     }
 
     public async ValueTask DisposeAsync()
     {
         foreach (var session in _active.Values.ToArray())
         {
-            await session.DisposeAsync();
+            await session.DisposeAsync().ConfigureAwait(false);
         }
 
         _active.Clear();
-        foreach (var threadId in _threadMcp.Keys.ToArray())
+        foreach (var client in TakeAllMcp())
         {
-            ClearMcp(threadId);
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
+
+        if (_engine is IAsyncDisposable disposable)
+        {
+            await disposable.DisposeAsync().ConfigureAwait(false);
         }
     }
 

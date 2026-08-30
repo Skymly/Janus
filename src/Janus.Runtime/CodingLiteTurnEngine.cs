@@ -5,12 +5,13 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime;
 
-public sealed class CodingLiteTurnEngine : ITurnEngine
+public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 {
     private readonly IChatClient _client;
     private readonly IMode _mode;
     private readonly IReadOnlyList<IMcpClient> _mcp;
     private readonly CompactSettings _compact;
+    private int _disposed;
 
     public CodingLiteTurnEngine(IChatClient client, IMode? mode = null, IMcpClient? mcp = null, CompactSettings? compact = null)
         : this(client, mode, mcp is null ? Array.Empty<IMcpClient>() : [mcp], compact)
@@ -170,6 +171,19 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
         }
 
         return _mcp.Concat(request.Extra).ToArray();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        foreach (var client in _mcp)
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private sealed class SteerInjectingChatClient : DelegatingChatClient

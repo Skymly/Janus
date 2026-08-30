@@ -1,9 +1,10 @@
 namespace Janus.Runtime;
 
-public sealed class CompositeTurnEngine : ITurnEngine
+public sealed class CompositeTurnEngine : ITurnEngine, IAsyncDisposable
 {
     private readonly ITurnEngine _fallback;
     private readonly ITurnEngine? _external;
+    private int _disposed;
 
     public CompositeTurnEngine(ITurnEngine fallback, ITurnEngine? external = null)
     {
@@ -19,5 +20,23 @@ public sealed class CompositeTurnEngine : ITurnEngine
     {
         var engine = request.Mode.Name == "external" && _external is not null ? _external : _fallback;
         return engine.RunAsync(request, approvals, mailbox, cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (_fallback is IAsyncDisposable fallback)
+        {
+            await fallback.DisposeAsync().ConfigureAwait(false);
+        }
+
+        if (_external is IAsyncDisposable external)
+        {
+            await external.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

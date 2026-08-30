@@ -12,17 +12,21 @@ public sealed class McpStdioClient : IMcpClient
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _reader;
+    private readonly Task _drain;
     private int _nextId;
     private bool _initialized;
+    private int _disposed;
 
     public string ServerName { get; }
+
+    public int ProcessId => _process.Id;
 
     private McpStdioClient(string serverName, Process process)
     {
         ServerName = string.IsNullOrWhiteSpace(serverName) ? "env" : serverName;
         _process = process;
         _reader = Task.Run(() => ReadLoopAsync(_lifetime.Token));
-        _ = Task.Run(() => DrainAsync(_process.StandardError, _lifetime.Token));
+        _drain = Task.Run(() => DrainAsync(_process.StandardError, _lifetime.Token));
     }
 
     public static McpStdioClient Start(string command, string? arguments, string serverName)
@@ -105,7 +109,59 @@ public sealed class McpStdioClient : IMcpClient
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _lifetime.Cancel();
+        TryKill();
+        await WaitForExitOrTimeoutAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        if (!_process.HasExited)
+        {
+            // Kill can return before the tree is reaped; try once more before giving up.
+            TryKill();
+            await WaitForExitOrTimeoutAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await _reader.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            await _drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+
+        if (!_process.HasExited)
+        {
+            TryKill();
+            await WaitForExitOrTimeoutAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+
+        // Process.Dispose does not kill; only drop handles after the child has exited.
+        if (_process.HasExited)
+        {
+            _process.Dispose();
+        }
+
+        _gate.Dispose();
+        _lifetime.Dispose();
+        foreach (var waiter in _pending.Values)
+        {
+            waiter.TrySetCanceled();
+        }
+    }
+
+    private void TryKill()
+    {
         try
         {
             if (!_process.HasExited)
@@ -119,21 +175,19 @@ public sealed class McpStdioClient : IMcpClient
         catch (System.ComponentModel.Win32Exception)
         {
         }
+    }
 
+    private async Task WaitForExitOrTimeoutAsync(TimeSpan timeout)
+    {
         try
         {
-            await _reader.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            if (!_process.HasExited)
+            {
+                await _process.WaitForExitAsync().WaitAsync(timeout).ConfigureAwait(false);
+            }
         }
         catch
         {
-        }
-
-        _process.Dispose();
-        _gate.Dispose();
-        _lifetime.Dispose();
-        foreach (var waiter in _pending.Values)
-        {
-            waiter.TrySetCanceled();
         }
     }
 
