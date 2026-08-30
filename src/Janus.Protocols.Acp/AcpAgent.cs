@@ -158,6 +158,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionFork:
                     await SessionForkAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionList:
+                    await SessionListAsync(envelope.Id, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -438,6 +441,25 @@ public sealed class AcpAgent : IDisposable
 
         await WriteAsync(
                 JsonRpcNdjson.Success(Clone(id), new JsonObject { ["sessionId"] = forkedId }),
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task SessionListAsync(JsonNode? id, CancellationToken cancellationToken)
+    {
+        var sessions = new JsonArray();
+        foreach (var thread in _client.Snapshot.Threads)
+        {
+            sessions.Add(new JsonObject
+            {
+                ["sessionId"] = thread.Id,
+                ["title"] = thread.Title,
+                ["cwd"] = thread.Workspace
+            });
+        }
+
+        await WriteAsync(
+                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["sessions"] = sessions }),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -773,7 +795,8 @@ public sealed class AcpAgent : IDisposable
             ["sessionCapabilities"] = new JsonObject
             {
                 ["resume"] = new JsonObject(),
-                ["fork"] = new JsonObject()
+                ["fork"] = new JsonObject(),
+                ["list"] = new JsonObject()
             },
             ["sessionModes"] = AvailableModes()
         },

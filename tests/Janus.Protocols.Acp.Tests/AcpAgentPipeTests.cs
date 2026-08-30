@@ -39,6 +39,7 @@ public class AcpAgentPipeTests
         Assert.False(HasDeclaredAuth(result));
         Assert.NotNull(capabilities["sessionCapabilities"]!["resume"]);
         Assert.NotNull(capabilities["sessionCapabilities"]!["fork"]);
+        Assert.NotNull(capabilities["sessionCapabilities"]!["list"]);
 
         var modeIds = capabilities["sessionModes"]!.AsArray()
             .Select(mode => mode!["id"]!.GetValue<string>())
@@ -329,6 +330,45 @@ public class AcpAgentPipeTests
         Assert.Equal(2, restarted.Host.FindThread(sessionId)!.Turns.Length);
     }
 
+    [Fact]
+    public async Task SessionListReturnsDesktopAndAcpThreads()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-list-" + Guid.NewGuid().ToString("N"));
+        string desktopId;
+        string acpId;
+        const string desktopTitle = "janus-0.62";
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["list"]);
+
+            desktopId = first.Host.CreateThread(desktopTitle, first.Workspace);
+            var listed = await first.RequestAsync("session/list", new { });
+            var sessions = listed["sessions"]!.AsArray();
+            var desktop = sessions.Single(session => session!["sessionId"]!.GetValue<string>() == desktopId)!.AsObject();
+            Assert.Equal(desktopTitle, desktop["title"]!.GetValue<string>());
+            Assert.Equal(first.Workspace, desktop["cwd"]!.GetValue<string>());
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            acpId = created["sessionId"]!.GetValue<string>();
+            var again = await first.RequestAsync("session/list", new { });
+            var ids = again["sessions"]!.AsArray().Select(session => session!["sessionId"]!.GetValue<string>()).ToList();
+            Assert.Contains(desktopId, ids);
+            Assert.Contains(acpId, ids);
+            using var observer = first.Host.Subscribe();
+            Assert.NotNull(observer.FindThread(desktopId));
+            Assert.NotNull(observer.FindThread(acpId));
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        var resumed = await restarted.RequestAsync("session/list", new { });
+        var resumedIds = resumed["sessions"]!.AsArray().Select(session => session!["sessionId"]!.GetValue<string>()).ToList();
+        Assert.Contains(desktopId, resumedIds);
+        Assert.Contains(acpId, resumedIds);
+        Assert.Equal(desktopTitle, resumed["sessions"]!.AsArray().Single(session => session!["sessionId"]!.GetValue<string>() == desktopId)!["title"]!.GetValue<string>());
+    }
     [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
