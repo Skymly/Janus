@@ -161,6 +161,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionList:
                     await SessionListAsync(envelope.Id, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionRollback:
+                    await SessionRollbackAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -462,6 +465,30 @@ public sealed class AcpAgent : IDisposable
                 JsonRpcNdjson.Success(Clone(id), new JsonObject { ["sessions"] = sessions }),
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async Task SessionRollbackAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!_client.RollbackThread(sessionId, 1, out var error))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not rollback."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
     }
 
     private void OnActionApplied(object? sender, AhpAction action) => _ = HandleActionAsync(action);
@@ -796,7 +823,8 @@ public sealed class AcpAgent : IDisposable
             {
                 ["resume"] = new JsonObject(),
                 ["fork"] = new JsonObject(),
-                ["list"] = new JsonObject()
+                ["list"] = new JsonObject(),
+                ["rollback"] = new JsonObject()
             },
             ["sessionModes"] = AvailableModes()
         },

@@ -40,6 +40,7 @@ public class AcpAgentPipeTests
         Assert.NotNull(capabilities["sessionCapabilities"]!["resume"]);
         Assert.NotNull(capabilities["sessionCapabilities"]!["fork"]);
         Assert.NotNull(capabilities["sessionCapabilities"]!["list"]);
+        Assert.NotNull(capabilities["sessionCapabilities"]!["rollback"]);
 
         var modeIds = capabilities["sessionModes"]!.AsArray()
             .Select(mode => mode!["id"]!.GetValue<string>())
@@ -368,6 +369,69 @@ public class AcpAgentPipeTests
         Assert.Contains(desktopId, resumedIds);
         Assert.Contains(acpId, resumedIds);
         Assert.Equal(desktopTitle, resumed["sessions"]!.AsArray().Single(session => session!["sessionId"]!.GetValue<string>() == desktopId)!["title"]!.GetValue<string>());
+    }
+    [Fact]
+    public async Task SessionRollbackCutsLastCompletedTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-rollback-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["rollback"]);
+
+            var empty = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            var emptyId = empty["sessionId"]!.GetValue<string>();
+            var emptyRollback = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/rollback", new { sessionId = emptyId }));
+            Assert.Contains("start", emptyRollback.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(first.Host.FindThread(emptyId));
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            Assert.Single(first.Host.FindThread(sessionId)!.Turns);
+
+            var rolled = await first.RequestAsync("session/rollback", new { sessionId });
+            Assert.Empty(rolled);
+            Assert.Empty(first.Host.FindThread(sessionId)!.Turns);
+            using var observer = first.Host.Subscribe();
+            Assert.Empty(observer.FindThread(sessionId)!.Turns);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/rollback", new { cwd = first.Workspace }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/rollback", new { sessionId = "missing" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+
+            var again = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "second" }]);
+            Assert.Equal("end_turn", again.Result["stopReason"]!.GetValue<string>());
+            var busyPrompt = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "busy" } }
+            });
+            await WaitForHost(() => first.Host.IsTurnActive(sessionId));
+            var busy = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/rollback", new { sessionId }));
+            Assert.Contains("progress", busy.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(first.Host.FindThread(sessionId));
+            await first.NotifyAsync("session/cancel", new { sessionId });
+            var cancelled = await busyPrompt;
+            Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        var resumed = restarted.Host.FindThread(sessionId)!;
+        Assert.NotNull(resumed);
+        var userTexts = resumed.Turns.SelectMany(turn => turn.Items.OfType<Janus.Ahp.Item.UserMessage>()).Select(item => item.text).ToList();
+        Assert.DoesNotContain("edit readme", userTexts);
+        Assert.Contains("second", userTexts);
     }
     [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
