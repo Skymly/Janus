@@ -1120,26 +1120,34 @@ let retryAbortedTurnIgnoresSteerText () =
     }
 
 [<Fact>]
-let retryDoesNothingOnCompletedTurn () =
+let retryCompletedTurnStartsWithOriginalPrompt () =
     task {
-        use harness = new Harness("janus-app-retry-done-", ScriptedTurnEngine())
-        let host = harness.Host
-        let workspace = harness.Workspace
-        let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
-        model <- fst (update Send model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
-        model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
-        model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
-        Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
-        model <- fst (update (Retry threadId) model)
-        Assert.Equal("Nothing to retry.", model.Status)
-        Assert.Equal(1, (requireThread threadId host).Turns.Length)
-        view model ignore |> ignore
+        let mutable data = ""
+        let mutable threadId = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-retry-done-", ScriptedTurnEngine())
+                let host = harness.Host
+                data <- harness.Root
+                let mutable model, _ = init host harness.Workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+                model <- fst (update Send model)
+                do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
+                Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
+                model <- fst (update (Retry threadId) model)
+                Assert.Equal("Turn started.", model.Status)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
+                Assert.Equal<string list>(
+                    [ "Add janus-0.1 to README and show git diff." ],
+                    userTexts (requireThread threadId host).Turns[1])
+                use other = host.Subscribe()
+                Assert.Equal(2, (requireThread threadId other).Turns.Length)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        Assert.Equal(2, resumed.FindThread(threadId).Turns.Length)
     }
 
 
