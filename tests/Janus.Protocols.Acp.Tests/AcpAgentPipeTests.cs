@@ -540,15 +540,10 @@ public class AcpAgentPipeTests
     [Fact]
     public async Task PromptAndLoadProjectCompactionToolCall()
     {
-        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "summary janus-0.7");
-        try
-        {
-            var data = Path.Combine(Path.GetTempPath(), "janus-acp-compact-" + Guid.NewGuid().ToString("N"));
-            string sessionId;
-            await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        var compact = new CompactSettings(10, "summary janus-0.7");
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-compact-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data, new ScriptedTurnEngine(compact)))
             {
                 await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
                 var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
@@ -581,27 +576,15 @@ public class AcpAgentPipeTests
             Assert.Contains("Compaction", titles);
             var replayed = restarted.Host.FindThread(sessionId)!.Turns[1].Items.OfType<Janus.Ahp.Item.Compaction>().Single();
             Assert.Equal("summary janus-0.7", replayed.summary);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
-        }
     }
 
 
     [Fact]
     public async Task LoadProjectsCompactionFromModelSummary()
     {
-        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
-        try
-        {
-            var data = Path.Combine(Path.GetTempPath(), "janus-acp-summarize-" + Guid.NewGuid().ToString("N"));
-            string sessionId;
-            var engine = new CodingLiteTurnEngine(new AcpSummarizingChatClient());
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-summarize-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        var engine = new CodingLiteTurnEngine(new AcpSummarizingChatClient(), compact: new CompactSettings(10, null));
             await using (var fixture = await AcpPipeFixture.StartAsync(data, engine))
             {
                 var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
@@ -629,12 +612,6 @@ public class AcpAgentPipeTests
                 .Where(title => !string.IsNullOrWhiteSpace(title))
                 .ToList();
             Assert.Contains("Compaction", titles);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
-        }
     }
 
     private static async Task WaitForHost(Func<bool> ready)

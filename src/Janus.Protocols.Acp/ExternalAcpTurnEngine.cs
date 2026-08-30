@@ -7,10 +7,12 @@ namespace Janus.Protocols.Acp;
 public sealed class ExternalAcpTurnEngine : ITurnEngine
 {
     private readonly Func<CancellationToken, Task<AcpClient>> _connect;
+    private readonly CompactSettings _compact;
 
-    public ExternalAcpTurnEngine(Func<CancellationToken, Task<AcpClient>> connect)
+    public ExternalAcpTurnEngine(Func<CancellationToken, Task<AcpClient>> connect, CompactSettings? compact = null)
     {
         _connect = connect;
+        _compact = compact ?? CompactSettings.FromEnvironment();
     }
 
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
@@ -23,7 +25,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         string prompt;
         if (request.ForceCompact)
         {
-            var (messages, compaction) = ModelContext.Build(request);
+            var (messages, compaction) = ModelContext.Build(request, compact: _compact);
             if (compaction is not null)
             {
                 yield return compaction;
@@ -33,7 +35,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         }
         else
         {
-            prompt = BuildPrompt(request);
+            prompt = BuildPrompt(request, _compact);
         }
 
         await using var client = await _connect(cancellationToken).ConfigureAwait(false);
@@ -154,11 +156,11 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
     }
 
-    public static string BuildPrompt(TurnRequest request)
+    public static string BuildPrompt(TurnRequest request, CompactSettings? compact = null)
     {
         if (request.ForceCompact)
         {
-            var (messages, _) = ModelContext.Build(request);
+            var (messages, _) = ModelContext.Build(request, compact: compact);
             return Join(messages);
         }
 
