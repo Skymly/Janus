@@ -38,6 +38,7 @@ public class AcpAgentPipeTests
         Assert.False(capabilities.ContainsKey("queue"));
         Assert.False(HasDeclaredAuth(result));
         Assert.NotNull(capabilities["sessionCapabilities"]!["resume"]);
+        Assert.NotNull(capabilities["sessionCapabilities"]!["fork"]);
 
         var modeIds = capabilities["sessionModes"]!.AsArray()
             .Select(mode => mode!["id"]!.GetValue<string>())
@@ -248,6 +249,84 @@ public class AcpAgentPipeTests
         var continued = await restarted.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "still there" }]);
         Assert.Equal("end_turn", continued.Result["stopReason"]!.GetValue<string>());
         Assert.Equal(3, restarted.Host.FindThread(sessionId)!.Turns.Length);
+    }
+
+    [Fact]
+    public async Task SessionForkCopiesIdleThreadAtLastCompletedTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-fork-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        string forkedId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["fork"]);
+
+            var empty = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            var emptyId = empty["sessionId"]!.GetValue<string>();
+            var emptyFork = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/fork", new { sessionId = emptyId }));
+            Assert.Contains("completed", emptyFork.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(first.Host.FindThread(emptyId));
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            Assert.Single(first.Host.FindThread(sessionId)!.Turns);
+
+            var forked = await first.RequestAsync("session/fork", new { sessionId });
+            forkedId = forked["sessionId"]!.GetValue<string>();
+            Assert.False(string.IsNullOrWhiteSpace(forkedId));
+            Assert.NotEqual(sessionId, forkedId);
+
+            var source = first.Host.FindThread(sessionId)!;
+            var copy = first.Host.FindThread(forkedId)!;
+            Assert.Equal(sessionId, copy.ForkedFromOrNull);
+            Assert.Equal(source.Turns.Length, copy.Turns.Length);
+            Assert.Equal(
+                source.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text,
+                copy.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+            Assert.True(source.Turns[0].Status.IsCompleted);
+            using var observer = first.Host.Subscribe();
+            Assert.Equal(sessionId, observer.FindThread(forkedId)!.ForkedFromOrNull);
+            Assert.NotNull(observer.FindThread(sessionId));
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/fork", new { cwd = first.Workspace }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/fork", new { sessionId = "missing" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+
+            var busyPrompt = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "second turn" } }
+            });
+            await WaitForHost(() => first.Host.IsTurnActive(sessionId));
+            var busy = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/fork", new { sessionId }));
+            Assert.Contains("progress", busy.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(first.Host.FindThread(sessionId));
+            Assert.NotNull(first.Host.FindThread(forkedId));
+            await first.NotifyAsync("session/cancel", new { sessionId });
+            var cancelled = await busyPrompt;
+            Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.NotNull(restarted.Host.FindThread(sessionId));
+        Assert.NotNull(restarted.Host.FindThread(forkedId));
+        Assert.Equal(sessionId, restarted.Host.FindThread(forkedId)!.ForkedFromOrNull);
+        Assert.Single(restarted.Host.FindThread(forkedId)!.Turns);
+        var continued = await restarted.PromptUntilDoneAsync(forkedId, [new { type = "text", text = "on fork" }]);
+        Assert.Equal("end_turn", continued.Result["stopReason"]!.GetValue<string>());
+        Assert.Equal(2, restarted.Host.FindThread(forkedId)!.Turns.Length);
+        Assert.Equal(2, restarted.Host.FindThread(sessionId)!.Turns.Length);
     }
 
     [Fact]

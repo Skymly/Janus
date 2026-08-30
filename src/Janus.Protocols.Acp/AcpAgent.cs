@@ -155,6 +155,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionResume:
                     await SessionResumeAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionFork:
+                    await SessionForkAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -372,6 +375,71 @@ public sealed class AcpAgent : IDisposable
         }
 
         await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SessionForkAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var thread = _client.FindThread(sessionId);
+        if (thread is null)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (_client.IsTurnActive(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "A turn is already in progress."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        string? turnId = null;
+        foreach (var turn in thread.Turns)
+        {
+            if (turn.Status.IsCompleted)
+            {
+                turnId = turn.Id;
+            }
+        }
+
+        if (turnId is null)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "No completed turn."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var forkedId = _client.ForkThread(sessionId, turnId, out var error);
+        if (forkedId is null)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not fork."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteAsync(
+                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["sessionId"] = forkedId }),
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private void OnActionApplied(object? sender, AhpAction action) => _ = HandleActionAsync(action);
@@ -704,7 +772,8 @@ public sealed class AcpAgent : IDisposable
             ["promptCapabilities"] = PromptContent.Capabilities(),
             ["sessionCapabilities"] = new JsonObject
             {
-                ["resume"] = new JsonObject()
+                ["resume"] = new JsonObject(),
+                ["fork"] = new JsonObject()
             },
             ["sessionModes"] = AvailableModes()
         },
