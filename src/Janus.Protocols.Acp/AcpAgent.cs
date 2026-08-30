@@ -173,7 +173,12 @@ public sealed class AcpAgent : IDisposable
         }
 
         var cwd = @params["cwd"]!.GetValue<string>();
-        var title = Path.GetFileName(cwd.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var title = @params["title"]?.GetValue<string>()?.Trim();
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            title = Path.GetFileName(cwd.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        }
+
         if (string.IsNullOrWhiteSpace(title))
         {
             title = "Thread";
