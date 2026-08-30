@@ -31,3 +31,7 @@ let attachMcp (client: IAhpClient) threadId name command arguments =
     let mutable error = null
     ignore (client.ClearThreadMcp(threadId, &error))
     finish (client.AttachThreadMcp(threadId, server, command, args, &error)) error "MCP attached." "Could not attach MCP."
+
+let clearMcp (client: IAhpClient) threadId =
+    let mutable error = null
+    finish (client.ClearThreadMcp(threadId, &error)) error "MCP cleared." "Could not clear MCP."
