@@ -258,18 +258,18 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
 
     | ThreadPromptQueued(threadId, text) ->
         requireThread session threadId
-        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = thread.QueuedText @ [ text ] })
+        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = ThreadQueue.enqueue thread.QueuedText text })
 
     | ThreadPromptCleared(threadId) ->
         requireThread session threadId
-        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = [] })
+        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = ThreadQueue.clear })
 
     | ThreadPromptConsumed(threadId) ->
         requireThread session threadId
         |> Result.map (fun thread ->
-            match thread.QueuedText with
-            | [] -> session
-            | _ :: rest -> replaceThread session { thread with QueuedText = rest })
+            match ThreadQueue.head thread.QueuedText with
+            | null -> session
+            | _ -> replaceThread session { thread with QueuedText = ThreadQueue.drop thread.QueuedText })
 
     | ThreadTitleSet(threadId, title) ->
         requireThread session threadId

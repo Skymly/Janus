@@ -162,10 +162,7 @@ type Thread =
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj
 
-    member this.QueuedTextOrNull =
-        match this.QueuedText with
-        | [] -> null
-        | head :: _ -> head
+    member this.QueuedTextOrNull = ThreadQueue.head this.QueuedText
 
     member this.ActiveTurn =
         this.Turns |> List.tryFind (fun turn -> turn.Status = InProgress)
