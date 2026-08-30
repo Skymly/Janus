@@ -856,14 +856,7 @@ public sealed class AcpAgent : IDisposable
         {
             ["loadSession"] = true,
             ["promptCapabilities"] = PromptContent.Capabilities(),
-            ["sessionCapabilities"] = new JsonObject
-            {
-                ["resume"] = new JsonObject(),
-                ["fork"] = new JsonObject(),
-                ["list"] = new JsonObject(),
-                ["rollback"] = new JsonObject(),
-                ["setTitle"] = new JsonObject()
-            },
+            ["sessionCapabilities"] = SessionInbound.Capabilities(),
             ["sessionModes"] = AvailableModes()
         },
         ["agentInfo"] = new JsonObject

@@ -31,6 +31,14 @@ public class AcpMethodsTests
         Assert.True(AcpMethods.RequiresInitialize(rollback));
         Assert.True(AcpMethods.TryMatch("session/set_title", out var setTitle));
         Assert.True(AcpMethods.RequiresInitialize(setTitle));
+
+        var capabilities = SessionInbound.Capabilities();
+        Assert.NotNull(capabilities["resume"]);
+        Assert.NotNull(capabilities["fork"]);
+        Assert.NotNull(capabilities["list"]);
+        Assert.NotNull(capabilities["rollback"]);
+        Assert.NotNull(capabilities["setTitle"]);
+        Assert.Equal(5, capabilities.Count);
         Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
         Assert.False(AcpMethods.TryMatch("session/update", out _));
         Assert.False(AcpMethods.TryMatch("session/request_permission", out _));

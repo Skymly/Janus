@@ -1,0 +1,63 @@
+using System.Text.Json.Nodes;
+
+namespace Janus.Protocols.Acp;
+
+internal static class SessionInbound
+{
+    private readonly record struct Kind(string Method, AcpInbound Inbound, string? Capability);
+
+    private static readonly Kind[] Kinds =
+    [
+        new(AcpMethods.Initialize, AcpInbound.Initialize, null),
+        new(AcpMethods.SessionNew, AcpInbound.SessionNew, null),
+        new(AcpMethods.SessionLoad, AcpInbound.SessionLoad, null),
+        new(AcpMethods.SessionPrompt, AcpInbound.SessionPrompt, null),
+        new(AcpMethods.SessionCancel, AcpInbound.SessionCancel, null),
+        new(AcpMethods.SessionClose, AcpInbound.SessionClose, null),
+        new(AcpMethods.SessionResume, AcpInbound.SessionResume, "resume"),
+        new(AcpMethods.SessionFork, AcpInbound.SessionFork, "fork"),
+        new(AcpMethods.SessionList, AcpInbound.SessionList, "list"),
+        new(AcpMethods.SessionRollback, AcpInbound.SessionRollback, "rollback"),
+        new(AcpMethods.SessionSetTitle, AcpInbound.SessionSetTitle, "setTitle")
+    ];
+
+    public static string[] Names()
+    {
+        var names = new string[Kinds.Length];
+        for (var i = 0; i < Kinds.Length; i++)
+        {
+            names[i] = Kinds[i].Method;
+        }
+
+        return names;
+    }
+
+    public static JsonObject Capabilities()
+    {
+        var capabilities = new JsonObject();
+        foreach (var kind in Kinds)
+        {
+            if (kind.Capability is { } name)
+            {
+                capabilities[name] = new JsonObject();
+            }
+        }
+
+        return capabilities;
+    }
+
+    public static bool TryMatch(string? method, out AcpInbound inbound)
+    {
+        foreach (var kind in Kinds)
+        {
+            if (kind.Method == method)
+            {
+                inbound = kind.Inbound;
+                return true;
+            }
+        }
+
+        inbound = default;
+        return false;
+    }
+}
