@@ -41,6 +41,7 @@ public class AcpAgentPipeTests
         Assert.NotNull(capabilities["sessionCapabilities"]!["fork"]);
         Assert.NotNull(capabilities["sessionCapabilities"]!["list"]);
         Assert.NotNull(capabilities["sessionCapabilities"]!["rollback"]);
+        Assert.NotNull(capabilities["sessionCapabilities"]!["setTitle"]);
 
         var modeIds = capabilities["sessionModes"]!.AsArray()
             .Select(mode => mode!["id"]!.GetValue<string>())
@@ -432,6 +433,53 @@ public class AcpAgentPipeTests
         var userTexts = resumed.Turns.SelectMany(turn => turn.Items.OfType<Janus.Ahp.Item.UserMessage>()).Select(item => item.text).ToList();
         Assert.DoesNotContain("edit readme", userTexts);
         Assert.Contains("second", userTexts);
+    }
+    [Fact]
+    public async Task SessionSetTitleRenamesExistingThread()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-set-title-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        const string renamed = "janus-0.64";
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["setTitle"]);
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var original = first.Host.FindThread(sessionId)!.Title;
+
+            var blank = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_title", new { sessionId, title = "  " }));
+            Assert.Contains("title", blank.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(original, first.Host.FindThread(sessionId)!.Title);
+
+            var set = await first.RequestAsync("session/set_title", new { sessionId, title = renamed });
+            Assert.Empty(set);
+            Assert.Equal(renamed, first.Host.FindThread(sessionId)!.Title);
+
+            var listed = await first.RequestAsync("session/list", new { });
+            var row = listed["sessions"]!.AsArray().Single(session => session!["sessionId"]!.GetValue<string>() == sessionId)!;
+            Assert.Equal(renamed, row["title"]!.GetValue<string>());
+
+            var loaded = await first.RequestAsync("session/load", new { sessionId, cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            Assert.Equal(renamed, loaded["title"]!.GetValue<string>());
+            using var observer = first.Host.Subscribe();
+            Assert.Equal(renamed, observer.FindThread(sessionId)!.Title);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_title", new { title = renamed }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/set_title", new { sessionId = "missing", title = renamed }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(renamed, restarted.Host.FindThread(sessionId)!.Title);
     }
     [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
