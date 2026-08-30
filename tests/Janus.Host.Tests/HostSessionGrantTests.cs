@@ -163,7 +163,7 @@ public class HostSessionGrantTests
     }
 
     private static string[] GrantedKinds(JanusHost host, string threadId) =>
-        [.. host.FindThread(threadId)!.GrantedKinds];
+        [.. ThreadGrants.live(host.FindThread(threadId)!)];
 
     private static string SnapshotItems(Turn turn) =>
         string.Join("|", turn.Items.Select(item => item.ToString()));

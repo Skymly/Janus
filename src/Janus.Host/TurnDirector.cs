@@ -326,7 +326,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             approvals.Grant(thread.Id, kind);
         }
 
-        foreach (var kindName in thread.GrantedKinds)
+        foreach (var kindName in ThreadGrants.live(thread))
         {
             if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
             {

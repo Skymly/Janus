@@ -438,7 +438,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            var kinds = thread.GrantedKinds;
+            var kinds = ThreadGrants.live(thread);
             if (kinds.Length == 0)
             {
                 error = "Nothing to forget.";

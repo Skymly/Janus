@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="ThreadQueueTests.fs" />
+    <Compile Include="ThreadGrantsTests.fs" />
     <Compile Include="ThreadMcpTests.fs" />
     <Compile Include="ReducerTests.fs" />
     <Compile Include="ModeTests.fs" />

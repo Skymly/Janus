@@ -145,7 +145,7 @@ let acceptForThreadGrantsWriteOnSameThread () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
         let granted =
-            (requireThread threadId host).GrantedKinds
+            ThreadGrants.live (requireThread threadId host)
             |> List.ofSeq
         Assert.Equal<string list>([ "WriteFile" ], granted)
 
@@ -179,7 +179,7 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
-                Assert.Equal<string list>([ "WriteFile" ], List.ofSeq (requireThread threadId host).GrantedKinds)
+                Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.live (requireThread threadId host))
 
                 model <- { model with Composer = "write again" }
                 model <- fst (update Send model)
@@ -191,9 +191,9 @@ let forgetGrantRepromptsWriteOnNextTurn () =
 
                 model <- fst (update ForgetGrant model)
                 Assert.Equal("Grant forgotten.", model.Status)
-                Assert.Empty((requireThread threadId host).GrantedKinds)
+                Assert.Empty(ThreadGrants.live (requireThread threadId host))
                 use other = host.Subscribe()
-                Assert.Empty((requireThread threadId other).GrantedKinds)
+                Assert.Empty(ThreadGrants.live (requireThread threadId other))
 
                 model <- { model with Composer = "write after forget" }
                 model <- fst (update Send model)
@@ -202,7 +202,7 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        Assert.Empty((requireThread threadId resumed).GrantedKinds)
+        Assert.Empty(ThreadGrants.live (requireThread threadId resumed))
         let mutable error = null
         Assert.True(resumed.TryStartTurn(threadId, "write after resume", &error))
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId resumed)

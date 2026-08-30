@@ -171,15 +171,6 @@ type Thread =
     member this.ActiveTurnOrNull =
         this.ActiveTurn |> Option.toObj
 
-    member this.GrantedKinds =
-        this.Turns
-        |> List.collect (fun turn -> turn.Items)
-        |> List.choose (function
-            | Approval(_, _, kind, _, ApprovalStatus.AcceptedForSession) -> Some kind
-            | _ -> None)
-        |> List.distinct
-        |> List.filter (fun kind -> not (List.contains kind this.ForgottenKinds))
-
 type ChangesetFile =
     { Path: string
       Patch: string
