@@ -176,6 +176,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionForgetGrant:
                     await SessionForgetGrantAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionRetry:
+                    await SessionRetryAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -611,6 +614,78 @@ public sealed class AcpAgent : IDisposable
         {
             await WriteAsync(
                     JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not forget grant."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SessionRetryAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var thread = _client.FindThread(sessionId);
+        if (thread is null)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (_client.IsTurnActive(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "A turn is already in progress."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (thread.Turns.Length == 0)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Nothing to retry."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var last = thread.Turns[^1];
+        if (!(last.Status.IsCompleted || last.Status.IsFailed || last.Status.IsAborted))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Nothing to retry."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var text = last.Items.OfType<Item.UserMessage>().Select(item => item.text).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Nothing to retry."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!_client.TryStartTurn(sessionId, text, out var error))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not retry."),
                     cancellationToken)
                 .ConfigureAwait(false);
             return;

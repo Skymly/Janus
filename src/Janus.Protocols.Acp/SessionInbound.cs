@@ -21,7 +21,8 @@ internal static class SessionInbound
         new(AcpMethods.SessionSetTitle, AcpInbound.SessionSetTitle, "setTitle"),
         new(AcpMethods.SessionSetCwd, AcpInbound.SessionSetCwd, "setCwd"),
         new(AcpMethods.SessionCompact, AcpInbound.SessionCompact, "compact"),
-        new(AcpMethods.SessionForgetGrant, AcpInbound.SessionForgetGrant, "forgetGrant")
+        new(AcpMethods.SessionForgetGrant, AcpInbound.SessionForgetGrant, "forgetGrant"),
+        new(AcpMethods.SessionRetry, AcpInbound.SessionRetry, "retry")
     ];
 
     public static string[] Names()
