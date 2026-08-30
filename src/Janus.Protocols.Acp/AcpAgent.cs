@@ -455,12 +455,13 @@ public sealed class AcpAgent : IDisposable
     }
 
     private static string ResolveMode(string? mode) =>
-        mode is "coding" or "cowork" ? mode : "coding";
+        mode is "coding" or "cowork" or "external" ? mode : "coding";
 
     private static JsonArray AvailableModes() =>
     [
         new JsonObject { ["id"] = "coding", ["name"] = "Coding" },
-        new JsonObject { ["id"] = "cowork", ["name"] = "CoWork" }
+        new JsonObject { ["id"] = "cowork", ["name"] = "CoWork" },
+        new JsonObject { ["id"] = "external", ["name"] = "External" }
     ];
 
     private static JsonObject InitializeResult() => new()
