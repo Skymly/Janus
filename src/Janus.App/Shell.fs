@@ -86,6 +86,10 @@ let init (client: IAhpClient) workspace =
       Revision = 0 },
     Cmd.none
 
+let private newThreadTitle (draft: string) =
+    let cleaned = draft.Replace("\r", "").Replace("\n", "").Trim()
+    if String.IsNullOrWhiteSpace cleaned then "Thread" else cleaned
+
 let private firstUserText (turn: Turn) =
     turn.Items
     |> List.tryPick (function
@@ -162,15 +166,17 @@ let update (msg: Msg) (model: Model) =
             { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
     | NewThread when model.Mode = "cowork" ->
-        let id = model.Client.CreateThread("Thread", "", "cowork")
-        { model with SelectedThreadId = Some id; TitleDraft = "Thread"; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
+        let title = newThreadTitle model.TitleDraft
+        let id = model.Client.CreateThread(title, "", "cowork")
+        { model with SelectedThreadId = Some id; TitleDraft = title; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
     | NewThread ->
         let mode = if String.IsNullOrWhiteSpace model.Mode then "coding" else model.Mode
         let mutable accepted = ""
         let mutable error = null
         if WorkspacePath.TryAccept(mode, model.Workspace, &accepted, &error) then
-            let id = model.Client.CreateThread("Thread", accepted, mode)
-            { model with SelectedThreadId = Some id; TitleDraft = "Thread"; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
+            let title = newThreadTitle model.TitleDraft
+            let id = model.Client.CreateThread(title, accepted, mode)
+            { model with SelectedThreadId = Some id; TitleDraft = title; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
         else
             let status = if isNull error then WorkspacePath.MissingFolder else string error
             { model with Status = status }, Cmd.none

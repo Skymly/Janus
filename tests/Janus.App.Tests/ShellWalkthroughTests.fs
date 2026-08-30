@@ -234,6 +234,41 @@ let sidebarDistinguishesCodingAndCoworkThreads () =
     }
 
 [<Fact>]
+let newThreadUsesTitleBoxAndKeepsItAfterFirstTurn () =
+    task {
+        let mutable data = ""
+        let mutable namedId = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-new-title-", ScriptedTurnEngine())
+                let host = harness.Host
+                data <- harness.Root
+                let mutable model, _ = init host harness.Workspace
+                model <- { model with TitleDraft = "janus-0.52" }
+                model <- fst (update NewThread model)
+                namedId <- Option.get model.SelectedThreadId
+                Assert.Equal("janus-0.52", (requireThread namedId host).Title)
+                Assert.Equal("janus-0.52", model.TitleDraft)
+                use other = host.Subscribe()
+                Assert.Equal("janus-0.52", (requireThread namedId other).Title)
+
+                model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+                model <- fst (update Send model)
+                do! waitForDraining (TimeSpan.FromSeconds 8.0) namedId host (fun () -> isNull (host.FindActiveTurn namedId))
+                Assert.Equal("janus-0.52", (requireThread namedId host).Title)
+
+                model <- { model with TitleDraft = "" }
+                model <- fst (update NewThread model)
+                let blankId = Option.get model.SelectedThreadId
+                Assert.Equal("Thread", (requireThread blankId host).Title)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        Assert.Equal("janus-0.52", (requireThread namedId resumed).Title)
+    }
+
+
+[<Fact>]
 let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
     task {
         use harness = new Harness("janus-app-fork-", ScriptedTurnEngine())
