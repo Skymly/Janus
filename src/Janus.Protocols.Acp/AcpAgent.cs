@@ -170,6 +170,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionSetCwd:
                     await SessionSetCwdAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionCompact:
+                    await SessionCompactAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -557,6 +560,30 @@ public sealed class AcpAgent : IDisposable
         {
             await WriteAsync(
                     JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not set workspace."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SessionCompactAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!_client.CompactThread(sessionId, out var error))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not compact."),
                     cancellationToken)
                 .ConfigureAwait(false);
             return;
