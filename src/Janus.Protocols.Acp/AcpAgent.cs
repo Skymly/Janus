@@ -167,6 +167,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionSetTitle:
                     await SessionSetTitleAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionSetCwd:
+                    await SessionSetCwdAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -520,6 +523,40 @@ public sealed class AcpAgent : IDisposable
         {
             await WriteAsync(
                     JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not set title."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SessionSetCwdAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var cwd = (raw as JsonObject)?["cwd"]?.GetValue<string>();
+        if (cwd is null)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "cwd is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!_client.SetThreadWorkspace(sessionId, cwd, out var error))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not set workspace."),
                     cancellationToken)
                 .ConfigureAwait(false);
             return;

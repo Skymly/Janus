@@ -18,7 +18,8 @@ internal static class SessionInbound
         new(AcpMethods.SessionFork, AcpInbound.SessionFork, "fork"),
         new(AcpMethods.SessionList, AcpInbound.SessionList, "list"),
         new(AcpMethods.SessionRollback, AcpInbound.SessionRollback, "rollback"),
-        new(AcpMethods.SessionSetTitle, AcpInbound.SessionSetTitle, "setTitle")
+        new(AcpMethods.SessionSetTitle, AcpInbound.SessionSetTitle, "setTitle"),
+        new(AcpMethods.SessionSetCwd, AcpInbound.SessionSetCwd, "setCwd")
     ];
 
     public static string[] Names()
