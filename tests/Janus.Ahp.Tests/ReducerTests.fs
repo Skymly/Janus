@@ -756,6 +756,19 @@ let threadMcpAttachedStoresBindingAndClears () =
     Assert.Equal(0, (Option.get (cleared.TryThread "t1")).McpBindings.Length)
 
 [<Fact>]
+let threadMcpAttachedSameNameReplacesBinding () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "A", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadMcpAttached("t1", "desk", "echo", "")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadMcpAttached("t1", "desk", "false", "x")))
+    let bindings = (Option.get (session.TryThread "t1")).McpBindings
+    Assert.Equal(1, bindings.Length)
+    Assert.Equal("desk", bindings.Head.Name)
+    Assert.Equal("false", bindings.Head.Command)
+    Assert.Equal("x", bindings.Head.Args)
+
+[<Fact>]
 let threadMcpAttachedRoundtripsCodec () =
     match Codec.ofDto (Codec.toDto (ThreadMcpAttached("t1", "desk", "echo", "a"))) with
     | ThreadMcpAttached("t1", "desk", "echo", "a") -> ()

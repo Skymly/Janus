@@ -29,4 +29,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <None Include="McpHangFixture.py" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -1436,7 +1436,7 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 Assert.True(
                     (requireThread threadId other).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
-                model <- { model with McpCommand = "false" }
+                model <- { model with McpCommand = "/nonexistent/janus-mcp-does-not-exist" }
                 model <- fst (update Attach model)
                 Assert.Equal("Could not attach MCP.", model.Status)
                 Assert.NotNull(host.FindThread threadId)

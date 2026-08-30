@@ -201,7 +201,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
-    public void ClearMcp(string threadId)
+    public void ClearMcp(string threadId) =>
+        ClearMcpAsync(threadId).AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask ClearMcpAsync(string threadId)
     {
         if (!_threadMcp.Remove(threadId, out var clients))
         {
@@ -210,11 +213,14 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         foreach (var client in clients)
         {
-            _ = client.DisposeAsync();
+            await client.DisposeAsync().ConfigureAwait(false);
         }
     }
 
-    public void AttachMcp(string threadId, IMcpClient client)
+    public void AttachMcp(string threadId, IMcpClient client) =>
+        AttachMcpAsync(threadId, client).AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask AttachMcpAsync(string threadId, IMcpClient client)
     {
         if (!_threadMcp.TryGetValue(threadId, out var clients))
         {
@@ -222,10 +228,27 @@ internal sealed class TurnDirector : IAsyncDisposable
             _threadMcp[threadId] = clients;
         }
 
-        clients.Add(client);
+        var remaining = new List<IMcpClient>();
+        foreach (var existing in clients)
+        {
+            if (existing.ServerName == client.ServerName)
+            {
+                await existing.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                remaining.Add(existing);
+            }
+        }
+
+        remaining.Add(client);
+        _threadMcp[threadId] = remaining;
     }
 
-    public void DetachMcp(string threadId, string name)
+    public void DetachMcp(string threadId, string name) =>
+        DetachMcpAsync(threadId, name).AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask DetachMcpAsync(string threadId, string name)
     {
         if (!_threadMcp.TryGetValue(threadId, out var clients))
         {
@@ -237,7 +260,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         {
             if (client.ServerName == name)
             {
-                _ = client.DisposeAsync();
+                await client.DisposeAsync().ConfigureAwait(false);
             }
             else
             {
@@ -259,13 +282,18 @@ internal sealed class TurnDirector : IAsyncDisposable
     {
         foreach (var session in _active.Values.ToArray())
         {
-            await session.DisposeAsync();
+            await session.DisposeAsync().ConfigureAwait(false);
         }
 
         _active.Clear();
         foreach (var threadId in _threadMcp.Keys.ToArray())
         {
-            ClearMcp(threadId);
+            await ClearMcpAsync(threadId).ConfigureAwait(false);
+        }
+
+        if (_engine is IAsyncDisposable disposable)
+        {
+            await disposable.DisposeAsync().ConfigureAwait(false);
         }
     }
 

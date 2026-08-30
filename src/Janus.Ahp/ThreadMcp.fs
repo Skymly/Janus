@@ -5,7 +5,7 @@ open System
 let empty : ThreadMcpBinding list = []
 
 let attach (bindings: ThreadMcpBinding list) name command arguments =
-    bindings
+    (bindings |> List.filter (fun binding -> binding.Name <> name))
     @ [ { Name = name; Command = command; Args = arguments } ]
 
 let detach (bindings: ThreadMcpBinding list) name =

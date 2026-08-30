@@ -14,8 +14,11 @@ public sealed class McpStdioClient : IMcpClient
     private readonly Task _reader;
     private int _nextId;
     private bool _initialized;
+    private int _disposed;
 
     public string ServerName { get; }
+
+    public int ProcessId => _process.Id;
 
     private McpStdioClient(string serverName, Process process)
     {
@@ -105,6 +108,11 @@ public sealed class McpStdioClient : IMcpClient
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _lifetime.Cancel();
         try
         {
@@ -117,6 +125,17 @@ public sealed class McpStdioClient : IMcpClient
         {
         }
         catch (System.ComponentModel.Win32Exception)
+        {
+        }
+
+        try
+        {
+            if (!_process.HasExited)
+            {
+                await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+        }
+        catch
         {
         }
 

@@ -24,5 +24,6 @@
 
   <ItemGroup>
     <None Include="McpStdioFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="McpHangFixture.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
