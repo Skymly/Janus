@@ -226,7 +226,10 @@ public sealed class AcpAgent : IDisposable
                 .ConfigureAwait(false);
         }
 
-        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
+        await WriteAsync(
+                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["title"] = thread.Title }),
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task SessionPromptAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)

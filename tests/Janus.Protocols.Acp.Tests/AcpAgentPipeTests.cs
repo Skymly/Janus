@@ -122,6 +122,59 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionLoadReturnsThreadTitle()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-load-title-" + Guid.NewGuid().ToString("N"));
+        string namedId;
+        string folderId;
+        string folder;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            var named = await fixture.RequestAsync("session/new", new
+            {
+                cwd = fixture.Workspace,
+                title = "janus-0.53",
+                mcpServers = Array.Empty<object>()
+            });
+            namedId = named["sessionId"]!.GetValue<string>();
+            var loaded = await fixture.RequestAsync("session/load", new
+            {
+                sessionId = namedId,
+                cwd = fixture.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            Assert.Equal("janus-0.53", loaded["title"]!.GetValue<string>());
+
+            var defaulted = await fixture.RequestAsync("session/new", new
+            {
+                cwd = fixture.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            folderId = defaulted["sessionId"]!.GetValue<string>();
+            folder = Path.GetFileName(fixture.Workspace.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            var loadedFolder = await fixture.RequestAsync("session/load", new
+            {
+                sessionId = folderId,
+                cwd = fixture.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            Assert.Equal(folder, loadedFolder["title"]!.GetValue<string>());
+        }
+
+        await using var resumed = await AcpPipeFixture.StartAsync(data);
+        await resumed.RequestAsync("initialize", new { protocolVersion = 1 });
+        var again = await resumed.RequestAsync("session/load", new
+        {
+            sessionId = namedId,
+            cwd = resumed.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal("janus-0.53", again["title"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
