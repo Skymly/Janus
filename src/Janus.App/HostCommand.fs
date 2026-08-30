@@ -39,3 +39,7 @@ let detachMcp (client: IAhpClient) threadId name =
     let server = if String.IsNullOrWhiteSpace name then "desktop" else name.Trim()
     let mutable error = null
     finish (client.DetachThreadMcp(threadId, server, &error)) error "MCP detached." "Could not detach MCP."
+
+let clearQueue (client: IAhpClient) threadId =
+    let mutable error = null
+    finish (client.ClearQueue(threadId, &error)) error "Queue cleared." "Could not clear queue."

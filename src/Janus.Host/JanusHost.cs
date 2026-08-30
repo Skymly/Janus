@@ -262,6 +262,21 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool ClearQueue(string threadId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            error = null;
+            _turns.ClearQueue(threadId);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
         ResolveApproval(threadId, approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
 

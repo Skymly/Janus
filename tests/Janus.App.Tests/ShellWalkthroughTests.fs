@@ -1630,3 +1630,48 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Empty afterClear
     }
+
+[<Fact>]
+let userCanClearQueuedNextTurnWithoutAbortingCurrent () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-clear-queue-", ScriptedTurnEngine())
+                let host = harness.Host
+                data <- harness.Root
+                use client = host.Subscribe()
+                let mutable model, _ = init client harness.Workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update ClearQueue model)
+                Assert.Equal("Queue cleared.", model.Status)
+                model <- { model with Composer = "edit readme" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
+                model <- { model with Composer = "remember janus-0.42, do not write a file" }
+                model <- fst (update Queue model)
+                Assert.Equal("Queued next turn.", model.Status)
+                Assert.Equal("remember janus-0.42, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+                model <- fst (update ClearQueue model)
+                Assert.Equal("Queue cleared.", model.Status)
+                Assert.True(String.IsNullOrEmpty (requireThread threadId client).QueuedTextOrNull)
+                Assert.False(isNull (client.FindActiveTurn threadId))
+                model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
+                model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (client.FindActiveTurn threadId))
+                let doneThread = requireThread threadId client
+                Assert.Equal(1, doneThread.Turns.Length)
+                Assert.True(String.IsNullOrEmpty doneThread.QueuedTextOrNull)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        let resumedThread = resumed.FindThread threadId
+        Assert.NotNull resumedThread
+        Assert.Equal(1, resumedThread.Turns.Length)
+        Assert.True(String.IsNullOrEmpty resumedThread.QueuedTextOrNull)
+        let mutable error = null
+        Assert.True(resumed.TryStartTurn(threadId, "hello after resume", &error), error)
+    }

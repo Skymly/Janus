@@ -13,6 +13,7 @@ public class AhpMethodsTests
                 AhpMethods.ThreadCreate,
                 AhpMethods.TurnStart,
                 AhpMethods.TurnQueue,
+                AhpMethods.TurnQueueClear,
                 AhpMethods.TurnSteer,
                 AhpMethods.TurnInterrupt,
                 AhpMethods.ApprovalResolve,
