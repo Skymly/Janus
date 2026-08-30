@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using Janus.Ahp;
 using Janus.Host;
 using AhpAction = Janus.Ahp.Action;
-using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Protocols.Acp;
 
@@ -189,7 +188,7 @@ public sealed class AcpAgent : IDisposable
 
         var mode = ResolveMode(@params["mode"]?.GetValue<string>());
         var sessionId = _client.CreateThread(title, cwd, mode);
-        BindMcp(sessionId, @params["mcpServers"]);
+        SessionReconnect.BindMcp(_client, sessionId, @params["mcpServers"]);
         await WriteAsync(
                 JsonRpcNdjson.Success(Clone(id), new JsonObject
                 {
@@ -206,31 +205,21 @@ public sealed class AcpAgent : IDisposable
 
     private async Task SessionLoadAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
     {
-        if (raw is not JsonObject @params || string.IsNullOrWhiteSpace(@params["sessionId"]?.GetValue<string>()))
+        if (!SessionReconnect.TryOpen(_client, raw, out var opened, out var errorCode, out var error))
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), errorCode, error), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
-        var sessionId = @params["sessionId"]!.GetValue<string>();
-        var thread = _client.FindThread(sessionId);
-        if (thread is null)
-        {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."), cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        BindMcp(sessionId, @params["mcpServers"]);
-        foreach (var update in Replay(thread))
+        foreach (var update in SessionReconnect.Replay(opened.Thread))
         {
             await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), cancellationToken)
                 .ConfigureAwait(false);
         }
 
         await WriteAsync(
-                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["title"] = thread.Title }),
+                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["title"] = opened.Thread.Title }),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -342,23 +331,13 @@ public sealed class AcpAgent : IDisposable
 
     private async Task SessionResumeAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
     {
-        if (raw is not JsonObject @params || string.IsNullOrWhiteSpace(@params["sessionId"]?.GetValue<string>()))
+        if (!SessionReconnect.TryOpen(_client, raw, out _, out var errorCode, out var error))
         {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), errorCode, error), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
 
-        var sessionId = @params["sessionId"]!.GetValue<string>();
-        var thread = _client.FindThread(sessionId);
-        if (thread is null)
-        {
-            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."), cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        BindMcp(sessionId, @params["mcpServers"]);
         await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
     }
 
@@ -467,51 +446,6 @@ public sealed class AcpAgent : IDisposable
     {
         pending = null;
         return _prompts.TryGetValue(sessionId, out var queue) && queue.TryDequeue(out pending);
-    }
-
-    private IEnumerable<JsonObject> Replay(AhpThread thread)
-    {
-        foreach (var turn in thread.Turns)
-        {
-            foreach (var item in turn.Items)
-            {
-                if (ActionProjector.ToSessionUpdate(thread.Id, item, thread.Workspace) is { } update)
-                {
-                    yield return update;
-                }
-            }
-        }
-    }
-
-    private void BindMcp(string threadId, JsonNode? servers)
-    {
-        _client.ClearThreadMcp(threadId, out _);
-        if (servers is not JsonArray array)
-        {
-            return;
-        }
-
-        foreach (var item in array)
-        {
-            var name = item?["name"]?.GetValue<string>();
-            var command = item?["command"]?.GetValue<string>();
-            _client.AttachThreadMcp(
-                threadId,
-                string.IsNullOrWhiteSpace(name) ? "acp" : name,
-                command ?? "",
-                JoinArgs(item?["args"]),
-                out _);
-        }
-    }
-
-    private static string JoinArgs(JsonNode? args)
-    {
-        if (args is JsonArray array)
-        {
-            return string.Join(" ", array.Select(node => node?.GetValue<string>()).Where(value => !string.IsNullOrWhiteSpace(value)));
-        }
-
-        return args?.GetValue<string>() ?? "";
     }
 
     private static string ResolveMode(string? mode) =>
