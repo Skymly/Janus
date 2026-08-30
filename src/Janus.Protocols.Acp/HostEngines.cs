@@ -1,14 +1,27 @@
 using Janus.Host;
 using Janus.Runtime;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Protocols.Acp;
 
 public static class HostEngines
 {
-    public static ITurnEngine Create(bool fake, CompactSettings? compact = null) =>
-        new CompositeTurnEngine(
+    public static ITurnEngine Create(bool fake, CompactSettings? compact = null)
+    {
+        IChatClient? summarize = null;
+        if (!fake)
+        {
+            var settings = ChatClientFactory.FromEnvironment();
+            if (settings is not null)
+            {
+                summarize = ChatClientFactory.CreateChatClient(settings);
+            }
+        }
+
+        return new CompositeTurnEngine(
             ChatClientFactory.CreateEngine(fake, compact),
-            new ExternalAcpTurnEngine(LoopbackAcp.ConnectAsync, compact));
+            new ExternalAcpTurnEngine(LoopbackAcp.ConnectAsync, compact, summarize));
+    }
 
     public static Task<LocalAhpSession> ListenOrAttachAsync(
         bool fake,

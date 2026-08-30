@@ -12,7 +12,7 @@ public class HostCompactTests
         var data = Path.Combine(Path.GetTempPath(), "janus-host-compact-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
-        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        await using var host = new JanusHost(data, new ScriptedTurnEngine(new CompactSettings(CompactSettings.DefaultChars, "summary janus-0.24")));
             using var pair = new DualClient(host);
             var threadId = pair.A.CreateThread("Demo", workspace);
             Assert.True(pair.A.TryStartTurn(threadId, "edit readme", out _));
@@ -31,7 +31,7 @@ public class HostCompactTests
             await HostTurns.WaitFor(() => host.FindThread(threadId)!.Turns.Length == 2);
             await HostTurns.WaitFor(() => host.FindThread(threadId)!.Turns[1].Items.Any(item => item is Item.Compaction));
             var compaction = host.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().First();
-            Assert.False(string.IsNullOrWhiteSpace(compaction.summary));
+            Assert.Equal("summary janus-0.24", compaction.summary);
             pair.AssertSame(threadId, thread => thread.Turns.Length);
             Assert.Contains(pair.B.FindThread(threadId)!.Turns[1].Items, item => item is Item.Compaction);
     }
