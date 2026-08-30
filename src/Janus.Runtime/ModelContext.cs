@@ -4,36 +4,26 @@ namespace Janus.Runtime;
 
 public static class ModelContext
 {
-    public const int DefaultCompactChars = 32000;
+    public const int DefaultCompactChars = CompactSettings.DefaultChars;
     public const string SummarizeMarker = "Summarize the following conversation for later turns:";
-
-    public static int CompactChars()
-    {
-        var raw = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        return int.TryParse(raw, out var n) && n > 0 ? n : DefaultCompactChars;
-    }
-
-    public static string? InjectedSummary()
-    {
-        var summary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        return string.IsNullOrWhiteSpace(summary) ? null : summary;
-    }
 
     public static (List<ChatMessage> Messages, CompactionEvent? Compaction) Build(
         TurnRequest request,
-        string? summaryOverride = null)
+        string? summaryOverride = null,
+        CompactSettings? compact = null)
     {
+        compact ??= CompactSettings.FromEnvironment();
         var prefix = PrefixMessages(request);
         var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
         CompactionEvent? compaction = null;
-        var summary = InjectedSummary() ?? summaryOverride;
+        var summary = compact.Summary ?? summaryOverride;
         if (request.ForceCompact && summary is null)
         {
             summary = "Compacted.";
         }
 
         var messages = prefix;
-        if ((request.ForceCompact || mappedChars > CompactChars()) && summary is not null)
+        if ((request.ForceCompact || mappedChars > compact.Chars) && summary is not null)
         {
             var history = request.Prior;
             var through = history.Count == 0 ? request.TurnId : ThroughTurnId(history[^1]);
@@ -58,16 +48,17 @@ public static class ModelContext
         return (messages, compaction);
     }
 
-    public static bool ShouldAttemptModelSummary(TurnRequest request)
+    public static bool ShouldAttemptModelSummary(TurnRequest request, CompactSettings? compact = null)
     {
-        if (InjectedSummary() is not null)
+        compact ??= CompactSettings.FromEnvironment();
+        if (compact.Summary is not null)
         {
             return false;
         }
 
         var prefix = PrefixMessages(request);
         var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
-        return request.ForceCompact || mappedChars > CompactChars();
+        return request.ForceCompact || mappedChars > compact.Chars;
     }
 
     public static List<ChatMessage> SummarizeRequest(TurnRequest request)

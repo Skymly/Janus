@@ -39,18 +39,18 @@ public static class ChatClientFactory
             .AsIChatClient();
     }
 
-    public static ITurnEngine CreateEngine(bool forceFake = false)
+    public static ITurnEngine CreateEngine(bool forceFake = false, CompactSettings? compact = null)
     {
         if (!forceFake)
         {
             var settings = FromEnvironment();
             if (settings is not null)
             {
-                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClients());
+                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClients(), compact);
             }
         }
 
-        return new ScriptedTurnEngine();
+        return new ScriptedTurnEngine(compact);
     }
 
     public static IMcpClient? CreateMcpClient() =>

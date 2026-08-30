@@ -698,94 +698,78 @@ let codewordMemoryWalksFakeRuntime () =
 [<Fact>]
 let compactionRendersOnTurnAndSecondClient () =
     task {
-        let oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS")
-        let oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY")
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10")
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "summary janus-0.7")
-        try
-            let root = Path.Combine(Path.GetTempPath(), "janus-app-compact-" + Guid.NewGuid().ToString("N"))
-            let workspace = Path.Combine(root, "ws")
-            Directory.CreateDirectory workspace |> ignore
-            File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
+        let compact = CompactSettings(10, "summary janus-0.7")
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-compact-" + Guid.NewGuid().ToString("N"))
+        let workspace = Path.Combine(root, "ws")
+        Directory.CreateDirectory workspace |> ignore
+        File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
 
-            use host = new JanusHost(root, ScriptedTurnEngine())
-            use clientA = host.Subscribe()
-            use clientB = host.Subscribe()
-            let mutable a, _ = init clientA workspace
-            let mutable b, _ = init clientB workspace
-            a <- fst (update NewThread a)
-            let threadId = Option.get a.SelectedThreadId
+        use host = new JanusHost(root, ScriptedTurnEngine(compact))
+        use clientA = host.Subscribe()
+        use clientB = host.Subscribe()
+        let mutable a, _ = init clientA workspace
+        let mutable b, _ = init clientB workspace
+        a <- fst (update NewThread a)
+        let threadId = Option.get a.SelectedThreadId
 
-            a <- { a with Composer = "edit readme" }
-            a <- fst (update Send a)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
-            a <- fst (update (Approve(threadId, pendingId "Write" threadId clientA, true)) a)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
-            a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (clientA.FindActiveTurn threadId))
+        a <- { a with Composer = "edit readme" }
+        a <- fst (update Send a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
+        a <- fst (update (Approve(threadId, pendingId "Write" threadId clientA, true)) a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+        a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (clientA.FindActiveTurn threadId))
 
-            a <- { a with Composer = "continue" }
-            a <- fst (update Send a)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
-            b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
-            a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-                isNull (clientA.FindActiveTurn threadId) && isNull (clientB.FindActiveTurn threadId))
+        a <- { a with Composer = "continue" }
+        a <- fst (update Send a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
+        b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
+        a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+            isNull (clientA.FindActiveTurn threadId) && isNull (clientB.FindActiveTurn threadId))
 
-            let compactionA =
-                (requireThread threadId clientA).Turns
-                |> List.collect (fun turn -> turn.Items)
-                |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
-            let compactionB =
-                (requireThread threadId clientB).Turns
-                |> List.collect (fun turn -> turn.Items)
-                |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
-            Assert.Equal("summary janus-0.7", compactionA)
-            Assert.Equal(compactionA, compactionB)
-            Assert.True(obj.ReferenceEquals(clientA.Snapshot, clientA.Snapshot))
-            view a ignore |> ignore
-            view b ignore |> ignore
-        finally
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars)
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary)
+        let compactionA =
+            (requireThread threadId clientA).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
+        let compactionB =
+            (requireThread threadId clientB).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
+        Assert.Equal("summary janus-0.7", compactionA)
+        Assert.Equal(compactionA, compactionB)
+        Assert.True(obj.ReferenceEquals(clientA.Snapshot, clientA.Snapshot))
+        view a ignore |> ignore
+        view b ignore |> ignore
     }
-
-
 
 [<Fact>]
 let compactionRendersWithoutInjectedSummary () =
     task {
-        let oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS")
-        let oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY")
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10")
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null)
-        try
-            let root = Path.Combine(Path.GetTempPath(), "janus-app-summarize-" + Guid.NewGuid().ToString("N"))
-            Directory.CreateDirectory root |> ignore
-            use host = new JanusHost(root, new CodingLiteTurnEngine(new CodewordChatClient()))
-            use client = host.Subscribe()
-            let mutable model, _ = init client root
-            model <- fst (update NewThread model)
-            let threadId = Option.get model.SelectedThreadId
+        let compact = CompactSettings(10, Unchecked.defaultof<string>)
+        let root = Path.Combine(Path.GetTempPath(), "janus-app-summarize-" + Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory root |> ignore
+        use host = new JanusHost(root, new CodingLiteTurnEngine(new CodewordChatClient(), compact = compact))
+        use client = host.Subscribe()
+        let mutable model, _ = init client root
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
 
-            model <- { model with Composer = "remember janus-0.7 " + String('x', 40) }
-            model <- fst (update Send model)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+        model <- { model with Composer = "remember janus-0.7 " + String('x', 40) }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-            model <- { model with Composer = "continue" }
-            model <- fst (update Send model)
-            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
+        model <- { model with Composer = "continue" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-            let summary =
-                (requireThread threadId client).Turns
-                |> List.collect (fun turn -> turn.Items)
-                |> List.pick (function Compaction(_, text, _) -> Some text | _ -> None)
-            Assert.False(String.IsNullOrWhiteSpace summary)
-            view model ignore |> ignore
-        finally
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars)
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary)
+        let summary =
+            (requireThread threadId client).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.pick (function Compaction(_, text, _) -> Some text | _ -> None)
+        Assert.False(String.IsNullOrWhiteSpace summary)
+        view model ignore |> ignore
     }
 
 [<Fact>]

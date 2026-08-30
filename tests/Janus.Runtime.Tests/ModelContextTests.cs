@@ -5,8 +5,6 @@ namespace Janus.Runtime.Tests;
 
 public class ModelContextTests
 {
-    private static readonly SemaphoreSlim EnvLock = new(1, 1);
-
     [Fact]
     public void PrefixMapsUserAndAgentWithoutKindStrings()
     {
@@ -65,79 +63,40 @@ public class ModelContextTests
     }
 
     [Fact]
-    public async Task InjectedSummaryShortCircuitsModelSummarize()
+    public void InjectedSummaryShortCircuitsModelSummarize()
     {
-        await EnvLock.WaitAsync();
-        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "injected");
-        try
-        {
-            var request = Request(
-                HistoryItem.User("turn1", new string('x', 40)),
-                HistoryItem.Agent("turn1", "ok"));
-            Assert.False(ModelContext.ShouldAttemptModelSummary(request));
-            var (messages, compaction) = ModelContext.Build(request);
-            Assert.Equal("injected", compaction!.Summary);
-            Assert.Equal("turn1", compaction.CompactedThroughTurnId);
-            Assert.Equal("injected", messages[0].Text);
-            Assert.Equal("next", messages[^1].Text);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
-            EnvLock.Release();
-        }
+        var compact = new CompactSettings(10, "injected");
+        var request = Request(
+            HistoryItem.User("turn1", new string('x', 40)),
+            HistoryItem.Agent("turn1", "ok"));
+        Assert.False(ModelContext.ShouldAttemptModelSummary(request, compact));
+        var (messages, compaction) = ModelContext.Build(request, compact: compact);
+        Assert.Equal("injected", compaction!.Summary);
+        Assert.Equal("turn1", compaction.CompactedThroughTurnId);
+        Assert.Equal("injected", messages[0].Text);
+        Assert.Equal("next", messages[^1].Text);
     }
 
     [Fact]
-    public async Task CompactionThroughUsesCompactedThroughTurnId()
+    public void CompactionThroughUsesCompactedThroughTurnId()
     {
-        await EnvLock.WaitAsync();
-        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "injected");
-        try
-        {
-            var request = Request(HistoryItem.Compaction("turn2", new string('x', 40), "turn1"));
-            var (_, compaction) = ModelContext.Build(request);
-            Assert.Equal("turn1", compaction!.CompactedThroughTurnId);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
-            EnvLock.Release();
-        }
+        var compact = new CompactSettings(10, "injected");
+        var request = Request(HistoryItem.Compaction("turn2", new string('x', 40), "turn1"));
+        var (_, compaction) = ModelContext.Build(request, compact: compact);
+        Assert.Equal("turn1", compaction!.CompactedThroughTurnId);
     }
 
     [Fact]
-    public async Task ForceCompactIgnoresCharThreshold()
+    public void ForceCompactIgnoresCharThreshold()
     {
-        await EnvLock.WaitAsync();
-        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "32000");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", "forced-summary");
-        try
-        {
-            var history = new HistoryItem[] { HistoryItem.User("turn1", "hi"), HistoryItem.Agent("turn1", "ok") };
-            var request = new TurnRequest("t1", "turn9", Path.GetTempPath(), "next", new CodingLiteMode(), history, true);
-            Assert.False(ModelContext.ShouldAttemptModelSummary(request));
-            var (messages, compaction) = ModelContext.Build(request);
-            Assert.Equal("forced-summary", compaction!.Summary);
-            Assert.Equal("forced-summary", messages[0].Text);
-            Assert.Equal("next", messages[^1].Text);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
-            EnvLock.Release();
-        }
+        var compact = new CompactSettings(32000, "forced-summary");
+        var history = new HistoryItem[] { HistoryItem.User("turn1", "hi"), HistoryItem.Agent("turn1", "ok") };
+        var request = new TurnRequest("t1", "turn9", Path.GetTempPath(), "next", new CodingLiteMode(), history, true);
+        Assert.False(ModelContext.ShouldAttemptModelSummary(request, compact));
+        var (messages, compaction) = ModelContext.Build(request, compact: compact);
+        Assert.Equal("forced-summary", compaction!.Summary);
+        Assert.Equal("forced-summary", messages[0].Text);
+        Assert.Equal("next", messages[^1].Text);
     }
 
     private static TurnRequest Request(params HistoryItem[] history) =>

@@ -10,17 +10,19 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
     private readonly IChatClient _client;
     private readonly IMode _mode;
     private readonly IReadOnlyList<IMcpClient> _mcp;
+    private readonly CompactSettings _compact;
 
-    public CodingLiteTurnEngine(IChatClient client, IMode? mode = null, IMcpClient? mcp = null)
-        : this(client, mode, mcp is null ? Array.Empty<IMcpClient>() : [mcp])
+    public CodingLiteTurnEngine(IChatClient client, IMode? mode = null, IMcpClient? mcp = null, CompactSettings? compact = null)
+        : this(client, mode, mcp is null ? Array.Empty<IMcpClient>() : [mcp], compact)
     {
     }
 
-    public CodingLiteTurnEngine(IChatClient client, IMode? mode, IReadOnlyList<IMcpClient> mcp)
+    public CodingLiteTurnEngine(IChatClient client, IMode? mode, IReadOnlyList<IMcpClient> mcp, CompactSettings? compact = null)
     {
         _mode = mode ?? new CodingLiteMode();
         _client = client;
         _mcp = mcp;
+        _compact = compact ?? CompactSettings.FromEnvironment();
     }
 
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
@@ -87,8 +89,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                 .UseFunctionInvocation()
                 .Build();
 
-            var (messages, compaction) = ModelContext.Build(request);
-            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request))
+            var (messages, compaction) = ModelContext.Build(request, compact: _compact);
+            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request, _compact))
             {
                 try
                 {
@@ -99,7 +101,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine
                     var summary = summarized.Text;
                     if (!string.IsNullOrWhiteSpace(summary))
                     {
-                        (messages, compaction) = ModelContext.Build(request, summary);
+                        (messages, compaction) = ModelContext.Build(request, summary, _compact);
                     }
                 }
                 catch (Exception)

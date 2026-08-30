@@ -2,6 +2,13 @@ namespace Janus.Runtime;
 
 public sealed class ScriptedTurnEngine : ITurnEngine
 {
+    private readonly CompactSettings _compact;
+
+    public ScriptedTurnEngine(CompactSettings? compact = null)
+    {
+        _compact = compact ?? CompactSettings.FromEnvironment();
+    }
+
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
         ApprovalGate approvals,
@@ -22,7 +29,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         var planId = request.TurnId + ":plan";
 
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-        var (_, compaction) = ModelContext.Build(request);
+        var (_, compaction) = ModelContext.Build(request, compact: _compact);
         if (compaction is not null)
         {
             yield return compaction;

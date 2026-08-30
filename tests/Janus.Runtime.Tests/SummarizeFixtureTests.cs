@@ -6,43 +6,27 @@ namespace Janus.Runtime.Tests;
 
 public class SummarizeFixtureTests
 {
-    private static readonly SemaphoreSlim EnvLock = new(1, 1);
-
     [Fact]
     public async Task RecordsSummarizeCallThenSampleStartingWithSummary()
     {
-        await EnvLock.WaitAsync();
-        var oldChars = Environment.GetEnvironmentVariable("JANUS_COMPACT_CHARS");
-        var oldSummary = Environment.GetEnvironmentVariable("JANUS_COMPACT_SUMMARY");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", "10");
-        Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", null);
-        try
+        var client = new SplitCallChatClient();
+        var engine = new CodingLiteTurnEngine(client, compact: new CompactSettings(10, null));
+        HistoryItem[] history =
         {
-            var client = new SplitCallChatClient();
-            var engine = new CodingLiteTurnEngine(client);
-            HistoryItem[] history =
-            {
-                HistoryItem.User("turn1", "remember janus-0.9 " + new string('x', 40)),
-                HistoryItem.Agent("turn1", "ok")
-            };
-            var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what is the codeword?", new CodingLiteMode(), history);
-            await foreach (var _ in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
-            {
-            }
+            HistoryItem.User("turn1", "remember janus-0.9 " + new string('x', 40)),
+            HistoryItem.Agent("turn1", "ok")
+        };
+        var request = new TurnRequest("t1", "turn2", Path.GetTempPath(), "what is the codeword?", new CodingLiteMode(), history);
+        await foreach (var _ in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+        {
+        }
 
-            var summarize = Assert.Single(client.ResponseCalls);
-            Assert.Contains(ModelContext.SummarizeMarker, summarize[0].Text);
-            Assert.True(client.ResponseToolsCount is 0);
-            var sample = Assert.Single(client.StreamCalls);
-            Assert.Equal("summary janus-0.9", sample[0].Text);
-            Assert.Equal("what is the codeword?", sample[^1].Text);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_CHARS", oldChars);
-            Environment.SetEnvironmentVariable("JANUS_COMPACT_SUMMARY", oldSummary);
-            EnvLock.Release();
-        }
+        var summarize = Assert.Single(client.ResponseCalls);
+        Assert.Contains(ModelContext.SummarizeMarker, summarize[0].Text);
+        Assert.True(client.ResponseToolsCount is 0);
+        var sample = Assert.Single(client.StreamCalls);
+        Assert.Equal("summary janus-0.9", sample[0].Text);
+        Assert.Equal("what is the codeword?", sample[^1].Text);
     }
 
     private sealed class SplitCallChatClient : IChatClient
