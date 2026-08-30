@@ -321,6 +321,8 @@ let toDto action =
         { emptyDto with Type = "ThreadMcpCleared"; ThreadId = threadId }
     | ThreadMcpDetached(threadId, name) ->
         { emptyDto with Type = "ThreadMcpDetached"; ThreadId = threadId; Title = name }
+    | ThreadGrantRevoked(threadId, kind) ->
+        { emptyDto with Type = "ThreadGrantRevoked"; ThreadId = threadId; Kind = kind }
 
 let ofDto dto =
     match dto.Type with
@@ -346,6 +348,7 @@ let ofDto dto =
     | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, dto.Text)
     | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
     | "ThreadMcpDetached" -> ThreadMcpDetached(dto.ThreadId, dto.Title)
+    | "ThreadGrantRevoked" -> ThreadGrantRevoked(dto.ThreadId, dto.Kind)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
@@ -379,6 +382,7 @@ type ThreadDto =
       McpCommand: string
       McpArgs: string
       McpBindings: ThreadMcpBindingDto[]
+      ForgottenKinds: string[]
       Turns: TurnDto[] }
 
 [<CLIMutable>]
@@ -445,6 +449,7 @@ let private threadToDto (thread: Thread) : ThreadDto =
         ThreadMcp.encode thread.McpBindings
         |> Array.map (fun binding ->
             { Name = binding.Name; Command = binding.Command; Args = binding.Args })
+      ForgottenKinds = thread.ForgottenKinds |> List.toArray
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
 let private threadFromDto (dto: ThreadDto) : Thread =
@@ -459,7 +464,8 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         let rows =
             arr dto.McpBindings
             |> Array.map (fun row -> ThreadMcp.binding row.Name row.Command row.Args)
-        ThreadMcp.decode rows dto.McpName dto.McpCommand dto.McpArgs }
+        ThreadMcp.decode rows dto.McpName dto.McpCommand dto.McpArgs
+      ForgottenKinds = arr dto.ForgottenKinds |> Array.toList }
 
 let private changesetToDto (changeset: Changeset) : ChangesetDto =
     { Id = changeset.Id

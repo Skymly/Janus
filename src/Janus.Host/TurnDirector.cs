@@ -292,6 +292,19 @@ internal sealed class TurnDirector : IAsyncDisposable
         _apply(AhpAction.NewThreadPromptConsumed(threadId));
     }
 
+    public void RevokeGrant(string threadId, string kindName)
+    {
+        if (!_active.TryGetValue(threadId, out var live))
+        {
+            return;
+        }
+
+        if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
+        {
+            live.Approvals.Revoke(threadId, kind);
+        }
+    }
+
     private void ConsumeQueue(string threadId)
     {
         var thread = _session().TryThreadOrNull(threadId);

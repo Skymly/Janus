@@ -25,6 +25,7 @@ internal static class AhpMethods
     public const string ThreadMcpAttach = "thread/mcp-attach";
     public const string ThreadMcpClear = "thread/mcp-clear";
     public const string ThreadMcpDetach = "thread/mcp-detach";
+    public const string ThreadGrantForget = "thread/grant-forget";
 
     public static readonly string[] HostMethodNames =
     [
@@ -45,7 +46,8 @@ internal static class AhpMethods
         ThreadCompact,
         ThreadMcpAttach,
         ThreadMcpClear,
-        ThreadMcpDetach
+        ThreadMcpDetach,
+        ThreadGrantForget
     ];
 
     public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
@@ -120,6 +122,9 @@ internal static class AhpMethods
                     out var detachError)
                 ? OkResult.Success()
                 : OkResult.Fail(detachError),
+            ThreadGrantForget => host.ForgetThreadGrant(ReadString(@params, "threadId"), out var forgetError)
+                ? OkResult.Success()
+                : OkResult.Fail(forgetError),
             _ => OkResult.Fail("Unknown method: " + method)
         };
 

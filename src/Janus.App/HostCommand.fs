@@ -55,3 +55,7 @@ let dropQueue (client: IAhpClient) threadId =
 let stopTurn (client: IAhpClient) threadId =
     let mutable error = null
     finish (client.StopTurn(threadId, &error)) error "Turn stopped." "Could not stop turn."
+
+let forgetGrant (client: IAhpClient) threadId =
+    let mutable error = null
+    finish (client.ForgetThreadGrant(threadId, &error)) error "Grant forgotten." "Could not forget grant."

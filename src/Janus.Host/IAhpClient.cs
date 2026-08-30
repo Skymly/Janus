@@ -51,6 +51,8 @@ public interface IAhpClient
 
     bool DetachThreadMcp(string threadId, string name, out string? error);
 
+    bool ForgetThreadGrant(string threadId, out string? error);
+
     bool IsTurnActive(string threadId);
 
     AhpThread? FindThread(string threadId);
