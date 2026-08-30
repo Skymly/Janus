@@ -558,6 +558,70 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionCompactStartsCompactTurnWithCompactionItem()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-set-compact-" + Guid.NewGuid().ToString("N"));
+        var engine = new ScriptedTurnEngine(new CompactSettings(CompactSettings.DefaultChars, "summary janus-0.67"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data, engine))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["compact"]);
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+
+            var empty = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/compact", new { sessionId }));
+            Assert.Contains("Nothing to compact", empty.Message, StringComparison.OrdinalIgnoreCase);
+
+            var prompt = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+
+            var busyPrompt = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "edit readme" } }
+            });
+            await WaitForHost(() => first.Host.IsTurnActive(sessionId));
+            var busy = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/compact", new { sessionId }));
+            Assert.Contains("progress", busy.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.True(first.Host.IsTurnActive(sessionId));
+            await first.NotifyAsync("session/cancel", new { sessionId });
+            var cancelled = await busyPrompt;
+            Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+
+            var compact = await first.RequestAsync("session/compact", new { sessionId });
+            Assert.Empty(compact);
+            await DrainUntilAsync(
+                first,
+                () => first.Host.FindThread(sessionId)!.Turns.SelectMany(turn => turn.Items).OfType<Janus.Ahp.Item.Compaction>().Any()
+                    && first.Host.FindActiveTurn(sessionId) is null,
+                Task.Delay(TimeSpan.FromSeconds(20)));
+            var compaction = first.Host.FindThread(sessionId)!.Turns.SelectMany(turn => turn.Items).OfType<Janus.Ahp.Item.Compaction>().Single();
+            Assert.Equal("summary janus-0.67", compaction.summary);
+            Assert.Contains("edit readme", first.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().Select(item => item.text));
+
+            using var observer = first.Host.Subscribe();
+            Assert.Contains(observer.FindThread(sessionId)!.Turns.SelectMany(turn => turn.Items), item => item is Janus.Ahp.Item.Compaction);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/compact", new { }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/compact", new { sessionId = "missing" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Contains(restarted.Host.FindThread(sessionId)!.Turns.SelectMany(turn => turn.Items), item => item is Janus.Ahp.Item.Compaction);
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
