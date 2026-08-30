@@ -14,6 +14,7 @@ public sealed class AcpAgent : IDisposable
     private readonly SemaphoreSlim _write = new(1, 1);
     private readonly ConcurrentDictionary<string, List<PendingPrompt>> _prompts = new();
     private readonly ConcurrentDictionary<string, Queue<string>> _claims = new();
+    private readonly ConcurrentDictionary<string, object> _sessionGates = new();
     private readonly object _promptGate = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _clientReplies = new();
     private StreamWriter? _output;
@@ -255,15 +256,10 @@ public sealed class AcpAgent : IDisposable
         var pending = new PendingPrompt(Clone(id) ?? JsonValue.Create(0)!);
         string? error = null;
         var queued = false;
-        bool busy;
-        lock (_promptGate)
+        lock (SessionGate(sessionId))
         {
-            busy = _client.IsTurnActive(sessionId) || HasPending(sessionId);
-        }
-
-        if (busy)
-        {
-            if (_client.QueueTurn(sessionId, text, out error))
+            var busy = _client.IsTurnActive(sessionId) || HasPending(sessionId);
+            if (busy)
             {
                 lock (_promptGate)
                 {
@@ -271,27 +267,45 @@ public sealed class AcpAgent : IDisposable
                     Claim(sessionId, text);
                 }
 
-                queued = true;
-            }
-        }
-        else if (_client.TryStartTurn(sessionId, text, out error))
-        {
-            lock (_promptGate)
-            {
-                Enqueue(sessionId, pending);
-                Claim(sessionId, text);
-                var turnId = _client.FindActiveTurn(sessionId)?.Id;
-                if (turnId is not null
-                    && _claims.TryGetValue(sessionId, out var claims)
-                    && claims.Count > 0
-                    && claims.Peek() == text)
+                if (_client.QueueTurn(sessionId, text, out error))
                 {
-                    claims.Dequeue();
-                    pending.TurnId = turnId;
+                    queued = true;
+                }
+                else
+                {
+                    lock (_promptGate)
+                    {
+                        RemovePrompt(sessionId, pending);
+                        DropClaim(sessionId, text);
+                    }
                 }
             }
+            else
+            {
+                lock (_promptGate)
+                {
+                    Enqueue(sessionId, pending);
+                    Claim(sessionId, text);
+                }
 
-            queued = true;
+                if (_client.TryStartTurn(sessionId, text, out error))
+                {
+                    lock (_promptGate)
+                    {
+                        BindActivePrompt(sessionId, pending, text);
+                    }
+
+                    queued = true;
+                }
+                else
+                {
+                    lock (_promptGate)
+                    {
+                        RemovePrompt(sessionId, pending);
+                        DropClaim(sessionId, text);
+                    }
+                }
+            }
         }
 
         if (queued)
@@ -443,6 +457,8 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
+    private object SessionGate(string sessionId) => _sessionGates.GetOrAdd(sessionId, _ => new object());
+
     private void BindPrompt(string sessionId, string turnId, string userText)
     {
         lock (_promptGate)
@@ -464,6 +480,26 @@ public sealed class AcpAgent : IDisposable
                 pending.TurnId = turnId;
             }
         }
+    }
+
+    private void BindActivePrompt(string sessionId, PendingPrompt pending, string text)
+    {
+        if (pending.TurnId is not null)
+        {
+            return;
+        }
+
+        var turnId = _client.FindActiveTurn(sessionId)?.Id;
+        if (turnId is null
+            || !_claims.TryGetValue(sessionId, out var claims)
+            || claims.Count == 0
+            || claims.Peek() != text)
+        {
+            return;
+        }
+
+        claims.Dequeue();
+        pending.TurnId = turnId;
     }
 
     private async Task CompletePromptForTurnAsync(string sessionId, string turnId, string stopReason)
@@ -534,6 +570,42 @@ public sealed class AcpAgent : IDisposable
     private void Claim(string sessionId, string text)
     {
         _claims.GetOrAdd(sessionId, _ => new Queue<string>()).Enqueue(text);
+    }
+
+    private void RemovePrompt(string sessionId, PendingPrompt pending)
+    {
+        if (_prompts.TryGetValue(sessionId, out var list))
+        {
+            list.Remove(pending);
+        }
+    }
+
+    private void DropClaim(string sessionId, string text)
+    {
+        if (!_claims.TryGetValue(sessionId, out var claims) || claims.Count == 0)
+        {
+            return;
+        }
+
+        if (claims.Peek() == text)
+        {
+            claims.Dequeue();
+            return;
+        }
+
+        var rest = claims.ToList();
+        var index = rest.LastIndexOf(text);
+        if (index < 0)
+        {
+            return;
+        }
+
+        rest.RemoveAt(index);
+        claims.Clear();
+        foreach (var item in rest)
+        {
+            claims.Enqueue(item);
+        }
     }
 
     private static string ResolveMode(string? mode) =>
