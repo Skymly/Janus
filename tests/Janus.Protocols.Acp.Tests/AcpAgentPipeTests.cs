@@ -89,6 +89,39 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionNewUsesOptionalTitleAndFallsBackToFolder()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-title-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            var named = await fixture.RequestAsync("session/new", new
+            {
+                cwd = fixture.Workspace,
+                title = "janus-0.51",
+                mcpServers = Array.Empty<object>()
+            });
+            sessionId = named["sessionId"]!.GetValue<string>();
+            Assert.Equal("janus-0.51", fixture.Host.FindThread(sessionId)!.Title);
+            using var observer = fixture.Host.Subscribe();
+            Assert.Equal("janus-0.51", observer.FindThread(sessionId)!.Title);
+
+            var defaulted = await fixture.RequestAsync("session/new", new
+            {
+                cwd = fixture.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            var folder = Path.GetFileName(fixture.Workspace.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            Assert.Equal(folder, fixture.Host.FindThread(defaulted["sessionId"]!.GetValue<string>())!.Title);
+        }
+
+        await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Equal("janus-0.51", resumed.FindThread(sessionId)!.Title);
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
