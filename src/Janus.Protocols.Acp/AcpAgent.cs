@@ -149,6 +149,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionClose:
                     await SessionCloseAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
+                case AcpInbound.SessionResume:
+                    await SessionResumeAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -337,6 +340,28 @@ public sealed class AcpAgent : IDisposable
         await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
     }
 
+    private async Task SessionResumeAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        if (raw is not JsonObject @params || string.IsNullOrWhiteSpace(@params["sessionId"]?.GetValue<string>()))
+        {
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var sessionId = @params["sessionId"]!.GetValue<string>();
+        var thread = _client.FindThread(sessionId);
+        if (thread is null)
+        {
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        BindMcp(sessionId, @params["mcpServers"]);
+        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
+    }
+
     private void OnActionApplied(object? sender, AhpAction action) => _ = HandleActionAsync(action);
 
     private async Task HandleActionAsync(AhpAction action)
@@ -506,6 +531,10 @@ public sealed class AcpAgent : IDisposable
         {
             ["loadSession"] = true,
             ["promptCapabilities"] = new JsonObject(),
+            ["sessionCapabilities"] = new JsonObject
+            {
+                ["resume"] = new JsonObject()
+            },
             ["sessionModes"] = AvailableModes()
         },
         ["agentInfo"] = new JsonObject

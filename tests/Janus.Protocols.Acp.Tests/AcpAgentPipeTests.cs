@@ -37,6 +37,7 @@ public class AcpAgentPipeTests
         Assert.False(capabilities.ContainsKey("auth"));
         Assert.False(capabilities.ContainsKey("queue"));
         Assert.False(HasDeclaredAuth(result));
+        Assert.NotNull(capabilities["sessionCapabilities"]!["resume"]);
 
         var modeIds = capabilities["sessionModes"]!.AsArray()
             .Select(mode => mode!["id"]!.GetValue<string>())
@@ -172,6 +173,81 @@ public class AcpAgentPipeTests
             mcpServers = Array.Empty<object>()
         });
         Assert.Equal("janus-0.53", again["title"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task SessionResumeReconnectsWithoutReplayingHistory()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-resume-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["resume"]);
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "edit readme" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            Assert.Single(first.Host.FindThread(sessionId)!.Turns);
+
+            first.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update");
+            var resumed = await first.RequestAsync("session/resume", new
+            {
+                sessionId,
+                cwd = first.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            Assert.Empty(resumed);
+            var replayed = first.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update");
+            Assert.Empty(replayed);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/resume", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/resume", new
+                {
+                    sessionId = "missing",
+                    cwd = first.Workspace,
+                    mcpServers = Array.Empty<object>()
+                }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+
+            var loaded = await first.RequestAsync("session/load", new
+            {
+                sessionId,
+                cwd = first.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            Assert.Equal(first.Host.FindThread(sessionId)!.Title, loaded["title"]!.GetValue<string>());
+            var loadReplay = first.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update")
+                .Select(message => message["params"]!["update"]!["sessionUpdate"]!.GetValue<string>())
+                .ToList();
+            Assert.Contains("user_message_chunk", loadReplay);
+
+            var next = await first.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "remember janus-0.54" }]);
+            Assert.Equal("end_turn", next.Result["stopReason"]!.GetValue<string>());
+            Assert.Equal(2, first.Host.FindThread(sessionId)!.Turns.Length);
+            using var observer = first.Host.Subscribe();
+            Assert.Equal(2, observer.FindThread(sessionId)!.Turns.Length);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        await restarted.RequestAsync("session/resume", new
+        {
+            sessionId,
+            cwd = restarted.Workspace,
+            mcpServers = Array.Empty<object>()
+        });
+        var afterRestart = restarted.TakeInbox(message => message["method"]?.GetValue<string>() == "session/update");
+        Assert.Empty(afterRestart);
+        var continued = await restarted.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "still there" }]);
+        Assert.Equal("end_turn", continued.Result["stopReason"]!.GetValue<string>());
+        Assert.Equal(3, restarted.Host.FindThread(sessionId)!.Turns.Length);
     }
 
     [Fact]
