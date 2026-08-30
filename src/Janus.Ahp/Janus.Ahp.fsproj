@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="ThreadQueue.fs" />
     <Compile Include="Types.fs" />
+    <Compile Include="ThreadGrants.fs" />
     <Compile Include="ThreadMcp.fs" />
     <Compile Include="Reducer.fs" />
     <Compile Include="Codec.fs" />

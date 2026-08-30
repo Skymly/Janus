@@ -519,7 +519,7 @@ let view (model: Model) dispatch =
                                         ]
                                         Button.create [
                                             Button.content "Forget grant"
-                                            Button.isEnabled (not (List.isEmpty thread.GrantedKinds))
+                                            Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
                                             Button.onClick (fun _ -> dispatch ForgetGrant)
                                         ]
                                     ]

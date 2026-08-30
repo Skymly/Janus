@@ -188,7 +188,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                                     | _ -> None)
                             match kind with
                             | Some granted ->
-                                { next with ForgottenKinds = next.ForgottenKinds |> List.filter ((<>) granted) }
+                                { next with ForgottenKinds = ThreadGrants.remember next.ForgottenKinds granted }
                             | None -> next
                         | _ -> next
                     replaceThread session next))
@@ -346,11 +346,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
     | ThreadGrantRevoked(threadId, kind) ->
         requireThread session threadId
         |> Result.map (fun thread ->
-            let revoked =
-                if System.String.IsNullOrWhiteSpace kind then thread.ForgottenKinds
-                elif List.contains kind thread.ForgottenKinds then thread.ForgottenKinds
-                else thread.ForgottenKinds @ [ kind ]
-            replaceThread session { thread with ForgottenKinds = revoked })
+            replaceThread session { thread with ForgottenKinds = ThreadGrants.forget thread.ForgottenKinds kind })
 
 let apply session action =
     match reduce session action with

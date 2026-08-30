@@ -109,7 +109,7 @@ let acceptForSessionMarksApprovalAndThreadGrant () =
     | Approval(_, "ap1", "WriteFile", _, AcceptedForSession) -> ()
     | other -> failwithf "expected AcceptedForSession approval, got %A" other
 
-    Assert.Equal<string list>([ "WriteFile" ], thread.GrantedKinds)
+    Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.live thread)
 
     let replayed =
         Reducer.replay
@@ -118,7 +118,7 @@ let acceptForSessionMarksApprovalAndThreadGrant () =
               ItemUpserted("t1", "turn1", Approval("ap1", "ap1", "WriteFile", "write file", ApprovalStatus.Pending))
               ApprovalResolved("t1", "turn1", "ap1", AcceptForSession) ]
 
-    Assert.Equal<string list>([ "WriteFile" ], (Option.get (replayed.TryThread "t1")).GrantedKinds)
+    Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.live (Option.get (replayed.TryThread "t1")))
 
 [<Fact>]
 let acceptOnceDoesNotGrantTheThread () =
@@ -131,7 +131,7 @@ let acceptOnceDoesNotGrantTheThread () =
     | Approval(_, "ap1", "WriteFile", _, Accepted) -> ()
     | other -> failwithf "expected Accepted approval, got %A" other
 
-    Assert.Empty(thread.GrantedKinds)
+    Assert.Empty(ThreadGrants.live thread)
 
 [<Fact>]
 let acceptForSessionOnCompletedTurnDoesNotGrant () =
@@ -145,7 +145,7 @@ let acceptForSessionOnCompletedTurnDoesNotGrant () =
     | other -> failwithf "expected TurnNotActive, got %A" other
 
     let after = Option.get (session.TryThread "t1")
-    Assert.Empty(after.GrantedKinds)
+    Assert.Empty(ThreadGrants.live after)
     Assert.Equal(string before.Turns.Head.Items, string after.Turns.Head.Items)
 
 [<Fact>]
@@ -160,7 +160,7 @@ let acceptForSessionOnAbortedTurnDoesNotGrant () =
     | other -> failwithf "expected TurnNotActive, got %A" other
 
     let after = Option.get (session.TryThread "t1")
-    Assert.Empty(after.GrantedKinds)
+    Assert.Empty(ThreadGrants.live after)
     Assert.Equal(string before.Turns.Head.Items, string after.Turns.Head.Items)
     Assert.True(after.Turns.Head.Status.IsAborted)
 
