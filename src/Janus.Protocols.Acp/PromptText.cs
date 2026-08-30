@@ -29,6 +29,14 @@ public static class PromptText
                     }
 
                     break;
+                case "resource":
+                    var embedded = content["resource"]?["text"]?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(embedded))
+                    {
+                        parts.Add(embedded);
+                    }
+
+                    break;
                 case "image":
                     var mime = content["mimeType"]?.GetValue<string>();
                     parts.Add(string.IsNullOrWhiteSpace(mime) ? "image" : mime);
