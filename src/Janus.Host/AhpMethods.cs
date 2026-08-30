@@ -17,6 +17,8 @@ internal static class AhpMethods
     public const string ThreadRollback = "thread/rollback";
     public const string ThreadSetTitle = "thread/set-title";
     public const string ThreadCompact = "thread/compact";
+    public const string ThreadMcpAttach = "thread/mcp-attach";
+    public const string ThreadMcpClear = "thread/mcp-clear";
 
     public static readonly string[] HostMethodNames =
     [
@@ -29,7 +31,9 @@ internal static class AhpMethods
         ThreadFork,
         ThreadRollback,
         ThreadSetTitle,
-        ThreadCompact
+        ThreadCompact,
+        ThreadMcpAttach,
+        ThreadMcpClear
     ];
 
     public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
@@ -69,6 +73,17 @@ internal static class AhpMethods
             ThreadCompact => host.CompactThread(ReadString(@params, "threadId"), out var compactError)
                 ? OkResult.Success()
                 : OkResult.Fail(compactError),
+            ThreadMcpAttach => host.AttachThreadMcp(
+                    ReadString(@params, "threadId"),
+                    ReadString(@params, "name"),
+                    ReadString(@params, "command"),
+                    ReadString(@params, "arguments"),
+                    out var mcpError)
+                ? OkResult.Success()
+                : OkResult.Fail(mcpError),
+            ThreadMcpClear => host.ClearThreadMcp(ReadString(@params, "threadId"), out var clearError)
+                ? OkResult.Success()
+                : OkResult.Fail(clearError),
             _ => OkResult.Fail("Unknown method: " + method)
         };
 

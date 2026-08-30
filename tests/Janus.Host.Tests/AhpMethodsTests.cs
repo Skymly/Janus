@@ -19,7 +19,9 @@ public class AhpMethodsTests
                 AhpMethods.ThreadFork,
                 AhpMethods.ThreadRollback,
                 AhpMethods.ThreadSetTitle,
-                AhpMethods.ThreadCompact
+                AhpMethods.ThreadCompact,
+                AhpMethods.ThreadMcpAttach,
+                AhpMethods.ThreadMcpClear
             ],
             AhpMethods.HostMethodNames);
         Assert.DoesNotContain(AhpMethods.Initialize, AhpMethods.HostMethodNames);

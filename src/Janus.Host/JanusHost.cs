@@ -252,6 +252,47 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            if (FindThread(threadId) is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            error = null;
+            var client = ChatClientFactory.TryCreateClient(command, arguments, name);
+            if (client is not null)
+            {
+                _turns.AttachMcp(threadId, client);
+            }
+
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool ClearThreadMcp(string threadId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            error = null;
+            _turns.ClearMcp(threadId);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool IsTurnActive(string threadId) => FindThread(threadId)?.ActiveTurn is not null;
 
     public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);

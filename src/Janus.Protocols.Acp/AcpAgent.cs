@@ -170,7 +170,6 @@ public sealed class AcpAgent : IDisposable
         }
 
         var cwd = @params["cwd"]!.GetValue<string>();
-        LogUnusedMcp(@params["mcpServers"]);
         var title = Path.GetFileName(cwd.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -179,6 +178,7 @@ public sealed class AcpAgent : IDisposable
 
         var mode = ResolveMode(@params["mode"]?.GetValue<string>());
         var sessionId = _client.CreateThread(title, cwd, mode);
+        BindMcp(sessionId, @params["mcpServers"]);
         await WriteAsync(
                 JsonRpcNdjson.Success(Clone(id), new JsonObject
                 {
@@ -211,7 +211,7 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        LogUnusedMcp(@params["mcpServers"]);
+        BindMcp(sessionId, @params["mcpServers"]);
         foreach (var update in Replay(thread))
         {
             await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), cancellationToken)
@@ -423,12 +423,35 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private void LogUnusedMcp(JsonNode? servers)
+    private void BindMcp(string threadId, JsonNode? servers)
     {
-        if (servers is JsonArray array && array.Count > 0)
+        _client.ClearThreadMcp(threadId, out _);
+        if (servers is not JsonArray array)
         {
-            _log?.Invoke("Ignoring " + array.Count + " MCP server(s); Janus does not execute MCP.");
+            return;
         }
+
+        foreach (var item in array)
+        {
+            var name = item?["name"]?.GetValue<string>();
+            var command = item?["command"]?.GetValue<string>();
+            _client.AttachThreadMcp(
+                threadId,
+                string.IsNullOrWhiteSpace(name) ? "acp" : name,
+                command ?? "",
+                JoinArgs(item?["args"]),
+                out _);
+        }
+    }
+
+    private static string JoinArgs(JsonNode? args)
+    {
+        if (args is JsonArray array)
+        {
+            return string.Join(" ", array.Select(node => node?.GetValue<string>()).Where(value => !string.IsNullOrWhiteSpace(value)));
+        }
+
+        return args?.GetValue<string>() ?? "";
     }
 
     private static string ResolveMode(string? mode) =>

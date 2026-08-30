@@ -12,6 +12,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Action<AhpAction> _apply;
     private readonly Func<RuntimeEvent, Task> _onEvent;
     private readonly Dictionary<string, TurnSession> _active = new();
+    private readonly Dictionary<string, List<IMcpClient>> _threadMcp = new();
 
     public TurnDirector(
         ITurnEngine engine,
@@ -63,7 +64,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             text,
             pack,
             ThreadHistory.FromCompleted(thread),
-            forceCompact);
+            forceCompact,
+            McpFor(threadId));
         _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
         return true;
     }
@@ -186,6 +188,30 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
+    public void ClearMcp(string threadId)
+    {
+        if (!_threadMcp.Remove(threadId, out var clients))
+        {
+            return;
+        }
+
+        foreach (var client in clients)
+        {
+            _ = client.DisposeAsync();
+        }
+    }
+
+    public void AttachMcp(string threadId, IMcpClient client)
+    {
+        if (!_threadMcp.TryGetValue(threadId, out var clients))
+        {
+            clients = [];
+            _threadMcp[threadId] = clients;
+        }
+
+        clients.Add(client);
+    }
+
     public async ValueTask DisposeAsync()
     {
         foreach (var session in _active.Values.ToArray())
@@ -194,7 +220,14 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         _active.Clear();
+        foreach (var threadId in _threadMcp.Keys.ToArray())
+        {
+            ClearMcp(threadId);
+        }
     }
+
+    private IReadOnlyList<IMcpClient> McpFor(string threadId) =>
+        _threadMcp.TryGetValue(threadId, out var clients) ? clients : [];
 
     private void ClearQueue(string threadId)
     {

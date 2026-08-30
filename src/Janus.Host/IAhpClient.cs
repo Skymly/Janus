@@ -35,6 +35,10 @@ public interface IAhpClient
 
     bool CompactThread(string threadId, out string? error);
 
+    bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error);
+
+    bool ClearThreadMcp(string threadId, out string? error);
+
     bool IsTurnActive(string threadId);
 
     AhpThread? FindThread(string threadId);
