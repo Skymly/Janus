@@ -14,6 +14,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     private readonly TurnDirector _turns;
     private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
+    private int _disposed;
 
     public JanusHost(string dataDirectory, ITurnEngine engine)
     {
@@ -230,9 +231,17 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool DeleteThread(string threadId, out string? error)
     {
+        IReadOnlyList<IMcpClient> doomed = [];
+        var ok = false;
         _gate.Wait();
         try
         {
+            if (_disposed != 0)
+            {
+                error = "Host disposed.";
+                return false;
+            }
+
             var deleted = AhpAction.NewThreadDeleted(threadId);
             var reduced = Reducer.reduce(_session, deleted);
             if (reduced.IsError)
@@ -241,15 +250,18 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            _turns.ClearMcp(threadId);
+            doomed = _turns.TakeMcp(threadId);
             Apply(deleted);
             error = null;
-            return true;
+            ok = true;
         }
         finally
         {
             _gate.Release();
         }
+
+        DisposeClients(doomed);
+        return ok;
     }
 
     public bool CompactThread(string threadId, out string? error)
@@ -358,72 +370,104 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error)
     {
+        var client = ChatClientFactory.TryCreateClient(command, arguments, name);
+        if (client is null)
+        {
+            error = "Could not attach MCP.";
+            return false;
+        }
+
+        IReadOnlyList<IMcpClient> replaced;
         _gate.Wait();
         try
         {
-            if (FindThread(threadId) is null)
+            if (_disposed != 0)
             {
+                replaced = [client];
+                error = "Host disposed.";
+            }
+            else if (FindThread(threadId) is null)
+            {
+                replaced = [client];
                 error = "Thread not found.";
-                return false;
             }
-
-            var client = ChatClientFactory.TryCreateClient(command, arguments, name);
-            if (client is null)
+            else
             {
-                error = "Could not attach MCP.";
-                return false;
+                replaced = _turns.AttachReplacing(threadId, client);
+                Apply(AhpAction.NewThreadMcpAttached(threadId, name, command, arguments ?? ""));
+                error = null;
             }
-
-            error = null;
-            _turns.AttachMcp(threadId, client);
-            Apply(AhpAction.NewThreadMcpAttached(threadId, name, command, arguments ?? ""));
-            return true;
         }
         finally
         {
             _gate.Release();
         }
+
+        DisposeClients(replaced);
+        return error is null;
     }
 
     public bool ClearThreadMcp(string threadId, out string? error)
     {
+        IReadOnlyList<IMcpClient> doomed = [];
+        var ok = false;
         _gate.Wait();
         try
         {
-            error = null;
-            _turns.ClearMcp(threadId);
+            if (_disposed != 0)
+            {
+                error = "Host disposed.";
+                return false;
+            }
+
+            doomed = _turns.TakeMcp(threadId);
             if (FindThread(threadId) is not null)
             {
                 Apply(AhpAction.NewThreadMcpCleared(threadId));
             }
 
-            return true;
+            error = null;
+            ok = true;
         }
         finally
         {
             _gate.Release();
         }
+
+        DisposeClients(doomed);
+        return ok;
     }
 
     public bool DetachThreadMcp(string threadId, string name, out string? error)
     {
+        IReadOnlyList<IMcpClient> doomed = [];
+        var ok = false;
+        var server = string.IsNullOrWhiteSpace(name) ? "desktop" : name.Trim();
         _gate.Wait();
         try
         {
-            var server = string.IsNullOrWhiteSpace(name) ? "desktop" : name.Trim();
-            error = null;
-            _turns.DetachMcp(threadId, server);
+            if (_disposed != 0)
+            {
+                error = "Host disposed.";
+                return false;
+            }
+
+            doomed = _turns.DetachByName(threadId, server);
             if (FindThread(threadId) is not null)
             {
                 Apply(AhpAction.NewThreadMcpDetached(threadId, server));
             }
 
-            return true;
+            error = null;
+            ok = true;
         }
         finally
         {
             _gate.Release();
         }
+
+        DisposeClients(doomed);
+        return ok;
     }
 
     public bool ForgetThreadGrant(string threadId, out string? error)
@@ -524,8 +568,38 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _turns.DisposeAsync();
+        IReadOnlyList<IMcpClient> doomed;
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            // Snapshot MCP under the Host gate so Attach cannot race the plain Dictionary.
+            // Dispose sessions and processes after release — session teardown posts through OnRuntimeEventAsync which needs _gate.
+            doomed = _turns.TakeAllMcp();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await DisposeClientsAsync(doomed).ConfigureAwait(false);
+        await _turns.DisposeAsync().ConfigureAwait(false);
         _subscribers.Clear();
         _gate.Dispose();
+    }
+
+    private static void DisposeClients(IReadOnlyList<IMcpClient> clients) =>
+        DisposeClientsAsync(clients).AsTask().GetAwaiter().GetResult();
+
+    private static async ValueTask DisposeClientsAsync(IReadOnlyList<IMcpClient> clients)
+    {
+        foreach (var client in clients)
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

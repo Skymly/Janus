@@ -31,6 +31,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="McpHangFixture.py" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="..\Shared\McpTestEnv.cs" Link="Shared\McpTestEnv.cs" />
+    <Compile Include="..\Shared\McpHangCommand.cs" Link="Shared\McpHangCommand.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\Shared\McpHangFixture.py" Link="McpHangFixture.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Shared\McpHangFixture.ps1" Link="McpHangFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -7,6 +7,7 @@ internal static class ThreadMcp
 {
     public static void Rehydrate(Session session, TurnDirector turns)
     {
+        var replaced = new List<IMcpClient>();
         foreach (var thread in session.Threads)
         {
             foreach (var binding in thread.McpBindings)
@@ -22,9 +23,14 @@ internal static class ThreadMcp
                     binding.Name);
                 if (client is not null)
                 {
-                    turns.AttachMcp(thread.Id, client);
+                    replaced.AddRange(turns.AttachReplacing(thread.Id, client));
                 }
             }
+        }
+
+        foreach (var client in replaced)
+        {
+            client.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }
 }

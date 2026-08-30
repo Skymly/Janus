@@ -1,16 +1,15 @@
 using System.Runtime.CompilerServices;
+using Janus.Tests.Shared;
 using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime.Tests;
 
 public class McpStdioTests
 {
-    private static readonly SemaphoreSlim EnvLock = new(1, 1);
-
     [Fact]
     public async Task NonEchoCommandListsAndCallsFixtureProcess()
     {
-        await EnvLock.WaitAsync();
+        await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
         var oldSecond = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND_2");
@@ -41,14 +40,14 @@ public class McpStdioTests
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
             Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", oldArgs);
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND_2", oldSecond);
-            EnvLock.Release();
+            McpTestEnv.Gate.Release();
         }
     }
 
     [Fact]
     public async Task EchoCommandStillUsesInProcessClient()
     {
-        await EnvLock.WaitAsync();
+        await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldSecond = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND_2");
         Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", "echo");
@@ -66,14 +65,14 @@ public class McpStdioTests
         {
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND_2", oldSecond);
-            EnvLock.Release();
+            McpTestEnv.Gate.Release();
         }
     }
 
     [Fact]
     public async Task CancelEndsInFlightCall()
     {
-        await EnvLock.WaitAsync();
+        await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
         Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", FixtureCommand());
@@ -96,14 +95,14 @@ public class McpStdioTests
 
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
             Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", oldArgs);
-            EnvLock.Release();
+            McpTestEnv.Gate.Release();
         }
     }
 
     [Fact]
     public async Task StdioProcessToolCallEmitsEvent()
     {
-        await EnvLock.WaitAsync();
+        await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
         Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", FixtureCommand());
@@ -139,7 +138,7 @@ public class McpStdioTests
 
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
             Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", oldArgs);
-            EnvLock.Release();
+            McpTestEnv.Gate.Release();
         }
     }
 

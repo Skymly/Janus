@@ -1,6 +1,7 @@
-using System.Diagnostics;
 using Janus.Host;
 using Janus.Runtime;
+using Janus.Tests.Shared;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
@@ -11,16 +12,16 @@ public class HostMcpProcessLeakTests
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-clear-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
-        var (command, args, pidFile) = HangCommand();
+        var (command, args, pidFile) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         var threadId = host.CreateThread("Demo", data);
 
         Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
-        var pid = await WaitForPid(pidFile);
-        Assert.True(IsAlive(pid));
+        var pid = await McpHangCommand.WaitForPidAsync(pidFile);
+        Assert.True(McpHangCommand.IsAlive(pid));
 
         Assert.True(host.ClearThreadMcp(threadId, out error), error);
-        Assert.False(IsAlive(pid));
+        Assert.False(McpHangCommand.IsAlive(pid));
     }
 
     [Fact]
@@ -28,16 +29,16 @@ public class HostMcpProcessLeakTests
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-delete-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
-        var (command, args, pidFile) = HangCommand();
+        var (command, args, pidFile) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         var threadId = host.CreateThread("Demo", data);
 
         Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
-        var pid = await WaitForPid(pidFile);
-        Assert.True(IsAlive(pid));
+        var pid = await McpHangCommand.WaitForPidAsync(pidFile);
+        Assert.True(McpHangCommand.IsAlive(pid));
 
         Assert.True(host.DeleteThread(threadId, out error), error);
-        Assert.False(IsAlive(pid));
+        Assert.False(McpHangCommand.IsAlive(pid));
     }
 
     [Fact]
@@ -45,16 +46,16 @@ public class HostMcpProcessLeakTests
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-detach-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
-        var (command, args, pidFile) = HangCommand();
+        var (command, args, pidFile) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         var threadId = host.CreateThread("Demo", data);
 
         Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
-        var pid = await WaitForPid(pidFile);
-        Assert.True(IsAlive(pid));
+        var pid = await McpHangCommand.WaitForPidAsync(pidFile);
+        Assert.True(McpHangCommand.IsAlive(pid));
 
         Assert.True(host.DetachThreadMcp(threadId, "desk", out error), error);
-        Assert.False(IsAlive(pid));
+        Assert.False(McpHangCommand.IsAlive(pid));
     }
 
     [Fact]
@@ -62,17 +63,17 @@ public class HostMcpProcessLeakTests
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-shutdown-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
-        var (command, args, pidFile) = HangCommand();
+        var (command, args, pidFile) = McpHangCommand.Create();
         int pid;
         await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
         {
             var threadId = host.CreateThread("Demo", data);
             Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
-            pid = await WaitForPid(pidFile);
-            Assert.True(IsAlive(pid));
+            pid = await McpHangCommand.WaitForPidAsync(pidFile);
+            Assert.True(McpHangCommand.IsAlive(pid));
         }
 
-        Assert.False(IsAlive(pid));
+        Assert.False(McpHangCommand.IsAlive(pid));
     }
 
     [Fact]
@@ -80,29 +81,30 @@ public class HostMcpProcessLeakTests
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-replace-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
-        var (command, args1, pidFile1) = HangCommand();
-        var (_, args2, pidFile2) = HangCommand();
+        var (command, args1, pidFile1) = McpHangCommand.Create();
+        var (_, args2, pidFile2) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         var threadId = host.CreateThread("Demo", data);
 
         Assert.True(host.AttachThreadMcp(threadId, "desk", command, args1, out var error), error);
-        var first = await WaitForPid(pidFile1);
-        Assert.True(IsAlive(first));
+        var first = await McpHangCommand.WaitForPidAsync(pidFile1);
+        Assert.True(McpHangCommand.IsAlive(first));
 
         Assert.True(host.AttachThreadMcp(threadId, "desk", command, args2, out error), error);
-        var second = await WaitForPid(pidFile2);
-        Assert.True(IsAlive(second));
-        Assert.False(IsAlive(first));
+        var second = await McpHangCommand.WaitForPidAsync(pidFile2);
+        Assert.True(McpHangCommand.IsAlive(second));
+        Assert.False(McpHangCommand.IsAlive(first));
         Assert.NotEqual(first, second);
 
         Assert.True(host.ClearThreadMcp(threadId, out error), error);
-        Assert.False(IsAlive(second));
+        Assert.False(McpHangCommand.IsAlive(second));
     }
 
     [Fact]
     public async Task HostDisposeKillsEnvStdioChild()
     {
-        var (command, args, pidFile) = HangCommand();
+        var (command, args, pidFile) = McpHangCommand.Create();
+        await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
         var oldSecond = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND_2");
@@ -120,89 +122,42 @@ public class HostMcpProcessLeakTests
                 ChatClientFactory.CreateMcpClients());
             await using (var host = new JanusHost(data, engine))
             {
-                pid = await WaitForPid(pidFile);
-                Assert.True(IsAlive(pid));
+                pid = await McpHangCommand.WaitForPidAsync(pidFile);
+                Assert.True(McpHangCommand.IsAlive(pid));
             }
 
-            Assert.False(IsAlive(pid));
+            Assert.False(McpHangCommand.IsAlive(pid));
         }
         finally
         {
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
             Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", oldArgs);
             Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND_2", oldSecond);
+            McpTestEnv.Gate.Release();
         }
     }
 
-    private static (string Command, string Args, string PidFile) HangCommand()
+    private sealed class NoOpChatClient : IChatClient
     {
-        var pidFile = Path.Combine(Path.GetTempPath(), "janus-mcp-pid-" + Guid.NewGuid().ToString("N"));
-        var script = Path.Combine(AppContext.BaseDirectory, "McpHangFixture.py");
-        Assert.True(File.Exists(script), "Missing hang fixture: " + script);
-        return ("python3", script + " " + pidFile, pidFile);
-    }
+        public ChatClientMetadata Metadata { get; } = new("noop");
 
-    private static async Task<int> WaitForPid(string pidFile)
-    {
-        var start = DateTime.UtcNow;
-        while (DateTime.UtcNow - start < TimeSpan.FromSeconds(5))
-        {
-            if (File.Exists(pidFile))
-            {
-                var text = (await File.ReadAllTextAsync(pidFile)).Trim();
-                if (int.TryParse(text, out var pid) && pid > 0)
-                {
-                    return pid;
-                }
-            }
-
-            await Task.Delay(20);
-        }
-
-        throw new TimeoutException("PID file not written: " + pidFile);
-    }
-
-    private static bool IsAlive(int pid)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    private sealed class NoOpChatClient : Microsoft.Extensions.AI.IChatClient
-    {
-        public Microsoft.Extensions.AI.ChatClientMetadata Metadata { get; } = new("noop");
-
-        public Task<Microsoft.Extensions.AI.ChatResponse> GetResponseAsync(
-            IEnumerable<Microsoft.Extensions.AI.ChatMessage> messages,
-            Microsoft.Extensions.AI.ChatOptions? options = null,
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult(new Microsoft.Extensions.AI.ChatResponse(
-                [new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant, "ok")]));
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, "ok")]));
 
-        public async IAsyncEnumerable<Microsoft.Extensions.AI.ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<Microsoft.Extensions.AI.ChatMessage> messages,
-            Microsoft.Extensions.AI.ChatOptions? options = null,
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            yield return new Microsoft.Extensions.AI.ChatResponseUpdate(
-                Microsoft.Extensions.AI.ChatRole.Assistant,
-                [new Microsoft.Extensions.AI.TextContent("ok")]);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextContent("ok")]);
             await Task.CompletedTask;
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null) =>
-            serviceType == typeof(Microsoft.Extensions.AI.ChatClientMetadata) ? Metadata : null;
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
 
         public void Dispose()
         {
