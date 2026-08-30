@@ -12,7 +12,11 @@ public sealed class AcpAgent : IDisposable
     private readonly IAhpClient _client;
     private readonly Action<string>? _log;
     private readonly SemaphoreSlim _write = new(1, 1);
-    private readonly ConcurrentDictionary<string, ConcurrentQueue<PendingPrompt>> _prompts = new();
+    private readonly ConcurrentDictionary<string, List<PendingPrompt>> _prompts = new();
+    private readonly ConcurrentDictionary<string, object> _sessionGates = new();
+    private readonly Dictionary<string, int> _acpQueueExpect = new();
+    private readonly Dictionary<string, Queue<bool>> _queueOwnedByAcp = new();
+    private readonly Dictionary<string, bool> _pendingQueueStartOwnership = new();
     private readonly object _promptGate = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _clientReplies = new();
     private StreamWriter? _output;
@@ -254,31 +258,57 @@ public sealed class AcpAgent : IDisposable
         var pending = new PendingPrompt(Clone(id) ?? JsonValue.Create(0)!);
         string? error = null;
         var queued = false;
-        lock (_promptGate)
+        lock (SessionGate(sessionId))
         {
-            var busy = _client.IsTurnActive(sessionId) || HasPending(sessionId);
+            bool busy;
+            lock (_promptGate)
+            {
+                busy = _client.IsTurnActive(sessionId) || HasPendingUnlocked(sessionId);
+            }
+
             if (busy)
             {
-                if (!_client.QueueTurn(sessionId, text, out error))
+                lock (_promptGate)
                 {
-                    queued = false;
+                    Enqueue(sessionId, pending);
+                    ExpectAcpQueue(sessionId);
+                }
+
+                if (_client.QueueTurn(sessionId, text, out error))
+                {
+                    queued = true;
                 }
                 else
                 {
-                    Enqueue(sessionId, pending);
-                    queued = true;
+                    lock (_promptGate)
+                    {
+                        RemovePrompt(sessionId, pending);
+                        CancelAcpQueueExpect(sessionId);
+                    }
                 }
             }
             else
             {
-                Enqueue(sessionId, pending);
-                if (!_client.TryStartTurn(sessionId, text, out error))
+                lock (_promptGate)
                 {
-                    TryDequeue(sessionId, out _);
+                    Enqueue(sessionId, pending);
+                }
+
+                if (_client.TryStartTurn(sessionId, text, out error))
+                {
+                    lock (_promptGate)
+                    {
+                        BindActiveIfNeeded(sessionId, pending);
+                    }
+
+                    queued = true;
                 }
                 else
                 {
-                    queued = true;
+                    lock (_promptGate)
+                    {
+                        RemovePrompt(sessionId, pending);
+                    }
                 }
             }
         }
@@ -302,7 +332,10 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        _client.Interrupt(sessionId, out _);
+        if (!_client.Interrupt(sessionId, out _))
+        {
+            _client.ClearQueue(sessionId, out _);
+        }
     }
 
     private async Task SessionCloseAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
@@ -347,6 +380,9 @@ public sealed class AcpAgent : IDisposable
     {
         try
         {
+            // Bind / queue ownership must run before any await so TurnCompleted cannot race past an unbound waiter.
+            ApplyPromptBookkeeping(action);
+
             if (ActionProjector.ToPermissionParams(action) is { } permission)
             {
                 _ = RequestPermissionAsync(permission);
@@ -362,17 +398,22 @@ public sealed class AcpAgent : IDisposable
 
             if (action is AhpAction.TurnCompleted completed)
             {
-                await CompletePromptAsync(completed.threadId, "end_turn").ConfigureAwait(false);
+                await CompletePromptForTurnAsync(completed.threadId, completed.turnId, "end_turn")
+                    .ConfigureAwait(false);
             }
             else if (action is AhpAction.TurnAborted aborted)
             {
-                while (await CompletePromptAsync(aborted.threadId, "cancelled").ConfigureAwait(false))
-                {
-                }
+                await CompletePromptForTurnAsync(aborted.threadId, aborted.turnId, "cancelled")
+                    .ConfigureAwait(false);
             }
             else if (action is AhpAction.TurnFailed failed)
             {
-                await CompletePromptAsync(failed.threadId, "refusal").ConfigureAwait(false);
+                await CompletePromptForTurnAsync(failed.threadId, failed.turnId, "refusal")
+                    .ConfigureAwait(false);
+            }
+            else if (action is AhpAction.ThreadPromptCleared cleared)
+            {
+                await CompleteUnboundPromptsAsync(cleared.threadId, "cancelled").ConfigureAwait(false);
             }
         }
         catch
@@ -420,32 +461,228 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private async Task<bool> CompletePromptAsync(string sessionId, string stopReason)
+    private object SessionGate(string sessionId) => _sessionGates.GetOrAdd(sessionId, _ => new object());
+
+    private void ApplyPromptBookkeeping(AhpAction action)
     {
-        if (!TryDequeue(sessionId, out var pending) || pending is null)
+        switch (action)
         {
-            return false;
+            case AhpAction.ThreadPromptQueued queued:
+                OnThreadPromptQueued(queued.threadId);
+                break;
+            case AhpAction.ThreadPromptConsumed consumed:
+                OnThreadPromptConsumed(consumed.threadId);
+                break;
+            case AhpAction.TurnStarted started:
+                OnTurnStarted(started.threadId, started.turnId);
+                break;
+            case AhpAction.TurnCompleted completed:
+                ClearStaleQueueStart(completed.threadId);
+                break;
+            case AhpAction.TurnAborted aborted:
+                ClearStaleQueueStart(aborted.threadId);
+                break;
+            case AhpAction.TurnFailed failed:
+                ClearStaleQueueStart(failed.threadId);
+                break;
+            case AhpAction.ThreadPromptCleared cleared:
+                ClearQueueOwnership(cleared.threadId);
+                break;
+        }
+    }
+
+    private void OnThreadPromptQueued(string sessionId)
+    {
+        lock (_promptGate)
+        {
+            if (_acpQueueExpect.TryGetValue(sessionId, out var expect) && expect > 0)
+            {
+                _acpQueueExpect[sessionId] = expect - 1;
+                QueueOwnership(sessionId).Enqueue(true);
+            }
+            else
+            {
+                QueueOwnership(sessionId).Enqueue(false);
+            }
+        }
+    }
+
+    private void OnThreadPromptConsumed(string sessionId)
+    {
+        lock (_promptGate)
+        {
+            if (QueueOwnership(sessionId).TryDequeue(out var ownedByAcp))
+            {
+                _pendingQueueStartOwnership[sessionId] = ownedByAcp;
+            }
+        }
+    }
+
+    private void OnTurnStarted(string sessionId, string turnId)
+    {
+        lock (_promptGate)
+        {
+            if (_pendingQueueStartOwnership.Remove(sessionId, out var ownedByAcp))
+            {
+                if (ownedByAcp)
+                {
+                    BindFirstUnbound(sessionId, turnId);
+                }
+
+                return;
+            }
+
+            BindFirstUnbound(sessionId, turnId);
+        }
+    }
+
+    private void ClearStaleQueueStart(string sessionId)
+    {
+        lock (_promptGate)
+        {
+            // DropQueue emits ThreadPromptConsumed without TurnStarted. That latch must not
+            // attach to a later direct TryStartTurn.
+            _pendingQueueStartOwnership.Remove(sessionId);
+        }
+    }
+
+    private void BindActiveIfNeeded(string sessionId, PendingPrompt pending)
+    {
+        if (pending.TurnId is not null)
+        {
+            return;
+        }
+
+        var turnId = _client.FindActiveTurn(sessionId)?.Id;
+        if (turnId is not null)
+        {
+            pending.TurnId = turnId;
+        }
+    }
+
+    private void BindFirstUnbound(string sessionId, string turnId)
+    {
+        if (!_prompts.TryGetValue(sessionId, out var list))
+        {
+            return;
+        }
+
+        var pending = list.FirstOrDefault(prompt => prompt.TurnId is null);
+        if (pending is not null)
+        {
+            pending.TurnId = turnId;
+        }
+    }
+
+    private async Task CompletePromptForTurnAsync(string sessionId, string turnId, string stopReason)
+    {
+        PendingPrompt? pending;
+        lock (_promptGate)
+        {
+            pending = null;
+            if (_prompts.TryGetValue(sessionId, out var list))
+            {
+                pending = list.FirstOrDefault(prompt => prompt.TurnId == turnId);
+                if (pending is not null)
+                {
+                    list.Remove(pending);
+                }
+            }
+        }
+
+        if (pending is null)
+        {
+            return;
         }
 
         await WriteAsync(
                 JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason }),
                 CancellationToken.None)
             .ConfigureAwait(false);
-        return true;
     }
 
-    private bool HasPending(string sessionId) =>
-        _prompts.TryGetValue(sessionId, out var queue) && !queue.IsEmpty;
+    private async Task CompleteUnboundPromptsAsync(string sessionId, string stopReason)
+    {
+        List<PendingPrompt> unbound;
+        lock (_promptGate)
+        {
+            ClearQueueOwnershipUnlocked(sessionId);
+            unbound = [];
+            if (_prompts.TryGetValue(sessionId, out var list))
+            {
+                unbound = list.Where(prompt => prompt.TurnId is null).ToList();
+                foreach (var prompt in unbound)
+                {
+                    list.Remove(prompt);
+                }
+            }
+        }
+
+        foreach (var pending in unbound)
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason }),
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private bool HasPendingUnlocked(string sessionId) =>
+        _prompts.TryGetValue(sessionId, out var list) && list.Count > 0;
 
     private void Enqueue(string sessionId, PendingPrompt pending)
     {
-        _prompts.GetOrAdd(sessionId, _ => new ConcurrentQueue<PendingPrompt>()).Enqueue(pending);
+        _prompts.GetOrAdd(sessionId, _ => []).Add(pending);
     }
 
-    private bool TryDequeue(string sessionId, out PendingPrompt? pending)
+    private void ExpectAcpQueue(string sessionId) =>
+        _acpQueueExpect[sessionId] = _acpQueueExpect.TryGetValue(sessionId, out var expect) ? expect + 1 : 1;
+
+    private void CancelAcpQueueExpect(string sessionId)
     {
-        pending = null;
-        return _prompts.TryGetValue(sessionId, out var queue) && queue.TryDequeue(out pending);
+        if (!_acpQueueExpect.TryGetValue(sessionId, out var expect) || expect <= 0)
+        {
+            return;
+        }
+
+        _acpQueueExpect[sessionId] = expect - 1;
+    }
+
+    private void RemovePrompt(string sessionId, PendingPrompt pending)
+    {
+        if (_prompts.TryGetValue(sessionId, out var list))
+        {
+            list.Remove(pending);
+        }
+    }
+
+    private Queue<bool> QueueOwnership(string sessionId)
+    {
+        if (!_queueOwnedByAcp.TryGetValue(sessionId, out var queue))
+        {
+            queue = new Queue<bool>();
+            _queueOwnedByAcp[sessionId] = queue;
+        }
+
+        return queue;
+    }
+
+    private void ClearQueueOwnership(string sessionId)
+    {
+        lock (_promptGate)
+        {
+            ClearQueueOwnershipUnlocked(sessionId);
+        }
+    }
+
+    private void ClearQueueOwnershipUnlocked(string sessionId)
+    {
+        _acpQueueExpect.Remove(sessionId);
+        _pendingQueueStartOwnership.Remove(sessionId);
+        if (_queueOwnedByAcp.TryGetValue(sessionId, out var queue))
+        {
+            queue.Clear();
+        }
     }
 
     private static string ResolveMode(string? mode) =>
@@ -511,5 +748,10 @@ public sealed class AcpAgent : IDisposable
         _output?.Dispose();
     }
 
-    private sealed record PendingPrompt(JsonNode Id);
+    private sealed class PendingPrompt(JsonNode id)
+    {
+        public JsonNode Id { get; } = id;
+
+        public string? TurnId { get; set; }
+    }
 }

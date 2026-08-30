@@ -539,6 +539,247 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task ClearQueueCancelsQueuedAcpWaitersWhileTurnContinues()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        var permission = await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+        var second = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "queued-for-clear" } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "queued-for-clear");
+        Assert.False(second.IsCompleted);
+
+        Assert.True(fixture.Host.ClearQueue(sessionId, out _));
+        var cleared = await second.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal("cancelled", cleared["stopReason"]!.GetValue<string>());
+        Assert.Null(fixture.Host.FindThread(sessionId)!.QueuedTextOrNull);
+        Assert.True(fixture.Host.IsTurnActive(sessionId));
+        Assert.False(first.IsCompleted);
+
+        await fixture.RespondAsync(permission["id"]!, new
+        {
+            outcome = new { outcome = "selected", optionId = "allow_once" }
+        });
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+        Assert.Equal(1, fixture.Host.FindThread(sessionId)!.Turns.Length);
+    }
+
+    [Fact]
+    public async Task IdleCancelCompletesStrandedAcpWaiters()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        var permission = await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+        var stranded = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "stranded-idle" } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "stranded-idle");
+
+        Assert.True(fixture.Host.DropQueue(sessionId, out _));
+        Assert.Null(fixture.Host.FindThread(sessionId)!.QueuedTextOrNull);
+        Assert.False(stranded.IsCompleted);
+
+        await fixture.RespondAsync(permission["id"]!, new
+        {
+            outcome = new { outcome = "selected", optionId = "allow_once" }
+        });
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+        Assert.False(fixture.Host.IsTurnActive(sessionId));
+        Assert.False(fixture.Host.Interrupt(sessionId, out _));
+        Assert.False(stranded.IsCompleted);
+
+        await fixture.NotifyAsync("session/cancel", new { sessionId });
+        var cancelled = await stranded.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+        Assert.Equal(1, fixture.Host.FindThread(sessionId)!.Turns.Length);
+    }
+
+    [Fact]
+    public async Task AppQueueTurnDoesNotCompleteAcpWaiterForDifferentTurn()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        var permission = await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+        Assert.True(fixture.Host.QueueTurn(sessionId, "app-only-queue", out _));
+        var acpQueued = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "acp-queued" } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedText.Length == 2);
+        Assert.False(acpQueued.IsCompleted);
+
+        await fixture.RespondAsync(permission["id"]!, new
+        {
+            outcome = new { outcome = "selected", optionId = "allow_once" }
+        });
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+
+        await DrainUntilAsync(
+            fixture,
+            () => fixture.Host.FindThread(sessionId)!.Turns.Any(turn =>
+                turn.Status.IsCompleted
+                && turn.Items.OfType<Janus.Ahp.Item.UserMessage>().Any(item => item.text == "app-only-queue")),
+            until: acpQueued);
+        Assert.False(acpQueued.IsCompleted);
+
+        var acpResult = await DrainPromptAsync(fixture, acpQueued);
+        Assert.Equal("end_turn", acpResult["stopReason"]!.GetValue<string>());
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(3, thread.Turns.Length);
+        Assert.Equal("app-only-queue", thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.Equal("acp-queued", thread.Turns[2].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+    }
+
+    [Fact]
+    public async Task AppQueueTurnWithSameTextDoesNotCompleteAcpWaiter()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        const string same = "same-queue-text";
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        var permission = await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+        Assert.True(fixture.Host.QueueTurn(sessionId, same, out _));
+        var acpQueued = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = same } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedText.Length == 2);
+        Assert.Equal(same, fixture.Host.FindThread(sessionId)!.QueuedText[0]);
+        Assert.Equal(same, fixture.Host.FindThread(sessionId)!.QueuedText[1]);
+        Assert.False(acpQueued.IsCompleted);
+
+        await fixture.RespondAsync(permission["id"]!, new
+        {
+            outcome = new { outcome = "selected", optionId = "allow_once" }
+        });
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+
+        await DrainUntilAsync(
+            fixture,
+            () => fixture.Host.FindThread(sessionId)!.Turns.Count(turn =>
+                turn.Status.IsCompleted
+                && turn.Items.OfType<Janus.Ahp.Item.UserMessage>().Any(item => item.text == same)) >= 1,
+            until: acpQueued);
+        Assert.False(acpQueued.IsCompleted);
+
+        var acpResult = await DrainPromptAsync(fixture, acpQueued);
+        Assert.Equal("end_turn", acpResult["stopReason"]!.GetValue<string>());
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(3, thread.Turns.Length);
+        Assert.Equal(same, thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.Equal(same, thread.Turns[2].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+    }
+
+    [Fact]
+    public async Task QueuedAcpPromptCompletesAfterConsumeQueueWithoutBindActivePrompt()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        await WaitForHost(() => fixture.Host.IsTurnActive(sessionId));
+        var queued = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "queued-via-consume" } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "queued-via-consume");
+        Assert.False(queued.IsCompleted);
+
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+
+        var queuedResult = await DrainPromptAsync(fixture, queued);
+        Assert.Equal("end_turn", queuedResult["stopReason"]!.GetValue<string>());
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(2, thread.Turns.Length);
+        Assert.Equal("queued-via-consume", thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.True(thread.Turns[1].Status.IsCompleted);
+    }
+
+    [Fact]
+    public async Task StopTurnCancelsOnlyLiveAcpWaiterNotQueued()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+        var second = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "queue-survives-stop" } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "queue-survives-stop");
+
+        Assert.True(fixture.Host.StopTurn(sessionId, out _));
+        var cancelled = await first.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+
+        var secondResult = await DrainPromptAsync(fixture, second);
+        Assert.Equal("end_turn", secondResult["stopReason"]!.GetValue<string>());
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(2, thread.Turns.Length);
+        Assert.True(thread.Turns[0].Status.IsAborted);
+        Assert.True(thread.Turns[1].Status.IsCompleted);
+        Assert.Equal("queue-survives-stop", thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+    }
+
+    [Fact]
     public async Task PromptQueueRunsFifoThenResumes()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-queue-fifo-" + Guid.NewGuid().ToString("N"));
@@ -920,6 +1161,45 @@ public class AcpAgentPipeTests
         }
 
         throw new TimeoutException("Host state not reached.");
+    }
+
+    private static async Task DrainUntilAsync(AcpPipeFixture fixture, Func<bool> ready, Task until)
+    {
+        var start = DateTime.UtcNow;
+        while (DateTime.UtcNow - start < TimeSpan.FromSeconds(8))
+        {
+            if (ready())
+            {
+                return;
+            }
+
+            if (until.IsCompleted)
+            {
+                throw new InvalidOperationException("ACP waiter completed before the unrelated Host turn finished.");
+            }
+
+            JsonObject message;
+            try
+            {
+                message = await fixture.WaitForAsync(
+                    m => m["method"]?.GetValue<string>() is "session/update" or "session/request_permission",
+                    TimeSpan.FromMilliseconds(200));
+            }
+            catch (TimeoutException)
+            {
+                continue;
+            }
+
+            if (message["method"]?.GetValue<string>() == "session/request_permission")
+            {
+                await fixture.RespondAsync(message["id"]!, new
+                {
+                    outcome = new { outcome = "selected", optionId = "allow_once" }
+                });
+            }
+        }
+
+        throw new TimeoutException("Host state not reached while draining ACP traffic.");
     }
 
     private static async Task<JsonObject> DrainPromptAsync(AcpPipeFixture fixture, Task<JsonObject> prompt)
