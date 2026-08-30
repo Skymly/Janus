@@ -89,6 +89,63 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        string otherId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var kept = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            otherId = kept["sessionId"]!.GetValue<string>();
+            Assert.NotNull(fixture.Host.FindThread(sessionId));
+
+            var closed = await fixture.RequestAsync("session/close", new { sessionId });
+            Assert.Empty(closed);
+            Assert.Null(fixture.Host.FindThread(sessionId));
+            Assert.NotNull(fixture.Host.FindThread(otherId));
+            using var observer = fixture.Host.Subscribe();
+            Assert.Null(observer.FindThread(sessionId));
+            Assert.NotNull(observer.FindThread(otherId));
+        }
+
+        await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Null(resumed.FindThread(sessionId));
+        Assert.NotNull(resumed.FindThread(otherId));
+    }
+
+    [Fact]
+    public async Task SessionCloseFailsWhileTurnInProgress()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var prompt = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        await WaitForHost(() => fixture.Host.IsTurnActive(sessionId));
+
+        var close = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.RequestAsync("session/close", new { sessionId }));
+        Assert.Contains("progress", close.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(fixture.Host.FindThread(sessionId));
+        Assert.True(fixture.Host.IsTurnActive(sessionId));
+
+        await fixture.NotifyAsync("session/cancel", new { sessionId });
+        var cancelled = await prompt;
+        Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+        Assert.NotNull(fixture.Host.FindThread(sessionId));
+    }
+
+    [Fact]
     public async Task SessionNewExternalCreatesExternalThread()
     {
         await using var fixture = await AcpPipeFixture.StartAsync(engine: HostEngines.Create(fake: true));
