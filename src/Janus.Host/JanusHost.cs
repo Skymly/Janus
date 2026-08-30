@@ -193,6 +193,44 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool SetThreadWorkspace(string threadId, string workspace, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            var trimmed = (workspace ?? "").Trim();
+            var cowork = string.Equals(thread.Mode, "cowork", StringComparison.OrdinalIgnoreCase);
+            if ((!cowork || trimmed.Length > 0) && (string.IsNullOrWhiteSpace(trimmed) || !Directory.Exists(trimmed)))
+            {
+                error = "Choose an existing workspace folder first.";
+                return false;
+            }
+
+            var setWorkspace = AhpAction.NewThreadWorkspaceSet(threadId, trimmed);
+            var reduced = Reducer.reduce(_session, setWorkspace);
+            if (reduced.IsError)
+            {
+                error = Describe(reduced.ErrorValue);
+                return false;
+            }
+
+            Apply(setWorkspace);
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool DeleteThread(string threadId, out string? error)
     {
         _gate.Wait();

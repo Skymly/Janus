@@ -306,6 +306,8 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
+    | ThreadWorkspaceSet(threadId, workspace) ->
+        { emptyDto with Type = "ThreadWorkspaceSet"; ThreadId = threadId; Workspace = workspace }
     | ThreadDeleted threadId ->
         { emptyDto with Type = "ThreadDeleted"; ThreadId = threadId }
     | ThreadMcpAttached(threadId, name, command, arguments) ->
@@ -339,6 +341,7 @@ let ofDto dto =
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
+    | "ThreadWorkspaceSet" -> ThreadWorkspaceSet(dto.ThreadId, dto.Workspace)
     | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
     | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, dto.Text)
     | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId

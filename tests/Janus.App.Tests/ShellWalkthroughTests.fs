@@ -1736,3 +1736,62 @@ let userCanDropQueuedHeadAndKeepTheRest () =
         Assert.DoesNotContain("first-janus-0.43", String.concat " " secondText)
         Assert.True(String.IsNullOrEmpty resumedThread.QueuedTextOrNull)
     }
+
+[<Fact>]
+let userCanSetExistingThreadWorkspaceAndWriteThere () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        let mutable folderB = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-set-ws-", ScriptedTurnEngine())
+                let host = harness.Host
+                data <- harness.Root
+                let folderA = harness.Workspace
+                folderB <- Path.Combine(harness.Root, "ws-b")
+                Directory.CreateDirectory folderB |> ignore
+                File.WriteAllText(Path.Combine(folderB, "README.md"), "other")
+                let mutable model, _ = init host folderA
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                Assert.Equal(folderA, (requireThread threadId host).Workspace)
+                model <- { model with Workspace = "" }
+                model <- fst (update SetWorkspace model)
+                Assert.Equal("Choose an existing workspace folder first.", model.Status)
+                Assert.Equal(folderA, (requireThread threadId host).Workspace)
+                model <- { model with Workspace = Path.Combine(harness.Root, "missing-ws") }
+                model <- fst (update SetWorkspace model)
+                Assert.Equal("Choose an existing workspace folder first.", model.Status)
+                model <- { model with Workspace = folderB }
+                model <- fst (update SetWorkspace model)
+                Assert.Equal("Workspace updated.", model.Status)
+                Assert.Equal(folderB, (requireThread threadId host).Workspace)
+                model <- { model with Composer = "edit readme" }
+                model <- fst (update Send model)
+                do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
+                Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(folderB, "README.md")))
+                Assert.Equal("hello", File.ReadAllText(Path.Combine(folderA, "README.md")))
+                model <- { model with Composer = "edit readme again" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+                model <- { model with Workspace = folderA }
+                model <- fst (update SetWorkspace model)
+                Assert.Equal("A turn is already in progress.", model.Status)
+                Assert.Equal(folderB, (requireThread threadId host).Workspace)
+                do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
+                model <- { model with Mode = "cowork"; Workspace = "" }
+                model <- fst (update (ModeChanged "cowork") model)
+                model <- fst (update NewThread model)
+                Assert.Equal("Thread created.", model.Status)
+                let coworkId = Option.get model.SelectedThreadId
+                let coworkWs = (requireThread coworkId host).Workspace
+                Assert.NotEqual<string>(folderA, coworkWs)
+                Assert.NotEqual<string>(folderB, coworkWs)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        let resumedThread = resumed.FindThread threadId
+        Assert.NotNull resumedThread
+        Assert.Equal(folderB, resumedThread.Workspace)
+    }

@@ -780,3 +780,27 @@ let threadMcpDetachedRoundtripsCodec () =
     match Codec.ofDto (Codec.toDto (ThreadMcpDetached("t1", "desk2"))) with
     | ThreadMcpDetached("t1", "desk2") -> ()
     | other -> failwithf "codec %A" other
+
+[<Fact>]
+let threadWorkspaceSetWritesPath () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws-a", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadWorkspaceSet("t1", "ws-b")))
+    Assert.Equal("ws-b", (Option.get (session.TryThread "t1")).Workspace)
+
+[<Fact>]
+let threadWorkspaceSetRejectsBusyThread () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws-a", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hi")))
+    match Reducer.reduce session (ThreadWorkspaceSet("t1", "ws-b")) with
+    | Error(TurnAlreadyActive "t1") -> Assert.Equal("ws-a", (Option.get (session.TryThread "t1")).Workspace)
+    | other -> failwithf "expected TurnAlreadyActive, got %A" other
+
+[<Fact>]
+let threadWorkspaceSetRoundtripsCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadWorkspaceSet("t1", "ws-b"))) with
+    | ThreadWorkspaceSet("t1", "ws-b") -> ()
+    | other -> failwithf "codec %A" other

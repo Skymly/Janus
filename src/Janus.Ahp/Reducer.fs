@@ -281,6 +281,14 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             else
                 Ok(replaceThread session { thread with Title = cleaned }))
 
+    | ThreadWorkspaceSet(threadId, workspace) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            match thread.ActiveTurn with
+            | Some _ -> Error(TurnAlreadyActive threadId)
+            | None ->
+                Ok(replaceThread session { thread with Workspace = workspace.Trim() }))
+
     | ThreadDeleted threadId ->
         requireThread session threadId
         |> Result.bind (fun thread ->
