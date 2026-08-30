@@ -146,6 +146,9 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionCancel:
                     SessionCancel(envelope.Params);
                     return;
+                case AcpInbound.SessionClose:
+                    await SessionCloseAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (Exception ex)
@@ -300,6 +303,30 @@ public sealed class AcpAgent : IDisposable
         }
 
         _client.Interrupt(sessionId, out _);
+    }
+
+    private async Task SessionCloseAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!_client.DeleteThread(sessionId, out var error))
+        {
+            await WriteAsync(
+                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not close."),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
     }
 
     private void OnActionApplied(object? sender, AhpAction action) => _ = HandleActionAsync(action);
