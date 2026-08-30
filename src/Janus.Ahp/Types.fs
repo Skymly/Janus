@@ -144,6 +144,11 @@ type Turn =
     member this.ErrorOrNull =
         this.Error |> Option.toObj
 
+type ThreadMcpBinding =
+    { Name: string
+      Command: string
+      Args: string }
+
 type Thread =
     { Id: string
       Title: string
@@ -152,9 +157,7 @@ type Thread =
       ForkedFrom: string option
       Turns: Turn list
       QueuedText: string list
-      McpName: string
-      McpCommand: string
-      McpArgs: string }
+      McpBindings: ThreadMcpBinding list }
 
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj

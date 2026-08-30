@@ -1454,3 +1454,121 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Equal<string list>([ "desk" ], servers)
     }
+
+type TwoDeskEchoChatClient() =
+    let collect (messages: ChatMessage seq) (options: ChatOptions) =
+        let toolNames =
+            match options with
+            | null -> Set.empty
+            | o when isNull o.Tools -> Set.empty
+            | o ->
+                o.Tools
+                |> Seq.choose (function
+                    | :? AIFunction as fn when fn.Name = "mcp_desk_echo" || fn.Name = "mcp_desk2_echo" -> Some fn.Name
+                    | _ -> None)
+                |> Set.ofSeq
+        let results =
+            messages
+            |> Seq.collect (fun message ->
+                match box message.Contents with
+                | null -> Seq.empty
+                | _ -> message.Contents :> _)
+            |> Seq.choose (function
+                | :? FunctionResultContent -> Some 1
+                | _ -> None)
+            |> Seq.length
+        let next =
+            if results = 0 && toolNames.Contains "mcp_desk_echo" then Some "mcp_desk_echo"
+            elif results = 1 && toolNames.Contains "mcp_desk2_echo" then Some "mcp_desk2_echo"
+            elif results = 0 && toolNames.Contains "mcp_desk2_echo" then Some "mcp_desk2_echo"
+            else None
+        match next with
+        | Some name ->
+            let args = System.Collections.Generic.Dictionary<string, obj>()
+            args["text"] <- "janus-0.39"
+            [ FunctionCallContent("call-" + name, name, args) :> AIContent ]
+        | None -> [ TextContent("done") :> AIContent ]
+
+    interface IChatClient with
+        member this.GetService(serviceType, _) =
+            if serviceType = typeof<ChatClientMetadata> then box (ChatClientMetadata("two-desk")) else null
+        member _.Dispose() = ()
+        member _.GetResponseAsync(messages, options, _) =
+            let msg = ChatMessage(ChatRole.Assistant, ResizeArray(collect messages options))
+            Task.FromResult(ChatResponse(ResizeArray([ msg ])))
+        member _.GetStreamingResponseAsync(messages, options, ct) =
+            let channel = Channel.CreateUnbounded<ChatResponseUpdate>()
+            for content in collect messages options do
+                ignore (channel.Writer.TryWrite(ChatResponseUpdate(ChatRole.Assistant, ResizeArray([ content ]))))
+            channel.Writer.Complete()
+            channel.Reader.ReadAllAsync(ct)
+
+let private drainMcp timeout threadId (client: IAhpClient) (model: Model) =
+    task {
+        let mutable current = model
+        do! waitFor timeout (fun () -> hasPending "Mcp" threadId client || isNull (client.FindActiveTurn threadId))
+        while hasPending "Mcp" threadId client do
+            current <- fst (update (Approve(threadId, pendingId "Mcp" threadId client, true)) current)
+            do! waitFor timeout (fun () -> hasPending "Mcp" threadId client || isNull (client.FindActiveTurn threadId))
+        do! waitFor timeout (fun () -> isNull (client.FindActiveTurn threadId))
+        return current
+    }
+
+[<Fact>]
+let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        let mutable workspace = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-mcp-two-", new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
+                let host = harness.Host
+                data <- harness.Root
+                workspace <- harness.Workspace
+                let mutable model, _ = init host workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with McpName = "desk2"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with Composer = "echo both" }
+                model <- fst (update Send model)
+                let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
+                model <- next
+                let servers =
+                    (requireThread threadId host).Turns.Head.Items
+                    |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+                    |> List.sort
+                Assert.Equal<string list>([ "desk"; "desk2" ], servers)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
+        let mutable model, _ = init resumed workspace
+        model <- fst (update (SelectThread threadId) model)
+        model <- { model with Composer = "echo both again" }
+        model <- fst (update Send model)
+        let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
+        model <- next
+        let servers =
+            (requireThread threadId resumed).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+            |> List.sort
+        Assert.Equal(4, servers.Length)
+        Assert.Equal(2, servers |> List.filter ((=) "desk") |> List.length)
+        Assert.Equal(2, servers |> List.filter ((=) "desk2") |> List.length)
+        model <- fst (update ClearMcp model)
+        Assert.Equal("MCP cleared.", model.Status)
+        model <- { model with Composer = "echo after clear" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
+        let afterClear =
+            (requireThread threadId resumed).Turns
+            |> List.collect (fun turn -> turn.Items)
+            |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
+        Assert.Equal(4, afterClear.Length)
+    }

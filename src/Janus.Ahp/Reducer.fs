@@ -125,9 +125,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   ForkedFrom = None
                   Turns = []
                   QueuedText = []
-                  McpName = ""
-                  McpCommand = ""
-                  McpArgs = "" }
+                  McpBindings = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
     | TurnStarted(threadId, turnId, userText) ->
@@ -227,9 +225,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
-                              McpName = source.McpName
-                              McpCommand = source.McpCommand
-                              McpArgs = source.McpArgs }
+                              McpBindings = source.McpBindings }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
@@ -307,18 +303,15 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         |> Result.map (fun thread ->
             replaceThread session
                 { thread with
-                    McpName = name
-                    McpCommand = command
-                    McpArgs = arguments })
+                    McpBindings =
+                        thread.McpBindings
+                        @ [ { Name = name; Command = command; Args = arguments } ] })
 
     | ThreadMcpCleared threadId ->
         requireThread session threadId
         |> Result.map (fun thread ->
             replaceThread session
-                { thread with
-                    McpName = ""
-                    McpCommand = ""
-                    McpArgs = "" })
+                { thread with McpBindings = [] })
 
 let apply session action =
     match reduce session action with

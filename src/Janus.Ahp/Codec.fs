@@ -355,6 +355,12 @@ type TurnDto =
       Items: ItemDto[] }
 
 [<CLIMutable>]
+type ThreadMcpBindingDto =
+    { Name: string
+      Command: string
+      Args: string }
+
+[<CLIMutable>]
 type ThreadDto =
     { Id: string
       Title: string
@@ -366,6 +372,7 @@ type ThreadDto =
       McpName: string
       McpCommand: string
       McpArgs: string
+      McpBindings: ThreadMcpBindingDto[]
       Turns: TurnDto[] }
 
 [<CLIMutable>]
@@ -424,9 +431,14 @@ let private threadToDto (thread: Thread) : ThreadDto =
       ForkedFrom = Option.toObj thread.ForkedFrom
       QueuedText = match thread.QueuedText with [] -> "" | head :: _ -> head
       QueuedTexts = List.toArray thread.QueuedText
-      McpName = thread.McpName
-      McpCommand = thread.McpCommand
-      McpArgs = thread.McpArgs
+      McpName = match thread.McpBindings with [] -> "" | head :: _ -> head.Name
+      McpCommand = match thread.McpBindings with [] -> "" | head :: _ -> head.Command
+      McpArgs = match thread.McpBindings with [] -> "" | head :: _ -> head.Args
+      McpBindings =
+        thread.McpBindings
+        |> List.map (fun binding ->
+            { Name = binding.Name; Command = binding.Command; Args = binding.Args })
+        |> List.toArray
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
 let private threadFromDto (dto: ThreadDto) : Thread =
@@ -441,9 +453,20 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         if extras.Length > 0 then extras |> Array.toList
         elif System.String.IsNullOrEmpty dto.QueuedText then []
         else [ dto.QueuedText ]
-      McpName = if isNull dto.McpName then "" else dto.McpName
-      McpCommand = if isNull dto.McpCommand then "" else dto.McpCommand
-      McpArgs = if isNull dto.McpArgs then "" else dto.McpArgs }
+      McpBindings =
+        let toBinding name command args : ThreadMcpBinding =
+            { Name = if isNull name then "" else name
+              Command = if isNull command then "" else command
+              Args = if isNull args then "" else args }
+        let listed = arr dto.McpBindings
+        if listed.Length > 0 then
+            listed
+            |> Array.map (fun row -> toBinding row.Name row.Command row.Args)
+            |> Array.toList
+        elif System.String.IsNullOrWhiteSpace dto.McpCommand then
+            []
+        else
+            [ toBinding dto.McpName dto.McpCommand dto.McpArgs ] }
 
 let private changesetToDto (changeset: Changeset) : ChangesetDto =
     { Id = changeset.Id
