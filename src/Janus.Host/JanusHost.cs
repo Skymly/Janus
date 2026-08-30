@@ -205,15 +205,12 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            var trimmed = (workspace ?? "").Trim();
-            var cowork = string.Equals(thread.Mode, "cowork", StringComparison.OrdinalIgnoreCase);
-            if ((!cowork || trimmed.Length > 0) && (string.IsNullOrWhiteSpace(trimmed) || !Directory.Exists(trimmed)))
+            if (!WorkspacePath.TryAccept(thread.Mode, workspace, out var accepted, out error))
             {
-                error = "Choose an existing workspace folder first.";
                 return false;
             }
 
-            var setWorkspace = AhpAction.NewThreadWorkspaceSet(threadId, trimmed);
+            var setWorkspace = AhpAction.NewThreadWorkspaceSet(threadId, accepted);
             var reduced = Reducer.reduce(_session, setWorkspace);
             if (reduced.IsError)
             {
