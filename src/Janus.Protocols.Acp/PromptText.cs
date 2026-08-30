@@ -29,6 +29,10 @@ public static class PromptText
                     }
 
                     break;
+                case "image":
+                    var mime = content["mimeType"]?.GetValue<string>();
+                    parts.Add(string.IsNullOrWhiteSpace(mime) ? "image" : mime);
+                    break;
                 case "resource_link":
                     var name = content["name"]?.GetValue<string>();
                     var uri = content["uri"]?.GetValue<string>();
