@@ -269,6 +269,16 @@ internal sealed class TurnDirector : IAsyncDisposable
         _apply(AhpAction.NewThreadPromptCleared(threadId));
     }
 
+    public void DropQueue(string threadId)
+    {
+        if (_session().TryThreadOrNull(threadId) is null)
+        {
+            return;
+        }
+
+        _apply(AhpAction.NewThreadPromptConsumed(threadId));
+    }
+
     private void ConsumeQueue(string threadId)
     {
         var queued = _session().TryThreadOrNull(threadId)?.QueuedTextOrNull;
