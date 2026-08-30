@@ -1337,7 +1337,7 @@ let queueTwoPromptsRunsFifo () =
 [<Fact>]
 let compactIdleShortThreadShowsCompaction () =
     task {
-        use harness = new Harness("janus-app-compact-", ScriptedTurnEngine())
+        use harness = new Harness("janus-app-compact-", ScriptedTurnEngine(CompactSettings(CompactSettings.DefaultChars, "summary janus-0.24")))
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace

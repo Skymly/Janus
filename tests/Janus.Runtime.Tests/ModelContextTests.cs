@@ -99,6 +99,19 @@ public class ModelContextTests
         Assert.Equal("next", messages[^1].Text);
     }
 
+    [Fact]
+    public void ForceCompactWithoutInjectedSummaryDoesNotStubCompaction()
+    {
+        var compact = new CompactSettings(32000, null);
+        var history = new HistoryItem[] { HistoryItem.User("turn1", "hi"), HistoryItem.Agent("turn1", "ok") };
+        var request = new TurnRequest("t1", "turn9", Path.GetTempPath(), "Compact", new CodingLiteMode(), history, true);
+        Assert.True(ModelContext.ShouldAttemptModelSummary(request, compact));
+        var (messages, compaction) = ModelContext.Build(request, compact: compact);
+        Assert.Null(compaction);
+        Assert.DoesNotContain(messages, m => m.Text == "Compacted.");
+        Assert.Equal("Compact", messages[^1].Text);
+    }
+
     private static TurnRequest Request(params HistoryItem[] history) =>
         new("t1", "turn9", Path.GetTempPath(), "next", new CodingLiteMode(), history);
 }
