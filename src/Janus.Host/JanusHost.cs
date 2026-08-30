@@ -348,18 +348,21 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     {
         foreach (var thread in _session.Threads)
         {
-            if (string.IsNullOrWhiteSpace(thread.McpCommand))
+            foreach (var binding in thread.McpBindings)
             {
-                continue;
-            }
+                if (string.IsNullOrWhiteSpace(binding.Command))
+                {
+                    continue;
+                }
 
-            var client = ChatClientFactory.TryCreateClient(
-                thread.McpCommand,
-                string.IsNullOrWhiteSpace(thread.McpArgs) ? null : thread.McpArgs,
-                thread.McpName);
-            if (client is not null)
-            {
-                _turns.AttachMcp(thread.Id, client);
+                var client = ChatClientFactory.TryCreateClient(
+                    binding.Command,
+                    string.IsNullOrWhiteSpace(binding.Args) ? null : binding.Args,
+                    binding.Name);
+                if (client is not null)
+                {
+                    _turns.AttachMcp(thread.Id, client);
+                }
             }
         }
     }
