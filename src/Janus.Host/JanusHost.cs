@@ -297,6 +297,19 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool StopTurn(string threadId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            return _turns.TryStop(threadId, out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool ClearQueue(string threadId, out string? error)
     {
         _gate.Wait();

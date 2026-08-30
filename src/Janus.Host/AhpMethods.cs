@@ -14,6 +14,7 @@ internal static class AhpMethods
     public const string TurnQueueDrop = "turn/queue-drop";
     public const string TurnSteer = "turn/steer";
     public const string TurnInterrupt = "turn/interrupt";
+    public const string TurnStop = "turn/stop";
     public const string ApprovalResolve = "approval/resolve";
     public const string ThreadFork = "thread/fork";
     public const string ThreadRollback = "thread/rollback";
@@ -34,6 +35,7 @@ internal static class AhpMethods
         TurnQueueDrop,
         TurnSteer,
         TurnInterrupt,
+        TurnStop,
         ApprovalResolve,
         ThreadFork,
         ThreadRollback,
@@ -72,6 +74,9 @@ internal static class AhpMethods
             TurnInterrupt => host.Interrupt(ReadString(@params, "threadId"), out var interruptError)
                 ? OkResult.Success()
                 : OkResult.Fail(interruptError),
+            TurnStop => host.StopTurn(ReadString(@params, "threadId"), out var stopError)
+                ? OkResult.Success()
+                : OkResult.Fail(stopError),
             ApprovalResolve => new OkResult
             {
                 Ok = host.ResolveApproval(

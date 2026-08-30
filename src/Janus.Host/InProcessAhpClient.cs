@@ -37,6 +37,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool Interrupt(string threadId, out string? error) =>
         _host.Interrupt(threadId, out error);
 
+    public bool StopTurn(string threadId, out string? error) =>
+        _host.StopTurn(threadId, out error);
+
     public bool ClearQueue(string threadId, out string? error) =>
         _host.ClearQueue(threadId, out error);
 

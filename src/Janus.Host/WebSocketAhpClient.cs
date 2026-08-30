@@ -79,6 +79,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool Interrupt(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnInterrupt, new { threadId }), out error);
 
+    public bool StopTurn(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.TurnStop, new { threadId }), out error);
+
     public bool ClearQueue(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnQueueClear, new { threadId }), out error);
 

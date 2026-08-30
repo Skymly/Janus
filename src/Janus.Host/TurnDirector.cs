@@ -127,6 +127,19 @@ internal sealed class TurnDirector : IAsyncDisposable
         return true;
     }
 
+    public bool TryStop(string threadId, out string? error)
+    {
+        if (_session().TryThreadOrNull(threadId)?.ActiveTurnOrNull is null || !_active.TryGetValue(threadId, out var live))
+        {
+            error = "No active turn.";
+            return false;
+        }
+
+        live.Cancel();
+        error = null;
+        return true;
+    }
+
     public bool TryResolve(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, Action<string> discard)
     {
         var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
@@ -181,7 +194,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             && ended.Request.TurnId == ev.TurnId)
         {
             _active.Remove(ev.ThreadId);
-            if (ev is TurnCompletedEvent or TurnFailedEvent)
+            if (ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
             {
                 ConsumeQueue(ev.ThreadId);
             }
