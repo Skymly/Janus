@@ -92,15 +92,11 @@ let update (msg: Msg) (model: Model) =
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
-            let mutable error = null
-            if model.Client.SetThreadTitle(threadId, model.TitleDraft, &error) then
-                { model with Status = "Title updated."; Revision = model.Revision + 1 }, Cmd.none
-            else
-                let status = if isNull error then "Could not set title." else string error
-                { model with Status = status }, Cmd.none
+            let ok, status = HostCommand.setTitle model.Client threadId model.TitleDraft
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | Delete threadId ->
-        let mutable error = null
-        if model.Client.DeleteThread(threadId, &error) then
+        let ok, status = HostCommand.delete model.Client threadId
+        if ok then
             let threads = model.Client.Snapshot.Threads
             let selected =
                 match model.Client.Snapshot.FocusedThreadId with
@@ -116,10 +112,9 @@ let update (msg: Msg) (model: Model) =
             { model with
                 SelectedThreadId = selected
                 TitleDraft = title
-                Status = "Thread deleted."
+                Status = status
                 Revision = model.Revision + 1 }, Cmd.none
         else
-            let status = if isNull error then "Could not delete thread." else string error
             { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
     | NewThread when model.Mode = "cowork" ->
@@ -208,20 +203,12 @@ let update (msg: Msg) (model: Model) =
                 match firstUserText turn with
                 | None -> { model with Status = "Nothing to retry." }, Cmd.none
                 | Some text ->
-                    let mutable error = null
-                    if model.Client.TryStartTurn(threadId, text, &error) then
-                        { model with Status = "Turn started."; Revision = model.Revision + 1 }, Cmd.none
-                    else
-                        let status = if isNull error then "Could not start turn." else string error
-                        { model with Status = status }, Cmd.none
+                    let ok, status = HostCommand.startTurn model.Client threadId text
+                    { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
             | _ -> { model with Status = "Nothing to retry." }, Cmd.none
     | Compact threadId ->
-        let mutable error = null
-        if model.Client.CompactThread(threadId, &error) then
-            { model with Status = "Compact started."; Revision = model.Revision + 1 }, Cmd.none
-        else
-            let status = if isNull error then "Could not compact." else string error
-            { model with Status = status }, Cmd.none
+        let ok, status = HostCommand.compact model.Client threadId
+        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
 
 let view (model: Model) dispatch =
     let threads = model.Client.Snapshot.Threads
