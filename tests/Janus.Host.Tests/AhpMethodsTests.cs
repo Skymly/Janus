@@ -27,7 +27,8 @@ public class AhpMethodsTests
                 AhpMethods.ThreadCompact,
                 AhpMethods.ThreadMcpAttach,
                 AhpMethods.ThreadMcpClear,
-                AhpMethods.ThreadMcpDetach
+                AhpMethods.ThreadMcpDetach,
+                AhpMethods.ThreadGrantForget
             ],
             AhpMethods.HostMethodNames);
         Assert.DoesNotContain(AhpMethods.Initialize, AhpMethods.HostMethodNames);

@@ -426,6 +426,48 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool ForgetThreadGrant(string threadId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            var kinds = thread.GrantedKinds;
+            if (kinds.Length == 0)
+            {
+                error = "Nothing to forget.";
+                return false;
+            }
+
+            foreach (var kind in kinds)
+            {
+                var revoked = AhpAction.NewThreadGrantRevoked(threadId, kind);
+                var reduced = Reducer.reduce(_session, revoked);
+                if (reduced.IsError)
+                {
+                    error = Describe(reduced.ErrorValue);
+                    return false;
+                }
+
+                Apply(revoked);
+                _turns.RevokeGrant(threadId, kind);
+            }
+
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool IsTurnActive(string threadId) => FindThread(threadId)?.ActiveTurn is not null;
 
     public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);

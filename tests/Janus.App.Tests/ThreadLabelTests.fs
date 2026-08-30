@@ -14,7 +14,8 @@ let threadLabelMarksMode () =
           ForkedFrom = None
           Turns = []
           QueuedText = []
-          McpBindings = [] }
+          McpBindings = []
+          ForgottenKinds = [] }
     let cowork = { coding with Id = "w"; Mode = "cowork" }
     let session = { Session.empty with Threads = [ coding; cowork ] }
     Assert.Equal("Alpha — coding", threadLabel session coding)
@@ -33,7 +34,8 @@ let threadLabelMarksQueuedThread () =
           ForkedFrom = None
           Turns = []
           QueuedText = [ "next" ]
-          McpBindings = [] }
+          McpBindings = []
+          ForgottenKinds = [] }
     let session = { Session.empty with Threads = [ queued ] }
     Assert.Equal("Alpha — coding (queued)", threadLabel session queued)
     Assert.Equal("Alpha — coding", threadLabel session { queued with QueuedText = [] })
@@ -48,7 +50,8 @@ let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
           ForkedFrom = Some "missing"
           Turns = []
           QueuedText = []
-          McpBindings = [] }
+          McpBindings = []
+          ForgottenKinds = [] }
     let session = { Session.empty with Threads = [ orphan ] }
     Assert.Equal("Alpha (fork of missing) — coding", threadLabel session orphan)
     Assert.Equal("Alpha", orphan.Title)

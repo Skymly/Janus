@@ -51,6 +51,14 @@ public sealed class ApprovalGate
         }
     }
 
+    public void Revoke(string threadId, ApprovalKind kind)
+    {
+        lock (_gate)
+        {
+            _grants.Remove((threadId, kind));
+        }
+    }
+
     public bool TryResolve(string approvalId, bool accept) =>
         TryResolve(approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
 

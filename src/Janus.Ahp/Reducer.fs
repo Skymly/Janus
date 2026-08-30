@@ -125,7 +125,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   ForkedFrom = None
                   Turns = []
                   QueuedText = []
-                  McpBindings = [] }
+                  McpBindings = []
+                  ForgottenKinds = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
     | TurnStarted(threadId, turnId, userText) ->
@@ -174,7 +175,23 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                     | Decline -> ApprovalStatus.Declined
                     | AcceptForSession -> ApprovalStatus.AcceptedForSession
                 applyApproval turn approvalId status
-                |> Result.map (fun updated -> replaceThread session (replaceTurn thread updated)))
+                |> Result.map (fun updated ->
+                    let next = replaceTurn thread updated
+                    let next =
+                        match decision with
+                        | AcceptForSession ->
+                            let kind =
+                                turn.Items
+                                |> List.tryPick (function
+                                    | Approval(_, currentId, kind, _, ApprovalStatus.Pending) when currentId = approvalId ->
+                                        Some kind
+                                    | _ -> None)
+                            match kind with
+                            | Some granted ->
+                                { next with ForgottenKinds = next.ForgottenKinds |> List.filter ((<>) granted) }
+                            | None -> next
+                        | _ -> next
+                    replaceThread session next))
 
     | ApprovalDiscarded(threadId, turnId, approvalId) ->
         requireThread session threadId
@@ -225,7 +242,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
-                              McpBindings = source.McpBindings }
+                              McpBindings = source.McpBindings
+                              ForgottenKinds = source.ForgottenKinds }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
@@ -324,6 +342,15 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         |> Result.map (fun thread ->
             replaceThread session
                 { thread with McpBindings = ThreadMcp.detach thread.McpBindings name })
+
+    | ThreadGrantRevoked(threadId, kind) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            let revoked =
+                if System.String.IsNullOrWhiteSpace kind then thread.ForgottenKinds
+                elif List.contains kind thread.ForgottenKinds then thread.ForgottenKinds
+                else thread.ForgottenKinds @ [ kind ]
+            replaceThread session { thread with ForgottenKinds = revoked })
 
 let apply session action =
     match reduce session action with

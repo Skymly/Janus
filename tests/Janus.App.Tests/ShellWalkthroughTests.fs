@@ -160,6 +160,55 @@ let acceptForThreadGrantsWriteOnSameThread () =
 
 
 [<Fact>]
+let forgetGrantRepromptsWriteOnNextTurn () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-forget-grant-", ScriptedTurnEngine())
+                let host = harness.Host
+                data <- harness.Root
+                let mutable model, _ = init host harness.Workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+                model <- fst (update (AcceptForThread(threadId, pendingId "Write" threadId host)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
+                Assert.Equal<string list>([ "WriteFile" ], List.ofSeq (requireThread threadId host).GrantedKinds)
+
+                model <- { model with Composer = "write again" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
+                    hasPending "RunCommand" threadId host || isNull (host.FindActiveTurn threadId))
+                Assert.False(hasPending "Write" threadId host)
+                model <- fst (update (Cancel threadId) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
+
+                model <- fst (update ForgetGrant model)
+                Assert.Equal("Grant forgotten.", model.Status)
+                Assert.Empty((requireThread threadId host).GrantedKinds)
+                use other = host.Subscribe()
+                Assert.Empty((requireThread threadId other).GrantedKinds)
+
+                model <- { model with Composer = "write after forget" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
+                Assert.True(hasPending "Write" threadId host)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        Assert.Empty((requireThread threadId resumed).GrantedKinds)
+        let mutable error = null
+        Assert.True(resumed.TryStartTurn(threadId, "write after resume", &error))
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId resumed)
+    }
+
+[<Fact>]
 let sidebarDistinguishesCodingAndCoworkThreads () =
     task {
         use harness = new Harness("janus-app-mode-", ScriptedTurnEngine())

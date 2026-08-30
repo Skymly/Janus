@@ -157,7 +157,8 @@ type Thread =
       ForkedFrom: string option
       Turns: Turn list
       QueuedText: string list
-      McpBindings: ThreadMcpBinding list }
+      McpBindings: ThreadMcpBinding list
+      ForgottenKinds: string list }
 
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj
@@ -177,6 +178,7 @@ type Thread =
             | Approval(_, _, kind, _, ApprovalStatus.AcceptedForSession) -> Some kind
             | _ -> None)
         |> List.distinct
+        |> List.filter (fun kind -> not (List.contains kind this.ForgottenKinds))
 
 type ChangesetFile =
     { Path: string
@@ -236,6 +238,7 @@ type Action =
     | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string
     | ThreadMcpCleared of threadId: string
     | ThreadMcpDetached of threadId: string * name: string
+    | ThreadGrantRevoked of threadId: string * kind: string
 
 type ReduceError =
     | ThreadNotFound of threadId: string

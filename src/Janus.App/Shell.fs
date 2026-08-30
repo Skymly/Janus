@@ -48,6 +48,7 @@ type Msg =
     | ClearQueue
     | DropQueue
     | StopTurn
+    | ForgetGrant
     | Cancel of threadId: string
     | Approve of threadId: string * approvalId: string * accepted: bool
     | AcceptForThread of threadId: string * approvalId: string
@@ -221,6 +222,12 @@ let update (msg: Msg) (model: Model) =
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.stopTurn model.Client threadId
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | ForgetGrant ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.forgetGrant model.Client threadId
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | Cancel threadId ->
         let mutable error = null
@@ -509,6 +516,11 @@ let view (model: Model) dispatch =
                                             Button.content "Compact"
                                             Button.isEnabled (not busy && not thread.Turns.IsEmpty)
                                             Button.onClick (fun _ -> dispatch (Compact thread.Id))
+                                        ]
+                                        Button.create [
+                                            Button.content "Forget grant"
+                                            Button.isEnabled (not (List.isEmpty thread.GrantedKinds))
+                                            Button.onClick (fun _ -> dispatch ForgetGrant)
                                         ]
                                     ]
                                 ]
