@@ -760,3 +760,23 @@ let threadMcpAttachedRoundtripsCodec () =
     match Codec.ofDto (Codec.toDto (ThreadMcpAttached("t1", "desk", "echo", "a"))) with
     | ThreadMcpAttached("t1", "desk", "echo", "a") -> ()
     | other -> failwithf "codec %A" other
+
+[<Fact>]
+let threadMcpDetachedRemovesOneBinding () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "A", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadMcpAttached("t1", "desk", "echo", "")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadMcpAttached("t1", "desk2", "echo", "")))
+    let detached = unwrap (Reducer.reduce session (ThreadMcpDetached("t1", "desk2")))
+    let leftover = (Option.get (detached.TryThread "t1")).McpBindings
+    Assert.Equal(1, leftover.Length)
+    Assert.Equal("desk", leftover.Head.Name)
+    let missing = unwrap (Reducer.reduce detached (ThreadMcpDetached("t1", "nope")))
+    Assert.Equal(1, (Option.get (missing.TryThread "t1")).McpBindings.Length)
+
+[<Fact>]
+let threadMcpDetachedRoundtripsCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadMcpDetached("t1", "desk2"))) with
+    | ThreadMcpDetached("t1", "desk2") -> ()
+    | other -> failwithf "codec %A" other

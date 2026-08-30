@@ -237,6 +237,7 @@ type Action =
     | ThreadDeleted of threadId: string
     | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string
     | ThreadMcpCleared of threadId: string
+    | ThreadMcpDetached of threadId: string * name: string
 
 type ReduceError =
     | ThreadNotFound of threadId: string

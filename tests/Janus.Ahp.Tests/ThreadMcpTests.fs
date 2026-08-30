@@ -41,3 +41,13 @@ let legacyHeadReadsFirstBinding () =
     Assert.Equal("echo", command)
     Assert.Equal("x", args)
     Assert.Equal(("", "", ""), ThreadMcp.legacyHead ThreadMcp.empty)
+
+[<Fact>]
+let detachRemovesMatchingNameAndLeavesOthers () =
+    let two = ThreadMcp.attach ThreadMcp.empty "desk" "echo" ""
+              |> fun once -> ThreadMcp.attach once "desk2" "echo" "a"
+    let leftover = ThreadMcp.detach two "desk2"
+    Assert.Equal(1, leftover.Length)
+    Assert.Equal("desk", leftover.Head.Name)
+    Assert.Equal(2, (ThreadMcp.detach two "missing").Length)
+    Assert.Empty(ThreadMcp.detach leftover "desk")

@@ -8,6 +8,9 @@ let attach (bindings: ThreadMcpBinding list) name command arguments =
     bindings
     @ [ { Name = name; Command = command; Args = arguments } ]
 
+let detach (bindings: ThreadMcpBinding list) name =
+    bindings |> List.filter (fun binding -> binding.Name <> name)
+
 let clear = empty
 
 let private orEmpty (value: string | null) =

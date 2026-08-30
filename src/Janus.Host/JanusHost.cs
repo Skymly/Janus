@@ -327,6 +327,27 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool DetachThreadMcp(string threadId, string name, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var server = string.IsNullOrWhiteSpace(name) ? "desktop" : name.Trim();
+            error = null;
+            _turns.DetachMcp(threadId, server);
+            if (FindThread(threadId) is not null)
+            {
+                Apply(AhpAction.NewThreadMcpDetached(threadId, server));
+            }
+
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool IsTurnActive(string threadId) => FindThread(threadId)?.ActiveTurn is not null;
 
     public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);

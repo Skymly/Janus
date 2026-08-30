@@ -317,6 +317,8 @@ let toDto action =
             Text = arguments }
     | ThreadMcpCleared threadId ->
         { emptyDto with Type = "ThreadMcpCleared"; ThreadId = threadId }
+    | ThreadMcpDetached(threadId, name) ->
+        { emptyDto with Type = "ThreadMcpDetached"; ThreadId = threadId; Title = name }
 
 let ofDto dto =
     match dto.Type with
@@ -340,6 +342,7 @@ let ofDto dto =
     | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
     | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, dto.Text)
     | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
+    | "ThreadMcpDetached" -> ThreadMcpDetached(dto.ThreadId, dto.Title)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
