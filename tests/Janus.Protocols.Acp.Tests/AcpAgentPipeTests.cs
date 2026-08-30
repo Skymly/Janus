@@ -27,7 +27,7 @@ public class AcpAgentPipeTests
 
         var prompt = capabilities["promptCapabilities"]?.AsObject();
         Assert.True(prompt!["image"]!.GetValue<bool>());
-        Assert.False(prompt?["audio"]?.GetValue<bool>() == true);
+        Assert.True(prompt!["audio"]!.GetValue<bool>());
         Assert.True(prompt!["embeddedContext"]!.GetValue<bool>());
 
         Assert.False(capabilities.ContainsKey("fs"));
@@ -388,6 +388,30 @@ public class AcpAgentPipeTests
 
         var again = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
         Assert.Equal(1, again["protocolVersion"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task SessionPromptAcceptsAudioBlock()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-audio-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var fixture = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.True(initialized["agentCapabilities"]!["promptCapabilities"]!["audio"]!.GetValue<bool>());
+            var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "audio", mimeType = "audio/wav", data = "aa" }]);
+            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+            var userText = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
+            Assert.Contains("audio/wav", userText);
+            using var observer = fixture.Host.Subscribe();
+            Assert.Contains("audio/wav", observer.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        }
+
+        await using var restarted = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Contains("audio/wav", restarted.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
     }
 
     [Fact]
