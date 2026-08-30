@@ -23,6 +23,8 @@ public interface IAhpClient
 
     bool Interrupt(string threadId, out string? error);
 
+    bool StopTurn(string threadId, out string? error);
+
     bool ClearQueue(string threadId, out string? error);
 
     bool DropQueue(string threadId, out string? error);

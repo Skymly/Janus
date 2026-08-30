@@ -51,3 +51,7 @@ let clearQueue (client: IAhpClient) threadId =
 let dropQueue (client: IAhpClient) threadId =
     let mutable error = null
     finish (client.DropQueue(threadId, &error)) error "Queue dropped." "Could not drop queue."
+
+let stopTurn (client: IAhpClient) threadId =
+    let mutable error = null
+    finish (client.StopTurn(threadId, &error)) error "Turn stopped." "Could not stop turn."

@@ -1795,3 +1795,33 @@ let userCanSetExistingThreadWorkspaceAndWriteThere () =
         Assert.NotNull resumedThread
         Assert.Equal(folderB, resumedThread.Workspace)
     }
+
+[<Fact>]
+let userCanStopCurrentTurnAndKeepQueuedNext () =
+    task {
+        use harness = new Harness("janus-app-stop-turn-", ScriptedTurnEngine())
+        let host = harness.Host
+        use client = host.Subscribe()
+        let mutable model, _ = init client harness.Workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update StopTurn model)
+        Assert.Equal("No active turn.", model.Status)
+        model <- { model with Composer = "edit readme" }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
+        model <- { model with Composer = "remember janus-0.46, do not write a file" }
+        model <- fst (update Queue model)
+        Assert.Equal("Queued next turn.", model.Status)
+        model <- fst (update StopTurn model)
+        Assert.Equal("Turn stopped.", model.Status)
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
+            let thread = requireThread threadId client
+            thread.Turns.Length >= 2 && thread.Turns.Head.Status = TurnStatus.Aborted)
+        let second = requireThread threadId client |> fun t -> t.Turns |> List.item 1
+        match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
+        | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.46", text)
+        | other -> failwithf "expected queued user message, got %A" other
+        do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId client (fun () -> isNull (client.FindActiveTurn threadId))
+        view model ignore |> ignore
+    }

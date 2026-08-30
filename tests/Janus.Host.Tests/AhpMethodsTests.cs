@@ -17,6 +17,7 @@ public class AhpMethodsTests
                 AhpMethods.TurnQueueDrop,
                 AhpMethods.TurnSteer,
                 AhpMethods.TurnInterrupt,
+                AhpMethods.TurnStop,
                 AhpMethods.ApprovalResolve,
                 AhpMethods.ThreadFork,
                 AhpMethods.ThreadRollback,

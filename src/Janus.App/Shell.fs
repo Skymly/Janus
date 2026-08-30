@@ -47,6 +47,7 @@ type Msg =
     | Queue
     | ClearQueue
     | DropQueue
+    | StopTurn
     | Cancel of threadId: string
     | Approve of threadId: string * approvalId: string * accepted: bool
     | AcceptForThread of threadId: string * approvalId: string
@@ -215,6 +216,12 @@ let update (msg: Msg) (model: Model) =
         | Some threadId ->
             let ok, status = HostCommand.dropQueue model.Client threadId
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | StopTurn ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.stopTurn model.Client threadId
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | Cancel threadId ->
         let mutable error = null
         if model.Client.Interrupt(threadId, &error) then
@@ -322,6 +329,14 @@ let view (model: Model) dispatch =
                         Button.content "Drop Queue"
                         Button.isEnabled selected.IsSome
                         Button.onClick (fun _ -> dispatch DropQueue)
+                    ]
+                    Button.create [
+                        Button.content "Stop Turn"
+                        Button.isEnabled (
+                            match selected with
+                            | Some thread -> thread.ActiveTurn.IsSome
+                            | None -> false)
+                        Button.onClick (fun _ -> dispatch StopTurn)
                     ]
                     Button.create [
                         Button.content "Cancel"
