@@ -664,6 +664,88 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task AppQueueTurnWithSameTextDoesNotCompleteAcpWaiter()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        const string same = "same-queue-text";
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        var permission = await fixture.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+        Assert.True(fixture.Host.QueueTurn(sessionId, same, out _));
+        var acpQueued = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = same } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedText.Length == 2);
+        Assert.Equal(same, fixture.Host.FindThread(sessionId)!.QueuedText[0]);
+        Assert.Equal(same, fixture.Host.FindThread(sessionId)!.QueuedText[1]);
+        Assert.False(acpQueued.IsCompleted);
+
+        await fixture.RespondAsync(permission["id"]!, new
+        {
+            outcome = new { outcome = "selected", optionId = "allow_once" }
+        });
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+
+        await DrainUntilAsync(
+            fixture,
+            () => fixture.Host.FindThread(sessionId)!.Turns.Count(turn =>
+                turn.Status.IsCompleted
+                && turn.Items.OfType<Janus.Ahp.Item.UserMessage>().Any(item => item.text == same)) >= 1,
+            until: acpQueued);
+        Assert.False(acpQueued.IsCompleted);
+
+        var acpResult = await DrainPromptAsync(fixture, acpQueued);
+        Assert.Equal("end_turn", acpResult["stopReason"]!.GetValue<string>());
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(3, thread.Turns.Length);
+        Assert.Equal(same, thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.Equal(same, thread.Turns[2].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+    }
+
+    [Fact]
+    public async Task QueuedAcpPromptCompletesAfterConsumeQueueWithoutBindActivePrompt()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var first = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+        await WaitForHost(() => fixture.Host.IsTurnActive(sessionId));
+        var queued = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "queued-via-consume" } }
+        });
+        await WaitForHost(() => fixture.Host.FindThread(sessionId)!.QueuedTextOrNull == "queued-via-consume");
+        Assert.False(queued.IsCompleted);
+
+        var firstResult = await DrainPromptAsync(fixture, first);
+        Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
+
+        var queuedResult = await DrainPromptAsync(fixture, queued);
+        Assert.Equal("end_turn", queuedResult["stopReason"]!.GetValue<string>());
+        var thread = fixture.Host.FindThread(sessionId)!;
+        Assert.Equal(2, thread.Turns.Length);
+        Assert.Equal("queued-via-consume", thread.Turns[1].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.True(thread.Turns[1].Status.IsCompleted);
+    }
+
+    [Fact]
     public async Task StopTurnCancelsOnlyLiveAcpWaiterNotQueued()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();

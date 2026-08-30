@@ -154,6 +154,8 @@ public static class ActionProjector
         AhpAction.TurnCompleted completed => completed.threadId,
         AhpAction.TurnFailed failed => failed.threadId,
         AhpAction.TurnAborted aborted => aborted.threadId,
+        AhpAction.ThreadPromptQueued queued => queued.threadId,
+        AhpAction.ThreadPromptConsumed consumed => consumed.threadId,
         AhpAction.ThreadPromptCleared cleared => cleared.threadId,
         AhpAction.ThreadCreated created => created.threadId,
         _ => null
