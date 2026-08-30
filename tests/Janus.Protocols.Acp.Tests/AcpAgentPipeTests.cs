@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Janus.Host;
+using Janus.Protocols.Acp;
 using Janus.Runtime;
 using Microsoft.Extensions.AI;
 
@@ -42,7 +43,8 @@ public class AcpAgentPipeTests
             .ToList();
         Assert.Contains("coding", modeIds);
         Assert.Contains("cowork", modeIds);
-        Assert.Equal(2, modeIds.Count);
+        Assert.Contains("external", modeIds);
+        Assert.Equal(3, modeIds.Count);
     }
 
     [Fact]
@@ -84,6 +86,30 @@ public class AcpAgentPipeTests
                 modeId = "cowork"
             }));
         Assert.Contains("not found", setMode.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SessionNewExternalCreatesExternalThread()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync(engine: HostEngines.Create(fake: true));
+        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        var created = await fixture.RequestAsync("session/new", new
+        {
+            cwd = fixture.Workspace,
+            mode = "external",
+            mcpServers = Array.Empty<object>()
+        });
+        Assert.Equal("external", created["modes"]!["currentModeId"]!.GetValue<string>());
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        Assert.Equal("external", fixture.Host.FindThread(sessionId)!.Mode);
+
+        var prompt = await fixture.PromptUntilDoneAsync(sessionId, new object[]
+        {
+            new { type = "text", text = "do 0.6" }
+        });
+        Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
+        var agent = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.AgentMessage>().Last();
+        Assert.Equal("janus-0.6", agent.text);
     }
 
     [Fact]
