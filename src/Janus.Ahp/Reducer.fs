@@ -303,15 +303,13 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         |> Result.map (fun thread ->
             replaceThread session
                 { thread with
-                    McpBindings =
-                        thread.McpBindings
-                        @ [ { Name = name; Command = command; Args = arguments } ] })
+                    McpBindings = ThreadMcp.attach thread.McpBindings name command arguments })
 
     | ThreadMcpCleared threadId ->
         requireThread session threadId
         |> Result.map (fun thread ->
             replaceThread session
-                { thread with McpBindings = [] })
+                { thread with McpBindings = ThreadMcp.clear })
 
 let apply session action =
     match reduce session action with

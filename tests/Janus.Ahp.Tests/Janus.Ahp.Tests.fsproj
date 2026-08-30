@@ -4,6 +4,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="ThreadMcpTests.fs" />
     <Compile Include="ReducerTests.fs" />
     <Compile Include="ModeTests.fs" />
     <Compile Include="CodecTests.fs" />
