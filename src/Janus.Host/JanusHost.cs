@@ -191,6 +191,30 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool DeleteThread(string threadId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var deleted = AhpAction.NewThreadDeleted(threadId);
+            var reduced = Reducer.reduce(_session, deleted);
+            if (reduced.IsError)
+            {
+                error = Describe(reduced.ErrorValue);
+                return false;
+            }
+
+            _turns.ClearMcp(threadId);
+            Apply(deleted);
+            error = null;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool CompactThread(string threadId, out string? error)
     {
         _gate.Wait();

@@ -279,6 +279,23 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             else
                 Ok(replaceThread session { thread with Title = cleaned }))
 
+    | ThreadDeleted threadId ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            match thread.ActiveTurn with
+            | Some _ -> Error(TurnAlreadyActive threadId)
+            | None ->
+                let remaining = session.Threads |> List.filter (fun item -> item.Id <> threadId)
+                let focus =
+                    match session.FocusedThreadId with
+                    | Some id when id = threadId -> remaining |> List.tryLast |> Option.map (fun item -> item.Id)
+                    | other -> other
+                Ok
+                    { session with
+                        Threads = remaining
+                        Changesets = session.Changesets |> List.filter (fun changeset -> changeset.ThreadId <> threadId)
+                        FocusedThreadId = focus })
+
 let apply session action =
     match reduce session action with
     | Ok next -> next

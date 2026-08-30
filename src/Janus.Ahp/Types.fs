@@ -228,6 +228,7 @@ type Action =
     | ThreadPromptCleared of threadId: string
     | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
+    | ThreadDeleted of threadId: string
 
 type ReduceError =
     | ThreadNotFound of threadId: string

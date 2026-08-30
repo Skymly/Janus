@@ -31,6 +31,7 @@ type Msg =
     | SelectThread of string
     | TitleDraftChanged of string
     | SetTitle
+    | Delete of threadId: string
     | NewThread
     | Send
     | Queue
@@ -97,6 +98,29 @@ let update (msg: Msg) (model: Model) =
             else
                 let status = if isNull error then "Could not set title." else string error
                 { model with Status = status }, Cmd.none
+    | Delete threadId ->
+        let mutable error = null
+        if model.Client.DeleteThread(threadId, &error) then
+            let threads = model.Client.Snapshot.Threads
+            let selected =
+                match model.Client.Snapshot.FocusedThreadId with
+                | Some id when threads |> List.exists (fun thread -> thread.Id = id) -> Some id
+                | _ -> threads |> List.tryLast |> Option.map (fun thread -> thread.Id)
+            let title =
+                match selected with
+                | Some id ->
+                    match model.Client.FindThread id with
+                    | null -> ""
+                    | thread -> thread.Title
+                | None -> ""
+            { model with
+                SelectedThreadId = selected
+                TitleDraft = title
+                Status = "Thread deleted."
+                Revision = model.Revision + 1 }, Cmd.none
+        else
+            let status = if isNull error then "Could not delete thread." else string error
+            { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
     | NewThread when model.Mode = "cowork" ->
         let id = model.Client.CreateThread("Thread", "", "cowork")
@@ -328,6 +352,11 @@ let view (model: Model) dispatch =
                                         Button.create [
                                             Button.content "Set title"
                                             Button.onClick (fun _ -> dispatch SetTitle)
+                                        ]
+                                        Button.create [
+                                            Button.content "Delete"
+                                            Button.isEnabled (not busy)
+                                            Button.onClick (fun _ -> dispatch (Delete thread.Id))
                                         ]
                                     ]
                                 ]

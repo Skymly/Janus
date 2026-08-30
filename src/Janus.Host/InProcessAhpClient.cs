@@ -52,6 +52,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool SetThreadTitle(string threadId, string title, out string? error) =>
         _host.SetThreadTitle(threadId, title, out error);
 
+    public bool DeleteThread(string threadId, out string? error) =>
+        _host.DeleteThread(threadId, out error);
+
     public bool CompactThread(string threadId, out string? error) =>
         _host.CompactThread(threadId, out error);
 

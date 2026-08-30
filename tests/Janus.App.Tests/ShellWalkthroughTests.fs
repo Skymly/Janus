@@ -1056,6 +1056,33 @@ let userCanSetThreadTitle () =
     }
 
 [<Fact>]
+let userCanDeleteIdleThread () =
+    task {
+        use harness = new Harness("janus-app-delete-", ScriptedTurnEngine())
+        let host = harness.Host
+        let workspace = harness.Workspace
+        let mutable model, _ = init host workspace
+        model <- fst (update NewThread model)
+        let keepId = Option.get model.SelectedThreadId
+        model <- fst (update NewThread model)
+        let dropId = Option.get model.SelectedThreadId
+        model <- fst (update (Delete dropId) model)
+        Assert.Equal("Thread deleted.", model.Status)
+        Assert.Null(host.FindThread dropId)
+        Assert.NotNull(host.FindThread keepId)
+        Assert.Equal(Some keepId, model.SelectedThreadId)
+        view model ignore |> ignore
+
+        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- fst (update Send model)
+        Assert.Equal("Turn started.", model.Status)
+        model <- fst (update (Delete keepId) model)
+        Assert.Contains("progress", model.Status)
+        Assert.NotNull(host.FindThread keepId)
+        model <- fst (update (Cancel keepId) model)
+    }
+
+[<Fact>]
 let retryFailedTurnStartsWithOriginalPrompt () =
     task {
         use harness = new Harness("janus-app-retry-fail-", FailingTurnEngine())
