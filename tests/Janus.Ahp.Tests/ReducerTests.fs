@@ -739,3 +739,22 @@ let threadDeletedRoundtripsCodec () =
     match Codec.ofDto (Codec.toDto (ThreadDeleted "t1")) with
     | ThreadDeleted "t1" -> ()
     | other -> failwithf "codec %A" other
+
+
+[<Fact>]
+let threadMcpAttachedStoresBindingAndClears () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "A", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadMcpAttached("t1", "desk", "echo", "")))
+    let thread = Option.get (session.TryThread "t1")
+    Assert.Equal("desk", thread.McpName)
+    Assert.Equal("echo", thread.McpCommand)
+    let cleared = unwrap (Reducer.reduce session (ThreadMcpCleared "t1"))
+    Assert.Equal("", (Option.get (cleared.TryThread "t1")).McpCommand)
+
+[<Fact>]
+let threadMcpAttachedRoundtripsCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadMcpAttached("t1", "desk", "echo", "a"))) with
+    | ThreadMcpAttached("t1", "desk", "echo", "a") -> ()
+    | other -> failwithf "codec %A" other
