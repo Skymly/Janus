@@ -7,7 +7,7 @@ public class AcpMethodsTests
     {
         Assert.Equal(1, AcpMethods.ProtocolVersion);
         Assert.Equal(
-            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close"],
+            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume"],
             AcpMethods.InboundNames);
         Assert.True(AcpMethods.TryMatch("initialize", out var initialize));
         Assert.False(AcpMethods.RequiresInitialize(initialize));
@@ -21,6 +21,8 @@ public class AcpMethodsTests
         Assert.True(AcpMethods.RequiresInitialize(cancel));
         Assert.True(AcpMethods.TryMatch("session/close", out var close));
         Assert.True(AcpMethods.RequiresInitialize(close));
+        Assert.True(AcpMethods.TryMatch("session/resume", out var resume));
+        Assert.True(AcpMethods.RequiresInitialize(resume));
         Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
         Assert.False(AcpMethods.TryMatch("session/update", out _));
         Assert.False(AcpMethods.TryMatch("session/request_permission", out _));

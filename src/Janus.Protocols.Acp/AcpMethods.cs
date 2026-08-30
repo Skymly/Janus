@@ -7,7 +7,8 @@ internal enum AcpInbound
     SessionLoad,
     SessionPrompt,
     SessionCancel,
-    SessionClose
+    SessionClose,
+    SessionResume
 }
 
 internal static class AcpMethods
@@ -19,6 +20,7 @@ internal static class AcpMethods
     public const string SessionPrompt = "session/prompt";
     public const string SessionCancel = "session/cancel";
     public const string SessionClose = "session/close";
+    public const string SessionResume = "session/resume";
     public const string SessionUpdate = "session/update";
     public const string SessionRequestPermission = "session/request_permission";
 
@@ -29,7 +31,8 @@ internal static class AcpMethods
         SessionLoad,
         SessionPrompt,
         SessionCancel,
-        SessionClose
+        SessionClose,
+        SessionResume
     ];
 
     public static bool TryMatch(string? method, out AcpInbound inbound)
@@ -53,6 +56,9 @@ internal static class AcpMethods
                 return true;
             case SessionClose:
                 inbound = AcpInbound.SessionClose;
+                return true;
+            case SessionResume:
+                inbound = AcpInbound.SessionResume;
                 return true;
             default:
                 inbound = default;
