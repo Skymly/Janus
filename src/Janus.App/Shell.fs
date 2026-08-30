@@ -20,6 +20,9 @@ type Model =
       Mode: string
       SelectedThreadId: string option
       TitleDraft: string
+      McpName: string
+      McpCommand: string
+      McpArgs: string
       Status: string
       Revision: int }
 
@@ -31,6 +34,10 @@ type Msg =
     | SelectThread of string
     | TitleDraftChanged of string
     | SetTitle
+    | McpNameChanged of string
+    | McpCommandChanged of string
+    | McpArgsChanged of string
+    | Attach
     | Delete of threadId: string
     | NewThread
     | Send
@@ -65,6 +72,9 @@ let init (client: IAhpClient) workspace =
             | null -> "Thread"
             | thread -> thread.Title
         | None -> ""
+      McpName = ""
+      McpCommand = ""
+      McpArgs = ""
       Status = "Ready"
       Revision = 0 },
     Cmd.none
@@ -88,6 +98,15 @@ let update (msg: Msg) (model: Model) =
             | thread -> thread.Title
         { model with SelectedThreadId = Some id; TitleDraft = title }, Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
+    | McpNameChanged text -> { model with McpName = text }, Cmd.none
+    | McpCommandChanged text -> { model with McpCommand = text }, Cmd.none
+    | McpArgsChanged text -> { model with McpArgs = text }, Cmd.none
+    | Attach ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.attachMcp model.Client threadId model.McpName model.McpCommand model.McpArgs
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | SetTitle ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -344,6 +363,34 @@ let view (model: Model) dispatch =
                                             Button.content "Delete"
                                             Button.isEnabled (not busy)
                                             Button.onClick (fun _ -> dispatch (Delete thread.Id))
+                                        ]
+                                    ]
+                                ]
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing 8.
+                                    StackPanel.children [
+                                        TextBox.create [
+                                            TextBox.width 120.
+                                            TextBox.text model.McpName
+                                            TextBox.watermark "MCP name"
+                                            TextBox.onTextChanged (McpNameChanged >> dispatch)
+                                        ]
+                                        TextBox.create [
+                                            TextBox.width 160.
+                                            TextBox.text model.McpCommand
+                                            TextBox.watermark "MCP command"
+                                            TextBox.onTextChanged (McpCommandChanged >> dispatch)
+                                        ]
+                                        TextBox.create [
+                                            TextBox.width 160.
+                                            TextBox.text model.McpArgs
+                                            TextBox.watermark "MCP args"
+                                            TextBox.onTextChanged (McpArgsChanged >> dispatch)
+                                        ]
+                                        Button.create [
+                                            Button.content "Attach MCP"
+                                            Button.onClick (fun _ -> dispatch Attach)
                                         ]
                                     ]
                                 ]

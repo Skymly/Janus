@@ -1231,3 +1231,88 @@ let compactIdleShortThreadShowsCompaction () =
                 turn.Items |> List.exists (function Compaction _ -> true | _ -> false)))
         view model ignore |> ignore
     }
+
+type DesktopEchoChatClient() =
+    let mutable called = false
+    let collect (options: ChatOptions) =
+        if called then
+            [ TextContent("desk echo done") :> AIContent ]
+        else
+            called <- true
+            let name =
+                match options with
+                | null -> "mcp_desk_echo"
+                | o when isNull o.Tools -> "mcp_desk_echo"
+                | o ->
+                    o.Tools
+                    |> Seq.tryPick (function
+                        | :? AIFunction as fn when fn.Name = "mcp_desk_echo" -> Some fn.Name
+                        | _ -> None)
+                    |> Option.defaultValue "mcp_desk_echo"
+            let args = System.Collections.Generic.Dictionary<string, obj>()
+            args["text"] <- "janus-0.36"
+            [ FunctionCallContent("call-desk-echo", name, args) :> AIContent ]
+
+    interface IChatClient with
+        member this.GetService(serviceType, _) =
+            if serviceType = typeof<ChatClientMetadata> then box (ChatClientMetadata("desktop-mcp")) else null
+        member _.Dispose() = ()
+        member _.GetResponseAsync(_, options, _) =
+            let msg = ChatMessage(ChatRole.Assistant, ResizeArray(collect options))
+            Task.FromResult(ChatResponse(ResizeArray([ msg ])))
+        member _.GetStreamingResponseAsync(_, options, ct) =
+            let channel = Channel.CreateUnbounded<ChatResponseUpdate>()
+            for content in collect options do
+                ignore (channel.Writer.TryWrite(ChatResponseUpdate(ChatRole.Assistant, ResizeArray([ content ]))))
+            channel.Writer.Complete()
+            channel.Reader.ReadAllAsync(ct)
+
+[<Fact>]
+let userCanAttachLocalMcpOnSelectedThread () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-mcp-attach-", new CodingLiteTurnEngine(new DesktopEchoChatClient()))
+                let host = harness.Host
+                data <- harness.Root
+                let mutable model, _ = init host harness.Workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- fst (update Attach model)
+                Assert.Equal("MCP attached.", model.Status)
+                model <- { model with Composer = "echo please" }
+                model <- fst (update Send model)
+                Assert.Equal("Turn started.", model.Status)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
+                model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
+                match (requireThread threadId host).Turns.Head.Items
+                      |> List.tryPick (function
+                          | ToolCall(_, server, name, _, _, output) -> Some(server, name, output)
+                          | _ -> None) with
+                | Some(server, name, output) ->
+                    Assert.Equal("desk", server)
+                    Assert.Equal("echo", name)
+                    Assert.Equal("janus-0.36", output)
+                | None -> failwith "expected ToolCall"
+                use other = host.Subscribe()
+                Assert.True(
+                    (requireThread threadId other).Turns.Head.Items
+                    |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
+                model <- { model with McpCommand = "false" }
+                model <- fst (update Attach model)
+                Assert.Equal("Could not attach MCP.", model.Status)
+                Assert.NotNull(host.FindThread threadId)
+                Assert.True(
+                    (requireThread threadId host).Turns.Head.Items
+                    |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        Assert.True(
+            (requireThread threadId resumed).Turns.Head.Items
+            |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
+    }
