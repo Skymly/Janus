@@ -43,3 +43,7 @@ let detachMcp (client: IAhpClient) threadId name =
 let clearQueue (client: IAhpClient) threadId =
     let mutable error = null
     finish (client.ClearQueue(threadId, &error)) error "Queue cleared." "Could not clear queue."
+
+let dropQueue (client: IAhpClient) threadId =
+    let mutable error = null
+    finish (client.DropQueue(threadId, &error)) error "Queue dropped." "Could not drop queue."

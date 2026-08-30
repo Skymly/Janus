@@ -1675,3 +1675,64 @@ let userCanClearQueuedNextTurnWithoutAbortingCurrent () =
         let mutable error = null
         Assert.True(resumed.TryStartTurn(threadId, "hello after resume", &error), error)
     }
+
+[<Fact>]
+let userCanDropQueuedHeadAndKeepTheRest () =
+    task {
+        let mutable data = ""
+        let mutable threadId = ""
+        do!
+            task {
+                use harness = new Harness("janus-app-drop-queue-", ScriptedTurnEngine())
+                let host = harness.Host
+                data <- harness.Root
+                use client = host.Subscribe()
+                let mutable model, _ = init client harness.Workspace
+                model <- fst (update NewThread model)
+                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update DropQueue model)
+                Assert.Equal("Queue dropped.", model.Status)
+                model <- { model with Composer = "edit readme" }
+                model <- fst (update Send model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
+                model <- { model with Composer = "remember first-janus-0.43, do not write a file" }
+                model <- fst (update Queue model)
+                Assert.Equal("Queued next turn.", model.Status)
+                model <- { model with Composer = "remember second-janus-0.43, do not write a file" }
+                model <- fst (update Queue model)
+                Assert.Equal("Queued next turn.", model.Status)
+                Assert.Equal("remember first-janus-0.43, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+                model <- fst (update DropQueue model)
+                Assert.Equal("Queue dropped.", model.Status)
+                Assert.Equal("remember second-janus-0.43, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+                Assert.False(isNull (client.FindActiveTurn threadId))
+                model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
+                model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
+                    let thread = requireThread threadId client
+                    thread.Turns.Length >= 2 && hasPending "Write" threadId client)
+                let second = requireThread threadId client |> fun t -> t.Turns |> List.item 1
+                match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
+                | Some(UserMessage(_, text)) ->
+                    Assert.Contains("second-janus-0.43", text)
+                    Assert.DoesNotContain("first-janus-0.43", text)
+                | other -> failwithf "expected second queued user message, got %A" other
+                do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId client (fun () -> isNull (client.FindActiveTurn threadId))
+                Assert.Equal(2, (requireThread threadId client).Turns.Length)
+                view model ignore |> ignore
+            }
+        use resumed = new JanusHost(data, ScriptedTurnEngine())
+        let resumedThread = resumed.FindThread threadId
+        Assert.NotNull resumedThread
+        Assert.Equal(2, resumedThread.Turns.Length)
+        let secondText =
+            resumedThread.Turns
+            |> List.item 1
+            |> fun turn ->
+                turn.Items
+                |> List.choose (function UserMessage(_, text) -> Some text | _ -> None)
+        Assert.Contains("second-janus-0.43", String.concat " " secondText)
+        Assert.DoesNotContain("first-janus-0.43", String.concat " " secondText)
+        Assert.True(String.IsNullOrEmpty resumedThread.QueuedTextOrNull)
+    }

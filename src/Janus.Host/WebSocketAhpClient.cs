@@ -82,6 +82,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool ClearQueue(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnQueueClear, new { threadId }), out error);
 
+    public bool DropQueue(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.TurnQueueDrop, new { threadId }), out error);
+
     public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
         ResolveApproval(threadId, approvalId, accept ? Janus.Runtime.ApprovalDecision.Accept : Janus.Runtime.ApprovalDecision.Decline);
 

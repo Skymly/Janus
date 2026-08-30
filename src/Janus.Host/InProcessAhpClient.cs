@@ -40,6 +40,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool ClearQueue(string threadId, out string? error) =>
         _host.ClearQueue(threadId, out error);
 
+    public bool DropQueue(string threadId, out string? error) =>
+        _host.DropQueue(threadId, out error);
+
     public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
         _host.ResolveApproval(threadId, approvalId, accept);
 
