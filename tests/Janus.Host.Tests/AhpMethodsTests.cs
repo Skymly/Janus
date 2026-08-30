@@ -19,6 +19,7 @@ public class AhpMethodsTests
                 AhpMethods.ThreadFork,
                 AhpMethods.ThreadRollback,
                 AhpMethods.ThreadSetTitle,
+                AhpMethods.ThreadDelete,
                 AhpMethods.ThreadCompact,
                 AhpMethods.ThreadMcpAttach,
                 AhpMethods.ThreadMcpClear

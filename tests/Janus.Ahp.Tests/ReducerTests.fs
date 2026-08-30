@@ -711,3 +711,31 @@ let threadTitleSetMissingThreadIsNotFound () =
     | Error(ThreadNotFound "missing") -> ()
     | other -> failwithf "expected ThreadNotFound, got %A" other
 
+[<Fact>]
+let threadDeletedDropsIdleThreadAndMovesFocus () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "A", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hi")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t2", "B", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadDeleted "t1"))
+    Assert.True((session.TryThread "t1").IsNone)
+    Assert.True((session.TryThread "t2").IsSome)
+    Assert.Equal(Some "t2", session.FocusedThreadId)
+
+[<Fact>]
+let threadDeletedBusyIsTurnAlreadyActive () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "A", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hi")))
+    match Reducer.reduce session (ThreadDeleted "t1") with
+    | Error(TurnAlreadyActive "t1") -> Assert.True((session.TryThread "t1").IsSome)
+    | other -> failwithf "expected TurnAlreadyActive, got %A" other
+
+[<Fact>]
+let threadDeletedRoundtripsCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadDeleted "t1")) with
+    | ThreadDeleted "t1" -> ()
+    | other -> failwithf "codec %A" other

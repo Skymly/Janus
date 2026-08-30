@@ -306,6 +306,8 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
+    | ThreadDeleted threadId ->
+        { emptyDto with Type = "ThreadDeleted"; ThreadId = threadId }
 
 let ofDto dto =
     match dto.Type with
@@ -326,6 +328,7 @@ let ofDto dto =
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
+    | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
