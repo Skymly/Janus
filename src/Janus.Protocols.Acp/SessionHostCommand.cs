@@ -15,7 +15,8 @@ internal static class SessionHostCommand
             or AcpInbound.SessionRetry
             or AcpInbound.SessionSteer
             or AcpInbound.SessionStop
-            or AcpInbound.SessionClearQueue;
+            or AcpInbound.SessionClearQueue
+            or AcpInbound.SessionDropQueue;
 
     public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
     {
@@ -40,6 +41,7 @@ internal static class SessionHostCommand
             AcpInbound.SessionSteer => Steer(client, sessionId, raw),
             AcpInbound.SessionStop => Stop(client, sessionId),
             AcpInbound.SessionClearQueue => ClearQueue(client, sessionId),
+            AcpInbound.SessionDropQueue => DropQueue(client, sessionId),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
         };
     }
@@ -56,6 +58,17 @@ internal static class SessionHostCommand
     }
 
 
+
+
+    private static SessionHostOutcome DropQueue(IAhpClient client, string sessionId)
+    {
+        if (client.FindThread(sessionId) is null)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
+        }
+
+        return Host(client.DropQueue(sessionId, out var error), error, "Could not drop queue.");
+    }
 
     private static SessionHostOutcome ClearQueue(IAhpClient client, string sessionId)
     {

@@ -174,6 +174,15 @@ public sealed class AcpAgent : IDisposable
                 var outcome = SessionHostCommand.Run(_client, inbound, envelope.Params);
                 if (outcome.Ok)
                 {
+                    if (inbound is AcpInbound.SessionDropQueue)
+                    {
+                        var droppedSessionId = (envelope.Params as JsonObject)?["sessionId"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(droppedSessionId))
+                        {
+                            await CompleteFirstUnboundPromptAsync(droppedSessionId, "cancelled").ConfigureAwait(false);
+                        }
+                    }
+
                     await WriteAsync(JsonRpcNdjson.Success(Clone(envelope.Id), new JsonObject()), cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -770,6 +779,34 @@ public sealed class AcpAgent : IDisposable
 
         await WriteAsync(
                 JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason }),
+                CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+
+    private async Task CompleteFirstUnboundPromptAsync(string sessionId, string stopReason)
+    {
+        PendingPrompt? unbound;
+        lock (_promptGate)
+        {
+            unbound = null;
+            if (_prompts.TryGetValue(sessionId, out var list))
+            {
+                unbound = list.FirstOrDefault(prompt => prompt.TurnId is null);
+                if (unbound is not null)
+                {
+                    list.Remove(unbound);
+                }
+            }
+        }
+
+        if (unbound is null)
+        {
+            return;
+        }
+
+        await WriteAsync(
+                JsonRpcNdjson.Success(unbound.Id, new JsonObject { ["stopReason"] = stopReason }),
                 CancellationToken.None)
             .ConfigureAwait(false);
     }
