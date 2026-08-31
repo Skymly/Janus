@@ -16,7 +16,8 @@ internal static class SessionHostCommand
             or AcpInbound.SessionSteer
             or AcpInbound.SessionStop
             or AcpInbound.SessionClearQueue
-            or AcpInbound.SessionDropQueue;
+            or AcpInbound.SessionDropQueue
+            or AcpInbound.SessionDetachMcp;
 
     public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
     {
@@ -42,6 +43,7 @@ internal static class SessionHostCommand
             AcpInbound.SessionStop => Stop(client, sessionId),
             AcpInbound.SessionClearQueue => ClearQueue(client, sessionId),
             AcpInbound.SessionDropQueue => DropQueue(client, sessionId),
+            AcpInbound.SessionDetachMcp => DetachMcp(client, sessionId, raw),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
         };
     }
@@ -59,6 +61,23 @@ internal static class SessionHostCommand
 
 
 
+
+
+    private static SessionHostOutcome DetachMcp(IAhpClient client, string sessionId, JsonNode? raw)
+    {
+        var name = (raw as JsonObject)?["name"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "name is required.");
+        }
+
+        if (client.FindThread(sessionId) is null)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
+        }
+
+        return Host(client.DetachThreadMcp(sessionId, name, out var error), error, "Could not detach MCP.");
+    }
 
     private static SessionHostOutcome DropQueue(IAhpClient client, string sessionId)
     {
