@@ -12,7 +12,8 @@ internal static class SessionHostCommand
         inbound is AcpInbound.SessionSetCwd
             or AcpInbound.SessionCompact
             or AcpInbound.SessionForgetGrant
-            or AcpInbound.SessionRetry;
+            or AcpInbound.SessionRetry
+            or AcpInbound.SessionSteer;
 
     public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
     {
@@ -34,6 +35,7 @@ internal static class SessionHostCommand
                 forgetError,
                 "Could not forget grant."),
             AcpInbound.SessionRetry => Retry(client, sessionId),
+            AcpInbound.SessionSteer => Steer(client, sessionId, raw),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
         };
     }
@@ -47,6 +49,22 @@ internal static class SessionHostCommand
         }
 
         return Host(client.SetThreadWorkspace(sessionId, cwd, out var error), error, "Could not set workspace.");
+    }
+
+    private static SessionHostOutcome Steer(IAhpClient client, string sessionId, JsonNode? raw)
+    {
+        var text = (raw as JsonObject)?["text"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "text is required.");
+        }
+
+        if (client.FindThread(sessionId) is null)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
+        }
+
+        return Host(client.Steer(sessionId, text, out var error), error, "Could not steer.");
     }
 
     private static SessionHostOutcome Retry(IAhpClient client, string sessionId)

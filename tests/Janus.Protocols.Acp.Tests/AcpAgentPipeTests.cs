@@ -739,6 +739,65 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionSteerAppendsToInProgressTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-steer-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["steer"]);
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+
+            var idle = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/steer", new { sessionId, text = "janus-0.71" }));
+            Assert.Contains("active", idle.Message, StringComparison.OrdinalIgnoreCase);
+
+            var prompt = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "edit readme" } }
+            });
+            await WaitForHost(() => first.Host.IsTurnActive(sessionId));
+
+            var blank = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/steer", new { sessionId, text = "" }));
+            Assert.Contains("text", blank.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.True(first.Host.IsTurnActive(sessionId));
+
+            var steered = await first.RequestAsync("session/steer", new { sessionId, text = "janus-0.71" });
+            Assert.Empty(steered);
+            Assert.Equal(1, first.Host.FindThread(sessionId)!.Turns.Length);
+
+            var done = await DrainPromptAsync(first, prompt);
+            Assert.Equal("end_turn", done["stopReason"]!.GetValue<string>());
+            Assert.Equal(1, first.Host.FindThread(sessionId)!.Turns.Length);
+            var agent = first.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.AgentMessage>().Last();
+            Assert.Contains("janus-0.71", agent.text, StringComparison.Ordinal);
+
+            using var observer = first.Host.Subscribe();
+            Assert.Equal(1, observer.FindThread(sessionId)!.Turns.Length);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/steer", new { }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/steer", new { sessionId = "missing", text = "janus-0.71" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, restarted.Host.FindThread(sessionId)!.Turns.Length);
+        var resumed = restarted.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.AgentMessage>().Last();
+        Assert.Contains("janus-0.71", resumed.text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
