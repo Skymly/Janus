@@ -174,15 +174,11 @@ public sealed class AcpAgent : IDisposable
                 var outcome = SessionHostCommand.Run(_client, inbound, envelope.Params);
                 if (outcome.Ok)
                 {
-                    if (inbound is AcpInbound.SessionDropQueue)
-                    {
-                        var droppedSessionId = (envelope.Params as JsonObject)?["sessionId"]?.GetValue<string>();
-                        if (!string.IsNullOrWhiteSpace(droppedSessionId))
-                        {
-                            await CompleteFirstUnboundPromptAsync(droppedSessionId, "cancelled").ConfigureAwait(false);
-                        }
-                    }
-
+                    await PromptWaiter.AfterHostCommand(
+                            inbound,
+                            envelope.Params,
+                            sessionId => CompleteFirstUnboundPromptAsync(sessionId, "cancelled"))
+                        .ConfigureAwait(false);
                     await WriteAsync(JsonRpcNdjson.Success(Clone(envelope.Id), new JsonObject()), cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -593,9 +589,12 @@ public sealed class AcpAgent : IDisposable
                 await CompletePromptForTurnAsync(failed.threadId, failed.turnId, "refusal")
                     .ConfigureAwait(false);
             }
-            else if (action is AhpAction.ThreadPromptCleared cleared)
+            else
             {
-                await CompleteUnboundPromptsAsync(cleared.threadId, "cancelled").ConfigureAwait(false);
+                await PromptWaiter.AfterAction(
+                        action,
+                        sessionId => CompleteUnboundPromptsAsync(sessionId, "cancelled"))
+                    .ConfigureAwait(false);
             }
         }
         catch
