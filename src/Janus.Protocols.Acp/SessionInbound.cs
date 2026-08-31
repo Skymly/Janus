@@ -23,7 +23,8 @@ internal static class SessionInbound
         new(AcpMethods.SessionCompact, AcpInbound.SessionCompact, "compact"),
         new(AcpMethods.SessionForgetGrant, AcpInbound.SessionForgetGrant, "forgetGrant"),
         new(AcpMethods.SessionRetry, AcpInbound.SessionRetry, "retry"),
-        new(AcpMethods.SessionSteer, AcpInbound.SessionSteer, "steer")
+        new(AcpMethods.SessionSteer, AcpInbound.SessionSteer, "steer"),
+        new(AcpMethods.SessionStop, AcpInbound.SessionStop, "stop")
     ];
 
     public static string[] Names()
