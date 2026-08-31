@@ -1,0 +1,89 @@
+using System.Text.Json.Nodes;
+using Janus.Ahp;
+using Janus.Host;
+
+namespace Janus.Protocols.Acp;
+
+internal readonly record struct SessionHostOutcome(bool Ok, int Code, string? Error);
+
+internal static class SessionHostCommand
+{
+    public static bool Handles(AcpInbound inbound) =>
+        inbound is AcpInbound.SessionSetCwd
+            or AcpInbound.SessionCompact
+            or AcpInbound.SessionForgetGrant
+            or AcpInbound.SessionRetry;
+
+    public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "sessionId is required.");
+        }
+
+        return inbound switch
+        {
+            AcpInbound.SessionSetCwd => SetCwd(client, sessionId, raw),
+            AcpInbound.SessionCompact => Host(
+                client.CompactThread(sessionId, out var compactError),
+                compactError,
+                "Could not compact."),
+            AcpInbound.SessionForgetGrant => Host(
+                client.ForgetThreadGrant(sessionId, out var forgetError),
+                forgetError,
+                "Could not forget grant."),
+            AcpInbound.SessionRetry => Retry(client, sessionId),
+            _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
+        };
+    }
+
+    private static SessionHostOutcome SetCwd(IAhpClient client, string sessionId, JsonNode? raw)
+    {
+        var cwd = (raw as JsonObject)?["cwd"]?.GetValue<string>();
+        if (cwd is null)
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "cwd is required.");
+        }
+
+        return Host(client.SetThreadWorkspace(sessionId, cwd, out var error), error, "Could not set workspace.");
+    }
+
+    private static SessionHostOutcome Retry(IAhpClient client, string sessionId)
+    {
+        var thread = client.FindThread(sessionId);
+        if (thread is null)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
+        }
+
+        if (client.IsTurnActive(sessionId))
+        {
+            return Fail(JsonRpcNdjson.ServerError, "A turn is already in progress.");
+        }
+
+        if (thread.Turns.Length == 0)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Nothing to retry.");
+        }
+
+        var last = thread.Turns[^1];
+        if (!(last.Status.IsCompleted || last.Status.IsFailed || last.Status.IsAborted))
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Nothing to retry.");
+        }
+
+        var text = last.Items.OfType<Item.UserMessage>().Select(item => item.text).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Nothing to retry.");
+        }
+
+        return Host(client.TryStartTurn(sessionId, text, out var error), error, "Could not retry.");
+    }
+
+    private static SessionHostOutcome Host(bool ok, string? error, string fallback) =>
+        ok ? new SessionHostOutcome(true, 0, null) : Fail(JsonRpcNdjson.ServerError, error ?? fallback);
+
+    private static SessionHostOutcome Fail(int code, string error) => new(false, code, error);
+}
