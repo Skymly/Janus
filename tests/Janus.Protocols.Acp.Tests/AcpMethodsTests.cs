@@ -7,7 +7,7 @@ public class AcpMethodsTests
     {
         Assert.Equal(1, AcpMethods.ProtocolVersion);
         Assert.Equal(
-            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume", "session/fork", "session/list", "session/rollback", "session/set_title", "session/set_cwd", "session/compact", "session/forget_grant", "session/retry", "session/steer"],
+            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume", "session/fork", "session/list", "session/rollback", "session/set_title", "session/set_cwd", "session/compact", "session/forget_grant", "session/retry", "session/steer", "session/stop"],
             AcpMethods.InboundNames);
         Assert.True(AcpMethods.TryMatch("initialize", out var initialize));
         Assert.False(AcpMethods.RequiresInitialize(initialize));
@@ -41,6 +41,8 @@ public class AcpMethodsTests
         Assert.True(AcpMethods.RequiresInitialize(retry));
         Assert.True(AcpMethods.TryMatch("session/steer", out var steer));
         Assert.True(AcpMethods.RequiresInitialize(steer));
+        Assert.True(AcpMethods.TryMatch("session/stop", out var stop));
+        Assert.True(AcpMethods.RequiresInitialize(stop));
 
         var capabilities = SessionInbound.Capabilities();
         Assert.NotNull(capabilities["resume"]);
@@ -53,7 +55,8 @@ public class AcpMethodsTests
         Assert.NotNull(capabilities["forgetGrant"]);
         Assert.NotNull(capabilities["retry"]);
         Assert.NotNull(capabilities["steer"]);
-        Assert.Equal(10, capabilities.Count);
+        Assert.NotNull(capabilities["stop"]);
+        Assert.Equal(11, capabilities.Count);
         Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
         Assert.False(AcpMethods.TryMatch("session/update", out _));
         Assert.False(AcpMethods.TryMatch("session/request_permission", out _));
