@@ -14,7 +14,8 @@ internal static class SessionHostCommand
             or AcpInbound.SessionForgetGrant
             or AcpInbound.SessionRetry
             or AcpInbound.SessionSteer
-            or AcpInbound.SessionStop;
+            or AcpInbound.SessionStop
+            or AcpInbound.SessionClearQueue;
 
     public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
     {
@@ -38,6 +39,7 @@ internal static class SessionHostCommand
             AcpInbound.SessionRetry => Retry(client, sessionId),
             AcpInbound.SessionSteer => Steer(client, sessionId, raw),
             AcpInbound.SessionStop => Stop(client, sessionId),
+            AcpInbound.SessionClearQueue => ClearQueue(client, sessionId),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
         };
     }
@@ -53,6 +55,17 @@ internal static class SessionHostCommand
         return Host(client.SetThreadWorkspace(sessionId, cwd, out var error), error, "Could not set workspace.");
     }
 
+
+
+    private static SessionHostOutcome ClearQueue(IAhpClient client, string sessionId)
+    {
+        if (client.FindThread(sessionId) is null)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
+        }
+
+        return Host(client.ClearQueue(sessionId, out var error), error, "Could not clear queue.");
+    }
 
     private static SessionHostOutcome Stop(IAhpClient client, string sessionId)
     {
