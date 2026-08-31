@@ -863,6 +863,69 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionClearQueueDropsQueuedPromptAndKeepsLiveTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-clear-queue-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["clearQueue"]);
+
+            var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
+            sessionId = created["sessionId"]!.GetValue<string>();
+
+            var prompt = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "edit readme" } }
+            });
+            var permission = await first.WaitForAsync(message => message["method"]?.GetValue<string>() == "session/request_permission");
+            var queued = first.RequestAsync("session/prompt", new
+            {
+                sessionId,
+                prompt = new object[] { new { type = "text", text = "janus-0.73" } }
+            });
+            await WaitForHost(() => first.Host.FindThread(sessionId)!.QueuedTextOrNull == "janus-0.73");
+            Assert.False(queued.IsCompleted);
+
+            var cleared = await first.RequestAsync("session/clear_queue", new { sessionId });
+            Assert.Empty(cleared);
+            var dropped = await queued.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal("cancelled", dropped["stopReason"]!.GetValue<string>());
+            Assert.Null(first.Host.FindThread(sessionId)!.QueuedTextOrNull);
+            Assert.True(first.Host.IsTurnActive(sessionId));
+            Assert.False(prompt.IsCompleted);
+
+            await first.RespondAsync(permission["id"]!, new
+            {
+                outcome = new { outcome = "selected", optionId = "allow_once" }
+            });
+            var done = await DrainPromptAsync(first, prompt);
+            Assert.Equal("end_turn", done["stopReason"]!.GetValue<string>());
+            Assert.Equal(1, first.Host.FindThread(sessionId)!.Turns.Length);
+
+            using var observer = first.Host.Subscribe();
+            Assert.Null(observer.FindThread(sessionId)!.QueuedTextOrNull);
+            Assert.Equal(1, observer.FindThread(sessionId)!.Turns.Length);
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/clear_queue", new { }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/clear_queue", new { sessionId = "missing" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(1, restarted.Host.FindThread(sessionId)!.Turns.Length);
+        Assert.Null(restarted.Host.FindThread(sessionId)!.QueuedTextOrNull);
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));

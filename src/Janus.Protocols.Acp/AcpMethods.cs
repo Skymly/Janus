@@ -18,7 +18,8 @@ internal enum AcpInbound
     SessionForgetGrant,
     SessionRetry,
     SessionSteer,
-    SessionStop
+    SessionStop,
+    SessionClearQueue
 }
 
 internal static class AcpMethods
@@ -41,6 +42,7 @@ internal static class AcpMethods
     public const string SessionRetry = "session/retry";
     public const string SessionSteer = "session/steer";
     public const string SessionStop = "session/stop";
+    public const string SessionClearQueue = "session/clear_queue";
     public const string SessionUpdate = "session/update";
     public const string SessionRequestPermission = "session/request_permission";
 
