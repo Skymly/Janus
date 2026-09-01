@@ -7,7 +7,7 @@ public class AcpMethodsTests
     {
         Assert.Equal(1, AcpMethods.ProtocolVersion);
         Assert.Equal(
-            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume", "session/fork", "session/list", "session/rollback", "session/set_title", "session/set_cwd", "session/compact", "session/forget_grant", "session/retry", "session/steer", "session/stop", "session/clear_queue", "session/drop_queue", "session/detach_mcp", "session/clear_mcp"],
+            ["initialize", "session/new", "session/load", "session/prompt", "session/cancel", "session/close", "session/resume", "session/fork", "session/list", "session/rollback", "session/set_title", "session/set_cwd", "session/compact", "session/forget_grant", "session/retry", "session/steer", "session/stop", "session/clear_queue", "session/drop_queue", "session/detach_mcp", "session/clear_mcp", "session/attach_mcp"],
             AcpMethods.InboundNames);
         Assert.True(AcpMethods.TryMatch("initialize", out var initialize));
         Assert.False(AcpMethods.RequiresInitialize(initialize));
@@ -51,6 +51,8 @@ public class AcpMethodsTests
         Assert.True(AcpMethods.RequiresInitialize(detachMcp));
         Assert.True(AcpMethods.TryMatch("session/clear_mcp", out var clearMcp));
         Assert.True(AcpMethods.RequiresInitialize(clearMcp));
+        Assert.True(AcpMethods.TryMatch("session/attach_mcp", out var attachMcp));
+        Assert.True(AcpMethods.RequiresInitialize(attachMcp));
 
         var capabilities = SessionInbound.Capabilities();
         Assert.NotNull(capabilities["resume"]);
@@ -68,7 +70,8 @@ public class AcpMethodsTests
         Assert.NotNull(capabilities["dropQueue"]);
         Assert.NotNull(capabilities["detachMcp"]);
         Assert.NotNull(capabilities["clearMcp"]);
-        Assert.Equal(15, capabilities.Count);
+        Assert.NotNull(capabilities["attachMcp"]);
+        Assert.Equal(16, capabilities.Count);
         Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
         Assert.False(AcpMethods.TryMatch("session/update", out _));
         Assert.False(AcpMethods.TryMatch("session/request_permission", out _));

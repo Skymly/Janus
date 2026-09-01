@@ -22,7 +22,8 @@ internal enum AcpInbound
     SessionClearQueue,
     SessionDropQueue,
     SessionDetachMcp,
-    SessionClearMcp
+    SessionClearMcp,
+    SessionAttachMcp
 }
 
 internal static class AcpMethods
@@ -49,6 +50,7 @@ internal static class AcpMethods
     public const string SessionDropQueue = "session/drop_queue";
     public const string SessionDetachMcp = "session/detach_mcp";
     public const string SessionClearMcp = "session/clear_mcp";
+    public const string SessionAttachMcp = "session/attach_mcp";
     public const string SessionUpdate = "session/update";
     public const string SessionRequestPermission = "session/request_permission";
 
