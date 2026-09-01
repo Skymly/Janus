@@ -19,7 +19,10 @@ internal static class SessionHostCommand
             or AcpInbound.SessionDropQueue
             or AcpInbound.SessionDetachMcp
             or AcpInbound.SessionClearMcp
-            or AcpInbound.SessionAttachMcp;
+            or AcpInbound.SessionAttachMcp
+            or AcpInbound.SessionSetTitle
+            or AcpInbound.SessionClose
+            or AcpInbound.SessionRollback;
 
     public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
     {
@@ -48,8 +51,28 @@ internal static class SessionHostCommand
             AcpInbound.SessionDetachMcp => DetachMcp(client, sessionId, raw),
             AcpInbound.SessionClearMcp => ClearMcp(client, sessionId),
             AcpInbound.SessionAttachMcp => AttachMcp(client, sessionId, raw),
+            AcpInbound.SessionSetTitle => SetTitle(client, sessionId, raw),
+            AcpInbound.SessionClose => Host(
+                client.DeleteThread(sessionId, out var closeError),
+                closeError,
+                "Could not close."),
+            AcpInbound.SessionRollback => Host(
+                client.RollbackThread(sessionId, 1, out var rollbackError),
+                rollbackError,
+                "Could not rollback."),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
         };
+    }
+
+    private static SessionHostOutcome SetTitle(IAhpClient client, string sessionId, JsonNode? raw)
+    {
+        var title = (raw as JsonObject)?["title"]?.GetValue<string>();
+        if (title is null)
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "title is required.");
+        }
+
+        return Host(client.SetThreadTitle(sessionId, title, out var error), error, "Could not set title.");
     }
 
     private static SessionHostOutcome SetCwd(IAhpClient client, string sessionId, JsonNode? raw)
