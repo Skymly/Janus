@@ -18,7 +18,8 @@ internal static class SessionHostCommand
             or AcpInbound.SessionClearQueue
             or AcpInbound.SessionDropQueue
             or AcpInbound.SessionDetachMcp
-            or AcpInbound.SessionClearMcp;
+            or AcpInbound.SessionClearMcp
+            or AcpInbound.SessionAttachMcp;
 
     public static SessionHostOutcome Run(IAhpClient client, AcpInbound inbound, JsonNode? raw)
     {
@@ -46,6 +47,7 @@ internal static class SessionHostCommand
             AcpInbound.SessionDropQueue => DropQueue(client, sessionId),
             AcpInbound.SessionDetachMcp => DetachMcp(client, sessionId, raw),
             AcpInbound.SessionClearMcp => ClearMcp(client, sessionId),
+            AcpInbound.SessionAttachMcp => AttachMcp(client, sessionId, raw),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
         };
     }
@@ -65,6 +67,41 @@ internal static class SessionHostCommand
 
 
 
+
+    private static SessionHostOutcome AttachMcp(IAhpClient client, string sessionId, JsonNode? raw)
+    {
+        var name = (raw as JsonObject)?["name"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "name is required.");
+        }
+
+        var command = (raw as JsonObject)?["command"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return Fail(JsonRpcNdjson.InvalidParams, "command is required.");
+        }
+
+        if (client.FindThread(sessionId) is null)
+        {
+            return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
+        }
+
+        return Host(
+            client.AttachThreadMcp(sessionId, name, command, JoinArgs((raw as JsonObject)?["args"]), out var error),
+            error,
+            "Could not attach MCP.");
+    }
+
+    private static string JoinArgs(JsonNode? args)
+    {
+        if (args is JsonArray array)
+        {
+            return string.Join(" ", array.Select(node => node?.GetValue<string>()).Where(value => !string.IsNullOrWhiteSpace(value)));
+        }
+
+        return args?.GetValue<string>() ?? "";
+    }
 
     private static SessionHostOutcome ClearMcp(IAhpClient client, string sessionId)
     {

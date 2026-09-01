@@ -28,7 +28,8 @@ internal static class SessionInbound
         new(AcpMethods.SessionClearQueue, AcpInbound.SessionClearQueue, "clearQueue"),
         new(AcpMethods.SessionDropQueue, AcpInbound.SessionDropQueue, "dropQueue"),
         new(AcpMethods.SessionDetachMcp, AcpInbound.SessionDetachMcp, "detachMcp"),
-        new(AcpMethods.SessionClearMcp, AcpInbound.SessionClearMcp, "clearMcp")
+        new(AcpMethods.SessionClearMcp, AcpInbound.SessionClearMcp, "clearMcp"),
+        new(AcpMethods.SessionAttachMcp, AcpInbound.SessionAttachMcp, "attachMcp")
     ];
 
     public static string[] Names()

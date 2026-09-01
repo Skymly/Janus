@@ -1100,6 +1100,65 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task SessionAttachMcpAddsBindingToExistingThread()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-acp-attach-mcp-" + Guid.NewGuid().ToString("N"));
+        string sessionId;
+        await using (var first = await AcpPipeFixture.StartAsync(data))
+        {
+            var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
+            Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["attachMcp"]);
+
+            var created = await first.RequestAsync("session/new", new
+            {
+                cwd = first.Workspace,
+                mcpServers = Array.Empty<object>()
+            });
+            sessionId = created["sessionId"]!.GetValue<string>();
+            Assert.Empty(first.Host.FindThread(sessionId)!.McpBindings);
+
+            var blankName = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/attach_mcp", new { sessionId, name = "", command = "echo" }));
+            Assert.Contains("name", blankName.Message, StringComparison.OrdinalIgnoreCase);
+
+            var blankCommand = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/attach_mcp", new { sessionId, name = "desk", command = "" }));
+            Assert.Contains("command", blankCommand.Message, StringComparison.OrdinalIgnoreCase);
+
+            var attached = await first.RequestAsync("session/attach_mcp", new
+            {
+                sessionId,
+                name = "desk",
+                command = "echo"
+            });
+            Assert.Empty(attached);
+            Assert.Equal(
+                new[] { "desk" },
+                first.Host.FindThread(sessionId)!.McpBindings.Select(binding => binding.Name).ToArray());
+
+            using var observer = first.Host.Subscribe();
+            Assert.Equal(
+                new[] { "desk" },
+                observer.FindThread(sessionId)!.McpBindings.Select(binding => binding.Name).ToArray());
+
+            var missing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/attach_mcp", new { name = "desk", command = "echo" }));
+            Assert.Contains("sessionId", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+            var unknown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                first.RequestAsync("session/attach_mcp", new { sessionId = "missing", name = "desk", command = "echo" }));
+            Assert.Contains("not found", unknown.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var restarted = await AcpPipeFixture.StartAsync(data);
+        await restarted.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(
+            new[] { "desk" },
+            restarted.Host.FindThread(sessionId)!.McpBindings.Select(binding => binding.Name).ToArray());
+    }
+
+    [Fact]
     public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
