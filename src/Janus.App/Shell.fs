@@ -2,10 +2,13 @@ module Janus.App.Shell
 
 open System
 open System.IO
+open Avalonia
 open Avalonia.Controls
 open Avalonia.FuncUI.DSL
 open Avalonia.Layout
+open Avalonia.Input
 open Avalonia.Media
+open Avalonia.Controls.Primitives
 open Avalonia.Threading
 open Elmish
 open Janus.Ahp
@@ -70,7 +73,7 @@ let init (client: IAhpClient) workspace =
 
     { Client = client
       Workspace = workspace
-      Composer = "Add janus-0.1 to the end of README.md, then run git diff."
+      Composer = ""
       Mode = "coding"
       SelectedThreadId = selected
       TitleDraft =
@@ -291,315 +294,546 @@ let update (msg: Msg) (model: Model) =
         let ok, status = HostCommand.compact model.Client threadId
         { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
 
+
+
+let private iview (value: Avalonia.FuncUI.Types.IView) = value
+
+let private itemDispatch threadId dispatch block =
+    ItemView.view
+        block
+        (fun id -> dispatch (Approve(threadId, id, true)))
+        (fun id -> dispatch (Approve(threadId, id, false)))
+        (fun id -> dispatch (AcceptForThread(threadId, id)))
+    |> iview
+
+let private conversationChildren dispatch (thread: Thread option) =
+    match thread with
+    | None ->
+        [ TextBlock.create [
+              TextBlock.text "Create a thread to begin."
+              TextBlock.foreground Theme.muted
+              TextBlock.fontSize 16.
+              TextBlock.margin (Thickness(0., 24., 0., 0.))
+          ]
+          |> iview ]
+    | Some t when t.Turns.IsEmpty ->
+        [ TextBlock.create [
+              TextBlock.text "No turns yet. Write a prompt below to start."
+              TextBlock.foreground Theme.muted
+              TextBlock.fontSize 16.
+              TextBlock.margin (Thickness(0., 24., 0., 0.))
+          ]
+          |> iview ]
+    | Some t ->
+        let pendingHeader =
+            if Conversation.pending t |> List.isEmpty then
+                []
+            else
+                [ TextBlock.create [
+                      TextBlock.text "Needs approval"
+                      TextBlock.foreground Theme.approvalLine
+                      TextBlock.fontWeight FontWeight.SemiBold
+                  ]
+                  |> iview ]
+        let pendingCards =
+            Conversation.pending t |> List.map (itemDispatch t.Id dispatch)
+        let turnCards =
+            Conversation.sections t
+            |> List.collect (fun section ->
+                let header =
+                    DockPanel.create [
+                        DockPanel.children [
+                            StackPanel.create [
+                                DockPanel.dock Dock.Right
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 8.
+                                StackPanel.children [
+                                    Button.create [
+                                        Button.content "Fork"
+                                        Button.isEnabled section.CanFork
+                                        Button.onClick (fun _ ->
+                                            dispatch (Fork(t.Id, section.Turn.Id)))
+                                    ]
+                                    Button.create [
+                                        Button.content "Retry"
+                                        Button.isVisible section.CanRetry
+                                        Button.isEnabled section.CanRetry
+                                        Button.onClick (fun _ -> dispatch (Retry t.Id))
+                                    ]
+                                ]
+                            ]
+                            TextBlock.create [
+                                TextBlock.text section.Headline
+                                TextBlock.fontWeight FontWeight.SemiBold
+                                TextBlock.foreground Theme.muted
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ]
+                        ]
+                    ]
+                    |> iview
+                header :: (section.Blocks |> List.map (itemDispatch t.Id dispatch)))
+        pendingHeader @ pendingCards @ turnCards
+
+let private inspectorChildren model dispatch (thread: Thread) =
+    let busy = thread.ActiveTurn.IsSome
+    let session = model.Client.Snapshot
+    let files = Inspector.files session thread.Id
+    let bindings = Inspector.mcpSummary thread
+    let fileViews =
+        if files.IsEmpty then
+            [ TextBlock.create [
+                  TextBlock.text "No file changes yet."
+                  TextBlock.foreground Theme.muted
+              ]
+              |> iview ]
+        else
+            files
+            |> List.map (fun file ->
+                Border.create [
+                    Border.background Theme.card
+                    Border.cornerRadius 8.
+                    Border.padding 8.
+                    Border.child (
+                        StackPanel.create [
+                            StackPanel.spacing 4.
+                            StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text (file.Path + " · " + file.Status)
+                                    TextBlock.foreground Theme.text
+                                    TextBlock.fontWeight FontWeight.Medium
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text file.Patch
+                                    TextBlock.foreground Theme.muted
+                                    TextBlock.fontFamily Theme.mono
+                                    TextBlock.fontSize 11.
+                                    TextBlock.textWrapping TextWrapping.Wrap
+                                ]
+                            ]
+                        ]
+                    )
+                ]
+                |> iview)
+    let mcpViews =
+        if bindings.IsEmpty then
+            [ TextBlock.create [
+                  TextBlock.text "None attached."
+                  TextBlock.foreground Theme.muted
+              ]
+              |> iview ]
+        else
+            bindings
+            |> List.map (fun line ->
+                TextBlock.create [
+                    TextBlock.text line
+                    TextBlock.foreground Theme.text
+                    TextBlock.textWrapping TextWrapping.Wrap
+                ]
+                |> iview)
+    let forkViews =
+        match Inspector.lastCompleted thread with
+        | Some lastCompleted ->
+            [ Button.create [
+                  Button.content "Fork thread"
+                  Button.isEnabled (not busy)
+                  Button.onClick (fun _ -> dispatch (Fork(thread.Id, lastCompleted.Id)))
+              ]
+              |> iview ]
+        | None -> []
+    [ TextBlock.create [
+          TextBlock.text "Thread"
+          TextBlock.fontWeight FontWeight.SemiBold
+          TextBlock.foreground Theme.text
+      ]
+      |> iview
+      TextBlock.create [
+          TextBlock.text (thread.Mode + " · " + thread.Workspace)
+          TextBlock.foreground Theme.muted
+          TextBlock.textWrapping TextWrapping.Wrap
+          TextBlock.fontSize 12.
+      ]
+      |> iview
+      TextBox.create [
+          TextBox.text model.TitleDraft
+          TextBox.placeHolderText "Title"
+          TextBox.onTextChanged (TitleDraftChanged >> dispatch)
+      ]
+      |> iview
+      Button.create [
+          Button.content "Set title"
+          Button.onClick (fun _ -> dispatch SetTitle)
+      ]
+      |> iview
+      TextBlock.create [
+          TextBlock.text "Workspace"
+          TextBlock.foreground Theme.muted
+          TextBlock.fontSize 12.
+      ]
+      |> iview
+      TextBox.create [
+          TextBox.text model.Workspace
+          TextBox.onTextChanged (WorkspaceChanged >> dispatch)
+      ]
+      |> iview
+      Button.create [
+          Button.content "Set workspace"
+          Button.isEnabled (not busy)
+          Button.onClick (fun _ -> dispatch SetWorkspace)
+      ]
+      |> iview
+      Button.create [
+          Button.content "Delete"
+          Button.isEnabled (not busy)
+          Button.onClick (fun _ -> dispatch (Delete thread.Id))
+      ]
+      |> iview
+      TextBlock.create [
+          TextBlock.text "Changeset"
+          TextBlock.fontWeight FontWeight.SemiBold
+          TextBlock.foreground Theme.text
+          TextBlock.margin (Thickness(0., 8., 0., 0.))
+      ]
+      |> iview ]
+    @ fileViews
+    @ [ TextBlock.create [
+            TextBlock.text "MCP"
+            TextBlock.fontWeight FontWeight.SemiBold
+            TextBlock.foreground Theme.text
+            TextBlock.margin (Thickness(0., 8., 0., 0.))
+        ]
+        |> iview ]
+    @ mcpViews
+    @ [ TextBox.create [
+            TextBox.text model.McpName
+            TextBox.placeHolderText "MCP name"
+            TextBox.onTextChanged (McpNameChanged >> dispatch)
+        ]
+        |> iview
+        TextBox.create [
+            TextBox.text model.McpCommand
+            TextBox.placeHolderText "MCP command"
+            TextBox.onTextChanged (McpCommandChanged >> dispatch)
+        ]
+        |> iview
+        TextBox.create [
+            TextBox.text model.McpArgs
+            TextBox.placeHolderText "MCP args"
+            TextBox.onTextChanged (McpArgsChanged >> dispatch)
+        ]
+        |> iview
+        Button.create [
+            Button.content "Attach MCP"
+            Button.onClick (fun _ -> dispatch Attach)
+        ]
+        |> iview
+        Button.create [
+            Button.content "Detach MCP"
+            Button.onClick (fun _ -> dispatch Detach)
+        ]
+        |> iview
+        Button.create [
+            Button.content "Clear MCP"
+            Button.onClick (fun _ -> dispatch ClearMcp)
+        ]
+        |> iview
+        TextBlock.create [
+            TextBlock.text "Advanced"
+            TextBlock.fontWeight FontWeight.SemiBold
+            TextBlock.foreground Theme.text
+            TextBlock.margin (Thickness(0., 8., 0., 0.))
+        ]
+        |> iview ]
+    @ forkViews
+    @ [ Button.create [
+            Button.content "Rollback last turn"
+            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
+            Button.onClick (fun _ -> dispatch (Rollback thread.Id))
+        ]
+        |> iview
+        Button.create [
+            Button.content "Rollback two turns"
+            Button.isEnabled (not busy && thread.Turns.Length >= 2)
+            Button.onClick (fun _ -> dispatch (RollbackTwo thread.Id))
+        ]
+        |> iview
+        Button.create [
+            Button.content "Compact"
+            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
+            Button.onClick (fun _ -> dispatch (Compact thread.Id))
+        ]
+        |> iview
+        Button.create [
+            Button.content "Forget grant"
+            Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
+            Button.onClick (fun _ -> dispatch ForgetGrant)
+        ]
+        |> iview ]
+
+let private railRows session selectedId dispatch =
+    ThreadRail.rows session selectedId
+    |> List.map (fun row ->
+        Button.create [
+            Button.horizontalAlignment HorizontalAlignment.Stretch
+            Button.horizontalContentAlignment HorizontalAlignment.Left
+            Button.background (if row.Selected then Theme.selected else Theme.card)
+            Button.onClick (fun _ -> dispatch (SelectThread row.Id))
+            Button.content (
+                StackPanel.create [
+                    StackPanel.spacing 2.
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.text row.Title
+                            TextBlock.foreground Theme.text
+                            TextBlock.textWrapping TextWrapping.NoWrap
+                        ]
+                        TextBlock.create [
+                            TextBlock.text (
+                                let badge = ThreadRail.badge row
+                                if badge = "" then row.Mode
+                                else row.Mode + " · " + badge)
+                            TextBlock.foreground Theme.muted
+                            TextBlock.fontSize 11.
+                        ]
+                    ]
+                ]
+            )
+        ]
+        |> iview)
+
 let view (model: Model) dispatch =
-    let threads = model.Client.Snapshot.Threads
+    let session = model.Client.Snapshot
     let selected =
         model.SelectedThreadId
-        |> Option.bind model.Client.Snapshot.TryThread
+        |> Option.bind session.TryThread
+    let primary = ComposerBar.primary selected
+    let queued = ComposerBar.queued selected
 
-    let sendingDisabled = selected.IsNone
+    let conversation =
+        ScrollViewer.create [
+            ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
+            ScrollViewer.background Theme.background
+            ScrollViewer.content (
+                StackPanel.create [
+                    StackPanel.margin (Thickness 16.)
+                    StackPanel.spacing 14.
+                    StackPanel.children (conversationChildren dispatch selected)
+                ]
+            )
+        ]
+
+    let composer =
+        Border.create [
+            DockPanel.dock Dock.Bottom
+            Border.background Theme.panel
+            Border.borderBrush Theme.line
+            Border.borderThickness (Thickness(0., 1., 0., 0.))
+            Border.padding (Thickness 12.)
+            Border.child (
+                StackPanel.create [
+                    StackPanel.spacing 8.
+                    StackPanel.children [
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 8.
+                            StackPanel.isVisible (not queued.IsEmpty)
+                            StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text (
+                                        match queued with
+                                        | head :: rest ->
+                                            let extra =
+                                                if rest.IsEmpty then ""
+                                                else sprintf " +%d" rest.Length
+                                            "Queued: " + head + extra
+                                        | [] -> "")
+                                    TextBlock.foreground Theme.muted
+                                    TextBlock.textWrapping TextWrapping.Wrap
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                ]
+                                Button.create [
+                                    Button.content "Drop Queue"
+                                    Button.onClick (fun _ -> dispatch DropQueue)
+                                ]
+                                Button.create [
+                                    Button.content "Clear Queue"
+                                    Button.onClick (fun _ -> dispatch ClearQueue)
+                                ]
+                            ]
+                        ]
+                        DockPanel.create [
+                            DockPanel.children [
+                                StackPanel.create [
+                                    DockPanel.dock Dock.Right
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing 8.
+                                    StackPanel.margin (Thickness(8., 0., 0., 0.))
+                                    StackPanel.children [
+                                        Button.create [
+                                            Button.content (ComposerBar.label primary)
+                                            Button.isEnabled (ComposerBar.sendEnabled primary)
+                                            Button.onClick (fun _ -> dispatch Send)
+                                        ]
+                                        Button.create [
+                                            Button.content "Queue"
+                                            Button.isEnabled (ComposerBar.canQueue selected model.Composer)
+                                            Button.onClick (fun _ -> dispatch Queue)
+                                        ]
+                                        Button.create [
+                                            Button.content "Stop Turn"
+                                            Button.isEnabled (ComposerBar.canStop selected)
+                                            Button.onClick (fun _ -> dispatch StopTurn)
+                                        ]
+                                        Button.create [
+                                            Button.content "Cancel"
+                                            Button.isEnabled (ComposerBar.canStop selected)
+                                            Button.onClick (fun _ ->
+                                                match model.SelectedThreadId with
+                                                | Some threadId -> dispatch (Cancel threadId)
+                                                | None -> ())
+                                        ]
+                                    ]
+                                ]
+                                TextBox.create [
+                                    TextBox.placeHolderText "Ask Janus to edit the workspace"
+                                    TextBox.text model.Composer
+                                    TextBox.minHeight 64.
+                                    TextBox.acceptsReturn true
+                                    TextBox.textWrapping TextWrapping.Wrap
+                                    TextBox.isEnabled (ComposerBar.sendEnabled primary)
+                                    TextBox.onTextChanged (ComposerChanged >> dispatch)
+                                    TextBox.onKeyDown (fun args ->
+                                        if args.Key = Input.Key.Enter && args.KeyModifiers &&& Input.KeyModifiers.Shift = Input.KeyModifiers.None then
+                                            args.Handled <- true
+                                            dispatch Send)
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            )
+        ]
+
+    let status =
+        TextBlock.create [
+            DockPanel.dock Dock.Bottom
+            TextBlock.margin (Thickness(12., 4., 12., 8.))
+            TextBlock.foreground Theme.muted
+            TextBlock.fontSize 11.
+            TextBlock.text (
+                let queuedText =
+                    match selected with
+                    | Some thread when not (String.IsNullOrEmpty thread.QueuedTextOrNull) ->
+                        "  queued: " + thread.QueuedTextOrNull
+                    | _ -> ""
+                sprintf "%s%s  (rev %d)" model.Status queuedText model.Revision)
+        ]
+
+    let rail =
+        Border.create [
+            DockPanel.dock Dock.Left
+            Border.width 260.
+            Border.background Theme.panel
+            Border.borderBrush Theme.line
+            Border.borderThickness (Thickness(0., 0., 1., 0.))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.margin 12.
+                    DockPanel.children [
+                        StackPanel.create [
+                            DockPanel.dock Dock.Top
+                            StackPanel.spacing 8.
+                            StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text "Janus"
+                                    TextBlock.fontSize 18.
+                                    TextBlock.fontWeight FontWeight.Bold
+                                    TextBlock.foreground Theme.text
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text "Threads"
+                                    TextBlock.foreground Theme.muted
+                                    TextBlock.fontSize 12.
+                                ]
+                                StackPanel.create [
+                                    StackPanel.orientation Orientation.Horizontal
+                                    StackPanel.spacing 6.
+                                    StackPanel.children [
+                                        Button.create [
+                                            Button.content "Coding"
+                                            Button.onClick (fun _ -> dispatch (ModeChanged "coding"))
+                                        ]
+                                        Button.create [
+                                            Button.content "CoWork"
+                                            Button.onClick (fun _ -> dispatch (ModeChanged "cowork"))
+                                        ]
+                                        Button.create [
+                                            Button.content "External"
+                                            Button.onClick (fun _ -> dispatch (ModeChanged "external"))
+                                        ]
+                                    ]
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text ("New thread mode: " + model.Mode)
+                                    TextBlock.foreground Theme.muted
+                                    TextBlock.fontSize 11.
+                                ]
+                                Button.create [
+                                    Button.content "New thread"
+                                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                                    Button.onClick (fun _ -> dispatch NewThread)
+                                ]
+                            ]
+                        ]
+                        ScrollViewer.create [
+                            ScrollViewer.content (
+                                StackPanel.create [
+                                    StackPanel.spacing 4.
+                                    StackPanel.margin (Thickness(0., 12., 0., 0.))
+                                    StackPanel.children (railRows session model.SelectedThreadId dispatch)
+                                ]
+                            )
+                        ]
+                    ]
+                ]
+            )
+        ]
+
+    let inspector =
+        Border.create [
+            DockPanel.dock Dock.Right
+            Border.width 280.
+            Border.background Theme.panel
+            Border.borderBrush Theme.line
+            Border.borderThickness (Thickness(1., 0., 0., 0.))
+            Border.isVisible selected.IsSome
+            Border.child (
+                ScrollViewer.create [
+                    ScrollViewer.content (
+                        StackPanel.create [
+                            StackPanel.margin 12.
+                            StackPanel.spacing 10.
+                            StackPanel.children (
+                                match selected with
+                                | None -> []
+                                | Some thread -> inspectorChildren model dispatch thread)
+                        ]
+                    )
+                ]
+            )
+        ]
 
     DockPanel.create [
+        DockPanel.background Theme.background
         DockPanel.children [
-            TextBlock.create [
-                DockPanel.dock Dock.Bottom
-                TextBlock.margin 8.
-                TextBlock.text (
-                    let queued =
-                        match selected with
-                        | Some thread when not (String.IsNullOrEmpty thread.QueuedTextOrNull) -> "  queued: " + thread.QueuedTextOrNull
-                        | _ -> ""
-                    sprintf "%s%s  (rev %d)" model.Status queued model.Revision)
-            ]
-            StackPanel.create [
-                DockPanel.dock Dock.Bottom
-                StackPanel.orientation Orientation.Horizontal
-                StackPanel.margin 8.
-                StackPanel.spacing 8.
-                StackPanel.children [
-                    TextBox.create [
-                        TextBox.width 640.
-                        TextBox.watermark "Ask Janus to edit the workspace"
-                        TextBox.text model.Composer
-                        TextBox.isEnabled (not sendingDisabled)
-                        TextBox.onTextChanged (ComposerChanged >> dispatch)
-                    ]
-                    Button.create [
-                        Button.content "Send"
-                        Button.isEnabled (not sendingDisabled)
-                        Button.onClick (fun _ -> dispatch Send)
-                    ]
-                    Button.create [
-                        Button.content "Queue"
-                        Button.isEnabled (
-                            match selected with
-                            | Some thread -> thread.ActiveTurn.IsSome && not (String.IsNullOrWhiteSpace model.Composer)
-                            | None -> false)
-                        Button.onClick (fun _ -> dispatch Queue)
-                    ]
-                    Button.create [
-                        Button.content "Clear Queue"
-                        Button.isEnabled selected.IsSome
-                        Button.onClick (fun _ -> dispatch ClearQueue)
-                    ]
-                    Button.create [
-                        Button.content "Drop Queue"
-                        Button.isEnabled selected.IsSome
-                        Button.onClick (fun _ -> dispatch DropQueue)
-                    ]
-                    Button.create [
-                        Button.content "Stop Turn"
-                        Button.isEnabled (
-                            match selected with
-                            | Some thread -> thread.ActiveTurn.IsSome
-                            | None -> false)
-                        Button.onClick (fun _ -> dispatch StopTurn)
-                    ]
-                    Button.create [
-                        Button.content "Cancel"
-                        Button.isEnabled (
-                            match selected with
-                            | Some thread -> thread.ActiveTurn.IsSome
-                            | None -> false)
-                        Button.onClick (fun _ ->
-                            match model.SelectedThreadId with
-                            | Some threadId -> dispatch (Cancel threadId)
-                            | None -> ())
-                    ]
-                ]
-            ]
-            StackPanel.create [
-                DockPanel.dock Dock.Left
-                StackPanel.width 260.
-                StackPanel.margin 8.
-                StackPanel.spacing 8.
-                StackPanel.children [
-                    TextBlock.create [ TextBlock.text "Workspace" ]
-                    TextBox.create [
-                        TextBox.text model.Workspace
-                        TextBox.onTextChanged (WorkspaceChanged >> dispatch)
-                    ]
-                    TextBlock.create [ TextBlock.text ("Mode: " + model.Mode) ]
-                    StackPanel.create [
-                        StackPanel.orientation Orientation.Horizontal
-                        StackPanel.spacing 8.
-                        StackPanel.children [
-                            Button.create [
-                                Button.content "Coding"
-                                Button.onClick (fun _ -> dispatch (ModeChanged "coding"))
-                            ]
-                            Button.create [
-                                Button.content "CoWork"
-                                Button.onClick (fun _ -> dispatch (ModeChanged "cowork"))
-                            ]
-                            Button.create [
-                                Button.content "External"
-                                Button.onClick (fun _ -> dispatch (ModeChanged "external"))
-                            ]
-                        ]
-                    ]
-                    Button.create [
-                        Button.content "New thread"
-                        Button.onClick (fun _ -> dispatch NewThread)
-                    ]
-                    yield!
-                        threads
-                        |> List.map (fun thread ->
-                            Button.create [
-                                Button.content (ThreadLabel.threadLabel model.Client.Snapshot thread)
-                                Button.onClick (fun _ -> dispatch (SelectThread thread.Id))
-                            ]
-                            :> Avalonia.FuncUI.Types.IView)
-                ]
-            ]
-            ScrollViewer.create [
-                ScrollViewer.content (
-                    StackPanel.create [
-                        StackPanel.margin 12.
-                        StackPanel.spacing 10.
-                        StackPanel.children [
-                            match selected with
-                            | None -> TextBlock.create [ TextBlock.text "Create a thread to begin." ]
-                            | Some thread ->
-                                let busy = thread.ActiveTurn.IsSome
-                                TextBlock.create [
-                                    TextBlock.fontSize 18.
-                                    TextBlock.text (ThreadLabel.threadLabel model.Client.Snapshot thread + " — " + thread.Workspace)
-                                ]
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 8.
-                                    StackPanel.children [
-                                        TextBox.create [
-                                            TextBox.width 320.
-                                            TextBox.text model.TitleDraft
-                                            TextBox.onTextChanged (TitleDraftChanged >> dispatch)
-                                        ]
-                                        Button.create [
-                                            Button.content "Set title"
-                                            Button.onClick (fun _ -> dispatch SetTitle)
-                                        ]
-                                        Button.create [
-                                            Button.content "Set workspace"
-                                            Button.isEnabled (not busy)
-                                            Button.onClick (fun _ -> dispatch SetWorkspace)
-                                        ]
-                                        Button.create [
-                                            Button.content "Delete"
-                                            Button.isEnabled (not busy)
-                                            Button.onClick (fun _ -> dispatch (Delete thread.Id))
-                                        ]
-                                    ]
-                                ]
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 8.
-                                    StackPanel.children [
-                                        TextBox.create [
-                                            TextBox.width 120.
-                                            TextBox.text model.McpName
-                                            TextBox.watermark "MCP name"
-                                            TextBox.onTextChanged (McpNameChanged >> dispatch)
-                                        ]
-                                        TextBox.create [
-                                            TextBox.width 160.
-                                            TextBox.text model.McpCommand
-                                            TextBox.watermark "MCP command"
-                                            TextBox.onTextChanged (McpCommandChanged >> dispatch)
-                                        ]
-                                        TextBox.create [
-                                            TextBox.width 160.
-                                            TextBox.text model.McpArgs
-                                            TextBox.watermark "MCP args"
-                                            TextBox.onTextChanged (McpArgsChanged >> dispatch)
-                                        ]
-                                        Button.create [
-                                            Button.content "Attach MCP"
-                                            Button.onClick (fun _ -> dispatch Attach)
-                                        ]
-                                        Button.create [
-                                            Button.content "Clear MCP"
-                                            Button.onClick (fun _ -> dispatch ClearMcp)
-                                        ]
-                                        Button.create [
-                                            Button.content "Detach MCP"
-                                            Button.onClick (fun _ -> dispatch Detach)
-                                        ]
-                                    ]
-                                ]
-
-                                TextBlock.create [
-                                    TextBlock.fontWeight FontWeight.Bold
-                                    TextBlock.text "Changesets"
-                                ]
-                                for changeset in model.Client.Snapshot.ChangesetsFor thread.Id do
-                                    let files =
-                                        changeset.Files
-                                        |> List.map (fun file -> file.Path)
-                                        |> String.concat ", "
-                                    TextBlock.create [
-                                        TextBlock.textWrapping TextWrapping.Wrap
-                                        TextBlock.text (sprintf "Turn %s: %s" changeset.TurnId files)
-                                    ]
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 8.
-                                    StackPanel.children [
-                                        match
-                                            thread.Turns
-                                            |> List.tryFindBack (fun turn -> turn.Status = Completed)
-                                        with
-                                        | Some lastCompleted ->
-                                            Button.create [
-                                                Button.content "Fork thread"
-                                                Button.isEnabled (not busy)
-                                                Button.onClick (fun _ ->
-                                                    dispatch (Fork(thread.Id, lastCompleted.Id)))
-                                            ]
-                                        | None -> ()
-                                        Button.create [
-                                            Button.content "Rollback last turn"
-                                            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
-                                            Button.onClick (fun _ -> dispatch (Rollback thread.Id))
-                                        ]
-                                        Button.create [
-                                            Button.content "Rollback 2 turns"
-                                            Button.isEnabled (not busy)
-                                            Button.onClick (fun _ -> dispatch (RollbackTwo thread.Id))
-                                        ]
-                                        Button.create [
-                                            Button.content "Compact"
-                                            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
-                                            Button.onClick (fun _ -> dispatch (Compact thread.Id))
-                                        ]
-                                        Button.create [
-                                            Button.content "Forget grant"
-                                            Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
-                                            Button.onClick (fun _ -> dispatch ForgetGrant)
-                                        ]
-                                    ]
-                                ]
-                                for turn in thread.Turns do
-                                    StackPanel.create [
-                                        StackPanel.orientation Orientation.Horizontal
-                                        StackPanel.spacing 8.
-                                        StackPanel.children [
-                                            TextBlock.create [
-                                                TextBlock.fontWeight FontWeight.Bold
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                                TextBlock.text (TurnRow.text turn)
-
-                                            ]
-                                            Button.create [
-                                                Button.content "Fork"
-                                                Button.isEnabled (not busy && turn.Status = Completed)
-                                                Button.onClick (fun _ -> dispatch (Fork(thread.Id, turn.Id)))
-                                            ]
-                                            match List.tryLast thread.Turns with
-                                            | Some last when last.Id = turn.Id && (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed) ->
-                                                Button.create [
-                                                    Button.content "Retry"
-                                                    Button.isEnabled (not busy && (firstUserText turn).IsSome)
-                                                    Button.onClick (fun _ -> dispatch (Retry thread.Id))
-                                                ]
-                                            | _ -> ()
-                                        ]
-                                    ]
-                                    for item in turn.Items do
-                                        TextBlock.create [
-                                            TextBlock.textWrapping TextWrapping.Wrap
-                                            TextBlock.text (Item.text item)
-                                        ]
-                                        match item, thread.ActiveTurn with
-                                        | Approval(_, approvalId, _, _, ApprovalStatus.Pending), Some current when current.Id = turn.Id ->
-                                            StackPanel.create [
-                                                StackPanel.orientation Orientation.Horizontal
-                                                StackPanel.spacing 8.
-                                                StackPanel.children [
-                                                    Button.create [
-                                                        Button.content "Accept"
-                                                        Button.onClick (fun _ ->
-                                                            dispatch (Approve(thread.Id, approvalId, true)))
-                                                    ]
-                                                    Button.create [
-                                                        Button.content "Decline"
-                                                        Button.onClick (fun _ ->
-                                                            dispatch (Approve(thread.Id, approvalId, false)))
-                                                    ]
-                                                    Button.create [
-                                                        Button.content "Accept for thread"
-                                                        Button.onClick (fun _ ->
-                                                            dispatch (AcceptForThread(thread.Id, approvalId)))
-                                                    ]
-                                                ]
-                                            ]
-                                        | _ -> ()
-                        ]
-                    ]
-                )
-            ]
+            status
+            composer
+            rail
+            inspector
+            conversation
         ]
     ]
+
+
 
 let subscriptions (model: Model) : Sub<Msg> =
     let snapshotSub dispatch =
@@ -610,4 +844,3 @@ let subscriptions (model: Model) : Sub<Msg> =
             member _.Dispose() = model.Client.SnapshotChanged.RemoveHandler handler }
 
     [ [ "snapshot" ], snapshotSub ]
-
