@@ -149,9 +149,6 @@ public sealed class AcpAgent : IDisposable
                 case AcpInbound.SessionCancel:
                     SessionCancel(envelope.Params);
                     return;
-                case AcpInbound.SessionClose:
-                    await SessionCloseAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
-                    return;
                 case AcpInbound.SessionResume:
                     await SessionResumeAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
@@ -160,12 +157,6 @@ public sealed class AcpAgent : IDisposable
                     return;
                 case AcpInbound.SessionList:
                     await SessionListAsync(envelope.Id, cancellationToken).ConfigureAwait(false);
-                    return;
-                case AcpInbound.SessionRollback:
-                    await SessionRollbackAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
-                    return;
-                case AcpInbound.SessionSetTitle:
-                    await SessionSetTitleAsync(envelope.Id, envelope.Params, cancellationToken).ConfigureAwait(false);
                     return;
             }
 
@@ -374,30 +365,6 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private async Task SessionCloseAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
-    {
-        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(sessionId))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        if (!_client.DeleteThread(sessionId, out var error))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not close."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
-    }
-
     private async Task SessionResumeAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
     {
         if (!SessionReconnect.TryOpen(_client, raw, out _, out var errorCode, out var error))
@@ -492,64 +459,6 @@ public sealed class AcpAgent : IDisposable
                 JsonRpcNdjson.Success(Clone(id), new JsonObject { ["sessions"] = sessions }),
                 cancellationToken)
             .ConfigureAwait(false);
-    }
-
-    private async Task SessionRollbackAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
-    {
-        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(sessionId))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        if (!_client.RollbackThread(sessionId, 1, out var error))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not rollback."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task SessionSetTitleAsync(JsonNode? id, JsonNode? raw, CancellationToken cancellationToken)
-    {
-        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(sessionId))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "sessionId is required."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        var title = (raw as JsonObject)?["title"]?.GetValue<string>();
-        if (title is null)
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, "title is required."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        if (!_client.SetThreadTitle(sessionId, title, out var error))
-        {
-            await WriteAsync(
-                    JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Could not set title."),
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return;
-        }
-
-        await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
     }
 
     private void OnActionApplied(object? sender, AhpAction action) => _ = HandleActionAsync(action);
