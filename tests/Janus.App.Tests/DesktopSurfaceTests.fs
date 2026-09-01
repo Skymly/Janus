@@ -1,0 +1,139 @@
+module Janus.App.Tests.DesktopSurfaceTests
+
+open Xunit
+open Janus.Ahp
+open Janus.App
+open Janus.App.Shell
+open Janus.App.Tests.WalkthroughHarness
+open Janus.Host
+
+let private thread title mode turns queued =
+    { Id = "t"
+      Title = title
+      Workspace = "ws"
+      Mode = mode
+      ForkedFrom = None
+      Turns = turns
+      QueuedText = queued
+      McpBindings = []
+      ForgottenKinds = [] }
+
+let private turn id status items =
+    { Id = id
+      Status = status
+      Items = items
+      Error = None }
+
+[<Fact>]
+let itemViewCoversEveryRoleAndPendingOnlyWhenActionable () =
+    let items =
+        [ UserMessage("u", "hi")
+          AgentMessage("a", "yo")
+          Reasoning("r", "think")
+          CommandExecution("c", "echo", CommandStatus.Completed, "out")
+          FileChange("f", "README.md", "+x", FileChangeStatus.Applied)
+          Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Pending)
+          ToolCall("t", "env", "echo", "hi", CommandStatus.Completed, "ok")
+          Compaction("k", "sum", "turn1")
+          Plan("p", "Edit", [ { Id = "s1"; Label = "Write"; Status = PlanStepStatus.Completed } ]) ]
+    let roles =
+        items
+        |> List.map (fun item -> (ItemView.block item true).Surface.Role)
+    Assert.Equal(9, roles |> List.distinct |> List.length)
+    let pending = ItemView.block (Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Pending)) true
+    let idle = ItemView.block (Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Pending)) false
+    let accepted = ItemView.block (Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Accepted)) true
+    Assert.True(pending.Pending)
+    Assert.False(idle.Pending)
+    Assert.False(accepted.Pending)
+    Assert.Equal("Approval", ItemView.roleLabel pending.Surface)
+    Assert.Equal("You", ItemView.roleLabel (Item.surface (UserMessage("u", "hi"))))
+    Assert.Equal("Janus", ItemView.roleLabel (Item.surface (AgentMessage("a", "yo"))))
+
+[<Fact>]
+let composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer () =
+    let idle = thread "Alpha" "coding" [] []
+    let busy =
+        thread
+            "Alpha"
+            "coding"
+            [ turn "n1" InProgress [ UserMessage("u", "go") ] ]
+            []
+    Assert.Equal(ComposerBar.Send, ComposerBar.primary (Some idle))
+    Assert.Equal(ComposerBar.Steer, ComposerBar.primary (Some busy))
+    Assert.Equal(ComposerBar.Disabled, ComposerBar.primary None)
+    Assert.Equal("Steer", ComposerBar.label ComposerBar.Steer)
+    Assert.False(ComposerBar.sendEnabled ComposerBar.Disabled)
+    Assert.False(ComposerBar.canQueue (Some idle) "next")
+    Assert.True(ComposerBar.canQueue (Some busy) "next")
+    Assert.False(ComposerBar.canQueue (Some busy) "  ")
+    Assert.True(ComposerBar.canStop (Some busy))
+    Assert.False(ComposerBar.canStop (Some idle))
+
+[<Fact>]
+let threadRailMarksRunningQueuedAndSelected () =
+    let running =
+        thread "Alpha" "coding" [ turn "n1" InProgress [] ] []
+    let queued = { running with Id = "q"; Title = "Beta"; Turns = []; QueuedText = [ "next" ] }
+    let session = { Session.empty with Threads = [ running; queued ] }
+    let rows = ThreadRail.rows session (Some "q")
+    Assert.Equal("running", ThreadRail.badge rows[0])
+    Assert.Equal("queued", ThreadRail.badge rows[1])
+    Assert.False(rows[0].Selected)
+    Assert.True(rows[1].Selected)
+    Assert.Equal("coding", rows[0].Mode)
+
+[<Fact>]
+let conversationPendingAndRetryFollowActiveTurn () =
+    let completed =
+        turn "done" Completed [ UserMessage("u", "first") ]
+    let active =
+        turn
+            "live"
+            InProgress
+            [ Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Pending) ]
+    let t = thread "Alpha" "coding" [ completed; active ] []
+    let sections = Conversation.sections t
+    Assert.Equal(2, sections.Length)
+    Assert.False(sections[0].CanFork)
+    Assert.False(sections[0].CanRetry)
+    Assert.False(sections[1].CanFork)
+    Assert.False(sections[1].CanRetry)
+    Assert.True(sections[1].Blocks.Head.Pending)
+    Assert.Equal(1, Conversation.pending t |> List.length)
+    Assert.Equal("In progress", sections[1].Headline)
+    let idle = { t with Turns = [ completed ] }
+    Assert.True((Conversation.sections idle).Head.CanFork)
+    Assert.True((Conversation.sections idle).Head.CanRetry)
+
+[<Fact>]
+let inspectorListsChangesetFilesAndMcpBindings () =
+    let t =
+        { thread "Alpha" "coding" [] [] with
+            McpBindings = [ { Name = "desk"; Command = "echo"; Args = "" } ] }
+    let session =
+        { Session.empty with
+            Threads = [ t ]
+            Changesets =
+                [ { Id = "cs"
+                    ThreadId = "t"
+                    TurnId = "n1"
+                    Files = [ { Path = "README.md"; Patch = "+x"; Status = FileChangeStatus.Applied } ] } ] }
+    let files = Inspector.files session "t"
+    Assert.Equal("README.md", files.Head.Path)
+    Assert.Equal("Applied", files.Head.Status)
+    Assert.Equal<string list>([ "desk · echo" ], Inspector.mcpSummary t)
+
+[<Fact>]
+let initComposerIsEmptyAndViewRendersEmptyAndBusySurfaces () =
+    task {
+        use harness = new Harness("janus-surface-", Janus.Runtime.ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        Assert.Equal("", model.Composer)
+        view model ignore |> ignore
+        model <- fst (update NewThread model)
+        view model ignore |> ignore
+        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- fst (update Send model)
+        view model ignore |> ignore
+    }

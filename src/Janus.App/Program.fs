@@ -16,8 +16,8 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
 
     do
         base.Title <- Shell.windowTitle
-        base.Width <- 1100.
-        base.Height <- 720.
+        base.Width <- 1280.
+        base.Height <- 800.
         Program.mkProgram (fun () -> Shell.init client workspace) Shell.update Shell.view
         |> Program.withHost this
         |> Program.withSubscription Shell.subscriptions

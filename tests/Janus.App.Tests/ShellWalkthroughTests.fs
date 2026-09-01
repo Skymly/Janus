@@ -601,7 +601,7 @@ let dualClientWalksTurnApprovalSteerAndCancel () =
         a <- fst (update Send a)
         Assert.Equal("Turn started.", a.Status)
         Assert.Equal("", a.Composer)
-        Assert.NotEqual<string>(a.Composer, b.Composer)
+        Assert.Equal("", b.Composer)
 
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
