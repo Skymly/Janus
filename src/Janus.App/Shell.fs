@@ -27,7 +27,8 @@ type Model =
       McpCommand: string
       McpArgs: string
       Status: string
-      Revision: int }
+      Revision: int
+      Chrome: Chrome.State }
 
 type Msg =
     | Snapshot
@@ -60,6 +61,10 @@ type Msg =
     | RollbackTwo of threadId: string
     | Retry of threadId: string
     | Compact of threadId: string
+    | ToggleRail
+    | ToggleWorkspace
+    | SetRailWidth of float
+    | SetWorkspaceWidth of float
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -87,7 +92,8 @@ let init (client: IAhpClient) workspace =
       McpCommand = ""
       McpArgs = ""
       Status = "Ready"
-      Revision = 0 },
+      Revision = 0
+      Chrome = Chrome.defaults },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -293,10 +299,73 @@ let update (msg: Msg) (model: Model) =
     | Compact threadId ->
         let ok, status = HostCommand.compact model.Client threadId
         { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | ToggleRail ->
+        { model with Chrome = Chrome.toggleRail model.Chrome }, Cmd.none
+    | ToggleWorkspace ->
+        { model with Chrome = Chrome.toggleWorkspace model.Chrome }, Cmd.none
+    | SetRailWidth width ->
+        { model with Chrome = Chrome.setRailWidth width model.Chrome }, Cmd.none
+    | SetWorkspaceWidth width ->
+        { model with Chrome = Chrome.setWorkspaceWidth width model.Chrome }, Cmd.none
 
 
 
 let private iview (value: Avalonia.FuncUI.Types.IView) = value
+
+let private gridOf (control: Control) =
+    let rec walk (current: Control) =
+        match current.Parent with
+        | :? Grid as grid -> Some grid
+        | :? Control as parent -> walk parent
+        | _ -> None
+    walk control
+
+let private paneSplitter column readColumn minimum onWidth =
+    let applyWidth (grid: Grid) width =
+        if readColumn >= 0 && readColumn < grid.ColumnDefinitions.Count && width > 0. then
+            let clamped = if width < minimum then minimum else width
+            grid.ColumnDefinitions[readColumn].Width <- GridLength(clamped)
+            clamped
+        else
+            0.
+    Border.create [
+        Grid.column column
+        Border.width 4.
+        Border.minWidth 4.
+        Border.background Theme.line
+        Border.onPointerPressed (fun args ->
+            match args.Source with
+            | :? IInputElement as source ->
+                args.Pointer.Capture(source)
+                args.Handled <- true
+            | _ -> ())
+        Border.onPointerMoved (fun args ->
+            if isNull args.Pointer.Captured then
+                ()
+            else
+                match args.Source with
+                | :? Control as source ->
+                    match gridOf source with
+                    | Some grid ->
+                        let x = args.GetPosition(grid).X
+                        let width =
+                            if readColumn = 0 then x
+                            else grid.Bounds.Width - x
+                        applyWidth grid width |> ignore
+                    | None -> ()
+                | _ -> ())
+        Border.onPointerReleased (fun args ->
+            match args.Source with
+            | :? Control as source ->
+                match gridOf source with
+                | Some grid when readColumn >= 0 && readColumn < grid.ColumnDefinitions.Count ->
+                    let width = grid.ColumnDefinitions[readColumn].ActualWidth
+                    if width > 0. then onWidth width
+                | _ -> ()
+            | _ -> ()
+            args.Pointer.Capture(null)
+            args.Handled <- true)
+    ]
 
 let private itemDispatch threadId dispatch block =
     ItemView.view
@@ -730,8 +799,6 @@ let view (model: Model) dispatch =
 
     let rail =
         Border.create [
-            DockPanel.dock Dock.Left
-            Border.width 260.
             Border.background Theme.panel
             Border.borderBrush Theme.line
             Border.borderThickness (Thickness(0., 0., 1., 0.))
@@ -800,12 +867,9 @@ let view (model: Model) dispatch =
 
     let inspector =
         Border.create [
-            DockPanel.dock Dock.Right
-            Border.width 280.
             Border.background Theme.panel
             Border.borderBrush Theme.line
             Border.borderThickness (Thickness(1., 0., 0., 0.))
-            Border.isVisible selected.IsSome
             Border.child (
                 ScrollViewer.create [
                     ScrollViewer.content (
@@ -822,14 +886,165 @@ let view (model: Model) dispatch =
             )
         ]
 
+    let headerInfo = Chrome.header selected
+    let header =
+        Border.create [
+            DockPanel.dock Dock.Top
+            Border.background Theme.panel
+            Border.borderBrush Theme.line
+            Border.borderThickness (Thickness(0., 0., 0., 1.))
+            Border.padding (Thickness(16., 10., 16., 10.))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.children [
+                        StackPanel.create [
+                            DockPanel.dock Dock.Right
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 8.
+                            StackPanel.children [
+                                Button.create [
+                                    Button.width 0.
+                                    Button.height 0.
+                                    Button.opacity 0.
+                                    Button.isHitTestVisible false
+                                    Button.hotKey Chrome.railGesture
+                                    Button.onClick (fun _ -> dispatch ToggleRail)
+                                ]
+                                Button.create [
+                                    Button.width 0.
+                                    Button.height 0.
+                                    Button.opacity 0.
+                                    Button.isHitTestVisible false
+                                    Button.hotKey Chrome.workspaceGesture
+                                    Button.onClick (fun _ -> dispatch ToggleWorkspace)
+                                ]
+                            ]
+                        ]
+                        if headerInfo.Empty then
+                            TextBlock.create [
+                                TextBlock.text "No thread selected"
+                                TextBlock.foreground Theme.muted
+                            ]
+                        else
+                            StackPanel.create [
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 12.
+                                StackPanel.children [
+                                    TextBlock.create [
+                                        TextBlock.text headerInfo.Title
+                                        TextBlock.fontSize 16.
+                                        TextBlock.fontWeight FontWeight.SemiBold
+                                        TextBlock.foreground Theme.text
+                                    ]
+                                    TextBlock.create [
+                                        TextBlock.text headerInfo.Mode
+                                        TextBlock.foreground Theme.muted
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                                ]
+                            ]
+                    ]
+                ]
+            )
+        ]
+
+    let bottomSlot =
+        Border.create [
+            DockPanel.dock Dock.Bottom
+            Border.height (if model.Chrome.BottomOpen then 120. else 0.)
+            Border.clipToBounds true
+            Border.background Theme.panel
+            Border.borderBrush Theme.line
+            Border.borderThickness (Thickness(0., 1., 0., 0.))
+            Border.child (
+                TextBlock.create [
+                    TextBlock.text "Bottom panel"
+                    TextBlock.foreground Theme.muted
+                    TextBlock.margin (Thickness 8.)
+                    TextBlock.isVisible model.Chrome.BottomOpen
+                ]
+            )
+        ]
+
+    let center =
+        DockPanel.create [
+            DockPanel.children [
+                header
+                composer
+                status
+                conversation
+            ]
+        ]
+
+    let chromeGrid =
+        let railOpen = model.Chrome.RailOpen
+        let workspaceOpen = model.Chrome.WorkspaceOpen
+        let railCols = string (int (System.Math.Round model.Chrome.RailWidth)) + ", 4"
+        let workspaceCols = "4, " + string (int (System.Math.Round model.Chrome.WorkspaceWidth))
+        let railChild column =
+            Border.create [
+                Grid.column column
+                Border.child rail
+            ]
+            |> iview
+        let workspaceChild column =
+            Border.create [
+                Grid.column column
+                Border.child inspector
+            ]
+            |> iview
+        let centerChild column =
+            Border.create [
+                Grid.column column
+                Border.child center
+            ]
+            |> iview
+        let defs, kids =
+            match railOpen, workspaceOpen with
+            | true, true ->
+                railCols + ", *, " + workspaceCols,
+                [
+                    railChild 0
+                    paneSplitter 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
+                    centerChild 2
+                    paneSplitter 3 4 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
+                    workspaceChild 4
+                ]
+            | true, false ->
+                railCols + ", *",
+                [
+                    railChild 0
+                    paneSplitter 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
+                    centerChild 2
+                ]
+            | false, true ->
+                "*, " + workspaceCols,
+                [
+                    centerChild 0
+                    paneSplitter 1 2 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
+                    workspaceChild 2
+                ]
+            | false, false ->
+                "*",
+                [ centerChild 0 ]
+        Grid.create [
+            Grid.columnDefinitions defs
+            Grid.children kids
+        ]
+
     DockPanel.create [
         DockPanel.background Theme.background
+        DockPanel.focusable true
+        DockPanel.onKeyDown (fun args ->
+            if Chrome.isToggleWorkspace args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch ToggleWorkspace
+            elif Chrome.isToggleRail args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch ToggleRail)
         DockPanel.children [
-            status
-            composer
-            rail
-            inspector
-            conversation
+            bottomSlot
+            chromeGrid
         ]
     ]
 
