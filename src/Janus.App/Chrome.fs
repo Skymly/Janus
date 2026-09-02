@@ -8,19 +8,34 @@ let minWorkspaceWidth = 200.
 let defaultRailWidth = 260.
 let defaultWorkspaceWidth = 280.
 
+type WorkspaceTab =
+    | Changes
+    | Plan
+    | Thread
+
+let tabs = [ Changes; Plan; Thread ]
+
+let tabLabel tab =
+    match tab with
+    | Changes -> "Changes"
+    | Plan -> "Plan"
+    | Thread -> "Thread"
+
 type State =
     { RailOpen: bool
       WorkspaceOpen: bool
       BottomOpen: bool
       RailWidth: float
-      WorkspaceWidth: float }
+      WorkspaceWidth: float
+      WorkspaceTab: WorkspaceTab }
 
 let defaults =
     { RailOpen = true
       WorkspaceOpen = true
       BottomOpen = false
       RailWidth = defaultRailWidth
-      WorkspaceWidth = defaultWorkspaceWidth }
+      WorkspaceWidth = defaultWorkspaceWidth
+      WorkspaceTab = Changes }
 
 let toggleRail (state: State) =
     { state with RailOpen = not state.RailOpen }

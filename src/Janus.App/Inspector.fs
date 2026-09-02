@@ -26,3 +26,22 @@ let mcpSummary (thread: Thread) =
     |> List.map (fun binding ->
         if binding.Args = "" then binding.Name + " · " + binding.Command
         else binding.Name + " · " + binding.Command + " " + binding.Args)
+
+let fileKey (file: FileRow) = file.TurnId + ":" + file.Path
+
+type PlanRow =
+    { Title: string
+      Steps: string list }
+
+let plans (thread: Thread) =
+    thread.Turns
+    |> List.collect (fun turn -> turn.Items)
+    |> List.choose (function
+        | Plan(_, title, steps) ->
+            Some
+                { Title = title
+                  Steps =
+                    steps
+                    |> List.map (fun step -> step.Label + " · " + string step.Status) }
+        | _ -> None)
+

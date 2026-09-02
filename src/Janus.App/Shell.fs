@@ -34,7 +34,8 @@ type Model =
       EditingTitle: bool
       PromptHistory: string list
       HeaderMenuOpen: bool
-      ComposerMenuOpen: bool }
+      ComposerMenuOpen: bool
+      ExpandedPatches: string list }
 
 type Msg =
     | Snapshot
@@ -78,6 +79,8 @@ type Msg =
     | ToggleHeaderMenu
     | ToggleComposerMenu
     | RestorePrompt
+    | SelectWorkspaceTab of Chrome.WorkspaceTab
+    | TogglePatch of string
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -112,7 +115,8 @@ let init (client: IAhpClient) workspace =
       EditingTitle = false
       PromptHistory = []
       HeaderMenuOpen = false
-      ComposerMenuOpen = false },
+      ComposerMenuOpen = false
+      ExpandedPatches = [] },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -371,6 +375,15 @@ let update (msg: Msg) (model: Model) =
         match ComposerBar.restore model.Composer model.PromptHistory with
         | Some text -> { model with Composer = text }, Cmd.none
         | None -> model, Cmd.none
+    | SelectWorkspaceTab tab ->
+        { model with Chrome = { model.Chrome with WorkspaceTab = tab } }, Cmd.none
+    | TogglePatch key ->
+        let expanded =
+            if List.contains key model.ExpandedPatches then
+                model.ExpandedPatches |> List.filter (fun item -> item <> key)
+            else
+                key :: model.ExpandedPatches
+        { model with ExpandedPatches = expanded }, Cmd.none
 
 
 
@@ -512,6 +525,7 @@ let private inspectorChildren model dispatch (thread: Thread) =
     let session = model.Client.Snapshot
     let files = Inspector.files session thread.Id
     let bindings = Inspector.mcpSummary thread
+    let planRows = Inspector.plans thread
     let fileViews =
         if files.IsEmpty then
             [ TextBlock.create [
@@ -522,6 +536,8 @@ let private inspectorChildren model dispatch (thread: Thread) =
         else
             files
             |> List.map (fun file ->
+                let key = Inspector.fileKey file
+                let expanded = List.contains key model.ExpandedPatches
                 Border.create [
                     Border.background Theme.card
                     Border.cornerRadius 8.
@@ -530,19 +546,58 @@ let private inspectorChildren model dispatch (thread: Thread) =
                         StackPanel.create [
                             StackPanel.spacing 4.
                             StackPanel.children [
-                                TextBlock.create [
-                                    TextBlock.text (file.Path + " · " + file.Status)
-                                    TextBlock.foreground Theme.text
-                                    TextBlock.fontWeight FontWeight.Medium
+                                Button.create [
+                                    Button.content (file.Path + " · " + file.Status)
+                                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                                    Button.onClick (fun _ -> dispatch (TogglePatch key))
                                 ]
                                 TextBlock.create [
                                     TextBlock.text file.Patch
+                                    TextBlock.isVisible expanded
                                     TextBlock.foreground Theme.muted
                                     TextBlock.fontFamily Theme.mono
                                     TextBlock.fontSize 11.
                                     TextBlock.textWrapping TextWrapping.Wrap
                                 ]
                             ]
+                        ]
+                    )
+                ]
+                |> iview)
+    let planViews =
+        if planRows.IsEmpty then
+            [ TextBlock.create [
+                  TextBlock.text "No plan yet."
+                  TextBlock.foreground Theme.muted
+              ]
+              |> iview ]
+        else
+            planRows
+            |> List.map (fun plan ->
+                Border.create [
+                    Border.background Theme.card
+                    Border.cornerRadius 8.
+                    Border.padding 8.
+                    Border.child (
+                        StackPanel.create [
+                            StackPanel.spacing 4.
+                            StackPanel.children (
+                                [ TextBlock.create [
+                                      TextBlock.text plan.Title
+                                      TextBlock.foreground Theme.text
+                                      TextBlock.fontWeight FontWeight.Medium
+                                  ]
+                                  |> iview ]
+                                @ (plan.Steps
+                                   |> List.map (fun step ->
+                                       TextBlock.create [
+                                           TextBlock.text step
+                                           TextBlock.foreground Theme.muted
+                                           TextBlock.fontSize 12.
+                                       ]
+                                       |> iview))
+                            )
                         ]
                     )
                 ]
@@ -563,144 +618,109 @@ let private inspectorChildren model dispatch (thread: Thread) =
                     TextBlock.textWrapping TextWrapping.Wrap
                 ]
                 |> iview)
-    let forkViews =
-        match Inspector.lastCompleted thread with
-        | Some lastCompleted ->
-            [ Button.create [
-                  Button.content "Fork thread"
-                  Button.isEnabled (not busy)
-                  Button.onClick (fun _ -> dispatch (Fork(thread.Id, lastCompleted.Id)))
-              ]
-              |> iview ]
-        | None -> []
-    [ TextBlock.create [
-          TextBlock.text "Thread"
-          TextBlock.fontWeight FontWeight.SemiBold
-          TextBlock.foreground Theme.text
-      ]
-      |> iview
-      TextBlock.create [
-          TextBlock.text (thread.Mode + " · " + thread.Workspace)
-          TextBlock.foreground Theme.muted
-          TextBlock.textWrapping TextWrapping.Wrap
-          TextBlock.fontSize 12.
-      ]
-      |> iview
-      TextBox.create [
-          TextBox.text model.TitleDraft
-          TextBox.placeHolderText "Title"
-          TextBox.onTextChanged (TitleDraftChanged >> dispatch)
-      ]
-      |> iview
-      Button.create [
-          Button.content "Set title"
-          Button.onClick (fun _ -> dispatch SetTitle)
-      ]
-      |> iview
-      TextBlock.create [
-          TextBlock.text "Workspace"
-          TextBlock.foreground Theme.muted
-          TextBlock.fontSize 12.
-      ]
-      |> iview
-      TextBox.create [
-          TextBox.text model.Workspace
-          TextBox.onTextChanged (WorkspaceChanged >> dispatch)
-      ]
-      |> iview
-      Button.create [
-          Button.content "Set workspace"
-          Button.isEnabled (not busy)
-          Button.onClick (fun _ -> dispatch SetWorkspace)
-      ]
-      |> iview
-      Button.create [
-          Button.content "Delete"
-          Button.isEnabled (not busy)
-          Button.onClick (fun _ -> dispatch (Delete thread.Id))
-      ]
-      |> iview
-      TextBlock.create [
-          TextBlock.text "Changeset"
-          TextBlock.fontWeight FontWeight.SemiBold
-          TextBlock.foreground Theme.text
-          TextBlock.margin (Thickness(0., 8., 0., 0.))
-      ]
-      |> iview ]
-    @ fileViews
-    @ [ TextBlock.create [
-            TextBlock.text "MCP"
-            TextBlock.fontWeight FontWeight.SemiBold
-            TextBlock.foreground Theme.text
-            TextBlock.margin (Thickness(0., 8., 0., 0.))
-        ]
-        |> iview ]
-    @ mcpViews
-    @ [ TextBox.create [
-            TextBox.text model.McpName
-            TextBox.placeHolderText "MCP name"
-            TextBox.onTextChanged (McpNameChanged >> dispatch)
+    let tabBar =
+        StackPanel.create [
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.spacing 4.
+            StackPanel.children (
+                Chrome.tabs
+                |> List.map (fun tab ->
+                    Button.create [
+                        Button.content (Chrome.tabLabel tab)
+                        Button.background (if model.Chrome.WorkspaceTab = tab then Theme.selected else Theme.card)
+                        Button.onClick (fun _ -> dispatch (SelectWorkspaceTab tab))
+                    ]
+                    |> iview)
+            )
         ]
         |> iview
-        TextBox.create [
-            TextBox.text model.McpCommand
-            TextBox.placeHolderText "MCP command"
-            TextBox.onTextChanged (McpCommandChanged >> dispatch)
-        ]
-        |> iview
-        TextBox.create [
-            TextBox.text model.McpArgs
-            TextBox.placeHolderText "MCP args"
-            TextBox.onTextChanged (McpArgsChanged >> dispatch)
-        ]
-        |> iview
-        Button.create [
-            Button.content "Attach MCP"
-            Button.onClick (fun _ -> dispatch Attach)
-        ]
-        |> iview
-        Button.create [
-            Button.content "Detach MCP"
-            Button.onClick (fun _ -> dispatch Detach)
-        ]
-        |> iview
-        Button.create [
-            Button.content "Clear MCP"
-            Button.onClick (fun _ -> dispatch ClearMcp)
-        ]
-        |> iview
-        TextBlock.create [
-            TextBlock.text "Advanced"
-            TextBlock.fontWeight FontWeight.SemiBold
-            TextBlock.foreground Theme.text
-            TextBlock.margin (Thickness(0., 8., 0., 0.))
-        ]
-        |> iview ]
-    @ forkViews
-    @ [ Button.create [
-            Button.content "Rollback last turn"
-            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
-            Button.onClick (fun _ -> dispatch (Rollback thread.Id))
-        ]
-        |> iview
-        Button.create [
-            Button.content "Rollback two turns"
-            Button.isEnabled (not busy && thread.Turns.Length >= 2)
-            Button.onClick (fun _ -> dispatch (RollbackTwo thread.Id))
-        ]
-        |> iview
-        Button.create [
-            Button.content "Compact"
-            Button.isEnabled (not busy && not thread.Turns.IsEmpty)
-            Button.onClick (fun _ -> dispatch (Compact thread.Id))
-        ]
-        |> iview
-        Button.create [
-            Button.content "Forget grant"
-            Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
-            Button.onClick (fun _ -> dispatch ForgetGrant)
-        ]
-        |> iview ]
+    let changes =
+        [ TextBlock.create [
+              TextBlock.text "Changes"
+              TextBlock.fontWeight FontWeight.SemiBold
+              TextBlock.foreground Theme.text
+          ]
+          |> iview ]
+        @ fileViews
+    let planTab =
+        [ TextBlock.create [
+              TextBlock.text "Plan"
+              TextBlock.fontWeight FontWeight.SemiBold
+              TextBlock.foreground Theme.text
+          ]
+          |> iview ]
+        @ planViews
+    let threadTab =
+        [ TextBlock.create [
+              TextBlock.text "Workspace"
+              TextBlock.foreground Theme.muted
+              TextBlock.fontSize 12.
+          ]
+          |> iview
+          TextBox.create [
+              TextBox.text model.Workspace
+              TextBox.onTextChanged (WorkspaceChanged >> dispatch)
+          ]
+          |> iview
+          Button.create [
+              Button.content "Set workspace"
+              Button.isEnabled (not busy)
+              Button.onClick (fun _ -> dispatch SetWorkspace)
+          ]
+          |> iview
+          TextBlock.create [
+              TextBlock.text "MCP"
+              TextBlock.fontWeight FontWeight.SemiBold
+              TextBlock.foreground Theme.text
+              TextBlock.margin (Thickness(0., 8., 0., 0.))
+          ]
+          |> iview ]
+        @ mcpViews
+        @ [ TextBox.create [
+                TextBox.text model.McpName
+                TextBox.placeHolderText "MCP name"
+                TextBox.onTextChanged (McpNameChanged >> dispatch)
+            ]
+            |> iview
+            TextBox.create [
+                TextBox.text model.McpCommand
+                TextBox.placeHolderText "MCP command"
+                TextBox.onTextChanged (McpCommandChanged >> dispatch)
+            ]
+            |> iview
+            TextBox.create [
+                TextBox.text model.McpArgs
+                TextBox.placeHolderText "MCP args"
+                TextBox.onTextChanged (McpArgsChanged >> dispatch)
+            ]
+            |> iview
+            Button.create [
+                Button.content "Attach MCP"
+                Button.onClick (fun _ -> dispatch Attach)
+            ]
+            |> iview
+            Button.create [
+                Button.content "Detach MCP"
+                Button.onClick (fun _ -> dispatch Detach)
+            ]
+            |> iview
+            Button.create [
+                Button.content "Clear MCP"
+                Button.onClick (fun _ -> dispatch ClearMcp)
+            ]
+            |> iview
+            Button.create [
+                Button.content "Forget grant"
+                Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
+                Button.onClick (fun _ -> dispatch ForgetGrant)
+            ]
+            |> iview ]
+    let body =
+        match model.Chrome.WorkspaceTab with
+        | Chrome.Changes -> changes
+        | Chrome.Plan -> planTab
+        | Chrome.Thread -> threadTab
+    tabBar :: body
 
 let private threadRowMenu (row: ThreadRail.Row) dispatch =
     ContextMenu.create [

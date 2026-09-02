@@ -132,7 +132,19 @@ let inspectorListsChangesetFilesAndMcpBindings () =
     let files = Inspector.files session "t"
     Assert.Equal("README.md", files.Head.Path)
     Assert.Equal("Applied", files.Head.Status)
+    Assert.Equal("n1:README.md", Inspector.fileKey files.Head)
     Assert.Equal<string list>([ "desk · echo" ], Inspector.mcpSummary t)
+    Assert.Empty(Inspector.plans t)
+    let withPlan =
+        { t with
+            Turns =
+                [ { Id = "n1"
+                    Status = Completed
+                    Items =
+                        [ Plan("p", "Edit", [ { Id = "s1"; Label = "Write"; Status = PlanStepStatus.Completed } ]) ]
+                    Error = None } ] }
+    Assert.Equal("Edit", (Inspector.plans withPlan).Head.Title)
+    Assert.Equal("Write · Completed", (Inspector.plans withPlan).Head.Steps.Head)
 
 [<Fact>]
 let initComposerIsEmptyAndViewRendersEmptyAndBusySurfaces () =
