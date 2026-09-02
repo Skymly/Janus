@@ -15,7 +15,23 @@ $env:JANUS_FAKE = "1"
 dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
-Real model (your acceptance). MiniMax Token Plan is picked up from the `MiniMax` env var automatically; see [docs/testing-local.md](docs/testing-local.md). Or set an OpenAI-compatible key:
+Custom OpenAI-compatible provider (OpenCode / CC Switch style). `%AppData%\Janus\providers.json`, or `JANUS_PROVIDERS_PATH`:
+
+```json
+{
+  "model": "lmstudio/your-local-model",
+  "providers": {
+    "lmstudio": {
+      "name": "LM Studio",
+      "baseUrl": "http://127.0.0.1:1234/v1"
+    }
+  }
+}
+```
+
+`JANUS_PROVIDER=lmstudio` selects that block even if `MiniMax` is set. Loopback (`127.0.0.1` / `localhost`) does not need a key. See [docs/testing-local.md](docs/testing-local.md).
+
+Real model (your acceptance). MiniMax Token Plan is picked up from the `MiniMax` env var automatically when no custom provider is selected. Or set an OpenAI-compatible key:
 
 ```powershell
 $env:JANUS_API_KEY = "<key>"
@@ -38,12 +54,12 @@ Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the run
 ## Test
 
 ```powershell
-dotnet test Janus.slnx
+dotnet test Janus.slnx --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 ```
 
 ## Local live model
 
-Real-model checks use a MiniMax Token Plan key in the MiniMax env var. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
+Real-model checks use MiniMax (`MiniMax` env) or a local LM Studio server on `http://127.0.0.1:1234`. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
 
 
 
