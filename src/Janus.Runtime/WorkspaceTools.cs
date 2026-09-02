@@ -7,19 +7,25 @@ public sealed class WorkspaceTools
     private readonly Func<RuntimeEvent, Task> _emit;
     private readonly CancellationToken _cancellationToken;
     private readonly IReadOnlyList<IMcpClient> _mcp;
+    private readonly WorkspaceToolLimits _limits;
+    private readonly Func<Task>? _beforeNextSample;
 
     public WorkspaceTools(
         TurnRequest request,
         ApprovalGate approvals,
         Func<RuntimeEvent, Task> emit,
         CancellationToken cancellationToken,
-        IReadOnlyList<IMcpClient>? mcp = null)
+        IReadOnlyList<IMcpClient>? mcp = null,
+        WorkspaceToolLimits? limits = null,
+        Func<Task>? beforeNextSample = null)
     {
         _request = request;
         _approvals = approvals;
         _emit = emit;
         _cancellationToken = cancellationToken;
         _mcp = mcp ?? [];
+        _limits = limits ?? WorkspaceToolLimits.FromEnvironment();
+        _beforeNextSample = beforeNextSample;
     }
 
     public async Task<string> CallMcpAsync(string server, string name, string text)
@@ -30,6 +36,7 @@ public sealed class WorkspaceTools
         {
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Declined, string.Empty));
+            await FlushSteerAsync();
             return "User declined the MCP tool.";
         }
 
@@ -38,12 +45,14 @@ public sealed class WorkspaceTools
             var output = await McpCatalog.CallAsync(_mcp, server, name, text, _cancellationToken);
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Completed, output));
+            await FlushSteerAsync();
             return output;
         }
         catch (Exception ex)
         {
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Failed, ex.Message));
+            await FlushSteerAsync();
             return ex.Message;
         }
     }
@@ -57,13 +66,38 @@ public sealed class WorkspaceTools
             _request.TurnId + ":plan",
             string.IsNullOrWhiteSpace(title) ? "Plan" : title,
             parsed));
+        await FlushSteerAsync();
         return "Plan updated.";
     }
 
     public string ReadFile(string path)
     {
         var full = WorkspacePath.Resolve(_request.Workspace, path);
-        return File.Exists(full) ? File.ReadAllText(full) : $"(missing file: {path})";
+        if (Directory.Exists(full))
+        {
+            FlushSteer();
+            return "(is a directory: " + path + ")";
+        }
+
+        if (!File.Exists(full))
+        {
+            FlushSteer();
+            return "(missing file: " + path + ")";
+        }
+
+        var limit = _limits.ReadFileChars;
+        using var reader = new StreamReader(full);
+        var buffer = new char[limit];
+        var read = reader.Read(buffer, 0, limit);
+        var text = new string(buffer, 0, read);
+        if (!reader.EndOfStream)
+        {
+            FlushSteer();
+            return text + "\n(truncated: exceeded " + limit + " characters)";
+        }
+
+        FlushSteer();
+        return text;
     }
 
     public async Task<string> WriteFileAsync(string path, string contents)
@@ -73,6 +107,7 @@ public sealed class WorkspaceTools
         {
             await _emit(new FileChangeEvent(
                 _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Declined));
+            await FlushSteerAsync();
             return "User declined the write.";
         }
 
@@ -86,6 +121,7 @@ public sealed class WorkspaceTools
         await File.WriteAllTextAsync(full, contents);
         await _emit(new FileChangeEvent(
             _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Applied));
+        await FlushSteerAsync();
         return "Wrote " + path;
     }
 
@@ -96,6 +132,7 @@ public sealed class WorkspaceTools
         {
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Declined, string.Empty));
+            await FlushSteerAsync();
             return "User declined the command.";
         }
 
@@ -113,25 +150,56 @@ public sealed class WorkspaceTools
         using var process = System.Diagnostics.Process.Start(start);
         if (process is null)
         {
+            await FlushSteerAsync();
             return "Failed to start command.";
         }
 
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+        timeoutCts.CancelAfter(_limits.CommandTimeoutMs);
         try
         {
-            using var registration = _cancellationToken.Register(() => TryKill(process));
-            var output = await process.StandardOutput.ReadToEndAsync(_cancellationToken)
-                + await process.StandardError.ReadToEndAsync(_cancellationToken);
-            await process.WaitForExitAsync(_cancellationToken);
-            var status = process.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
+            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!_cancellationToken.IsCancellationRequested)
+        {
+            TryKill(process);
+            var timedOut = Truncate(await ReadCompletedAsync(stdoutTask) + await ReadCompletedAsync(stderrTask), _limits.CommandOutputChars);
+            var message = "Command timed out after " + _limits.CommandTimeoutMs + "ms."
+                + (timedOut.Length == 0 ? string.Empty : Environment.NewLine + timedOut);
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, status, output));
-            return output.Length == 0 ? status.ToString() : output;
+                _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Failed, message));
+            await FlushSteerAsync();
+            return message;
         }
         catch (OperationCanceledException)
         {
             TryKill(process);
             throw;
         }
+
+        var output = Truncate(
+            await stdoutTask.ConfigureAwait(false) + await stderrTask.ConfigureAwait(false),
+            _limits.CommandOutputChars);
+        var status = process.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
+        await _emit(new CommandExecutionEvent(
+            _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, status, output));
+        await FlushSteerAsync();
+        return output.Length == 0 ? status.ToString() : output;
+    }
+
+
+    private Task FlushSteerAsync() => _beforeNextSample is null ? Task.CompletedTask : _beforeNextSample();
+
+    private void FlushSteer()
+    {
+        if (_beforeNextSample is null)
+        {
+            return;
+        }
+
+        _beforeNextSample().GetAwaiter().GetResult();
     }
 
     private async Task<bool> ApproveAsync(ApprovalKind kind, string approvalId, string summary)
@@ -200,6 +268,28 @@ public sealed class WorkspaceTools
         "complete" => PlanStepStatus.Completed,
         _ => null
     };
+
+    private static string Truncate(string text, int limit)
+    {
+        if (text.Length <= limit)
+        {
+            return text;
+        }
+
+        return text[..limit] + "\n(truncated)";
+    }
+
+    private static async Task<string> ReadCompletedAsync(Task<string> task)
+    {
+        try
+        {
+            return await task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
 
     private static void TryKill(System.Diagnostics.Process process)
     {

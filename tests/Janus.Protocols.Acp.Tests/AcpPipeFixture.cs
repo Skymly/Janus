@@ -24,6 +24,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
     private Task _pump;
     private readonly Channel<JsonObject?> _incoming = Channel.CreateUnbounded<JsonObject?>();
     private readonly List<JsonObject> _inbox = [];
+    private readonly object _inboxGate = new();
     private int _nextId = 1;
 
     private AcpPipeFixture(
@@ -201,13 +202,16 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         var start = DateTime.UtcNow;
         while (DateTime.UtcNow - start < timeout)
         {
-            for (var i = 0; i < _inbox.Count; i++)
+            lock (_inboxGate)
             {
-                if (match(_inbox[i]))
+                for (var i = 0; i < _inbox.Count; i++)
                 {
-                    var found = _inbox[i];
-                    _inbox.RemoveAt(i);
-                    return found;
+                    if (match(_inbox[i]))
+                    {
+                        var found = _inbox[i];
+                        _inbox.RemoveAt(i);
+                        return found;
+                    }
                 }
             }
 
@@ -225,7 +229,10 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
                     return message;
                 }
 
-                _inbox.Add(message);
+                lock (_inboxGate)
+                {
+                    _inbox.Add(message);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -303,9 +310,12 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
     public List<JsonObject> TakeInbox(Func<JsonObject, bool> match)
     {
-        var taken = _inbox.Where(match).ToList();
-        _inbox.RemoveAll(message => match(message));
-        return taken;
+        lock (_inboxGate)
+        {
+            var taken = _inbox.Where(match).ToList();
+            _inbox.RemoveAll(message => match(message));
+            return taken;
+        }
     }
 
     private Task SendAsync(JsonObject message) =>

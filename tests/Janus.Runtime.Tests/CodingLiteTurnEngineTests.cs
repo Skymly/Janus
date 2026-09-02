@@ -61,6 +61,113 @@ public class CodingLiteTurnEngineTests
         Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("STEER-TOKEN"));
     }
 
+    [Fact]
+    public async Task HarnessAgentRunsMultipleToolRoundsInOneTurn()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-harness-loop-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "notes.txt"), "hello");
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var client = new ReadThenWriteChatClient();
+        var engine = new CodingLiteTurnEngine(client);
+        var request = new TurnRequest("t1", "turn1", workspace, "read then write", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.True(client.SampleCount >= 2);
+        Assert.Contains(client.Stacks, stack => stack.Contains("HarnessAgent", StringComparison.Ordinal));
+        Assert.Single(events.OfType<TurnStartedEvent>());
+        Assert.Single(events.OfType<TurnCompletedEvent>());
+        Assert.All(events, ev => Assert.Equal("turn1", ev.TurnId));
+        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
+    }
+
+    [Fact]
+    public async Task MaxIterationsFailsTheTurn()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-harness-max-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "notes.txt"), "hello");
+        var engine = new CodingLiteTurnEngine(
+            new AlwaysReadChatClient(),
+            harness: new HarnessRuntimeSettings(2, null, null));
+        var request = new TurnRequest("t1", "turn1", workspace, "loop", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        var failed = Assert.Single(events.OfType<TurnFailedEvent>());
+        Assert.Contains("max iterations", failed.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(events, e => e is TurnCompletedEvent);
+    }
+
+    [Fact]
+    public async Task CommandTimeoutFailsCommandAndFinishesTurn()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-harness-timeout-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.RunCommand);
+        var engine = new CodingLiteTurnEngine(
+            new CommandThenDoneChatClient("ping -n 20 127.0.0.1"),
+            tools: new WorkspaceToolLimits(400, 32 * 1024, 256 * 1024));
+        var request = new TurnRequest("t1", "turn1", workspace, "hang", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+        var started = DateTime.UtcNow;
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(8));
+        Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Failed && cmd.Output.Contains("timed out", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(events, e => e is TurnCompletedEvent or TurnFailedEvent);
+    }
+
+    [Fact]
+    public async Task InLoopCompactionEmitsCompactionEvent()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-harness-compact-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        HistoryItem[] history =
+        {
+            HistoryItem.User("turn1", new string('x', 4000)),
+            HistoryItem.Agent("turn1", new string('y', 4000)),
+            HistoryItem.User("turn2", new string('z', 4000)),
+            HistoryItem.Agent("turn2", new string('w', 4000))
+        };
+        var engine = new CodingLiteTurnEngine(
+            new RecordingTextChatClient("done"),
+            compact: new CompactSettings(999999, null),
+            harness: new HarnessRuntimeSettings(40, 80, 20));
+        var request = new TurnRequest("t1", "turn3", workspace, "what was that?", new CodingLiteMode(), history);
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.Contains(events, e => e is CompactionEvent);
+        Assert.Contains(events, e => e is TurnCompletedEvent);
+    }
+
+    [Fact]
+    public void FakeFactoryStillReturnsScriptedTurnEngine()
+    {
+        Assert.IsType<ScriptedTurnEngine>(ChatClientFactory.CreateEngine(forceFake: true));
+    }
+
+
 
     [Fact]
     public async Task GrantedWriteDoesNotRequestApproval()
@@ -116,6 +223,180 @@ public class CodingLiteTurnEngineTests
             }
 
             await Task.Delay(20);
+        }
+    }
+
+
+    private sealed class ReadThenWriteChatClient : IChatClient
+    {
+        private int _calls;
+
+        public int SampleCount => _calls;
+        public List<string> Stacks { get; } = [];
+        public ChatClientMetadata Metadata { get; } = new("harness-loop");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(options).ToList())]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private IEnumerable<AIContent> Collect(ChatOptions? options)
+        {
+            Stacks.Add(Environment.StackTrace);
+            var call = _calls++;
+            if (call == 0)
+            {
+                var read = options?.Tools?.OfType<AIFunction>().Select(tool => tool.Name).FirstOrDefault(n => n.Contains("Read", StringComparison.OrdinalIgnoreCase)) ?? "ReadFile";
+                yield return new FunctionCallContent("call-read", read, new Dictionary<string, object?> { ["path"] = "notes.txt" });
+                yield break;
+            }
+
+            if (call == 1)
+            {
+                var write = options?.Tools?.OfType<AIFunction>().Select(tool => tool.Name).FirstOrDefault(n => n.Contains("Write", StringComparison.OrdinalIgnoreCase)) ?? "WriteFileAsync";
+                yield return new FunctionCallContent("call-write", write, new Dictionary<string, object?> { ["path"] = "README.md", ["contents"] = "janus-0.1\n" });
+                yield break;
+            }
+
+            yield return new TextContent("read then wrote");
+        }
+    }
+
+    private sealed class AlwaysReadChatClient : IChatClient
+    {
+        public ChatClientMetadata Metadata { get; } = new("always-read");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(options).ToList())]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private static IEnumerable<AIContent> Collect(ChatOptions? options)
+        {
+            var read = options?.Tools?.OfType<AIFunction>().Select(tool => tool.Name).FirstOrDefault(n => n.Contains("Read", StringComparison.OrdinalIgnoreCase)) ?? "ReadFile";
+            yield return new FunctionCallContent("call-read-" + Guid.NewGuid().ToString("N"), read, new Dictionary<string, object?> { ["path"] = "notes.txt" });
+        }
+    }
+
+    private sealed class CommandThenDoneChatClient : IChatClient
+    {
+        private readonly string _command;
+        private bool _called;
+
+        public CommandThenDoneChatClient(string command) => _command = command;
+
+        public ChatClientMetadata Metadata { get; } = new("command-then-done");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, Collect(options).ToList())]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var content in Collect(options))
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
+        }
+
+        private IEnumerable<AIContent> Collect(ChatOptions? options)
+        {
+            if (_called)
+            {
+                yield return new TextContent("command finished");
+                yield break;
+            }
+
+            _called = true;
+            var name = options?.Tools?.OfType<AIFunction>().Select(tool => tool.Name).FirstOrDefault(n => n.Contains("Command", StringComparison.OrdinalIgnoreCase) || n.Contains("Run", StringComparison.OrdinalIgnoreCase)) ?? "RunCommandAsync";
+            yield return new FunctionCallContent("call-cmd", name, new Dictionary<string, object?> { ["command"] = _command });
+        }
+    }
+
+    private sealed class RecordingTextChatClient : IChatClient
+    {
+        private readonly string _reply;
+
+        public RecordingTextChatClient(string reply) => _reply = reply;
+
+        public ChatClientMetadata Metadata { get; } = new("recording-text");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, _reply)]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, _reply);
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose()
+        {
         }
     }
 

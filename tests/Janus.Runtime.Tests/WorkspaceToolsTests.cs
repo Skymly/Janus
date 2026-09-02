@@ -56,6 +56,54 @@ public class WorkspaceToolsTests
     }
 
     [Fact]
+    public void ReadFileRejectsDirectory()
+    {
+        var (workspace, _, _, _, tools) = Create();
+        Directory.CreateDirectory(Path.Combine(workspace, "subdir"));
+        Assert.Contains("directory", tools.ReadFile("subdir"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ReadFileTruncatesLargeContent()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-tools-read-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var request = new TurnRequest("t1", "turn1", workspace, "task", new CodingLiteMode());
+        var tools = new WorkspaceTools(request, new ApprovalGate(), _ => Task.CompletedTask, CancellationToken.None, limits: new WorkspaceToolLimits(1000, 1000, 32));
+        File.WriteAllText(Path.Combine(workspace, "big.txt"), new string('x', 80));
+        var text = tools.ReadFile("big.txt");
+        Assert.StartsWith(new string('x', 32), text);
+        Assert.Contains("truncated", text, StringComparison.OrdinalIgnoreCase);
+        Assert.True(text.Length < 80);
+    }
+
+    [Fact]
+    public async Task CommandTimeoutKillsProcessAndFails()
+    {
+        var (_, request, approvals, events, _) = Create();
+        approvals.Grant("t1", ApprovalKind.RunCommand);
+        var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, limits: new WorkspaceToolLimits(400, 32 * 1024, 256 * 1024));
+        var started = DateTime.UtcNow;
+        var output = await tools.RunCommandAsync("ping -n 20 127.0.0.1");
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(8));
+        Assert.Contains("timed out", output, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Failed);
+    }
+
+    [Fact]
+    public async Task CommandOutputIsTruncated()
+    {
+        var (workspace, request, approvals, events, _) = Create();
+        approvals.Grant("t1", ApprovalKind.RunCommand);
+        File.WriteAllText(Path.Combine(workspace, "big.txt"), new string('x', 200));
+        var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, limits: new WorkspaceToolLimits(5000, 40, 256 * 1024));
+        var output = await tools.RunCommandAsync("type big.txt");
+        Assert.Contains("truncated", output, StringComparison.OrdinalIgnoreCase);
+        Assert.True(output.Length < 200);
+        Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Completed && cmd.Output.Contains("truncated", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task DeclinedCommandDoesNotRun()
     {
         var (_, _, approvals, events, tools) = Create();
