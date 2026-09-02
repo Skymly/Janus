@@ -43,12 +43,13 @@ let setWorkspaceWidth width (state: State) =
 type Header =
     { Title: string
       Mode: string
+      Workspace: string
       Empty: bool }
 
 let header (thread: Thread option) =
     match thread with
-    | None -> { Title = ""; Mode = ""; Empty = true }
-    | Some t -> { Title = t.Title; Mode = t.Mode; Empty = false }
+    | None -> { Title = ""; Mode = ""; Workspace = ""; Empty = true }
+    | Some t -> { Title = t.Title; Mode = t.Mode; Workspace = t.Workspace; Empty = false }
 
 let railGesture = KeyGesture(Key.B, KeyModifiers.Control)
 let workspaceGesture = KeyGesture(Key.B, KeyModifiers.Control ||| KeyModifiers.Alt)

@@ -38,3 +38,13 @@ let queued (thread: Thread option) =
     match thread with
     | Some t -> t.QueuedText
     | None -> []
+
+let remember (prompt: string) (history: string list) =
+    let cleaned = prompt.Replace("\r", "").Trim()
+    if cleaned = "" then history
+    else cleaned :: List.truncate 9 history
+
+let restore (composer: string) (history: string list) =
+    if String.IsNullOrWhiteSpace composer then List.tryHead history
+    else None
+

@@ -69,6 +69,9 @@ let composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer () =
     Assert.False(ComposerBar.canQueue (Some busy) "  ")
     Assert.True(ComposerBar.canStop (Some busy))
     Assert.False(ComposerBar.canStop (Some idle))
+    Assert.Equal<string list>([ "hi" ], ComposerBar.remember "hi" [])
+    Assert.Equal(Some "hi", ComposerBar.restore "" [ "hi" ])
+    Assert.Equal(None, ComposerBar.restore "still typing" [ "hi" ])
 
 [<Fact>]
 let threadRailMarksRunningQueuedAndSelected () =

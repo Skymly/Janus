@@ -30,7 +30,11 @@ type Model =
       Revision: int
       Chrome: Chrome.State
       RailFilter: string
-      RenamingId: string option }
+      RenamingId: string option
+      EditingTitle: bool
+      PromptHistory: string list
+      HeaderMenuOpen: bool
+      ComposerMenuOpen: bool }
 
 type Msg =
     | Snapshot
@@ -70,6 +74,10 @@ type Msg =
     | RailFilterChanged of string
     | StartRename of threadId: string
     | CancelRename
+    | EditTitle
+    | ToggleHeaderMenu
+    | ToggleComposerMenu
+    | RestorePrompt
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -100,7 +108,11 @@ let init (client: IAhpClient) workspace =
       Revision = 0
       Chrome = Chrome.defaults
       RailFilter = ""
-      RenamingId = None },
+      RenamingId = None
+      EditingTitle = false
+      PromptHistory = []
+      HeaderMenuOpen = false
+      ComposerMenuOpen = false },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -124,7 +136,7 @@ let update (msg: Msg) (model: Model) =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-        { model with SelectedThreadId = Some id; TitleDraft = title; RenamingId = None }, Cmd.none
+        { model with SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false }, Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
     | McpNameChanged text -> { model with McpName = text }, Cmd.none
     | McpCommandChanged text -> { model with McpCommand = text }, Cmd.none
@@ -155,7 +167,8 @@ let update (msg: Msg) (model: Model) =
             { model with
                 Status = status
                 Revision = if ok then model.Revision + 1 else model.Revision
-                RenamingId = if ok then None else model.RenamingId }, Cmd.none
+                RenamingId = if ok then None else model.RenamingId
+                EditingTitle = if ok then false else model.EditingTitle }, Cmd.none
     | SetWorkspace ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -208,14 +221,22 @@ let update (msg: Msg) (model: Model) =
         | Some threadId when model.Client.IsTurnActive threadId ->
             let mutable error = null
             if model.Client.Steer(threadId, model.Composer, &error) then
-                { model with Composer = ""; Status = "Steered."; Revision = model.Revision + 1 }, Cmd.none
+                { model with
+                    Composer = ""
+                    PromptHistory = ComposerBar.remember model.Composer model.PromptHistory
+                    Status = "Steered."
+                    Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not steer." else string error
                 { model with Status = status }, Cmd.none
         | Some threadId ->
             let mutable error = null
             if model.Client.TryStartTurn(threadId, model.Composer, &error) then
-                { model with Composer = ""; Status = "Turn started."; Revision = model.Revision + 1 }, Cmd.none
+                { model with
+                    Composer = ""
+                    PromptHistory = ComposerBar.remember model.Composer model.PromptHistory
+                    Status = "Turn started."
+                    Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not start turn." else string error
                 { model with Status = status }, Cmd.none
@@ -332,7 +353,24 @@ let update (msg: Msg) (model: Model) =
                 match model.Client.FindThread id with
                 | null -> ""
                 | thread -> thread.Title
-        { model with RenamingId = None; TitleDraft = title }, Cmd.none
+        { model with RenamingId = None; EditingTitle = false; TitleDraft = title }, Cmd.none
+    | EditTitle ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some id ->
+            let title =
+                match model.Client.FindThread id with
+                | null -> model.TitleDraft
+                | thread -> thread.Title
+            { model with EditingTitle = true; TitleDraft = title; HeaderMenuOpen = false }, Cmd.none
+    | ToggleHeaderMenu ->
+        { model with HeaderMenuOpen = not model.HeaderMenuOpen; ComposerMenuOpen = false }, Cmd.none
+    | ToggleComposerMenu ->
+        { model with ComposerMenuOpen = not model.ComposerMenuOpen; HeaderMenuOpen = false }, Cmd.none
+    | RestorePrompt ->
+        match ComposerBar.restore model.Composer model.PromptHistory with
+        | Some text -> { model with Composer = text }, Cmd.none
+        | None -> model, Cmd.none
 
 
 
@@ -785,6 +823,36 @@ let view (model: Model) dispatch =
                                 ]
                             ]
                         ]
+                        StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 8.
+                            StackPanel.isVisible model.ComposerMenuOpen
+                            StackPanel.children [
+                                Button.create [
+                                    Button.content "Queue"
+                                    Button.isEnabled (ComposerBar.canQueue selected model.Composer)
+                                    Button.onClick (fun _ ->
+                                        dispatch ToggleComposerMenu
+                                        dispatch Queue)
+                                ]
+                                Button.create [
+                                    Button.content "Stop Turn"
+                                    Button.isEnabled (ComposerBar.canStop selected)
+                                    Button.onClick (fun _ ->
+                                        dispatch ToggleComposerMenu
+                                        dispatch StopTurn)
+                                ]
+                                Button.create [
+                                    Button.content "Cancel"
+                                    Button.isEnabled (ComposerBar.canStop selected)
+                                    Button.onClick (fun _ ->
+                                        dispatch ToggleComposerMenu
+                                        match model.SelectedThreadId with
+                                        | Some threadId -> dispatch (Cancel threadId)
+                                        | None -> ())
+                                ]
+                            ]
+                        ]
                         DockPanel.create [
                             DockPanel.children [
                                 StackPanel.create [
@@ -799,22 +867,8 @@ let view (model: Model) dispatch =
                                             Button.onClick (fun _ -> dispatch Send)
                                         ]
                                         Button.create [
-                                            Button.content "Queue"
-                                            Button.isEnabled (ComposerBar.canQueue selected model.Composer)
-                                            Button.onClick (fun _ -> dispatch Queue)
-                                        ]
-                                        Button.create [
-                                            Button.content "Stop Turn"
-                                            Button.isEnabled (ComposerBar.canStop selected)
-                                            Button.onClick (fun _ -> dispatch StopTurn)
-                                        ]
-                                        Button.create [
-                                            Button.content "Cancel"
-                                            Button.isEnabled (ComposerBar.canStop selected)
-                                            Button.onClick (fun _ ->
-                                                match model.SelectedThreadId with
-                                                | Some threadId -> dispatch (Cancel threadId)
-                                                | None -> ())
+                                            Button.content "..."
+                                            Button.onClick (fun _ -> dispatch ToggleComposerMenu)
                                         ]
                                     ]
                                 ]
@@ -829,7 +883,10 @@ let view (model: Model) dispatch =
                                     TextBox.onKeyDown (fun args ->
                                         if args.Key = Input.Key.Enter && args.KeyModifiers &&& Input.KeyModifiers.Shift = Input.KeyModifiers.None then
                                             args.Handled <- true
-                                            dispatch Send)
+                                            dispatch Send
+                                        elif args.Key = Input.Key.Up && args.KeyModifiers = Input.KeyModifiers.None && String.IsNullOrWhiteSpace model.Composer then
+                                            args.Handled <- true
+                                            dispatch RestorePrompt)
                                 ]
                             ]
                         ]
@@ -968,19 +1025,113 @@ let view (model: Model) dispatch =
                             ]
                         else
                             StackPanel.create [
-                                StackPanel.orientation Orientation.Horizontal
-                                StackPanel.spacing 12.
+                                StackPanel.spacing 4.
                                 StackPanel.children [
-                                    TextBlock.create [
-                                        TextBlock.text headerInfo.Title
-                                        TextBlock.fontSize 16.
-                                        TextBlock.fontWeight FontWeight.SemiBold
-                                        TextBlock.foreground Theme.text
+                                    DockPanel.create [
+                                        DockPanel.children [
+                                            Button.create [
+                                                DockPanel.dock Dock.Right
+                                                Button.content "..."
+                                                Button.onClick (fun _ -> dispatch ToggleHeaderMenu)
+                                            ]
+                                            if model.EditingTitle then
+                                                TextBox.create [
+                                                    TextBox.text model.TitleDraft
+                                                    TextBox.onTextChanged (TitleDraftChanged >> dispatch)
+                                                    TextBox.onKeyDown (fun args ->
+                                                        if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
+                                                            args.Handled <- true
+                                                            dispatch SetTitle
+                                                        elif args.Key = Key.Escape then
+                                                            args.Handled <- true
+                                                            dispatch CancelRename)
+                                                ]
+                                            else
+                                                Button.create [
+                                                    Button.content headerInfo.Title
+                                                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                                                    Button.fontSize 16.
+                                                    Button.fontWeight FontWeight.SemiBold
+                                                    Button.onClick (fun _ -> dispatch EditTitle)
+                                                ]
+                                        ]
                                     ]
                                     TextBlock.create [
-                                        TextBlock.text headerInfo.Mode
+                                        TextBlock.text (headerInfo.Mode + " · " + headerInfo.Workspace)
                                         TextBlock.foreground Theme.muted
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                        TextBlock.fontSize 12.
+                                        TextBlock.textWrapping TextWrapping.NoWrap
+                                    ]
+                                    StackPanel.create [
+                                        StackPanel.spacing 4.
+                                        StackPanel.isVisible model.HeaderMenuOpen
+                                        StackPanel.children (
+                                            match selected with
+                                            | None -> []
+                                            | Some thread ->
+                                                let busy = thread.ActiveTurn.IsSome
+                                                let fork =
+                                                    match Inspector.lastCompleted thread with
+                                                    | Some lastCompleted ->
+                                                        [ Button.create [
+                                                              Button.content "Fork last completed"
+                                                              Button.isEnabled (not busy)
+                                                              Button.onClick (fun _ ->
+                                                                  dispatch ToggleHeaderMenu
+                                                                  dispatch (Fork(thread.Id, lastCompleted.Id)))
+                                                          ]
+                                                          |> iview ]
+                                                    | None -> []
+                                                fork
+                                                @ [ Button.create [
+                                                        Button.content "Rollback last"
+                                                        Button.isEnabled (not busy && not thread.Turns.IsEmpty)
+                                                        Button.onClick (fun _ ->
+                                                            dispatch ToggleHeaderMenu
+                                                            dispatch (Rollback thread.Id))
+                                                    ]
+                                                    |> iview
+                                                    Button.create [
+                                                        Button.content "Rollback two"
+                                                        Button.isEnabled (not busy && thread.Turns.Length >= 2)
+                                                        Button.onClick (fun _ ->
+                                                            dispatch ToggleHeaderMenu
+                                                            dispatch (RollbackTwo thread.Id))
+                                                    ]
+                                                    |> iview
+                                                    Button.create [
+                                                        Button.content "Compact"
+                                                        Button.isEnabled (not busy && not thread.Turns.IsEmpty)
+                                                        Button.onClick (fun _ ->
+                                                            dispatch ToggleHeaderMenu
+                                                            dispatch (Compact thread.Id))
+                                                    ]
+                                                    |> iview
+                                                    Button.create [
+                                                        Button.content "Forget grant"
+                                                        Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
+                                                        Button.onClick (fun _ ->
+                                                            dispatch ToggleHeaderMenu
+                                                            dispatch ForgetGrant)
+                                                    ]
+                                                    |> iview
+                                                    Button.create [
+                                                        Button.content "Set workspace"
+                                                        Button.isEnabled (not busy)
+                                                        Button.onClick (fun _ ->
+                                                            dispatch ToggleHeaderMenu
+                                                            dispatch SetWorkspace)
+                                                    ]
+                                                    |> iview
+                                                    Button.create [
+                                                        Button.content "Delete"
+                                                        Button.isEnabled (not busy)
+                                                        Button.onClick (fun _ ->
+                                                            dispatch ToggleHeaderMenu
+                                                            dispatch (Delete thread.Id))
+                                                    ]
+                                                    |> iview ]
+                                        )
                                     ]
                                 ]
                             ]

@@ -46,10 +46,12 @@ let headerShowsTitleAndModeOrEmpty () =
     let empty = Chrome.header None
     Assert.True(empty.Empty)
     Assert.Equal("", empty.Title)
+    Assert.Equal("", empty.Workspace)
     let shown = Chrome.header (Some (thread "Alpha" "coding"))
     Assert.False(shown.Empty)
     Assert.Equal("Alpha", shown.Title)
     Assert.Equal("coding", shown.Mode)
+    Assert.Equal("ws", shown.Workspace)
 
 [<Fact>]
 let shellChromeIsPerWindowAndViewRendersClosedPanes () =
@@ -116,6 +118,41 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         Assert.Equal("Alpha renamed", (requireThread first a.Client).Title)
         let header = Chrome.header (Some (requireThread first a.Client))
         Assert.Equal("Alpha renamed", header.Title)
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
+
+[<Fact>]
+let headerEditAndComposerOverflowStayOnThisWindow () =
+    task {
+        use harness = new Harness("janus-header-", ScriptedTurnEngine())
+        use other = harness.Host.Subscribe()
+        let mutable a, _ = init harness.Host harness.Workspace
+        let mutable b, _ = init other harness.Workspace
+        a <- fst (update NewThread a)
+        let threadId = Option.get a.SelectedThreadId
+        a <- fst (update EditTitle a)
+        Assert.True(a.EditingTitle)
+        a <- { a with TitleDraft = "Named" }
+        a <- fst (update SetTitle a)
+        Assert.False(a.EditingTitle)
+        Assert.Equal("Named", (requireThread threadId a.Client).Title)
+        Assert.Equal("Named", (Chrome.header (Some (requireThread threadId a.Client))).Title)
+        a <- { a with Composer = "first prompt" }
+        a <- fst (update RestorePrompt a)
+        Assert.Equal("first prompt", a.Composer)
+        a <- fst (update Send a)
+        Assert.Equal("", a.Composer)
+        Assert.Equal("first prompt", a.PromptHistory.Head)
+        a <- fst (update RestorePrompt a)
+        Assert.Equal("first prompt", a.Composer)
+        Assert.Equal<string list>([], b.PromptHistory)
+        a <- fst (update ToggleComposerMenu a)
+        Assert.True(a.ComposerMenuOpen)
+        Assert.False(b.ComposerMenuOpen)
+        a <- fst (update ToggleHeaderMenu a)
+        Assert.True(a.HeaderMenuOpen)
+        Assert.False(a.ComposerMenuOpen)
         view a ignore |> ignore
         view b ignore |> ignore
     }
