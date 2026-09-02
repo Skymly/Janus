@@ -1,0 +1,69 @@
+module Janus.App.Chrome
+
+open Avalonia.Input
+open Janus.Ahp
+
+let minRailWidth = 180.
+let minWorkspaceWidth = 200.
+let defaultRailWidth = 260.
+let defaultWorkspaceWidth = 280.
+
+type State =
+    { RailOpen: bool
+      WorkspaceOpen: bool
+      BottomOpen: bool
+      RailWidth: float
+      WorkspaceWidth: float }
+
+let defaults =
+    { RailOpen = true
+      WorkspaceOpen = true
+      BottomOpen = false
+      RailWidth = defaultRailWidth
+      WorkspaceWidth = defaultWorkspaceWidth }
+
+let toggleRail (state: State) =
+    { state with RailOpen = not state.RailOpen }
+
+let toggleWorkspace (state: State) =
+    { state with WorkspaceOpen = not state.WorkspaceOpen }
+
+let toggleBottom (state: State) =
+    { state with BottomOpen = not state.BottomOpen }
+
+let private clamp width minimum =
+    if width < minimum then minimum else width
+
+let setRailWidth width (state: State) =
+    { state with RailWidth = clamp width minRailWidth }
+
+let setWorkspaceWidth width (state: State) =
+    { state with WorkspaceWidth = clamp width minWorkspaceWidth }
+
+type Header =
+    { Title: string
+      Mode: string
+      Empty: bool }
+
+let header (thread: Thread option) =
+    match thread with
+    | None -> { Title = ""; Mode = ""; Empty = true }
+    | Some t -> { Title = t.Title; Mode = t.Mode; Empty = false }
+
+let railGesture = KeyGesture(Key.B, KeyModifiers.Control)
+let workspaceGesture = KeyGesture(Key.B, KeyModifiers.Control ||| KeyModifiers.Alt)
+
+let private has (flag: KeyModifiers) (modifiers: KeyModifiers) =
+    modifiers &&& flag = flag
+
+let isToggleRail (key: Key) (modifiers: KeyModifiers) =
+    key = Key.B
+    && has KeyModifiers.Control modifiers
+    && not (has KeyModifiers.Alt modifiers)
+    && not (has KeyModifiers.Shift modifiers)
+
+let isToggleWorkspace (key: Key) (modifiers: KeyModifiers) =
+    key = Key.B
+    && has KeyModifiers.Control modifiers
+    && has KeyModifiers.Alt modifiers
+    && not (has KeyModifiers.Shift modifiers)
