@@ -76,12 +76,19 @@ let threadRailMarksRunningQueuedAndSelected () =
         thread "Alpha" "coding" [ turn "n1" InProgress [] ] []
     let queued = { running with Id = "q"; Title = "Beta"; Turns = []; QueuedText = [ "next" ] }
     let session = { Session.empty with Threads = [ running; queued ] }
-    let rows = ThreadRail.rows session (Some "q")
-    Assert.Equal("running", ThreadRail.badge rows[0])
-    Assert.Equal("queued", ThreadRail.badge rows[1])
-    Assert.False(rows[0].Selected)
-    Assert.True(rows[1].Selected)
-    Assert.Equal("coding", rows[0].Mode)
+    let allRows = ThreadRail.rows session (Some "q") ""
+    Assert.Equal("running", ThreadRail.badge allRows[0])
+    Assert.Equal("queued", ThreadRail.badge allRows[1])
+    Assert.False(allRows[0].Selected)
+    Assert.True(allRows[1].Selected)
+    Assert.Equal("coding", allRows[0].Mode)
+    let alpha = ThreadRail.rows session (Some "q") "Alpha"
+    Assert.Equal("Alpha", alpha.Head.Title)
+    Assert.Equal(1, alpha.Length)
+    Assert.Equal(1, (ThreadRail.rows session (Some "q") "be").Length)
+    Assert.True(ThreadRail.canDelete allRows[1])
+    Assert.False(ThreadRail.canDelete allRows[0])
+    Assert.Equal<string list>([ "coding"; "cowork"; "external" ], ThreadRail.modeIds)
 
 [<Fact>]
 let conversationPendingAndRetryFollowActiveTurn () =

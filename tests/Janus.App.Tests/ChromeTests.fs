@@ -84,3 +84,39 @@ let shellChromeIsPerWindowAndViewRendersClosedPanes () =
         a <- fst (update ToggleWorkspace a)
         view a ignore |> ignore
     }
+
+[<Fact>]
+let railFilterIsPerWindowAndRenameUsesSetTitle () =
+    task {
+        use harness = new Harness("janus-rail-", ScriptedTurnEngine())
+        use other = harness.Host.Subscribe()
+        let mutable a, _ = init harness.Host harness.Workspace
+        let mutable b, _ = init other harness.Workspace
+        a <- fst (update NewThread a)
+        let first = Option.get a.SelectedThreadId
+        a <- { a with TitleDraft = "Alpha" }
+        a <- fst (update SetTitle a)
+        a <- fst (update (ModeChanged "cowork") a)
+        Assert.Equal("coding", (requireThread first a.Client).Mode)
+        a <- { a with TitleDraft = "Beta" }
+        a <- fst (update NewThread a)
+        let second = Option.get a.SelectedThreadId
+        Assert.Equal("cowork", (requireThread second a.Client).Mode)
+        a <- fst (update (RailFilterChanged "Alpha") a)
+        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter
+        Assert.Equal(1, filtered.Length)
+        Assert.Equal("Alpha", filtered.Head.Title)
+        Assert.Equal("", b.RailFilter)
+        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter).Length >= 2)
+        a <- fst (update (StartRename first) a)
+        Assert.Equal(Some first, a.RenamingId)
+        a <- { a with TitleDraft = "Alpha renamed" }
+        a <- fst (update SetTitle a)
+        Assert.Equal(None, a.RenamingId)
+        Assert.Equal("Alpha renamed", (requireThread first a.Client).Title)
+        let header = Chrome.header (Some (requireThread first a.Client))
+        Assert.Equal("Alpha renamed", header.Title)
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
+

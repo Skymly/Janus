@@ -28,7 +28,9 @@ type Model =
       McpArgs: string
       Status: string
       Revision: int
-      Chrome: Chrome.State }
+      Chrome: Chrome.State
+      RailFilter: string
+      RenamingId: string option }
 
 type Msg =
     | Snapshot
@@ -65,6 +67,9 @@ type Msg =
     | ToggleWorkspace
     | SetRailWidth of float
     | SetWorkspaceWidth of float
+    | RailFilterChanged of string
+    | StartRename of threadId: string
+    | CancelRename
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -93,7 +98,9 @@ let init (client: IAhpClient) workspace =
       McpArgs = ""
       Status = "Ready"
       Revision = 0
-      Chrome = Chrome.defaults },
+      Chrome = Chrome.defaults
+      RailFilter = ""
+      RenamingId = None },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -117,7 +124,7 @@ let update (msg: Msg) (model: Model) =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-        { model with SelectedThreadId = Some id; TitleDraft = title }, Cmd.none
+        { model with SelectedThreadId = Some id; TitleDraft = title; RenamingId = None }, Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
     | McpNameChanged text -> { model with McpName = text }, Cmd.none
     | McpCommandChanged text -> { model with McpCommand = text }, Cmd.none
@@ -145,7 +152,10 @@ let update (msg: Msg) (model: Model) =
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.setTitle model.Client threadId model.TitleDraft
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            { model with
+                Status = status
+                Revision = if ok then model.Revision + 1 else model.Revision
+                RenamingId = if ok then None else model.RenamingId }, Cmd.none
     | SetWorkspace ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -307,6 +317,22 @@ let update (msg: Msg) (model: Model) =
         { model with Chrome = Chrome.setRailWidth width model.Chrome }, Cmd.none
     | SetWorkspaceWidth width ->
         { model with Chrome = Chrome.setWorkspaceWidth width model.Chrome }, Cmd.none
+    | RailFilterChanged text -> { model with RailFilter = text }, Cmd.none
+    | StartRename threadId ->
+        let title =
+            match model.Client.FindThread threadId with
+            | null -> ""
+            | thread -> thread.Title
+        { model with SelectedThreadId = Some threadId; TitleDraft = title; RenamingId = Some threadId }, Cmd.none
+    | CancelRename ->
+        let title =
+            match model.SelectedThreadId with
+            | None -> ""
+            | Some id ->
+                match model.Client.FindThread id with
+                | null -> ""
+                | thread -> thread.Title
+        { model with RenamingId = None; TitleDraft = title }, Cmd.none
 
 
 
@@ -638,36 +664,66 @@ let private inspectorChildren model dispatch (thread: Thread) =
         ]
         |> iview ]
 
-let private railRows session selectedId dispatch =
-    ThreadRail.rows session selectedId
+let private threadRowMenu (row: ThreadRail.Row) dispatch =
+    ContextMenu.create [
+        ContextMenu.viewItems [
+            MenuItem.create [
+                MenuItem.header "Rename"
+                MenuItem.onClick (fun _ -> dispatch (StartRename row.Id))
+            ]
+            MenuItem.create [
+                MenuItem.header "Delete"
+                MenuItem.isEnabled (ThreadRail.canDelete row)
+                MenuItem.onClick (fun _ -> dispatch (Delete row.Id))
+            ]
+        ]
+    ]
+
+let private railRows model session selectedId dispatch =
+    ThreadRail.rows session selectedId model.RailFilter
     |> List.map (fun row ->
-        Button.create [
-            Button.horizontalAlignment HorizontalAlignment.Stretch
-            Button.horizontalContentAlignment HorizontalAlignment.Left
-            Button.background (if row.Selected then Theme.selected else Theme.card)
-            Button.onClick (fun _ -> dispatch (SelectThread row.Id))
-            Button.content (
-                StackPanel.create [
-                    StackPanel.spacing 2.
-                    StackPanel.children [
-                        TextBlock.create [
-                            TextBlock.text row.Title
-                            TextBlock.foreground Theme.text
-                            TextBlock.textWrapping TextWrapping.NoWrap
-                        ]
-                        TextBlock.create [
-                            TextBlock.text (
-                                let badge = ThreadRail.badge row
-                                if badge = "" then row.Mode
-                                else row.Mode + " · " + badge)
-                            TextBlock.foreground Theme.muted
-                            TextBlock.fontSize 11.
+        if model.RenamingId = Some row.Id then
+            TextBox.create [
+                TextBox.text model.TitleDraft
+                TextBox.onTextChanged (TitleDraftChanged >> dispatch)
+                TextBox.onKeyDown (fun args ->
+                    if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
+                        args.Handled <- true
+                        dispatch SetTitle
+                    elif args.Key = Key.Escape then
+                        args.Handled <- true
+                        dispatch CancelRename)
+            ]
+            |> iview
+        else
+            Button.create [
+                Button.horizontalAlignment HorizontalAlignment.Stretch
+                Button.horizontalContentAlignment HorizontalAlignment.Left
+                Button.background (if row.Selected then Theme.selected else Theme.card)
+                Button.onClick (fun _ -> dispatch (SelectThread row.Id))
+                Button.contextMenu (threadRowMenu row dispatch)
+                Button.content (
+                    StackPanel.create [
+                        StackPanel.spacing 2.
+                        StackPanel.children [
+                            TextBlock.create [
+                                TextBlock.text row.Title
+                                TextBlock.foreground Theme.text
+                                TextBlock.textWrapping TextWrapping.NoWrap
+                            ]
+                            TextBlock.create [
+                                TextBlock.text (
+                                    let badge = ThreadRail.badge row
+                                    if badge = "" then ThreadRail.modeLabel row.Mode
+                                    else ThreadRail.modeLabel row.Mode + " · " + badge)
+                                TextBlock.foreground Theme.muted
+                                TextBlock.fontSize 11.
+                            ]
                         ]
                     ]
-                ]
-            )
-        ]
-        |> iview)
+                )
+            ]
+            |> iview)
 
 let view (model: Model) dispatch =
     let session = model.Client.Snapshot
@@ -810,44 +866,29 @@ let view (model: Model) dispatch =
                             DockPanel.dock Dock.Top
                             StackPanel.spacing 8.
                             StackPanel.children [
-                                TextBlock.create [
-                                    TextBlock.text "Janus"
-                                    TextBlock.fontSize 18.
-                                    TextBlock.fontWeight FontWeight.Bold
-                                    TextBlock.foreground Theme.text
-                                ]
-                                TextBlock.create [
-                                    TextBlock.text "Threads"
-                                    TextBlock.foreground Theme.muted
-                                    TextBlock.fontSize 12.
-                                ]
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 6.
-                                    StackPanel.children [
-                                        Button.create [
-                                            Button.content "Coding"
-                                            Button.onClick (fun _ -> dispatch (ModeChanged "coding"))
+                                DockPanel.create [
+                                    DockPanel.children [
+                                        ComboBox.create [
+                                            DockPanel.dock Dock.Right
+                                            ComboBox.width 110.
+                                            ComboBox.dataItems ThreadRail.modeIds
+                                            ComboBox.selectedItem model.Mode
+                                            ComboBox.onSelectedItemChanged (fun item ->
+                                                match item with
+                                                | :? string as mode -> dispatch (ModeChanged mode)
+                                                | _ -> ())
                                         ]
                                         Button.create [
-                                            Button.content "CoWork"
-                                            Button.onClick (fun _ -> dispatch (ModeChanged "cowork"))
-                                        ]
-                                        Button.create [
-                                            Button.content "External"
-                                            Button.onClick (fun _ -> dispatch (ModeChanged "external"))
+                                            Button.content "New thread"
+                                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                                            Button.onClick (fun _ -> dispatch NewThread)
                                         ]
                                     ]
                                 ]
-                                TextBlock.create [
-                                    TextBlock.text ("New thread mode: " + model.Mode)
-                                    TextBlock.foreground Theme.muted
-                                    TextBlock.fontSize 11.
-                                ]
-                                Button.create [
-                                    Button.content "New thread"
-                                    Button.horizontalAlignment HorizontalAlignment.Stretch
-                                    Button.onClick (fun _ -> dispatch NewThread)
+                                TextBox.create [
+                                    TextBox.placeHolderText "Filter threads"
+                                    TextBox.text model.RailFilter
+                                    TextBox.onTextChanged (RailFilterChanged >> dispatch)
                                 ]
                             ]
                         ]
@@ -856,7 +897,7 @@ let view (model: Model) dispatch =
                                 StackPanel.create [
                                     StackPanel.spacing 4.
                                     StackPanel.margin (Thickness(0., 12., 0., 0.))
-                                    StackPanel.children (railRows session model.SelectedThreadId dispatch)
+                                    StackPanel.children (railRows model session model.SelectedThreadId dispatch)
                                 ]
                             )
                         ]
