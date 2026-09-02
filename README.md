@@ -2,7 +2,7 @@
 
 General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, ACP adapters.
 
-0.86 shipped as `v0.86.0` — see [docs/plans/0.86.md](docs/plans/0.86.md). Current target: none. 0.85 is [docs/plans/0.85.md](docs/plans/0.85.md).
+0.87 shipped as `v0.87.0` — see [docs/plans/0.87.md](docs/plans/0.87.md). Current target: none. 0.86 is [docs/plans/0.86.md](docs/plans/0.86.md).
 
 ## Run desktop
 

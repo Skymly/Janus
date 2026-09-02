@@ -177,3 +177,26 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
         view b ignore |> ignore
     }
 
+[<Fact>]
+let commandMenuFiltersAndNewThreadHitsExistingMsg () =
+    task {
+        Assert.Equal(8, CommandMenu.catalog.Length)
+        Assert.Equal("New thread", (CommandMenu.filtered "new").Head.Title)
+        Assert.True(CommandMenu.filtered "browser" |> List.isEmpty)
+        use harness = new Harness("janus-cmd-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        let before = harness.Host.Snapshot.Threads.Length
+        model <- fst (update ToggleCommandMenu model)
+        Assert.True(model.CommandMenuOpen)
+        model <- fst (update (CommandQueryChanged "new") model)
+        model <- fst (update (RunCommand "new-thread") model)
+        Assert.False(model.CommandMenuOpen)
+        Assert.Equal(before + 1, harness.Host.Snapshot.Threads.Length)
+        model <- fst (update (RunCommand "toggle-bottom") model)
+        Assert.True(model.Chrome.BottomOpen)
+        model <- fst (update ToggleCommandMenu model)
+        model <- fst (update CloseCommandMenu model)
+        Assert.False(model.CommandMenuOpen)
+        view model ignore |> ignore
+    }
+
