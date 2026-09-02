@@ -157,3 +157,23 @@ let headerEditAndComposerOverflowStayOnThisWindow () =
         view b ignore |> ignore
     }
 
+[<Fact>]
+let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
+    task {
+        use harness = new Harness("janus-tabs-", ScriptedTurnEngine())
+        use other = harness.Host.Subscribe()
+        let mutable a, _ = init harness.Host harness.Workspace
+        let mutable b, _ = init other harness.Workspace
+        Assert.Equal(Chrome.Changes, a.Chrome.WorkspaceTab)
+        a <- fst (update (SelectWorkspaceTab Chrome.Plan) a)
+        Assert.Equal(Chrome.Plan, a.Chrome.WorkspaceTab)
+        Assert.Equal(Chrome.Changes, b.Chrome.WorkspaceTab)
+        a <- fst (update (TogglePatch "n1:README.md") a)
+        Assert.Equal<string list>([ "n1:README.md" ], a.ExpandedPatches)
+        Assert.Equal<string list>([], b.ExpandedPatches)
+        a <- fst (update NewThread a)
+        a <- fst (update (SelectWorkspaceTab Chrome.Thread) a)
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
+
