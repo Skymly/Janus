@@ -35,7 +35,9 @@ type Model =
       PromptHistory: string list
       HeaderMenuOpen: bool
       ComposerMenuOpen: bool
-      ExpandedPatches: string list }
+      ExpandedPatches: string list
+      CommandMenuOpen: bool
+      CommandQuery: string }
 
 type Msg =
     | Snapshot
@@ -81,6 +83,14 @@ type Msg =
     | RestorePrompt
     | SelectWorkspaceTab of Chrome.WorkspaceTab
     | TogglePatch of string
+    | ToggleCommandMenu
+    | CloseCommandMenu
+    | CommandQueryChanged of string
+    | RunCommand of string
+    | NextThread
+    | PrevThread
+    | JumpThread of int
+    | ToggleBottom
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -116,7 +126,9 @@ let init (client: IAhpClient) workspace =
       PromptHistory = []
       HeaderMenuOpen = false
       ComposerMenuOpen = false
-      ExpandedPatches = [] },
+      ExpandedPatches = []
+      CommandMenuOpen = false
+      CommandQuery = "" },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -129,7 +141,7 @@ let private firstUserText (turn: Turn) =
         | UserMessage(_, text) -> Some text
         | _ -> None)
 
-let update (msg: Msg) (model: Model) =
+let rec update (msg: Msg) (model: Model) =
 
     match msg with
     | Snapshot -> { model with Revision = model.Revision + 1 }, Cmd.none
@@ -384,6 +396,65 @@ let update (msg: Msg) (model: Model) =
             else
                 key :: model.ExpandedPatches
         { model with ExpandedPatches = expanded }, Cmd.none
+    | ToggleCommandMenu ->
+        { model with
+            CommandMenuOpen = not model.CommandMenuOpen
+            CommandQuery = ""
+            HeaderMenuOpen = false
+            ComposerMenuOpen = false }, Cmd.none
+    | CloseCommandMenu ->
+        { model with CommandMenuOpen = false; CommandQuery = "" }, Cmd.none
+    | CommandQueryChanged text -> { model with CommandQuery = text }, Cmd.none
+    | ToggleBottom ->
+        { model with Chrome = Chrome.toggleBottom model.Chrome }, Cmd.none
+    | NextThread ->
+        let threads = model.Client.Snapshot.Threads
+        match model.SelectedThreadId, threads with
+        | _, [] -> model, Cmd.none
+        | None, thread :: _ -> update (SelectThread thread.Id) model
+        | Some id, _ ->
+            let idx = threads |> List.tryFindIndex (fun thread -> thread.Id = id) |> Option.defaultValue 0
+            let next = threads[(idx + 1) % threads.Length]
+            update (SelectThread next.Id) model
+    | PrevThread ->
+        let threads = model.Client.Snapshot.Threads
+        match model.SelectedThreadId, threads with
+        | _, [] -> model, Cmd.none
+        | None, _ ->
+            let last = threads |> List.last
+            update (SelectThread last.Id) model
+        | Some id, _ ->
+            let idx = threads |> List.tryFindIndex (fun thread -> thread.Id = id) |> Option.defaultValue 0
+            let prev = threads[(idx - 1 + threads.Length) % threads.Length]
+            update (SelectThread prev.Id) model
+    | JumpThread index ->
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter
+        if index >= 0 && index < rows.Length then update (SelectThread rows[index].Id) model
+        else model, Cmd.none
+    | RunCommand id ->
+        let closed = { model with CommandMenuOpen = false; CommandQuery = "" }
+        match id with
+        | "new-thread" -> update NewThread closed
+        | "toggle-rail" -> update ToggleRail closed
+        | "toggle-workspace" -> update ToggleWorkspace closed
+        | "toggle-bottom" -> update ToggleBottom closed
+        | "fork-last" ->
+            match closed.SelectedThreadId |> Option.bind closed.Client.Snapshot.TryThread with
+            | Some thread ->
+                match Inspector.lastCompleted thread with
+                | Some last -> update (Fork(thread.Id, last.Id)) closed
+                | None -> { closed with Status = "Nothing to fork." }, Cmd.none
+            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+        | "rollback-last" ->
+            match closed.SelectedThreadId with
+            | Some threadId -> update (Rollback threadId) closed
+            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+        | "compact" ->
+            match closed.SelectedThreadId with
+            | Some threadId -> update (Compact threadId) closed
+            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+        | "focus-composer" -> closed, Cmd.none
+        | _ -> closed, Cmd.none
 
 
 
@@ -1036,6 +1107,38 @@ let view (model: Model) dispatch =
                                     Button.hotKey Chrome.workspaceGesture
                                     Button.onClick (fun _ -> dispatch ToggleWorkspace)
                                 ]
+                                Button.create [
+                                    Button.width 0.
+                                    Button.height 0.
+                                    Button.opacity 0.
+                                    Button.isHitTestVisible false
+                                    Button.hotKey CommandMenu.commandGesture
+                                    Button.onClick (fun _ -> dispatch ToggleCommandMenu)
+                                ]
+                                Button.create [
+                                    Button.width 0.
+                                    Button.height 0.
+                                    Button.opacity 0.
+                                    Button.isHitTestVisible false
+                                    Button.hotKey CommandMenu.paletteGesture
+                                    Button.onClick (fun _ -> dispatch ToggleCommandMenu)
+                                ]
+                                Button.create [
+                                    Button.width 0.
+                                    Button.height 0.
+                                    Button.opacity 0.
+                                    Button.isHitTestVisible false
+                                    Button.hotKey CommandMenu.newThreadGesture
+                                    Button.onClick (fun _ -> dispatch NewThread)
+                                ]
+                                Button.create [
+                                    Button.width 0.
+                                    Button.height 0.
+                                    Button.opacity 0.
+                                    Button.isHitTestVisible false
+                                    Button.hotKey CommandMenu.bottomGesture
+                                    Button.onClick (fun _ -> dispatch ToggleBottom)
+                                ]
                             ]
                         ]
                         if headerInfo.Empty then
@@ -1244,19 +1347,97 @@ let view (model: Model) dispatch =
             Grid.children kids
         ]
 
-    DockPanel.create [
+    let shell =
+        DockPanel.create [
         DockPanel.background Theme.background
         DockPanel.focusable true
         DockPanel.onKeyDown (fun args ->
-            if Chrome.isToggleWorkspace args.Key args.KeyModifiers then
+            if model.CommandMenuOpen && CommandMenu.isEscape args.Key then
+                args.Handled <- true
+                dispatch CloseCommandMenu
+            elif CommandMenu.isCommandMenu args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch ToggleCommandMenu
+            elif CommandMenu.isNewThread args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch NewThread
+            elif CommandMenu.isPrevThread args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch PrevThread
+            elif CommandMenu.isNextThread args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch NextThread
+            elif CommandMenu.isToggleBottom args.Key args.KeyModifiers then
+                args.Handled <- true
+                dispatch ToggleBottom
+            elif Chrome.isToggleWorkspace args.Key args.KeyModifiers then
                 args.Handled <- true
                 dispatch ToggleWorkspace
             elif Chrome.isToggleRail args.Key args.KeyModifiers then
                 args.Handled <- true
-                dispatch ToggleRail)
+                dispatch ToggleRail
+            else
+                match CommandMenu.jumpIndex args.Key args.KeyModifiers with
+                | Some index ->
+                    args.Handled <- true
+                    dispatch (JumpThread index)
+                | None -> ())
         DockPanel.children [
             bottomSlot
             chromeGrid
+        ]
+    ]
+
+    let commandPalette =
+        Border.create [
+            Border.isVisible model.CommandMenuOpen
+            Border.horizontalAlignment HorizontalAlignment.Center
+            Border.verticalAlignment VerticalAlignment.Top
+            Border.margin (Thickness(0., 48., 0., 0.))
+            Border.background Theme.panel
+            Border.borderBrush Theme.line
+            Border.borderThickness (Thickness 1.)
+            Border.padding 12.
+            Border.minWidth 360.
+            Border.child (
+                StackPanel.create [
+                    StackPanel.spacing 8.
+                    StackPanel.children (
+                        [ TextBox.create [
+                              TextBox.placeHolderText "Run a command"
+                              TextBox.text model.CommandQuery
+                              TextBox.onTextChanged (CommandQueryChanged >> dispatch)
+                              TextBox.onKeyDown (fun args ->
+                                  if args.Key = Key.Escape then
+                                      args.Handled <- true
+                                      dispatch CloseCommandMenu
+                                  elif args.Key = Key.Enter then
+                                      args.Handled <- true
+                                      match CommandMenu.filtered model.CommandQuery with
+                                      | head :: _ -> dispatch (RunCommand head.Id)
+                                      | [] -> ())
+                          ]
+                          |> iview ]
+                        @ (CommandMenu.filtered model.CommandQuery
+                           |> List.map (fun item ->
+                               Button.create [
+                                   Button.content (
+                                       if item.Keys = "" then item.Title
+                                       else item.Title + "  " + item.Keys)
+                                   Button.horizontalAlignment HorizontalAlignment.Stretch
+                                   Button.horizontalContentAlignment HorizontalAlignment.Left
+                                   Button.onClick (fun _ -> dispatch (RunCommand item.Id))
+                               ]
+                               |> iview))
+                    )
+                ]
+            )
+        ]
+
+    Grid.create [
+        Grid.children [
+            shell |> iview
+            commandPalette |> iview
         ]
     ]
 

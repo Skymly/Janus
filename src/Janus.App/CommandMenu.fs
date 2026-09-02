@@ -1,0 +1,64 @@
+module Janus.App.CommandMenu
+
+open System
+open Avalonia.Input
+
+type Item =
+    { Id: string
+      Title: string
+      Keys: string }
+
+let catalog =
+    [ { Id = "new-thread"; Title = "New thread"; Keys = "Ctrl+N" }
+      { Id = "toggle-rail"; Title = "Toggle rail"; Keys = "Ctrl+B" }
+      { Id = "toggle-workspace"; Title = "Toggle workspace"; Keys = "Ctrl+Alt+B" }
+      { Id = "toggle-bottom"; Title = "Toggle bottom slot"; Keys = "Ctrl+J" }
+      { Id = "fork-last"; Title = "Fork last completed"; Keys = "" }
+      { Id = "rollback-last"; Title = "Rollback last"; Keys = "" }
+      { Id = "compact"; Title = "Compact"; Keys = "" }
+      { Id = "focus-composer"; Title = "Focus composer"; Keys = "" } ]
+
+let matches (filter: string) (item: Item) =
+    let needle = filter.Trim()
+    needle = ""
+    || item.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
+
+let filtered filter = catalog |> List.filter (matches filter)
+
+let commandGesture = KeyGesture(Key.K, KeyModifiers.Control)
+let paletteGesture = KeyGesture(Key.P, KeyModifiers.Control ||| KeyModifiers.Shift)
+let newThreadGesture = KeyGesture(Key.N, KeyModifiers.Control)
+let bottomGesture = KeyGesture(Key.J, KeyModifiers.Control)
+
+let isCommandMenu (key: Key) (modifiers: KeyModifiers) =
+    (key = Key.K && modifiers = KeyModifiers.Control)
+    || (key = Key.P && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift))
+
+let isNewThread (key: Key) (modifiers: KeyModifiers) =
+    key = Key.N && modifiers = KeyModifiers.Control
+
+let isNextThread (key: Key) (modifiers: KeyModifiers) =
+    key = Key.Tab && modifiers = KeyModifiers.Control
+
+let isPrevThread (key: Key) (modifiers: KeyModifiers) =
+    key = Key.Tab && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift)
+
+let isToggleBottom (key: Key) (modifiers: KeyModifiers) =
+    key = Key.J && modifiers = KeyModifiers.Control
+
+let isEscape (key: Key) = key = Key.Escape
+
+let jumpIndex (key: Key) (modifiers: KeyModifiers) =
+    if modifiers <> KeyModifiers.Control then None
+    else
+        match key with
+        | Key.D1 -> Some 0
+        | Key.D2 -> Some 1
+        | Key.D3 -> Some 2
+        | Key.D4 -> Some 3
+        | Key.D5 -> Some 4
+        | Key.D6 -> Some 5
+        | Key.D7 -> Some 6
+        | Key.D8 -> Some 7
+        | Key.D9 -> Some 8
+        | _ -> None
