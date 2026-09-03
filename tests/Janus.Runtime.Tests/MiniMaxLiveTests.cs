@@ -22,7 +22,7 @@ public class MiniMaxLiveTests
     [MiniMaxFact]
     public void FactoryReadsMiniMaxEnvironment()
     {
-        var settings = ChatClientFactory.FromEnvironment();
+        var settings = ChatClientFactory.Resolve(ProviderResolution.FromProcess(ProviderCatalog.Empty));
         Assert.NotNull(settings);
         Assert.False(string.IsNullOrWhiteSpace(settings.ApiKey));
         Assert.Equal(ChatClientFactory.MiniMaxModel, settings.Model);
@@ -32,7 +32,7 @@ public class MiniMaxLiveTests
     [MiniMaxFact]
     public async Task MiniMaxCanWriteReadmeAfterApproval()
     {
-        var settings = ChatClientFactory.FromEnvironment();
+        var settings = ChatClientFactory.Resolve(ProviderResolution.FromProcess(ProviderCatalog.Empty));
         Assert.NotNull(settings);
 
         var workspace = Path.Combine(Path.GetTempPath(), "janus-minimax-" + Guid.NewGuid().ToString("N"));
