@@ -369,7 +369,9 @@ public class HostControlPlaneTests
                 name,
                 new Dictionary<string, object?>
                 {
-                    ["command"] = "powershell -NoProfile -Command \"Set-Content -Path pid.txt -Value $PID; Start-Sleep -Seconds 60\""
+                    ["command"] = OperatingSystem.IsWindows()
+                        ? "powershell -NoProfile -Command \"Set-Content -Path pid.txt -Value $PID; Start-Sleep -Seconds 60\""
+                        : "echo $$ > pid.txt; sleep 60"
                 });
         }
     }

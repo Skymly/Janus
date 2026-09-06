@@ -54,7 +54,18 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         var payload = AhpJson.Notification("action", notice);
         foreach (var connection in connections)
         {
-            connection.SendAsync(payload, CancellationToken.None).GetAwaiter().GetResult();
+            _ = SendNoticeAsync(connection, payload);
+        }
+    }
+
+    private static async Task SendNoticeAsync(Connection connection, string payload)
+    {
+        try
+        {
+            await connection.SendAsync(payload, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 
@@ -149,7 +160,16 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 continue;
             }
 
-            var result = Handle(connection, method, message?["params"]);
+            object result;
+            try
+            {
+                result = Handle(connection, method, message?["params"]);
+            }
+            catch (Exception ex)
+            {
+                result = OkResult.Fail(ex.Message);
+            }
+
             await connection.SendAsync(AhpJson.Response(id, result), cancellationToken).ConfigureAwait(false);
         }
     }
@@ -181,6 +201,14 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         if (string.IsNullOrEmpty(key))
         {
             throw new InvalidOperationException("Missing Sec-WebSocket-Key.");
+        }
+
+        if (!IsAllowedOrigin(FindHeader(request, "Origin")))
+        {
+            var deny = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            await stream.WriteAsync(deny, cancellationToken).ConfigureAwait(false);
+            throw new InvalidOperationException("WebSocket origin is not allowed.");
         }
 
         var accept = Convert.ToBase64String(
@@ -245,6 +273,22 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         return null;
     }
 
+    internal static bool IsAllowedOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin))
+        {
+            return true;
+        }
+
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback
+            || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
@@ -284,6 +328,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
     internal sealed class Connection : IAsyncDisposable
     {
+        internal const int MaxMessageBytes = 4 * 1024 * 1024;
         private readonly TcpClient _tcp;
         private readonly SemaphoreSlim _send = new(1, 1);
 
@@ -336,6 +381,10 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 }
 
                 buffer.Write(chunk.AsSpan(0, result.Count));
+                if (buffer.WrittenCount > MaxMessageBytes)
+                {
+                    throw new InvalidOperationException("WebSocket message too large.");
+                }
                 if (result.EndOfMessage)
                 {
                     return Encoding.UTF8.GetString(buffer.WrittenSpan);

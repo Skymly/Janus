@@ -100,7 +100,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             var method = notice["method"]?.GetValue<string>();
             if (method == AcpMethods.SessionRequestPermission)
             {
-                var approvalId = request.TurnId + ":ext";
+                var approvalId = request.TurnId + ":ext:" + Guid.NewGuid().ToString("N");
                 yield return new ApprovalRequestedEvent(
                     request.ThreadId,
                     request.TurnId,

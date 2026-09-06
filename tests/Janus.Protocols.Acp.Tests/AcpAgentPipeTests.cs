@@ -1740,6 +1740,37 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public async Task PermissionCancelledDeclinesAndFinishesTurn()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync();
+        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var promptTask = fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new object[] { new { type = "text", text = "edit readme" } }
+        });
+
+        var permission = await fixture.WaitForAsync(message =>
+            message["method"]?.GetValue<string>() == "session/request_permission");
+        await fixture.RespondAsync(permission["id"]!, new
+        {
+            outcome = new { outcome = "cancelled" }
+        });
+
+        var prompt = await promptTask.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal("end_turn", prompt["stopReason"]!.GetValue<string>());
+        Assert.DoesNotContain("janus-0.1", File.ReadAllText(Path.Combine(fixture.Workspace, "README.md")));
+        Assert.Null(fixture.Host.FindActiveTurn(sessionId));
+        var turn = fixture.Host.FindThread(sessionId)!.Turns[0];
+        Assert.True(turn.Status.IsCompleted);
+        Assert.Contains(
+            turn.Items,
+            item => item is Janus.Ahp.Item.FileChange change && change.status.IsDeclined);
+    }
+
+    [Fact]
     public async Task CancelReturnsCancelledAndDiscardsLateApproval()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();

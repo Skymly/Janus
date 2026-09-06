@@ -51,10 +51,17 @@ internal sealed class RolloutStore
                 continue;
             }
 
-            var dto = JsonSerializer.Deserialize<Codec.ActionDto>(line, JsonOptions);
-            if (dto is not null)
+            try
             {
-                actions.Add(Codec.ofDto(dto));
+                var dto = JsonSerializer.Deserialize<Codec.ActionDto>(line, JsonOptions);
+                if (dto is not null)
+                {
+                    actions.Add(Codec.ofDto(dto));
+                }
+            }
+            catch
+            {
+                // Skip corrupt or unknown lines so a bad jsonl row cannot brick Host resume.
             }
         }
 

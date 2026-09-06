@@ -156,6 +156,11 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             }
 
             Apply(forked);
+            var created = FindThread(forkedThreadId);
+            if (created is not null)
+            {
+                ThreadMcp.Rehydrate(created, _turns);
+            }
             error = null;
             return forkedThreadId;
         }

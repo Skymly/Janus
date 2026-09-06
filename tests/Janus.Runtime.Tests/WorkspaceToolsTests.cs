@@ -35,7 +35,28 @@ public class WorkspaceToolsTests
     {
         var (_, _, approvals, _, tools) = Create();
         approvals.Grant("t1", ApprovalKind.WriteFile);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteFileAsync("..\\escape.txt", "x"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteFileAsync(Path.Combine("..", "escape.txt"), "x"));
+    }
+
+    [Fact]
+    public async Task SiblingPrefixPathIsRejected()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "janus-prefix-" + Guid.NewGuid().ToString("N"));
+        var workspace = Path.Combine(parent, "ws");
+        var sibling = workspace + "-evil";
+        Directory.CreateDirectory(workspace);
+        Directory.CreateDirectory(sibling);
+        File.WriteAllText(Path.Combine(sibling, "secret.txt"), "secret");
+
+        var request = new TurnRequest("t1", "turn1", workspace, "task", new CodingLiteMode());
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var tools = new WorkspaceTools(request, approvals, _ => Task.CompletedTask, CancellationToken.None);
+        var relative = Path.Combine("..", Path.GetFileName(sibling), "pwned.txt");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteFileAsync(relative, "pwned"));
+        Assert.False(File.Exists(Path.Combine(sibling, "pwned.txt")));
+        Assert.Throws<InvalidOperationException>(() => tools.ReadFile(Path.Combine("..", Path.GetFileName(sibling), "secret.txt")));
     }
 
     [Fact]
@@ -84,7 +105,7 @@ public class WorkspaceToolsTests
         approvals.Grant("t1", ApprovalKind.RunCommand);
         var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, limits: new WorkspaceToolLimits(400, 32 * 1024, 256 * 1024));
         var started = DateTime.UtcNow;
-        var output = await tools.RunCommandAsync("ping -n 20 127.0.0.1");
+        var output = await tools.RunCommandAsync(OperatingSystem.IsWindows() ? "ping -n 20 127.0.0.1" : "sleep 20");
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(8));
         Assert.Contains("timed out", output, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Failed);
@@ -97,7 +118,7 @@ public class WorkspaceToolsTests
         approvals.Grant("t1", ApprovalKind.RunCommand);
         File.WriteAllText(Path.Combine(workspace, "big.txt"), new string('x', 200));
         var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, limits: new WorkspaceToolLimits(5000, 40, 256 * 1024));
-        var output = await tools.RunCommandAsync("type big.txt");
+        var output = await tools.RunCommandAsync(OperatingSystem.IsWindows() ? "type big.txt" : "cat big.txt");
         Assert.Contains("truncated", output, StringComparison.OrdinalIgnoreCase);
         Assert.True(output.Length < 200);
         Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Completed && cmd.Output.Contains("truncated", StringComparison.OrdinalIgnoreCase));

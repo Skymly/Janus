@@ -35,6 +35,32 @@ public class HostMcpTests
     }
 
     [Fact]
+    public async Task ForkStartsLiveMcpClientsFromCopiedBindings()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-fork-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        await using var host = new JanusHost(data, new ExtraMcpEngine());
+        var threadId = host.CreateThread("Demo", data);
+        Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", null, out var error), error);
+
+        Assert.True(host.TryStartTurn(threadId, "echo source", out error), error);
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+        var sourceCall = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
+        Assert.Equal("source", sourceCall.output);
+
+        var sourceTurnId = host.FindThread(threadId)!.Turns[0].Id;
+        var forkedId = host.ForkThread(threadId, sourceTurnId, out error);
+        Assert.Null(error);
+        Assert.False(string.IsNullOrWhiteSpace(forkedId));
+
+        Assert.True(host.TryStartTurn(forkedId!, "echo forked", out error), error);
+        await WaitFor(() => host.FindActiveTurn(forkedId!) is null);
+        var forkedCall = host.FindThread(forkedId!)!.Turns[1].Items.OfType<Item.ToolCall>().Single();
+        Assert.Equal("forked", forkedCall.output);
+        Assert.NotEqual("no mcp", host.FindThread(forkedId!)!.Turns[1].ErrorOrNull);
+    }
+
+    [Fact]
     public async Task AcceptForSessionSkipsSecondMcpApproval()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-grant-" + Guid.NewGuid().ToString("N"));
@@ -109,6 +135,31 @@ public class HostMcpTests
             }
 
             await Task.Delay(20);
+        }
+    }
+
+    private sealed class ExtraMcpEngine : ITurnEngine
+    {
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+            TurnRequest request,
+            ApprovalGate approvals,
+            SteerMailbox mailbox,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            _ = approvals;
+            _ = mailbox;
+            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            if (request.Extra.Count == 0)
+            {
+                yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "no mcp");
+                yield break;
+            }
+
+            var client = request.Extra[0];
+            var output = await client.CallAsync("echo", request.UserText.Contains("forked", StringComparison.Ordinal) ? "forked" : "source", cancellationToken);
+            yield return new ToolCallEvent(
+                request.ThreadId, request.TurnId, request.TurnId + ":mcp", client.ServerName, "echo", request.UserText, CommandExecutionStatus.Completed, output);
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
         }
     }
 

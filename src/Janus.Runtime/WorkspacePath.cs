@@ -11,11 +11,23 @@ internal static class WorkspacePath
 
         var full = Path.GetFullPath(Path.Combine(workspace, relativePath));
         var root = Path.GetFullPath(workspace);
-        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        if (!IsInside(root, full))
         {
             throw new InvalidOperationException("Path escapes the workspace.");
         }
 
         return full;
+    }
+
+    internal static bool IsInside(string root, string full)
+    {
+        var trimmed = Path.TrimEndingDirectorySeparator(root);
+        if (full.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var prefix = trimmed + Path.DirectorySeparatorChar;
+        return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 }

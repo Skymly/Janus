@@ -35,6 +35,27 @@ public class HostRolloutTests
     }
 
     [Fact]
+    public async Task ResumeSkipsUnknownAndCorruptRolloutLines()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-rollout-skip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        await File.WriteAllTextAsync(
+            Path.Combine(data, "rollout.jsonl"),
+            string.Join(Environment.NewLine,
+            [
+                """{"type":"ThreadCreated","threadId":"t1","title":"Demo","workspace":"ws","mode":"coding"}""",
+                """not json""",
+                """{"type":"NotARealAction","threadId":"t1"}""",
+                """{"type":"ThreadCreated","threadId":"t2","title":"Keep","workspace":"ws","mode":"coding"}"""
+            ]) + Environment.NewLine);
+
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.NotNull(host.FindThread("t1"));
+        Assert.NotNull(host.FindThread("t2"));
+        Assert.Equal("Keep", host.FindThread("t2")!.Title);
+    }
+
+    [Fact]
     public async Task LateApprovalIsDiscarded()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-late-" + Guid.NewGuid().ToString("N"));

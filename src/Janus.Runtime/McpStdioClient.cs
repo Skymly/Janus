@@ -315,10 +315,19 @@ public sealed class McpStdioClient : IMcpClient
                     continue;
                 }
 
-                if (_pending.TryRemove(id, out var waiter))
+                if (!_pending.TryRemove(id, out var waiter))
                 {
-                    waiter.TrySetResult(node?["result"]);
+                    continue;
                 }
+
+                if (node?["error"] is JsonNode error)
+                {
+                    var message = error["message"]?.GetValue<string>() ?? error.ToJsonString();
+                    waiter.TrySetException(new InvalidOperationException(message));
+                    continue;
+                }
+
+                waiter.TrySetResult(node?["result"]);
             }
         }
         catch (OperationCanceledException)

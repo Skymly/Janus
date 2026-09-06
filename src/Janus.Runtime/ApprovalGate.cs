@@ -6,7 +6,7 @@ public sealed class ApprovalGate
     private readonly HashSet<(string ThreadId, ApprovalKind Kind)> _grants = [];
     private readonly object _gate = new();
 
-    public Task<ApprovalDecision> WaitAsync(
+    public async Task<ApprovalDecision> WaitAsync(
         string threadId,
         ApprovalKind kind,
         string approvalId,
@@ -17,7 +17,7 @@ public sealed class ApprovalGate
         {
             if (_grants.Contains((threadId, kind)))
             {
-                return Task.FromResult(ApprovalDecision.Accept);
+                return ApprovalDecision.Accept;
             }
 
             if (_pending.TryGetValue(approvalId, out var existing))
@@ -31,8 +31,8 @@ public sealed class ApprovalGate
             }
         }
 
-        cancellationToken.Register(() => source.TrySetCanceled(cancellationToken));
-        return source.Task;
+        using var registration = cancellationToken.Register(() => source.TrySetCanceled(cancellationToken));
+        return await source.Task.ConfigureAwait(false);
     }
 
     public bool IsGranted(string threadId, ApprovalKind kind)
