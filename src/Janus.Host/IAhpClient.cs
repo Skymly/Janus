@@ -15,6 +15,8 @@ public interface IAhpClient
 
     string CreateThread(string title, string workspace, string? mode = null);
 
+    bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error);
+
     bool TryStartTurn(string threadId, string text, out string? error);
 
     bool QueueTurn(string threadId, string text, out string? error);

@@ -62,9 +62,24 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
 
     public string CreateThread(string title, string workspace, string? mode = null)
     {
-        var result = SendRequest(AhpMethods.ThreadCreate, new { title, workspace, mode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode });
-        return result?["threadId"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("thread/create returned no threadId.");
+        if (!TryCreateThread(title, workspace, mode, out var threadId, out var error))
+        {
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(error)
+                ? "thread/create returned no threadId."
+                : error);
+        }
+
+        return threadId!;
+    }
+
+    public bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error)
+    {
+        var result = SendRequest(
+            AhpMethods.ThreadCreate,
+            new { title, workspace, mode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode });
+        threadId = result?["threadId"]?.GetValue<string>();
+        error = result?["error"]?.GetValue<string>();
+        return result?["ok"]?.GetValue<bool>() == true && !string.IsNullOrWhiteSpace(threadId);
     }
 
     public bool TryStartTurn(string threadId, string text, out string? error) =>
