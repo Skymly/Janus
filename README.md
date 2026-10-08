@@ -15,7 +15,7 @@ $env:JANUS_FAKE = "1"
 dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
-Custom OpenAI-compatible provider (OpenCode / CC Switch style). `%AppData%\Janus\providers.json`, or `JANUS_PROVIDERS_PATH`:
+Custom OpenAI-compatible provider (OpenCode / CC Switch style). `%AppData%\Janus\providers.json`, or `JANUS_PROVIDERS_PATH`. A plaintext `apiKey` there is local configuration, not an encrypted store. See [docs/testing-local.md](docs/testing-local.md).
 
 ```json
 {

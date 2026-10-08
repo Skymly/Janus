@@ -83,3 +83,9 @@ dotnet run --project src/Janus.App
 ## MCP fixture
 
 Set `JANUS_MCP_COMMAND=echo` to attach the in-process echo tool. Local only.
+
+## Local trust boundary
+
+`ReadFile` resolves a path inside the accepted workspace and returns the contents. It does not ask for approval. `WriteFile` and shell commands do.
+
+`providers.json` may store a plaintext `apiKey`. `{env:NAME}` is also accepted. The file is local user configuration (`%AppData%\Janus\providers.json`, or `JANUS_PROVIDERS_PATH`). It is not an encrypted secret store. Do not commit it.
