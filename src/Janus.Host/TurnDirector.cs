@@ -377,7 +377,6 @@ internal sealed class TurnDirector : IAsyncDisposable
         ReduceError.ThreadNotFound => "Thread not found.",
         ReduceError.TurnNotFound => "Turn not found.",
         ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
-        ReduceError.QueueAlreadyPending => "A prompt is already queued.",
         _ => error.ToString()
     };
 }
