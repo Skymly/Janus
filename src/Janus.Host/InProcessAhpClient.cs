@@ -25,6 +25,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public string CreateThread(string title, string workspace, string? mode = null) =>
         _host.CreateThread(title, workspace, mode);
 
+    public bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error) =>
+        _host.TryCreateThread(title, workspace, mode, out threadId, out error);
+
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         _host.TryStartTurn(threadId, text, out error);
 

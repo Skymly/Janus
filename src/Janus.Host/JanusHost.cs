@@ -69,15 +69,32 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public string CreateThread(string title, string workspace, string? mode = null)
     {
+        if (!TryCreateThread(title, workspace, mode, out var threadId, out var error))
+        {
+            throw new InvalidOperationException(error ?? WorkspacePath.MissingFolder);
+        }
+
+        return threadId!;
+    }
+
+    public bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error)
+    {
         var resolvedMode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode;
-        var pack = Modes.Resolve(resolvedMode);
-        var resolvedWorkspace = string.IsNullOrWhiteSpace(workspace) ? pack.DefaultWorkspace : workspace;
         _gate.Wait();
         try
         {
-            var threadId = Guid.NewGuid().ToString("N");
+            if (!WorkspacePath.TryAccept(resolvedMode, workspace, out var accepted, out error))
+            {
+                threadId = null;
+                return false;
+            }
+
+            var pack = Modes.Resolve(resolvedMode);
+            var resolvedWorkspace = string.IsNullOrWhiteSpace(accepted) ? pack.DefaultWorkspace : accepted;
+            threadId = Guid.NewGuid().ToString("N");
             Apply(AhpAction.NewThreadCreated(threadId, title, resolvedWorkspace, resolvedMode));
-            return threadId;
+            error = null;
+            return true;
         }
         finally
         {

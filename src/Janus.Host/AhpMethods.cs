@@ -53,11 +53,8 @@ internal static class AhpMethods
     public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
         method switch
         {
-            ThreadCreate => new ThreadIdResult
-            {
-                ThreadId = host.CreateThread(ReadString(@params, "title"), ReadString(@params, "workspace"), ReadString(@params, "mode")),
-                Ok = true
-            },
+            ThreadCreate => Create(host, @params),
+
             TurnStart => host.TryStartTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var startError)
                 ? OkResult.Success()
                 : OkResult.Fail(startError),
@@ -128,6 +125,16 @@ internal static class AhpMethods
             _ => OkResult.Fail("Unknown method: " + method)
         };
 
+    private static ThreadIdResult Create(IAhpClient host, JsonNode? @params)
+    {
+        var created = host.TryCreateThread(
+            ReadString(@params, "title"),
+            ReadString(@params, "workspace"),
+            ReadString(@params, "mode"),
+            out var threadId,
+            out var error);
+        return new ThreadIdResult { ThreadId = threadId, Ok = created, Error = error };
+    }
     private static ThreadIdResult Fork(IAhpClient host, JsonNode? @params)
     {
         var forked = host.ForkThread(ReadString(@params, "threadId"), ReadString(@params, "turnId"), out var forkError);
