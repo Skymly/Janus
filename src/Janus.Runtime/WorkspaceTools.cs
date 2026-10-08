@@ -146,9 +146,9 @@ public sealed class WorkspaceTools
         };
         if (OperatingSystem.IsWindows())
         {
+            // cmd.exe parses Arguments itself. ArgumentList quoting breaks commands that contain quotes.
             start.FileName = "cmd.exe";
-            start.ArgumentList.Add("/c");
-            start.ArgumentList.Add(command);
+            start.Arguments = "/c " + command;
         }
         else
         {
