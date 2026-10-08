@@ -541,7 +541,6 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         ReduceError.ThreadNotFound => "Thread not found.",
         ReduceError.TurnNotFound => "Turn not found.",
         ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
-        ReduceError.QueueAlreadyPending => "A prompt is already queued.",
         ReduceError.EmptyTitle => "Title must not be blank.",
         _ => error.ToString()
     };

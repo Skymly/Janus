@@ -238,5 +238,4 @@ type ReduceError =
     | TurnNotActive of threadId: string * turnId: string
     | ApprovalNotPending of approvalId: string
     | CannotRollbackPastStart of threadId: string
-    | QueueAlreadyPending of threadId: string
     | EmptyTitle of threadId: string
