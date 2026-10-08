@@ -60,6 +60,15 @@ public class WorkspaceToolsTests
     }
 
     [Fact]
+    public void DriveRootKeepsItsChildrenInside()
+    {
+        Assert.True(WorkspacePath.IsInside(@"C:\", @"C:\readme.txt"));
+        Assert.False(WorkspacePath.IsInside(@"C:\", @"D:\readme.txt"));
+        Assert.True(WorkspacePath.IsInside(@"\\?\C:\", @"\\?\C:\readme.txt"));
+        Assert.False(WorkspacePath.IsInside(@"\\server\share", @"\\server\share-evil\secret.txt"));
+        Assert.True(WorkspacePath.IsInside(@"\\server\share", @"\\server\share\secret.txt"));
+    }
+    [Fact]
     public async Task McpEchoProducesToolCallAfterApproval()
     {
         var (_, request, approvals, events, _) = Create();

@@ -27,7 +27,8 @@ internal static class WorkspacePath
             return true;
         }
 
-        var prefix = trimmed + Path.DirectorySeparatorChar;
+        var separator = Path.DirectorySeparatorChar;
+        var prefix = trimmed.EndsWith(separator) ? trimmed : trimmed + separator;
         return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 }
