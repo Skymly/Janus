@@ -1,5 +1,21 @@
 # Janus
 
+## Build and test
+
+The projects target `net10.0`. The tree contains both F# and C# projects.
+
+```powershell
+dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+```
+
+Live MiniMax and LmStudio tests stay on the developer machine. Do not run them in CI. CI runs the filtered command above on `windows-latest`.
+
+`JANUS_FAKE=1` forces the scripted engine. The Host binds `127.0.0.1`. `JANUS_AHP_PORT` defaults to 8741. The rollout and `providers.json` live under `%AppData%\Janus`.
+
+## Conventions
+
+Issues, pull requests, and commits are English. Domain terms follow `CONTEXT.md`; do not call a Thread a Session. Do not commit secrets.
+
 ## Agent skills
 
 ### Issue tracker
