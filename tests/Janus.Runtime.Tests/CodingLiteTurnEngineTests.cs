@@ -117,7 +117,7 @@ public class CodingLiteTurnEngineTests
         var approvals = new ApprovalGate();
         approvals.Grant("t1", ApprovalKind.RunCommand);
         var engine = new CodingLiteTurnEngine(
-            new CommandThenDoneChatClient("ping -n 20 127.0.0.1"),
+            new CommandThenDoneChatClient(OperatingSystem.IsWindows() ? "ping -n 20 127.0.0.1" : "sleep 20"),
             tools: new WorkspaceToolLimits(400, 32 * 1024, 256 * 1024));
         var request = new TurnRequest("t1", "turn1", workspace, "hang", new CodingLiteMode());
         var events = new List<RuntimeEvent>();

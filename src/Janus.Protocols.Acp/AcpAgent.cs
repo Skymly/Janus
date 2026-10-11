@@ -535,20 +535,22 @@ public sealed class AcpAgent : IDisposable
         catch
         {
             _clientReplies.TryRemove(requestId, out _);
+            _client.ResolveApproval(sessionId, approvalId, Janus.Runtime.ApprovalDecision.Decline);
             return;
         }
 
         var outcome = reply["result"]?["outcome"];
         if (outcome?["outcome"]?.GetValue<string>() != "selected")
         {
+            _client.ResolveApproval(sessionId, approvalId, Janus.Runtime.ApprovalDecision.Decline);
             return;
         }
 
         var decision = ActionProjector.ToDecision(outcome["optionId"]?.GetValue<string>());
-        if (decision is { } value)
-        {
-            _client.ResolveApproval(sessionId, approvalId, value);
-        }
+        _client.ResolveApproval(
+            sessionId,
+            approvalId,
+            decision ?? Janus.Runtime.ApprovalDecision.Decline);
     }
 
     private object SessionGate(string sessionId) => _sessionGates.GetOrAdd(sessionId, _ => new object());

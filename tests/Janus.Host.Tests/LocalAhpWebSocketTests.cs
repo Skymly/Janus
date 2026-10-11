@@ -90,6 +90,35 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
+    public async Task BrowserOriginHandshakeIsRejected()
+    {
+        var (data, _, port) = NewEndpoint("ws-origin");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        var stream = tcp.GetStream();
+        var key = Convert.ToBase64String(Guid.NewGuid().ToByteArray());
+        var request =
+            "GET / HTTP/1.1\r\n" +
+            "Host: 127.0.0.1:" + port + "\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Version: 13\r\n" +
+            "Sec-WebSocket-Key: " + key + "\r\n" +
+            "Origin: https://evil.example\r\n\r\n";
+        var bytes = System.Text.Encoding.ASCII.GetBytes(request);
+        await stream.WriteAsync(bytes);
+
+        var buffer = new byte[256];
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var read = await stream.ReadAsync(buffer, cts.Token);
+        var response = System.Text.Encoding.ASCII.GetString(buffer, 0, read);
+        Assert.StartsWith("HTTP/1.1 403", response, StringComparison.Ordinal);
+        Assert.DoesNotContain("101", response.Split('\n')[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task HostWritesJanusRolloutAndNeverAcpPath()
     {
         var (data, workspace, port) = NewEndpoint("ws-rollout-path");

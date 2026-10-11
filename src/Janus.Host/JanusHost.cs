@@ -27,7 +27,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             Apply(action);
         }
 
-        ThreadMcp.Rehydrate(_session, _turns);
+        DisposeClients(ThreadMcp.Rehydrate(_session, _turns));
     }
 
     public Session Snapshot => _session;
@@ -143,11 +143,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public string? ForkThread(string threadId, string turnId, out string? error)
     {
+        IReadOnlyList<IMcpClient> replaced = [];
+        string? forkedThreadId = null;
         _gate.Wait();
         try
         {
-            var forkedThreadId = Guid.NewGuid().ToString("N");
-            var forked = AhpAction.NewThreadForked(forkedThreadId, threadId, turnId);
+            var id = Guid.NewGuid().ToString("N");
+            var forked = AhpAction.NewThreadForked(id, threadId, turnId);
             var reduced = Reducer.reduce(_session, forked);
             if (reduced.IsError)
             {
@@ -156,13 +158,22 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             }
 
             Apply(forked);
+            var created = FindThread(id);
+            if (created is not null)
+            {
+                replaced = ThreadMcp.Rehydrate(created, _turns);
+            }
+
             error = null;
-            return forkedThreadId;
+            forkedThreadId = id;
         }
         finally
         {
             _gate.Release();
         }
+
+        DisposeClients(replaced);
+        return forkedThreadId;
     }
 
     public bool RollbackThread(string threadId, int n, out string? error)
