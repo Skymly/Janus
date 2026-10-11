@@ -79,7 +79,7 @@ internal static class SessionReconnect
     {
         if (args is JsonArray array)
         {
-            return string.Join(" ", array.Select(node => node?.GetValue<string>()).Where(value => !string.IsNullOrWhiteSpace(value)));
+            return Janus.Runtime.McpArguments.Encode(array);
         }
 
         return args?.GetValue<string>() ?? "";

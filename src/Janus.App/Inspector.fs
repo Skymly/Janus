@@ -21,11 +21,24 @@ let files (session: Session) threadId =
 let lastCompleted (thread: Thread) =
     thread.Turns |> List.tryFindBack (fun turn -> turn.Status = Completed)
 
+let private displayArgs (args: string) =
+    if System.String.IsNullOrEmpty args || not (args.StartsWith "[") then args
+    else
+        try
+            match System.Text.Json.JsonSerializer.Deserialize<string array>(args) with
+            | null -> args
+            | values ->
+                values
+                |> Array.map (fun value -> if value.Contains " " then "\"" + value + "\"" else value)
+                |> String.concat " "
+        with _ -> args
+
 let mcpSummary (thread: Thread) =
     thread.McpBindings
     |> List.map (fun binding ->
-        if binding.Args = "" then binding.Name + " · " + binding.Command
-        else binding.Name + " · " + binding.Command + " " + binding.Args)
+        let args = displayArgs binding.Args
+        if args = "" then binding.Name + " · " + binding.Command
+        else binding.Name + " · " + binding.Command + " " + args)
 
 let fileKey (file: FileRow) = file.TurnId + ":" + file.Path
 

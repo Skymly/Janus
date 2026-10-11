@@ -34,7 +34,7 @@ public static class ChatClientFactory
 
         if (TryCatalogChoice(resolution.Catalog, out var providerId, out var definition, out var catalogModel))
         {
-            return Bind(resolution, definition, catalogModel, envKey, envModel, envBase, providerId);
+            return Bind(resolution, definition, catalogModel, envModel, envBase, providerId);
         }
 
         if (envKey is not null)
@@ -64,7 +64,7 @@ public static class ChatClientFactory
         if (resolution.Catalog.Providers.Count == 1)
         {
             var only = resolution.Catalog.Providers.Single();
-            return Bind(resolution, only.Value, only.Value.DefaultModel, envKey, envModel, envBase, only.Key);
+            return Bind(resolution, only.Value, only.Value.DefaultModel, envModel, envBase, only.Key);
         }
 
         return null;
@@ -148,7 +148,7 @@ public static class ChatClientFactory
             string.Equals(prefixedId, providerId, StringComparison.OrdinalIgnoreCase)
                 ? prefixedModel
                 : null;
-        return Bind(resolution, definition, catalogModel ?? definition.DefaultModel, envKey, envModel, envBase, providerId);
+        return Bind(resolution, definition, catalogModel ?? definition.DefaultModel, envModel, envBase, providerId);
     }
 
     private static bool TryCatalogChoice(
@@ -188,7 +188,6 @@ public static class ChatClientFactory
         ProviderResolution resolution,
         ProviderDefinition definition,
         string? catalogModel,
-        string? envKey,
         string? envModel,
         string? envBase,
         string providerId)
@@ -199,8 +198,7 @@ public static class ChatClientFactory
             ?? definition.DefaultModel
             ?? definition.Models.Keys.FirstOrDefault()
             ?? Discover(resolution, baseUrl);
-        var key = envKey
-            ?? ProviderCatalog.Expand(definition.ApiKey, resolution.Env)
+        var key = ProviderCatalog.Expand(definition.ApiKey, resolution.Env)
             ?? First(resolution, definition.EnvNames.ToArray())
             ?? (ProviderCatalog.IsLoopback(baseUrl) ? LocalApiKey : null);
         if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model))

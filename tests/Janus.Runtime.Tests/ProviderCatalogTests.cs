@@ -156,7 +156,7 @@ public class ProviderCatalogTests
         var settings = ChatClientFactory.Resolve(ProviderResolution.Isolated(env, LmStudioCatalog()));
         Assert.Equal("other-model", settings!.Model);
         Assert.Equal("http://127.0.0.1:5678/v1", settings.BaseUrl);
-        Assert.Equal("override-key", settings.ApiKey);
+        Assert.Equal(ChatClientFactory.LocalApiKey, settings.ApiKey);
     }
 
     [Fact]
@@ -323,6 +323,78 @@ public class ProviderCatalogTests
             """);
         var env = new Dictionary<string, string?> { ["MiniMax"] = "sk-minimax" };
         Assert.Null(ChatClientFactory.Resolve(ProviderResolution.Isolated(env, catalog)));
+    }
+
+    [Fact]
+    public void CatalogProviderDoesNotReceiveJanusApiKey()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "model": "acme/qwen",
+              "providers": {
+                "acme": {
+                  "baseUrl": "https://llm.acme.example/v1",
+                  "apiKey": "provider-key",
+                  "model": "qwen"
+                }
+              }
+            }
+            """);
+        var env = new Dictionary<string, string?>
+        {
+            ["JANUS_API_KEY"] = "sk-env",
+            ["OPENAI_API_KEY"] = "sk-openai"
+        };
+        var settings = ChatClientFactory.Resolve(ProviderResolution.Isolated(env, catalog));
+        Assert.Equal("provider-key", settings!.ApiKey);
+        Assert.Equal("https://llm.acme.example/v1", settings.BaseUrl);
+    }
+
+    [Fact]
+    public void RemoteCatalogWithoutItsOwnKeyDoesNotFallBackToJanusApiKey()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "model": "acme/qwen",
+              "providers": {
+                "acme": {
+                  "baseUrl": "https://llm.acme.example/v1",
+                  "model": "qwen"
+                }
+              }
+            }
+            """);
+        var env = new Dictionary<string, string?> { ["JANUS_API_KEY"] = "sk-env" };
+        Assert.Null(ChatClientFactory.Resolve(ProviderResolution.Isolated(env, catalog)));
+    }
+
+    [Fact]
+    public void EnvPlaceholderMustBeTheWholeValue()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "providers": {
+                "acme": {
+                  "baseUrl": "https://llm.acme.example/v1",
+                  "apiKey": "prefix-{env:ACME_API_KEY}",
+                  "model": "qwen"
+                }
+              }
+            }
+            """);
+        var env = new Dictionary<string, string?> { ["ACME_API_KEY"] = "from-env" };
+        var settings = ChatClientFactory.Resolve(ProviderResolution.Isolated(env, catalog));
+        Assert.Equal("prefix-{env:ACME_API_KEY}", settings!.ApiKey);
+    }
+
+    [Fact]
+    public void LoopbackRejectsUserInfoAndDottedLookalikes()
+    {
+        Assert.False(ProviderCatalog.IsLoopback("http://evil.example@127.0.0.1/v1"));
+        Assert.False(ProviderCatalog.IsLoopback("http://127.0.0.1.evil.example/v1"));
+        Assert.False(ProviderCatalog.IsLoopback("http://localhost.evil.example/v1"));
+        Assert.True(ProviderCatalog.IsLoopback("http://127.0.0.1:1234/v1"));
+        Assert.True(ProviderCatalog.IsLoopback("http://localhost/v1"));
     }
 
     private static ProviderCatalog LmStudioCatalog() =>

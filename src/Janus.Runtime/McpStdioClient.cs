@@ -44,10 +44,7 @@ public sealed class McpStdioClient : IMcpClient
             StandardOutputEncoding = utf8,
             StandardErrorEncoding = utf8
         };
-        if (!string.IsNullOrWhiteSpace(arguments))
-        {
-            start.Arguments = arguments;
-        }
+        McpArguments.Apply(start, arguments);
 
         var process = Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start MCP server: " + command);
