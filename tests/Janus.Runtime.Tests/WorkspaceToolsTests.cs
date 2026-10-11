@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Janus.Runtime;
 
 namespace Janus.Runtime.Tests;
@@ -142,6 +143,153 @@ public class WorkspaceToolsTests
         Assert.True(approvals.TryResolve(events.OfType<ApprovalRequestedEvent>().Single().ApprovalId, false));
         Assert.Equal("User declined the command.", await run);
         Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Declined);
+    }
+
+    [Fact]
+    public async Task JunctionInsideWorkspaceIsRejected()
+    {
+        var parent = TempParent();
+        var workspace = Path.Combine(parent, "ws");
+        var outside = Path.Combine(parent, "outside");
+        Directory.CreateDirectory(workspace);
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "secret");
+        var link = Path.Combine(workspace, "link");
+        CreateJunction(link, outside);
+        try
+        {
+            var tools = ToolsFor(workspace);
+            Assert.Throws<InvalidOperationException>(() => tools.ReadFile(Path.Combine("link", "secret.txt")));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteFileAsync(Path.Combine("link", "pwned.txt"), "pwned"));
+            Assert.False(File.Exists(Path.Combine(outside, "pwned.txt")));
+        }
+        finally
+        {
+            DeleteLink(link);
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SymlinkInsideWorkspaceIsRejected()
+    {
+        var parent = TempParent();
+        var workspace = Path.Combine(parent, "ws");
+        var outside = Path.Combine(parent, "outside");
+        Directory.CreateDirectory(workspace);
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "secret");
+        var link = Path.Combine(workspace, "link");
+        Directory.CreateSymbolicLink(link, outside);
+        var fileLink = Path.Combine(workspace, "secret.txt");
+        File.CreateSymbolicLink(fileLink, Path.Combine(outside, "secret.txt"));
+        try
+        {
+            var tools = ToolsFor(workspace);
+            Assert.Throws<InvalidOperationException>(() => tools.ReadFile(Path.Combine("link", "secret.txt")));
+            Assert.Throws<InvalidOperationException>(() => tools.ReadFile("secret.txt"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteFileAsync(Path.Combine("link", "pwned.txt"), "pwned"));
+            Assert.False(File.Exists(Path.Combine(outside, "pwned.txt")));
+        }
+        finally
+        {
+            DeleteLink(link);
+            File.Delete(fileLink);
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CommandCwdIsCanonicalWorkspace()
+    {
+        var parent = TempParent();
+        var workspace = Path.Combine(parent, "ws");
+        var outside = Path.Combine(parent, "outside");
+        Directory.CreateDirectory(workspace);
+        Directory.CreateDirectory(outside);
+        var link = Path.Combine(workspace, "link");
+        CreateJunction(link, outside);
+        try
+        {
+            var tools = ToolsFor(workspace);
+            var output = await tools.RunCommandAsync("cd");
+            Assert.Equal(WorkspacePath.CanonicalDirectory(workspace), output.Trim(), StringComparer.OrdinalIgnoreCase);
+            Assert.NotEqual(WorkspacePath.CanonicalDirectory(outside), output.Trim(), StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteLink(link);
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task JunctionWorkspaceUsesItsTargetAsTheBoundary()
+    {
+        var parent = TempParent();
+        var outside = Path.Combine(parent, "outside");
+        var sibling = Path.Combine(parent, "sibling");
+        Directory.CreateDirectory(outside);
+        Directory.CreateDirectory(sibling);
+        File.WriteAllText(Path.Combine(outside, "inside.txt"), "inside");
+        File.WriteAllText(Path.Combine(sibling, "nope.txt"), "nope");
+        var link = Path.Combine(parent, "link");
+        CreateJunction(link, outside);
+        try
+        {
+            var tools = ToolsFor(link);
+            Assert.Equal(WorkspacePath.CanonicalDirectory(outside), WorkspacePath.CanonicalDirectory(link), StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("inside", tools.ReadFile("inside.txt"));
+            Assert.Throws<InvalidOperationException>(() => tools.ReadFile(Path.Combine("..", "sibling", "nope.txt")));
+            var output = await tools.RunCommandAsync("cd");
+            Assert.Equal(WorkspacePath.CanonicalDirectory(outside), output.Trim(), StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteLink(link);
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    private static WorkspaceTools ToolsFor(string workspace)
+    {
+        var request = new TurnRequest("t1", "turn1", workspace, "task", new CodingLiteMode());
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        approvals.Grant("t1", ApprovalKind.RunCommand);
+        return new WorkspaceTools(request, approvals, _ => Task.CompletedTask, CancellationToken.None);
+    }
+
+    private static string TempParent() =>
+        Path.Combine(Path.GetTempPath(), "janus-link-" + Guid.NewGuid().ToString("N"));
+
+    private static void CreateJunction(string link, string target)
+    {
+        var start = new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c mklink /J \"" + link + "\" \"" + target + "\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start mklink.");
+        var stdout = process.StandardOutput.ReadToEnd();
+        var stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException(stdout + stderr);
+        }
+    }
+
+    private static void DeleteLink(string link)
+    {
+        if (Directory.Exists(link))
+        {
+            Directory.Delete(link, recursive: false);
+        }
     }
 
     private static (string Workspace, TurnRequest Request, ApprovalGate Approvals, List<RuntimeEvent> Events, WorkspaceTools Tools) Create()
