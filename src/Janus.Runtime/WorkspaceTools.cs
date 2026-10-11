@@ -140,7 +140,7 @@ public sealed class WorkspaceTools
         {
             FileName = "cmd.exe",
             Arguments = "/c " + command,
-            WorkingDirectory = _request.Workspace,
+            WorkingDirectory = WorkspacePath.CanonicalDirectory(_request.Workspace),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
