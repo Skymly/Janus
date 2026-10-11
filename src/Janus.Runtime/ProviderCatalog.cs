@@ -142,8 +142,15 @@ public sealed record ProviderCatalog(
     internal static bool IsLmStudioOrigin(Uri uri) =>
         IsLoopback(uri) && uri.Port == 1234;
 
-    internal static bool IsLoopback(Uri uri) =>
-        uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsLoopback(Uri uri)
+    {
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string? TryLoadedLmStudioModel(HttpClient http, string origin)
     {
