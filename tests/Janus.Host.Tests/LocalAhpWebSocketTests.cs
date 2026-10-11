@@ -134,6 +134,26 @@ public class LocalAhpWebSocketTests
         Assert.DoesNotContain("acp", LocalAhp.DefaultDataDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task MalformedJsonDoesNotDropTheConnection()
+    {
+        var (data, _, port) = NewEndpoint("ws-bad-json");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        using var socket = new System.Net.WebSockets.ClientWebSocket();
+        await socket.ConnectAsync(new Uri("ws://127.0.0.1:" + port + "/"), CancellationToken.None);
+        var bad = System.Text.Encoding.UTF8.GetBytes("{");
+        await socket.SendAsync(bad, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+        var request = System.Text.Encoding.UTF8.GetBytes(AhpJson.Request(7, AhpMethods.Initialize, null));
+        await socket.SendAsync(request, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+
+        var buffer = new byte[4096];
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var received = await socket.ReceiveAsync(buffer, cts.Token);
+        var response = System.Text.Encoding.UTF8.GetString(buffer, 0, received.Count);
+        Assert.Equal(System.Net.WebSockets.WebSocketState.Open, socket.State);
+        Assert.Contains("\"id\":7", response, StringComparison.Ordinal);
+    }
+
     private static (string Data, string Workspace, int Port) NewEndpoint(string label)
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-" + label + "-" + Guid.NewGuid().ToString("N"));

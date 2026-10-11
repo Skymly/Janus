@@ -152,7 +152,16 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 return;
             }
 
-            var message = JsonNode.Parse(text);
+            JsonNode? message;
+            try
+            {
+                message = JsonNode.Parse(text);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                continue;
+            }
+
             var method = message?["method"]?.GetValue<string>();
             var id = AhpJson.ReadId(message);
             if (string.IsNullOrEmpty(method) || id is null)
