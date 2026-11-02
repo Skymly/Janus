@@ -6,7 +6,7 @@ General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, A
 
 ## Run desktop
 
-First instance becomes Host and binds `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). A second App process attaches as another AHP client. One rollout: `%AppData%\Janus\rollout.jsonl`.
+First instance becomes Host and binds `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). It writes a random token to `%AppData%\Janus\ahp-token` and accepts that value for the process lifetime. A second App process, `janus acp`, and any other AHP client read that file and send it as `token` on `initialize`. A missing or wrong token is rejected. The file does not stop a process running as the same user. One rollout: `%AppData%\Janus\rollout.jsonl`.
 
 Fake model (UI and approval flow):
 
@@ -49,7 +49,7 @@ dotnet run --project src/Janus.Cli -- host
 dotnet run --project src/Janus.Cli -- acp
 ```
 
-Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the running Host when the port is taken; otherwise it starts Host in-process. It does not write `%AppData%\Janus\acp\`.
+Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the running Host when the port is taken; otherwise it starts Host in-process. An attaching client reads `%AppData%\Janus\ahp-token` immediately before `initialize`. It does not write `%AppData%\Janus\acp\`.
 
 ## Test
 

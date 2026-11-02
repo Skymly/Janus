@@ -29,7 +29,7 @@ public static class LocalAhp
             return HostAsync(dataDirectory, engine, listener, port);
         }
 
-        return AttachAsync(port, cancellationToken);
+        return AttachAsync(dataDirectory, port, cancellationToken);
     }
 
     public static Task<LocalAhpSession> ListenAsync(
@@ -105,26 +105,61 @@ public static class LocalAhp
         TcpListener listener,
         int port)
     {
-        var host = new JanusHost(dataDirectory, engine);
-        var server = new AhpWebSocketServer(host, listener);
+        JanusHost host;
+        string token;
+        try
+        {
+            host = new JanusHost(dataDirectory, engine);
+            token = AhpToken.WriteNew(dataDirectory);
+        }
+        catch
+        {
+            listener.Stop();
+            throw;
+        }
+
+        var server = new AhpWebSocketServer(host, listener, token);
         server.Start();
         return Task.FromResult(new LocalAhpSession(host, host, ownsHost: true, server, port));
     }
 
-    private static async Task<LocalAhpSession> AttachAsync(int port, CancellationToken cancellationToken)
+    private static async Task<LocalAhpSession> AttachAsync(
+        string dataDirectory,
+        int port,
+        CancellationToken cancellationToken)
     {
-        try
+        const int attempts = 20;
+        Exception? last = null;
+        for (var attempt = 1; attempt <= attempts; attempt++)
         {
-            var client = await WebSocketAhpClient.ConnectAsync(port, cancellationToken).ConfigureAwait(false);
-            return new LocalAhpSession(client, host: null, ownsHost: false, server: null, port);
+            try
+            {
+                var client = await WebSocketAhpClient.ConnectAsync(port, dataDirectory, cancellationToken)
+                    .ConfigureAwait(false);
+                return new LocalAhpSession(client, host: null, ownsHost: false, server: null, port);
+            }
+            catch (InvalidOperationException ex) when (IsTokenStartupFailure(ex) && attempt < attempts)
+            {
+                last = ex;
+                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    $"Port {port} is in use and is not a Janus host. {DescribeOccupant(port)}",
+                    ex);
+            }
         }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                $"Port {port} is in use and is not a Janus host. {DescribeOccupant(port)}",
-                ex);
-        }
+
+        throw last ?? new InvalidOperationException("AHP token rejected.");
     }
+
+    private static bool IsTokenStartupFailure(InvalidOperationException ex) =>
+        ex.Message is "AHP token file is missing." or "AHP token file is empty." or "AHP token rejected.";
 
     private static bool TryBind(int port, out TcpListener listener)
     {

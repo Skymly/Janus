@@ -10,7 +10,7 @@ dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQuali
 
 Live MiniMax and LmStudio tests stay on the developer machine. Do not run them in CI. CI runs the filtered command above on `windows-latest`.
 
-`JANUS_FAKE=1` forces the scripted engine. The Host binds `127.0.0.1`. `JANUS_AHP_PORT` defaults to 8741. The rollout and `providers.json` live under `%AppData%\Janus`.
+`JANUS_FAKE=1` forces the scripted engine. The Host binds `127.0.0.1`. `JANUS_AHP_PORT` defaults to 8741. The rollout, `providers.json`, and `ahp-token` live under `%AppData%\Janus`. Attach clients send that token on AHP `initialize`. A missing or wrong token is rejected.
 
 ## Conventions
 
