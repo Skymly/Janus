@@ -318,7 +318,22 @@ public class LocalAhpWebSocketTests
             socket,
             AhpJson.Request(4, AhpMethods.ThreadCreate, new { title = "Nope", workspace, mode = "coding" }));
         Assert.Contains("initialize first.", created, StringComparison.Ordinal);
-        Assert.Single(hostSide.Client.Snapshot.Threads);
+
+        hostSide.Client.CreateThread("After deauth", workspace);
+        using (var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(400)))
+        {
+            try
+            {
+                var leaked = await socket.ReceiveAsync(new byte[4096], quiet.Token);
+                throw new InvalidOperationException(
+                    "Deauthenticated client still received " + leaked.Count + " bytes.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        Assert.Equal(2, hostSide.Client.Snapshot.Threads.Length);
     }
 
 

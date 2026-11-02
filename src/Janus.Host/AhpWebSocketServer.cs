@@ -55,7 +55,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
         lock (_connections)
         {
-            connections = _connections.Where(connection => connection.Subscribed).ToArray();
+            connections = _connections.Where(connection => connection.Authenticated && connection.Subscribed).ToArray();
         }
 
         var payload = AhpJson.Notification("action", notice);
@@ -197,6 +197,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             if (!AhpToken.Matches(_token, ReadToken(@params)))
             {
                 connection.Authenticated = false;
+                connection.Subscribed = false;
                 return OkResult.Fail("AHP token rejected.");
             }
 
