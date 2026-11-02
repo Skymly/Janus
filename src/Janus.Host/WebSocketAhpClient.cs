@@ -33,16 +33,47 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         _webSocket = webSocket;
     }
 
-    public static async Task<WebSocketAhpClient> ConnectAsync(int port, CancellationToken cancellationToken)
+    public static async Task<WebSocketAhpClient> ConnectAsync(
+        int port,
+        string dataDirectory,
+        CancellationToken cancellationToken)
     {
+        var token = AhpToken.Read(dataDirectory);
         var socket = new ClientWebSocket();
-        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+
         var client = new WebSocketAhpClient(socket);
         client._receive = Task.Run(() => client.ReceiveLoopAsync(client._cts.Token), cancellationToken);
-        await client.SendRequestAsync("initialize", new { protocolVersion = AhpJson.ProtocolVersion }, cancellationToken)
-            .ConfigureAwait(false);
-        await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
-        return client;
+        try
+        {
+            var initialized = await client.SendRequestAsync(
+                    AhpMethods.Initialize,
+                    new { protocolVersion = AhpJson.ProtocolVersion, token },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (initialized?["ok"]?.GetValue<bool>() == false)
+            {
+                var error = initialized?["error"]?.GetValue<string>();
+                throw new InvalidOperationException(
+                    string.IsNullOrWhiteSpace(error) ? "AHP token rejected." : error);
+            }
+
+            await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     public Session Snapshot

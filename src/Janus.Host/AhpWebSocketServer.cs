@@ -14,6 +14,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 {
     private readonly JanusHost _host;
     private readonly TcpListener _listener;
+    private readonly string _token;
     private readonly CancellationTokenSource _cts = new();
     private readonly List<Connection> _connections = [];
     private readonly object _sync = new();
@@ -22,10 +23,16 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     private Task? _accept;
     private bool _disposed;
 
-    public AhpWebSocketServer(JanusHost host, TcpListener listener)
+    public AhpWebSocketServer(JanusHost host, TcpListener listener, string token)
     {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new ArgumentException("AHP token is required.", nameof(token));
+        }
+
         _host = host;
         _listener = listener;
+        _token = token;
         _snapshot = host.Snapshot;
         host.ActionApplied += OnActionApplied;
     }
@@ -187,7 +194,19 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     {
         if (method == AhpMethods.Initialize)
         {
+            if (!AhpToken.Matches(_token, ReadToken(@params)))
+            {
+                connection.Authenticated = false;
+                return OkResult.Fail("AHP token rejected.");
+            }
+
+            connection.Authenticated = true;
             return new InitializeResult { SessionId = _host.Snapshot.Id };
+        }
+
+        if (!connection.Authenticated)
+        {
+            return OkResult.Fail("initialize first.");
         }
 
         if (method == AhpMethods.Subscribe)
@@ -200,6 +219,16 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         }
 
         return AhpMethods.Dispatch(_host, method, @params);
+    }
+
+    private static string? ReadToken(JsonNode? @params)
+    {
+        if (@params?["token"] is not JsonValue value || !value.TryGetValue<string>(out var token))
+        {
+            return null;
+        }
+
+        return token.Trim();
     }
 
     private static async Task<WebSocket> AcceptWebSocketAsync(TcpClient tcp, CancellationToken cancellationToken)
@@ -348,6 +377,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         }
 
         public WebSocket WebSocket { get; }
+
+        public bool Authenticated { get; set; }
 
         public bool Subscribed { get; set; }
 

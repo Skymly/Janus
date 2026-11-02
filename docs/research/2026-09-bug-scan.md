@@ -52,11 +52,13 @@ Scan of Skymly/Janus (AHP host, ACP adapters, Coding/CoWork runtime). High-confi
 
 | Severity | Item | Why not patched |
 | --- | --- | --- |
-| Medium | AHP loopback has no auth token. Any **local process** (Node, another app) can still attach without `Origin` and spawn MCP. | Second-window attach is the product. A token file would need an attach-path redesign. Origin check stops the browser case. |
 | Medium | `ReadFile` has no approval. Inside a valid workspace this is by design; it was dangerous only with the prefix bypass. | Policy, not a defect after the path fix. |
 | Low | `providers.json` may store plaintext `apiKey` under `%AppData%\Janus`. | Documented local config; `{env:NAME}` expansion exists. |
 | High | `RunCommandAsync` hardcodes `cmd.exe`. Linux/macOS would throw `Win32Exception`. | Not landed. No Windows-red test, and this CI is `windows-latest`. Do not add `/bin/sh -c` until a non-Windows runner can show main-red / PR-green. |
 | Low | Junction/symlink reparse points are not resolved (`GetFullPath` ≠ final path). | OS-specific; no simple portable fix. |
+
+
+#671 later required `%AppData%\Janus\ahp-token` on AHP `initialize`. Same-user malware can still read that file. Origin rejection still only stops a browser.
 
 ## Checked and not treated as bugs
 
