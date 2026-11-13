@@ -437,6 +437,10 @@ let rec update (msg: Msg) (model: Model) =
         let closed = { model with CommandMenuOpen = false; CommandQuery = "" }
         match id with
         | "new-thread" -> update NewThread closed
+        | "rename-thread" ->
+            match closed.SelectedThreadId with
+            | Some threadId -> update (StartRename threadId) closed
+            | None -> { closed with Status = "Create a thread first." }, Cmd.none
         | "toggle-rail" -> update ToggleRail closed
         | "toggle-workspace" -> update ToggleWorkspace closed
         | "toggle-bottom" -> update ToggleBottom closed
@@ -1392,6 +1396,11 @@ let view (model: Model) dispatch =
                 args.Handled <- true
                 match model.SelectedThreadId with
                 | Some threadId -> dispatch (TogglePin threadId)
+                | None -> ()
+            elif CommandMenu.isRename args.Key args.KeyModifiers then
+                args.Handled <- true
+                match model.SelectedThreadId with
+                | Some threadId -> dispatch (StartRename threadId)
                 | None -> ()
             elif Chrome.isToggleWorkspace args.Key args.KeyModifiers then
                 args.Handled <- true

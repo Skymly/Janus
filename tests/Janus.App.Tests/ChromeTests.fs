@@ -181,7 +181,11 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
 [<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(8, CommandMenu.catalog.Length)
+        Assert.Equal(9, CommandMenu.catalog.Length)
+        Assert.Equal("Rename thread", (CommandMenu.filtered "rename").Head.Title)
+        Assert.Equal("Ctrl+Alt+R", (CommandMenu.filtered "rename").Head.Keys)
+        Assert.True(CommandMenu.isRename Key.R (KeyModifiers.Control ||| KeyModifiers.Alt))
+        Assert.False(CommandMenu.isRename Key.R KeyModifiers.Control)
         Assert.Equal("New thread", (CommandMenu.filtered "new").Head.Title)
         Assert.True(CommandMenu.filtered "browser" |> List.isEmpty)
         use harness = new Harness("janus-cmd-", ScriptedTurnEngine())
@@ -283,3 +287,30 @@ let nextAndPrevThreadFollowVisibleSidebarRows () =
         Assert.True(CommandMenu.isPrevThread Key.Tab (KeyModifiers.Control ||| KeyModifiers.Shift))
         view model ignore |> ignore
     }
+
+[<Fact>]
+let renameCommandUsesStartRenameAndDoesNotCallHost () =
+    task {
+        use harness = new Harness("janus-rename-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "Alpha" }
+        model <- fst (update SetTitle model)
+        let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
+        let rollout = File.ReadAllBytes(rolloutPath)
+        model <- fst (update ToggleCommandMenu model)
+        model <- fst (update (CommandQueryChanged "rename") model)
+        model <- fst (update (RunCommand "rename-thread") model)
+        Assert.False(model.CommandMenuOpen)
+        Assert.Equal(Some threadId, model.RenamingId)
+        Assert.Equal("Alpha", (requireThread threadId model.Client).Title)
+        Assert.True((rollout = File.ReadAllBytes(rolloutPath)))
+        model <- fst (update CancelRename model)
+        Assert.Equal(None, model.RenamingId)
+        model <- fst (update (StartRename threadId) model)
+        Assert.Equal(Some threadId, model.RenamingId)
+        Assert.Equal("Alpha", model.TitleDraft)
+        view model ignore |> ignore
+    }
+

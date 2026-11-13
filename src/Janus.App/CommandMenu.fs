@@ -10,6 +10,7 @@ type Item =
 
 let catalog =
     [ { Id = "new-thread"; Title = "New thread"; Keys = "Ctrl+N" }
+      { Id = "rename-thread"; Title = "Rename thread"; Keys = "Ctrl+Alt+R" }
       { Id = "toggle-rail"; Title = "Toggle rail"; Keys = "Ctrl+B" }
       { Id = "toggle-workspace"; Title = "Toggle workspace"; Keys = "Ctrl+Alt+B" }
       { Id = "toggle-bottom"; Title = "Toggle bottom slot"; Keys = "Ctrl+J" }
@@ -50,6 +51,9 @@ let isEscape (key: Key) = key = Key.Escape
 
 let isTogglePin (key: Key) (modifiers: KeyModifiers) =
     key = Key.P && modifiers = (KeyModifiers.Control ||| KeyModifiers.Alt)
+
+let isRename (key: Key) (modifiers: KeyModifiers) =
+    key = Key.R && modifiers = (KeyModifiers.Control ||| KeyModifiers.Alt)
 
 let jumpIndex (key: Key) (modifiers: KeyModifiers) =
     if modifiers <> KeyModifiers.Control then None
