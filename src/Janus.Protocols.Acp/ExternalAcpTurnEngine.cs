@@ -75,21 +75,39 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 
         while (!promptTask.IsCompleted)
         {
-            JsonObject? notice;
-            try
+            JsonObject? notice = null;
+            if (!client.TryTakeNotification(out notice))
             {
-                var noticeTask = client.TryReadNotificationAsync(cancellationToken);
-                var finished = await Task.WhenAny((Task)promptTask, noticeTask).ConfigureAwait(false);
-                if (ReferenceEquals(finished, promptTask))
+                using var waitCancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                try
+                {
+                    var ready = client.WaitForNotificationAsync(waitCancel.Token);
+                    var finished = await Task.WhenAny(promptTask, ready).ConfigureAwait(false);
+                    if (ReferenceEquals(finished, promptTask))
+                    {
+                        waitCancel.Cancel();
+                        try
+                        {
+                            await ready.ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+
+                        break;
+                    }
+
+                    if (!await ready.ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                }
+                catch (OperationCanceledException)
                 {
                     break;
                 }
 
-                notice = await noticeTask.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
+                client.TryTakeNotification(out notice);
             }
 
             if (notice is null)
@@ -160,10 +178,13 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             yield break;
         }
 
-        var leftover = client.TryReadNotificationAsync(CancellationToken.None);
-        if (leftover.IsCompletedSuccessfully && leftover.Result is JsonObject late &&
-            late["method"]?.GetValue<string>() == AcpMethods.SessionUpdate)
+        while (client.TryTakeNotification(out var late) && late is not null)
         {
+            if (late["method"]?.GetValue<string>() != AcpMethods.SessionUpdate)
+            {
+                continue;
+            }
+
             var text = ReadUpdateText(late);
             if (!string.IsNullOrWhiteSpace(text))
             {

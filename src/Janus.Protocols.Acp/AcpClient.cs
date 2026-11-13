@@ -70,6 +70,21 @@ public sealed class AcpClient : IAsyncDisposable
         return null;
     }
 
+    public Task<bool> WaitForNotificationAsync(CancellationToken cancellationToken) =>
+        _updates.Reader.WaitToReadAsync(cancellationToken).AsTask();
+
+    public bool TryTakeNotification(out JsonObject? notice)
+    {
+        if (_updates.Reader.TryRead(out var item))
+        {
+            notice = item;
+            return true;
+        }
+
+        notice = null;
+        return false;
+    }
+
     public async Task RespondAsync(JsonNode? id, object result, CancellationToken cancellationToken)
     {
         await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
