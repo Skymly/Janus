@@ -244,3 +244,42 @@ let pinAndArchiveStayOnThisWindowAndDoNotTouchRollout () =
         view b ignore |> ignore
     }
 
+
+[<Fact>]
+let nextAndPrevThreadFollowVisibleSidebarRows () =
+    task {
+        use harness = new Harness("janus-cycle-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let first = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "Red" }
+        model <- fst (update SetTitle model)
+        model <- { model with TitleDraft = "Blue" }
+        model <- fst (update NewThread model)
+        let second = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "Green" }
+        model <- fst (update NewThread model)
+        let third = Option.get model.SelectedThreadId
+        model <- fst (update (TogglePin second) model)
+        model <- fst (update (SelectThread first) model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update (TogglePin second) model)
+        model <- fst (update (RailFilterChanged "r") model)
+        model <- fst (update (SelectThread first) model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update PrevThread model)
+        Assert.Equal(Some first, model.SelectedThreadId)
+        model <- fst (update (RailFilterChanged "") model)
+        model <- fst (update (ToggleArchive second) model)
+        model <- fst (update (SelectThread first) model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update ToggleArchivedView model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some second, model.SelectedThreadId)
+        Assert.True(CommandMenu.isNextThread Key.Tab KeyModifiers.Control)
+        Assert.True(CommandMenu.isPrevThread Key.Tab (KeyModifiers.Control ||| KeyModifiers.Shift))
+        view model ignore |> ignore
+    }

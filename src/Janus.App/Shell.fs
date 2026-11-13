@@ -414,25 +414,15 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleBottom ->
         { model with Chrome = Chrome.toggleBottom model.Chrome }, Cmd.none
     | NextThread ->
-        let threads = model.Client.Snapshot.Threads
-        match model.SelectedThreadId, threads with
-        | _, [] -> model, Cmd.none
-        | None, thread :: _ -> update (SelectThread thread.Id) model
-        | Some id, _ ->
-            let idx = threads |> List.tryFindIndex (fun thread -> thread.Id = id) |> Option.defaultValue 0
-            let next = threads[(idx + 1) % threads.Length]
-            update (SelectThread next.Id) model
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        match ThreadRail.neighbor rows model.SelectedThreadId 1 with
+        | Some id -> update (SelectThread id) model
+        | None -> model, Cmd.none
     | PrevThread ->
-        let threads = model.Client.Snapshot.Threads
-        match model.SelectedThreadId, threads with
-        | _, [] -> model, Cmd.none
-        | None, _ ->
-            let last = threads |> List.last
-            update (SelectThread last.Id) model
-        | Some id, _ ->
-            let idx = threads |> List.tryFindIndex (fun thread -> thread.Id = id) |> Option.defaultValue 0
-            let prev = threads[(idx - 1 + threads.Length) % threads.Length]
-            update (SelectThread prev.Id) model
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        match ThreadRail.neighbor rows model.SelectedThreadId -1 with
+        | Some id -> update (SelectThread id) model
+        | None -> model, Cmd.none
     | TogglePin threadId ->
         { model with Marks = ThreadRail.togglePin threadId model.Marks }, Cmd.none
     | ToggleArchive threadId ->

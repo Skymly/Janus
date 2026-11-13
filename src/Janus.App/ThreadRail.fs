@@ -97,3 +97,18 @@ let badge (row: Row) =
     else ""
 
 let canDelete (row: Row) = not row.Running
+
+let neighbor (rows: Row list) selectedId direction =
+    match rows with
+    | [] -> None
+    | _ ->
+        let current =
+            selectedId
+            |> Option.bind (fun id -> rows |> List.tryFindIndex (fun row -> row.Id = id))
+        let index =
+            match current, direction with
+            | None, n when n < 0 -> rows.Length - 1
+            | None, _ -> 0
+            | Some i, n when n < 0 -> (i - 1 + rows.Length) % rows.Length
+            | Some i, _ -> (i + 1) % rows.Length
+        Some rows[index].Id

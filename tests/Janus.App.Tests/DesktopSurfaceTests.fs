@@ -189,3 +189,29 @@ let pinSortsSidebarAndArchiveLeavesTheDefaultRows () =
     Assert.Equal("Default", ThreadRail.archivedViewLabel true)
     Assert.Equal("Archived", ThreadRail.archivedViewLabel false)
 
+
+[<Fact>]
+let sidebarNeighborFollowsFilterPinAndArchive () =
+    let alpha = { thread "Alpha" "coding" [] [] with Id = "a" }
+    let beta = { alpha with Id = "b"; Title = "Beta" }
+    let gamma = { alpha with Id = "c"; Title = "Gamma" }
+    let session = { Session.empty with Threads = [ alpha; beta; gamma ] }
+    let marks = ThreadRail.emptyMarks |> ThreadRail.togglePin "b" |> ThreadRail.toggleArchive "b"
+    let rows = ThreadRail.rows session (Some "a") "" marks
+    Assert.Equal<string list>([ "a"; "c" ], rows |> List.map (fun row -> row.Id))
+    Assert.Equal(Some "c", ThreadRail.neighbor rows (Some "a") 1)
+    Assert.Equal(Some "a", ThreadRail.neighbor rows (Some "c") 1)
+    Assert.Equal(Some "c", ThreadRail.neighbor rows (Some "a") -1)
+    let red = { alpha with Id = "r"; Title = "Red" }
+    let blue = { alpha with Id = "u"; Title = "Blue" }
+    let green = { alpha with Id = "g"; Title = "Green" }
+    let named = { Session.empty with Threads = [ red; blue; green ] }
+    let filtered = ThreadRail.rows named (Some "u") "r" ThreadRail.emptyMarks
+    Assert.Equal<string list>([ "r"; "g" ], filtered |> List.map (fun row -> row.Id))
+    Assert.Equal(Some "g", ThreadRail.neighbor filtered (Some "r") 1)
+    Assert.Equal(Some "r", ThreadRail.neighbor filtered (Some "u") 1)
+    Assert.Equal(Some "g", ThreadRail.neighbor filtered None -1)
+    let archived = ThreadRail.rows session None "" { marks with ShowArchived = true }
+    Assert.Equal(Some "b", ThreadRail.neighbor archived None 1)
+    Assert.Equal(None, ThreadRail.neighbor [] None 1)
+
