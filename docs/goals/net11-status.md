@@ -61,12 +61,23 @@ Not in this goal: tokenizer, PTY, MCP marketplace, computer-use, model catalog, 
 
 ## Slice evidence
 
-1. Pin and Archive. Plan: docs/plans/0.88.md. Tests: pinSortsSidebarAndArchiveLeavesTheDefaultRows, pinAndArchiveStayOnThisWindowAndDoNotTouchRollout. App suite 69 passed after this slice. Filtered suite not re-run yet.
+1. Pin and Archive. Plan: docs/plans/0.88.md. Tests: pinSortsSidebarAndArchiveLeavesTheDefaultRows, pinAndArchiveStayOnThisWindowAndDoNotTouchRollout.
 2. Sidebar cycling. Plan: docs/plans/0.89.md. Tests: sidebarNeighborFollowsFilterPinAndArchive, nextAndPrevThreadFollowVisibleSidebarRows.
-3. Rename. Plan: docs/plans/0.90.md. Tests: renameCommandUsesStartRenameAndDoesNotCallHost, and the command-menu filter now expects Rename thread.
-4. Chinese shells. Plan: docs/plans/0.91.md. Tests: chineseShellsKeepCodingNamesInEnglish, composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer. CONTEXT.md shell sentences committed with this slice only.
+3. Rename. Plan: docs/plans/0.90.md. Tests: renameCommandUsesStartRenameAndDoesNotCallHost. The command-menu filter expects Rename thread.
+4. Chinese shells. Plan: docs/plans/0.91.md. Tests: chineseShellsKeepCodingNamesInEnglish, composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer. CONTEXT.md shell sentences are in that commit only.
 
-Do not treat this file as completion until every slice has a plan, a test, and a later green filtered suite.
+## Suite fix
+
+Not a fifth slice. The first post-slice filtered run failed once in externalModeWalksAcpLoopback: the Turn completed without the agent message janus-0.6. ExternalAcpTurnEngine abandoned a consuming notification read when the prompt task won WhenAny, so a queued session update could be dropped. The wait no longer consumes. Queued session updates are drained after the prompt result. Test: ExternalAgentMessageIsNotDroppedWhenThePromptResultWins.
+
+## Filtered suite after slices
+
+Same command as above, after the four slices and the suite fix.
+
+- SDK 11.0.100
+- dotnet --version 11.0.100
+- Exit code 0 on 2026-11-13
+- Ahp 71, Runtime 83, App 73, Host 115, Acp 60. Failed 0.
 
 ## Bounds
 
