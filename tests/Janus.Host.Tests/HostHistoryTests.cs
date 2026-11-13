@@ -28,8 +28,9 @@ public class HostHistoryTests
         var turn2 = host.FindThread(threadId)!.Turns[1];
         var agent = turn2.Items.OfType<Item.AgentMessage>().Last();
         Assert.Contains("janus-0.7", agent.text);
-        Assert.False(Directory.EnumerateFiles(data, "*", SearchOption.AllDirectories).Any(path =>
-            Path.GetFileName(path) != "rollout.jsonl" && File.ReadAllText(path).Contains("janus-0.7")));
+        Assert.DoesNotContain(
+            Directory.EnumerateFiles(data, "*", SearchOption.AllDirectories),
+            path => Path.GetFileName(path) != "rollout.jsonl" && File.ReadAllText(path).Contains("janus-0.7"));
     }
 
     [Fact]
