@@ -1031,6 +1031,11 @@ let view (model: Model) dispatch =
                             DockPanel.dock Dock.Top
                             StackPanel.spacing 8.
                             StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text Chrome.modeShell
+                                    TextBlock.foreground Theme.muted
+                                    TextBlock.fontSize 11.
+                                ]
                                 DockPanel.create [
                                     DockPanel.children [
                                         ComboBox.create [
@@ -1202,7 +1207,7 @@ let view (model: Model) dispatch =
                                         ]
                                     ]
                                     TextBlock.create [
-                                        TextBlock.text (headerInfo.Mode + " · " + headerInfo.Workspace)
+                                        TextBlock.text (Chrome.headerLine headerInfo (ThreadRail.modeLabel headerInfo.Mode))
                                         TextBlock.foreground Theme.muted
                                         TextBlock.fontSize 12.
                                         TextBlock.textWrapping TextWrapping.NoWrap

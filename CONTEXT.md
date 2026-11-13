@@ -9,8 +9,8 @@ Host 上可被多个 client 同时订阅的权威资源，里面有 Thread、终
 _Avoid_：把一条对话叫 Session；Thread（对话）；Connection
 
 **Thread**：
-一条用户可见的对话。对应 Codex Thread、AHP `ahp-chat:`、ACP 连接里的 session。
-_Avoid_：Chat（对内不用这个词）；Conversation；Session
+一条用户可见的对话。对应 Codex Thread、AHP `ahp-chat:`、ACP 连接里的 session。界面中文外壳是「对话」。
+_Avoid_：Chat（对内不用这个词）；Conversation；Session；会话
 
 **Turn**：
 用户一次发起、agent 做到停下来的循环。一个 Thread 同时最多一个前台 Turn。
@@ -25,8 +25,8 @@ Session 上按 Thread+Turn 聚合的文件改动，从 FileChange Item 派生。
 _Avoid_：把它做成 Item；和 FileChange 各写一份；独立 ChangesetUpserted 动作
 
 **Steer**：
-向正在跑的 Turn 追加输入，不新开 Turn。
-_Avoid_：Interrupt（取消当前 Turn）；Queue（还没开始的下一条）
+向正在跑的 Turn 追加输入，不新开 Turn。界面中文外壳是「追加」。
+_Avoid_：Interrupt（取消当前 Turn）；Queue（还没开始的下一条）；打断
 
 **Fork**：
 从一条 Thread 的某个已完成 Turn 边界复制前缀，得到独立的新 Thread。
@@ -37,8 +37,8 @@ _Avoid_：同一 Thread 上的分支指针；改写 rollout
 _Avoid_：改写或删除 jsonl；对进行中的 Turn rollback
 
 **Mode**：
-同一 Runtime 上的策略包，钉在一条 Thread 上。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。
-_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Thread 的 Mode
+同一 Runtime 上的策略包，钉在一条 Thread 上。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。界面中文外壳是「模式」；Coding / CoWork 保持英文。
+_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Thread 的 Mode；把 Coding / CoWork 译成别的产品名
 
 **Pin**：
 Thread 上的标记。只改变它在侧栏里的位置，不给这条 Thread 增加 context。

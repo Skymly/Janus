@@ -64,7 +64,7 @@ Not in this goal: tokenizer, PTY, MCP marketplace, computer-use, model catalog, 
 1. Pin and Archive. Plan: docs/plans/0.88.md. Tests: pinSortsSidebarAndArchiveLeavesTheDefaultRows, pinAndArchiveStayOnThisWindowAndDoNotTouchRollout. App suite 69 passed after this slice. Filtered suite not re-run yet.
 2. Sidebar cycling. Plan: docs/plans/0.89.md. Tests: sidebarNeighborFollowsFilterPinAndArchive, nextAndPrevThreadFollowVisibleSidebarRows.
 3. Rename. Plan: docs/plans/0.90.md. Tests: renameCommandUsesStartRenameAndDoesNotCallHost, and the command-menu filter now expects Rename thread.
-4. Not started.
+4. Chinese shells. Plan: docs/plans/0.91.md. Tests: chineseShellsKeepCodingNamesInEnglish, composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer. CONTEXT.md shell sentences committed with this slice only.
 
 Do not treat this file as completion until every slice has a plan, a test, and a later green filtered suite.
 

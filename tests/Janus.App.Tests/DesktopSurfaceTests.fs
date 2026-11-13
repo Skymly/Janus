@@ -62,7 +62,8 @@ let composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer () =
     Assert.Equal(ComposerBar.Send, ComposerBar.primary (Some idle))
     Assert.Equal(ComposerBar.Steer, ComposerBar.primary (Some busy))
     Assert.Equal(ComposerBar.Disabled, ComposerBar.primary None)
-    Assert.Equal("Steer", ComposerBar.label ComposerBar.Steer)
+    Assert.Equal("追加", ComposerBar.label ComposerBar.Steer)
+    Assert.Equal("Send", ComposerBar.label ComposerBar.Send)
     Assert.False(ComposerBar.sendEnabled ComposerBar.Disabled)
     Assert.False(ComposerBar.canQueue (Some idle) "next")
     Assert.True(ComposerBar.canQueue (Some busy) "next")
@@ -214,4 +215,20 @@ let sidebarNeighborFollowsFilterPinAndArchive () =
     let archived = ThreadRail.rows session None "" { marks with ShowArchived = true }
     Assert.Equal(Some "b", ThreadRail.neighbor archived None 1)
     Assert.Equal(None, ThreadRail.neighbor [] None 1)
+
+
+[<Fact>]
+let chineseShellsKeepCodingNamesInEnglish () =
+    Assert.Equal("对话", Chrome.tabLabel Chrome.Thread)
+    Assert.Equal("Changes", Chrome.tabLabel Chrome.Changes)
+    Assert.Equal("Plan", Chrome.tabLabel Chrome.Plan)
+    Assert.Equal("模式", Chrome.modeShell)
+    Assert.Equal("Coding", ThreadRail.modeLabel "coding")
+    Assert.Equal("CoWork", ThreadRail.modeLabel "cowork")
+    Assert.Equal("External", ThreadRail.modeLabel "external")
+    let shown = Chrome.header (Some (thread "Alpha" "coding" [] []))
+    Assert.Equal("模式 · Coding · ws", Chrome.headerLine shown (ThreadRail.modeLabel shown.Mode))
+    Assert.Equal("", Chrome.headerLine (Chrome.header None) "Coding")
+    Assert.Equal("追加", ComposerBar.label ComposerBar.Steer)
+    Assert.Equal("Send", ComposerBar.label ComposerBar.Send)
 

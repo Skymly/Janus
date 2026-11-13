@@ -15,11 +15,13 @@ type WorkspaceTab =
 
 let tabs = [ Changes; Plan; Thread ]
 
+let modeShell = "模式"
+
 let tabLabel tab =
     match tab with
     | Changes -> "Changes"
     | Plan -> "Plan"
-    | Thread -> "Thread"
+    | Thread -> "对话"
 
 type State =
     { RailOpen: bool
@@ -65,6 +67,10 @@ let header (thread: Thread option) =
     match thread with
     | None -> { Title = ""; Mode = ""; Workspace = ""; Empty = true }
     | Some t -> { Title = t.Title; Mode = t.Mode; Workspace = t.Workspace; Empty = false }
+
+let headerLine (shown: Header) modeLabel =
+    if shown.Empty then ""
+    else modeShell + " · " + modeLabel + " · " + shown.Workspace
 
 let railGesture = KeyGesture(Key.B, KeyModifiers.Control)
 let workspaceGesture = KeyGesture(Key.B, KeyModifiers.Control ||| KeyModifiers.Alt)

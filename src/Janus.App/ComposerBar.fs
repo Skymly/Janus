@@ -16,7 +16,7 @@ let primary (thread: Thread option) =
 
 let label primary =
     match primary with
-    | Steer -> "Steer"
+    | Steer -> "追加"
     | _ -> "Send"
 
 let sendEnabled primary =
