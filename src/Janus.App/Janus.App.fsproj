@@ -27,10 +27,10 @@
     <ProjectReference Include="..\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.1" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.1" />
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.1" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.1" />
+    <PackageReference Include="Avalonia" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
     <PackageReference Include="Avalonia.FuncUI" Version="2.0.0" />
     <PackageReference Include="Avalonia.FuncUI.Elmish" Version="2.0.0" />
     <PackageReference Include="Elmish" Version="5.0.2" />
