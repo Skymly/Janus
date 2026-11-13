@@ -2,7 +2,7 @@
 
 ## Build and test
 
-The projects target `net10.0`. The tree contains both F# and C# projects.
+The projects target `net11.0`. The tree contains both F# and C# projects.
 
 ```powershell
 dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"

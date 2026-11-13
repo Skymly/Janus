@@ -14,11 +14,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.303
+          dotnet-version: 11.0.x
       - name: Pin the baseline SDK
         shell: pwsh
         run: |
-          '{"sdk":{"version":"10.0.303","rollForward":"disable"}}' | Set-Content -Path global.json -Encoding ascii
+          $version = (dotnet --version).Trim()
+          "{`"sdk`":{`"version`":`"$version`",`"rollForward`":`"disable`"}}" | Set-Content -Path global.json -Encoding ascii
           dotnet --version
       - run: dotnet restore Janus.slnx
       - run: 'dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"'
