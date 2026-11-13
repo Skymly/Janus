@@ -48,6 +48,9 @@ let isToggleBottom (key: Key) (modifiers: KeyModifiers) =
 
 let isEscape (key: Key) = key = Key.Escape
 
+let isTogglePin (key: Key) (modifiers: KeyModifiers) =
+    key = Key.P && modifiers = (KeyModifiers.Control ||| KeyModifiers.Alt)
+
 let jumpIndex (key: Key) (modifiers: KeyModifiers) =
     if modifiers <> KeyModifiers.Control then None
     else

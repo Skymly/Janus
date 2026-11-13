@@ -79,16 +79,16 @@ let threadRailMarksRunningQueuedAndSelected () =
         thread "Alpha" "coding" [ turn "n1" InProgress [] ] []
     let queued = { running with Id = "q"; Title = "Beta"; Turns = []; QueuedText = [ "next" ] }
     let session = { Session.empty with Threads = [ running; queued ] }
-    let allRows = ThreadRail.rows session (Some "q") ""
+    let allRows = ThreadRail.rows session (Some "q") "" ThreadRail.emptyMarks
     Assert.Equal("running", ThreadRail.badge allRows[0])
     Assert.Equal("queued", ThreadRail.badge allRows[1])
     Assert.False(allRows[0].Selected)
     Assert.True(allRows[1].Selected)
     Assert.Equal("coding", allRows[0].Mode)
-    let alpha = ThreadRail.rows session (Some "q") "Alpha"
+    let alpha = ThreadRail.rows session (Some "q") "Alpha" ThreadRail.emptyMarks
     Assert.Equal("Alpha", alpha.Head.Title)
     Assert.Equal(1, alpha.Length)
-    Assert.Equal(1, (ThreadRail.rows session (Some "q") "be").Length)
+    Assert.Equal(1, (ThreadRail.rows session (Some "q") "be" ThreadRail.emptyMarks).Length)
     Assert.True(ThreadRail.canDelete allRows[1])
     Assert.False(ThreadRail.canDelete allRows[0])
     Assert.Equal<string list>([ "coding"; "cowork"; "external" ], ThreadRail.modeIds)
@@ -159,3 +159,33 @@ let initComposerIsEmptyAndViewRendersEmptyAndBusySurfaces () =
         model <- fst (update Send model)
         view model ignore |> ignore
     }
+
+[<Fact>]
+let pinSortsSidebarAndArchiveLeavesTheDefaultRows () =
+    let alpha = { thread "Alpha" "coding" [] [] with Id = "a" }
+    let beta = { alpha with Id = "b"; Title = "Beta" }
+    let gamma =
+        { alpha with
+            Id = "c"
+            Title = "Gamma"
+            Turns = [ turn "n1" Completed [ UserMessage("u", "keep") ] ] }
+    let session = { Session.empty with Threads = [ alpha; beta; gamma ] }
+    let pinned = ThreadRail.emptyMarks |> ThreadRail.togglePin "c"
+    let rows = ThreadRail.rows session None "" pinned
+    Assert.Equal<string list>([ "c"; "a"; "b" ], rows |> List.map (fun row -> row.Id))
+    Assert.Equal<string list>([ "a"; "b"; "c" ], session.Threads |> List.map (fun item -> item.Id))
+    Assert.Equal(1, (Option.get (session.TryThread "c")).Turns.Length)
+    Assert.Equal("pinned", ThreadRail.markText pinned "c")
+    let filtered = ThreadRail.rows session None "Alpha" pinned
+    Assert.Equal<string list>([ "a" ], filtered |> List.map (fun row -> row.Id))
+    let archived = pinned |> ThreadRail.toggleArchive "b"
+    let visible = ThreadRail.rows session None "" archived
+    Assert.Equal<string list>([ "c"; "a" ], visible |> List.map (fun row -> row.Id))
+    Assert.Empty(ThreadRail.rows session None "Beta" archived)
+    let archivedView = ThreadRail.rows session None "" { archived with ShowArchived = true }
+    Assert.Equal<string list>([ "b" ], archivedView |> List.map (fun row -> row.Id))
+    Assert.Equal("Unpin", ThreadRail.pinLabel true)
+    Assert.Equal("Archive", ThreadRail.archiveLabel false)
+    Assert.Equal("Default", ThreadRail.archivedViewLabel true)
+    Assert.Equal("Archived", ThreadRail.archivedViewLabel false)
+

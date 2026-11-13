@@ -1,5 +1,6 @@
 module Janus.App.Tests.ChromeTests
 
+open System.IO
 open Avalonia.Input
 open Xunit
 open Janus.Ahp
@@ -105,11 +106,11 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         let second = Option.get a.SelectedThreadId
         Assert.Equal("cowork", (requireThread second a.Client).Mode)
         a <- fst (update (RailFilterChanged "Alpha") a)
-        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter
+        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
         Assert.Equal(1, filtered.Length)
         Assert.Equal("Alpha", filtered.Head.Title)
         Assert.Equal("", b.RailFilter)
-        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter).Length >= 2)
+        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.Marks).Length >= 2)
         a <- fst (update (StartRename first) a)
         Assert.Equal(Some first, a.RenamingId)
         a <- { a with TitleDraft = "Alpha renamed" }
@@ -198,5 +199,48 @@ let commandMenuFiltersAndNewThreadHitsExistingMsg () =
         model <- fst (update CloseCommandMenu model)
         Assert.False(model.CommandMenuOpen)
         view model ignore |> ignore
+    }
+
+
+[<Fact>]
+let pinAndArchiveStayOnThisWindowAndDoNotTouchRollout () =
+    task {
+        use harness = new Harness("janus-pin-", ScriptedTurnEngine())
+        use other = harness.Host.Subscribe()
+        let mutable a, _ = init harness.Host harness.Workspace
+        let mutable b, _ = init other harness.Workspace
+        a <- fst (update NewThread a)
+        let first = Option.get a.SelectedThreadId
+        a <- { a with TitleDraft = "Alpha" }
+        a <- fst (update SetTitle a)
+        a <- { a with TitleDraft = "Beta" }
+        a <- fst (update NewThread a)
+        let second = Option.get a.SelectedThreadId
+        b <- fst (update Snapshot b)
+        let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
+        let rollout = File.ReadAllBytes(rolloutPath)
+        let before = requireThread second a.Client
+        Assert.False(CommandMenu.isTogglePin Key.P KeyModifiers.Control)
+        Assert.False(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Shift))
+        Assert.True(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Alt))
+        a <- fst (update (TogglePin second) a)
+        a <- fst (update (ToggleArchive first) a)
+        Assert.True((rollout = File.ReadAllBytes(rolloutPath)))
+        let after = requireThread second a.Client
+        Assert.Equal(before.Turns.Length, after.Turns.Length)
+        Assert.Equal(before.Title, after.Title)
+        Assert.Equal(before.Mode, after.Mode)
+        Assert.True(a.Client.Snapshot.TryThread first |> Option.isSome)
+        let shown = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
+        Assert.Equal(second, shown.Head.Id)
+        Assert.False(shown |> List.exists (fun row -> row.Id = first))
+        Assert.Equal(ThreadRail.emptyMarks, b.Marks)
+        let otherRows = ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.Marks
+        Assert.True(otherRows |> List.exists (fun row -> row.Id = first))
+        a <- fst (update ToggleArchivedView a)
+        let archivedRows = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
+        Assert.Equal<string list>([ first ], archivedRows |> List.map (fun row -> row.Id))
+        view a ignore |> ignore
+        view b ignore |> ignore
     }
 

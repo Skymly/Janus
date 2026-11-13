@@ -40,6 +40,14 @@ _Avoid_：改写或删除 jsonl；对进行中的 Turn rollback
 同一 Runtime 上的策略包，钉在一条 Thread 上。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。
 _Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Thread 的 Mode
 
+**Pin**：
+Thread 上的标记。只改变它在侧栏里的位置，不给这条 Thread 增加 context。
+_Avoid_：Project；把 Pin 当成另一条 Thread
+
+**Archive**：
+Thread 上的标记。让它离开默认侧栏。不是 Delete。
+_Avoid_：Delete；改写或删除 rollout
+
 **Client**：
 订阅同一 Session 的 AHP 端。一个 FuncUI 窗口和 `janus acp` 都是 Client。
 _Avoid_：把 Client 叫 Session；把 ACP 的 session 叫 Client

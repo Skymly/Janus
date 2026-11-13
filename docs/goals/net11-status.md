@@ -61,7 +61,12 @@ Not in this goal: tokenizer, PTY, MCP marketplace, computer-use, model catalog, 
 
 ## Slice evidence
 
-Not started. Do not treat this file as completion until each slice has a plan, a test, and a later green filtered suite.
+1. Pin and Archive. Plan: docs/plans/0.88.md. Tests: pinSortsSidebarAndArchiveLeavesTheDefaultRows, pinAndArchiveStayOnThisWindowAndDoNotTouchRollout. App suite 69 passed after this slice. Filtered suite not re-run yet.
+2. Not started.
+3. Not started.
+4. Not started.
+
+Do not treat this file as completion until every slice has a plan, a test, and a later green filtered suite.
 
 ## Bounds
 
