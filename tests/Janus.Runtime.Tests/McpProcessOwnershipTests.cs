@@ -8,7 +8,7 @@ public class McpProcessOwnershipTests
     [Fact]
     public async Task CodingLiteTurnEngineDisposeKillsEnvStdioChild()
     {
-        var (command, args, pidFile) = McpHangCommand.Create();
+        var (command, args, _) = McpHangCommand.Create();
         await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
@@ -19,15 +19,13 @@ public class McpProcessOwnershipTests
         try
         {
             var clients = ChatClientFactory.CreateMcpClients();
-            Assert.IsType<McpStdioClient>(Assert.Single(clients));
+            var pid = Assert.IsType<McpStdioClient>(Assert.Single(clients)).ProcessId;
             await using (var engine = new CodingLiteTurnEngine(new NoOpChatClient(), new CodingLiteMode(), clients))
             {
-                var pid = await McpHangCommand.WaitForPidAsync(pidFile);
                 Assert.True(McpHangCommand.IsAlive(pid));
             }
 
-            var finalPid = int.Parse((await File.ReadAllTextAsync(pidFile)).Trim());
-            Assert.False(McpHangCommand.IsAlive(finalPid));
+            Assert.False(McpHangCommand.IsAlive(pid));
         }
         finally
         {

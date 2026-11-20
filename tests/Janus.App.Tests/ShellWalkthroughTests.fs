@@ -21,6 +21,11 @@ let private userTexts (turn: Turn) =
         | UserMessage(_, text) -> Some text
         | _ -> None)
 
+let private requireHostThread (host: JanusHost) threadId =
+    match host.FindThread threadId with
+    | null -> failwith "Thread missing."
+    | thread -> thread
+
 [<Fact>]
 let elmishShellWalksFakeRuntime () =
     task {
@@ -791,7 +796,7 @@ type CodewordChatClient() =
     static member Reply(messages: ChatMessage seq) =
         let blob =
             messages
-            |> Seq.map (fun message -> match message.Text with null -> "" | text -> text)
+            |> Seq.map (fun message -> message.Text)
             |> String.concat " "
         if blob.Contains("janus-0.7", StringComparison.Ordinal) then
             "the codeword is janus-0.7"
@@ -1289,7 +1294,7 @@ let retryCompletedTurnStartsWithOriginalPrompt () =
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        Assert.Equal(2, resumed.FindThread(threadId).Turns.Length)
+        Assert.Equal(2, (requireHostThread resumed threadId).Turns.Length)
     }
 
 
@@ -1368,7 +1373,7 @@ let compactIdleShortThreadShowsCompaction () =
 
 type DesktopEchoChatClient() =
     let mutable called = false
-    let collect (options: ChatOptions) =
+    let collect (options: ChatOptions | null) =
         if called then
             [ TextContent("desk echo done") :> AIContent ]
         else
@@ -1376,13 +1381,15 @@ type DesktopEchoChatClient() =
             let name =
                 match options with
                 | null -> "mcp_desk_echo"
-                | o when isNull o.Tools -> "mcp_desk_echo"
                 | o ->
-                    o.Tools
-                    |> Seq.tryPick (function
-                        | :? AIFunction as fn when fn.Name = "mcp_desk_echo" -> Some fn.Name
-                        | _ -> None)
-                    |> Option.defaultValue "mcp_desk_echo"
+                    match o.Tools with
+                    | null -> "mcp_desk_echo"
+                    | tools ->
+                        tools
+                        |> Seq.tryPick (function
+                            | :? AIFunction as fn when fn.Name = "mcp_desk_echo" -> Some fn.Name
+                            | _ -> None)
+                        |> Option.defaultValue "mcp_desk_echo"
             let args = System.Collections.Generic.Dictionary<string, obj>()
             args["text"] <- "janus-0.36"
             [ FunctionCallContent("call-desk-echo", name, args) :> AIContent ]
@@ -1497,16 +1504,18 @@ let userCanCallDesktopMcpAfterHostResumeWithoutAttach () =
     }
 
 type DeskEchoWhenPresentChatClient() =
-    let collect (messages: ChatMessage seq) (options: ChatOptions) =
+    let collect (messages: ChatMessage seq) (options: ChatOptions | null) =
         let hasTool =
             match options with
             | null -> false
-            | o when isNull o.Tools -> false
             | o ->
-                o.Tools
-                |> Seq.exists (function
-                    | :? AIFunction as fn when fn.Name = "mcp_desk_echo" -> true
-                    | _ -> false)
+                match o.Tools with
+                | null -> false
+                | tools ->
+                    tools
+                    |> Seq.exists (function
+                        | :? AIFunction as fn when fn.Name = "mcp_desk_echo" -> true
+                        | _ -> false)
         let already =
             messages
             |> Seq.collect (fun message ->
@@ -1590,17 +1599,19 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
     }
 
 type TwoDeskEchoChatClient() =
-    let collect (messages: ChatMessage seq) (options: ChatOptions) =
+    let collect (messages: ChatMessage seq) (options: ChatOptions | null) =
         let toolNames =
             match options with
             | null -> Set.empty
-            | o when isNull o.Tools -> Set.empty
             | o ->
-                o.Tools
-                |> Seq.choose (function
-                    | :? AIFunction as fn when fn.Name = "mcp_desk_echo" || fn.Name = "mcp_desk2_echo" -> Some fn.Name
-                    | _ -> None)
-                |> Set.ofSeq
+                match o.Tools with
+                | null -> Set.empty
+                | tools ->
+                    tools
+                    |> Seq.choose (function
+                        | :? AIFunction as fn when fn.Name = "mcp_desk_echo" || fn.Name = "mcp_desk2_echo" -> Some fn.Name
+                        | _ -> None)
+                    |> Set.ofSeq
         let results =
             messages
             |> Seq.collect (fun message ->
@@ -1818,8 +1829,7 @@ let userCanClearQueuedNextTurnWithoutAbortingCurrent () =
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        let resumedThread = resumed.FindThread threadId
-        Assert.NotNull resumedThread
+        let resumedThread = requireHostThread resumed threadId
         Assert.Equal(1, resumedThread.Turns.Length)
         Assert.True(String.IsNullOrEmpty resumedThread.QueuedTextOrNull)
         let mutable error = null
@@ -1873,8 +1883,7 @@ let userCanDropQueuedHeadAndKeepTheRest () =
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        let resumedThread = resumed.FindThread threadId
-        Assert.NotNull resumedThread
+        let resumedThread = requireHostThread resumed threadId
         Assert.Equal(2, resumedThread.Turns.Length)
         let secondText =
             resumedThread.Turns
@@ -1941,8 +1950,7 @@ let userCanSetExistingThreadWorkspaceAndWriteThere () =
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        let resumedThread = resumed.FindThread threadId
-        Assert.NotNull resumedThread
+        let resumedThread = requireHostThread resumed threadId
         Assert.Equal(folderB, resumedThread.Workspace)
     }
 

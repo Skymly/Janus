@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using Janus.Runtime;
 using Janus.Tests.Shared;
 
 namespace Janus.Protocols.Acp.Tests;
@@ -7,26 +10,48 @@ public class AcpMcpProcessLeakTests
     [Fact]
     public async Task SessionCloseKillsStdioChild()
     {
-        var (command, argList, pidFile) = McpHangCommand.CreateWithArgList();
-        int pid;
-        await using (var fixture = await AcpPipeFixture.StartAsync())
+        var (command, argList, _) = McpHangCommand.CreateWithArgList();
+        var engine = new CaptureMcpEngine();
+        await using var fixture = await AcpPipeFixture.StartAsync(engine: engine);
+        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        var created = await fixture.RequestAsync("session/new", new
         {
-            await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
-            var created = await fixture.RequestAsync("session/new", new
+            cwd = fixture.Workspace,
+            mcpServers = new object[]
             {
-                cwd = fixture.Workspace,
-                mcpServers = new object[]
-                {
-                    new { name = "editor", command, args = argList }
-                }
-            });
+                new { name = "editor", command, args = argList }
+            }
+        });
 
-            var sessionId = created["sessionId"]!.GetValue<string>();
-            pid = await McpHangCommand.WaitForPidAsync(pidFile);
-            Assert.True(McpHangCommand.IsAlive(pid));
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var prompt = await fixture.RequestAsync("session/prompt", new
+        {
+            sessionId,
+            prompt = new[] { new { type = "text", text = "observe attached MCP client" } }
+        });
+        Assert.Equal("end_turn", prompt["stopReason"]!.GetValue<string>());
+        var client = Assert.IsType<McpStdioClient>(Assert.Single(engine.Clients));
+        Assert.Equal("editor", client.ServerName);
+        using var child = Process.GetProcessById(client.ProcessId);
+        Assert.False(child.HasExited, "The MCP child exited before session/close.");
 
-            await fixture.RequestAsync("session/close", new { sessionId });
-            Assert.False(McpHangCommand.IsAlive(pid));
+        await fixture.RequestAsync("session/close", new { sessionId });
+        Assert.True(child.HasExited, "The MCP child survived session/close.");
+    }
+
+    private sealed class CaptureMcpEngine : ITurnEngine
+    {
+        public IReadOnlyList<IMcpClient> Clients { get; private set; } = [];
+
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+            TurnRequest request,
+            ApprovalGate approvals,
+            SteerMailbox mailbox,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            Clients = request.Extra;
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            await Task.CompletedTask;
         }
     }
 }

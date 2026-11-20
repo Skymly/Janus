@@ -4,6 +4,31 @@ namespace Janus.Runtime.Tests;
 
 public class ApprovalGateTests
 {
+    [Theory]
+    [InlineData(ApprovalDecision.Accept)]
+    [InlineData(ApprovalDecision.Decline)]
+    [InlineData(ApprovalDecision.AcceptForSession)]
+    public async Task EngineWaitObservesAReplyResolvedAfterHostRegistration(ApprovalDecision decision)
+    {
+        var gate = new ApprovalGate();
+        try
+        {
+            var registered = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
+            Assert.True(gate.TryResolve("a1", decision));
+            Assert.Equal(decision, await registered);
+            Assert.False(gate.TryResolve("a1", ApprovalDecision.AcceptForSession));
+
+            var engineWait = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
+            Assert.True(engineWait.IsCompletedSuccessfully);
+            Assert.Equal(decision, await engineWait);
+            Assert.Equal(decision == ApprovalDecision.AcceptForSession, gate.IsGranted("thread-a", ApprovalKind.WriteFile));
+        }
+        finally
+        {
+            gate.CancelAll();
+        }
+    }
+
     [Fact]
     public async Task AcceptForSessionAllowsLaterWaitOnSameThreadAndKind()
     {

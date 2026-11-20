@@ -3,63 +3,65 @@ module Janus.App.HostCommand
 open System
 open Janus.Host
 
-let private finish ok (error: string) okStatus failStatus =
+let private finish ok (error: string | null) okStatus failStatus =
     if ok then
         true, okStatus
     else
-        false, if isNull error then failStatus else string error
+        match error with
+        | null -> false, failStatus
+        | message -> false, message
 
 let setTitle (client: IAhpClient) threadId title =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.SetThreadTitle(threadId, title, &error)) error "Title updated." "Could not set title."
 
 let setWorkspace (client: IAhpClient) threadId workspace =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.SetThreadWorkspace(threadId, workspace, &error)) error "Workspace updated." "Could not set workspace."
 
 let delete (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.DeleteThread(threadId, &error)) error "Thread deleted." "Could not delete thread."
 
 let compact (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.CompactThread(threadId, &error)) error "Compact started." "Could not compact."
 
 let rollbackTwo (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.RollbackThread(threadId, 2, &error)) error "Rolled back two turns." "Could not rollback."
 
 let startTurn (client: IAhpClient) threadId text =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.TryStartTurn(threadId, text, &error)) error "Turn started." "Could not start turn."
 
 let attachMcp (client: IAhpClient) threadId name command arguments =
     let server = if String.IsNullOrWhiteSpace name then "desktop" else name.Trim()
     let args = if String.IsNullOrWhiteSpace arguments then null else arguments
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.AttachThreadMcp(threadId, server, command, args, &error)) error "MCP attached." "Could not attach MCP."
 
 let clearMcp (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.ClearThreadMcp(threadId, &error)) error "MCP cleared." "Could not clear MCP."
 
 let detachMcp (client: IAhpClient) threadId name =
     let server = if String.IsNullOrWhiteSpace name then "desktop" else name.Trim()
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.DetachThreadMcp(threadId, server, &error)) error "MCP detached." "Could not detach MCP."
 
 let clearQueue (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.ClearQueue(threadId, &error)) error "Queue cleared." "Could not clear queue."
 
 let dropQueue (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.DropQueue(threadId, &error)) error "Queue dropped." "Could not drop queue."
 
 let stopTurn (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.StopTurn(threadId, &error)) error "Turn stopped." "Could not stop turn."
 
 let forgetGrant (client: IAhpClient) threadId =
-    let mutable error = null
+    let mutable error: string | null = null
     finish (client.ForgetThreadGrant(threadId, &error)) error "Grant forgotten." "Could not forget grant."

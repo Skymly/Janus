@@ -37,7 +37,8 @@ type Model =
       ComposerMenuOpen: bool
       ExpandedPatches: string list
       CommandMenuOpen: bool
-      CommandQuery: string }
+      CommandQuery: string
+      Marks: ThreadRail.Marks }
 
 type Msg =
     | Snapshot
@@ -91,6 +92,9 @@ type Msg =
     | PrevThread
     | JumpThread of int
     | ToggleBottom
+    | TogglePin of threadId: string
+    | ToggleArchive of threadId: string
+    | ToggleArchivedView
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -128,7 +132,8 @@ let init (client: IAhpClient) workspace =
       ComposerMenuOpen = false
       ExpandedPatches = []
       CommandMenuOpen = false
-      CommandQuery = "" },
+      CommandQuery = ""
+      Marks = ThreadRail.emptyMarks },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -210,7 +215,8 @@ let rec update (msg: Msg) (model: Model) =
                 SelectedThreadId = selected
                 TitleDraft = title
                 Status = status
-                Revision = model.Revision + 1 }, Cmd.none
+                Revision = model.Revision + 1
+                Marks = ThreadRail.forget threadId model.Marks }, Cmd.none
         else
             { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
@@ -408,33 +414,33 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleBottom ->
         { model with Chrome = Chrome.toggleBottom model.Chrome }, Cmd.none
     | NextThread ->
-        let threads = model.Client.Snapshot.Threads
-        match model.SelectedThreadId, threads with
-        | _, [] -> model, Cmd.none
-        | None, thread :: _ -> update (SelectThread thread.Id) model
-        | Some id, _ ->
-            let idx = threads |> List.tryFindIndex (fun thread -> thread.Id = id) |> Option.defaultValue 0
-            let next = threads[(idx + 1) % threads.Length]
-            update (SelectThread next.Id) model
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        match ThreadRail.neighbor rows model.SelectedThreadId 1 with
+        | Some id -> update (SelectThread id) model
+        | None -> model, Cmd.none
     | PrevThread ->
-        let threads = model.Client.Snapshot.Threads
-        match model.SelectedThreadId, threads with
-        | _, [] -> model, Cmd.none
-        | None, _ ->
-            let last = threads |> List.last
-            update (SelectThread last.Id) model
-        | Some id, _ ->
-            let idx = threads |> List.tryFindIndex (fun thread -> thread.Id = id) |> Option.defaultValue 0
-            let prev = threads[(idx - 1 + threads.Length) % threads.Length]
-            update (SelectThread prev.Id) model
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        match ThreadRail.neighbor rows model.SelectedThreadId -1 with
+        | Some id -> update (SelectThread id) model
+        | None -> model, Cmd.none
+    | TogglePin threadId ->
+        { model with Marks = ThreadRail.togglePin threadId model.Marks }, Cmd.none
+    | ToggleArchive threadId ->
+        { model with Marks = ThreadRail.toggleArchive threadId model.Marks }, Cmd.none
+    | ToggleArchivedView ->
+        { model with Marks = { model.Marks with ShowArchived = not model.Marks.ShowArchived } }, Cmd.none
     | JumpThread index ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
         if index >= 0 && index < rows.Length then update (SelectThread rows[index].Id) model
         else model, Cmd.none
     | RunCommand id ->
         let closed = { model with CommandMenuOpen = false; CommandQuery = "" }
         match id with
         | "new-thread" -> update NewThread closed
+        | "rename-thread" ->
+            match closed.SelectedThreadId with
+            | Some threadId -> update (StartRename threadId) closed
+            | None -> { closed with Status = "Create a thread first." }, Cmd.none
         | "toggle-rail" -> update ToggleRail closed
         | "toggle-workspace" -> update ToggleWorkspace closed
         | "toggle-bottom" -> update ToggleBottom closed
@@ -793,9 +799,17 @@ let private inspectorChildren model dispatch (thread: Thread) =
         | Chrome.Thread -> threadTab
     tabBar :: body
 
-let private threadRowMenu (row: ThreadRail.Row) dispatch =
+let private threadRowMenu (marks: ThreadRail.Marks) (row: ThreadRail.Row) dispatch =
     ContextMenu.create [
         ContextMenu.viewItems [
+            MenuItem.create [
+                MenuItem.header (ThreadRail.pinLabel (ThreadRail.isPinned marks row.Id))
+                MenuItem.onClick (fun _ -> dispatch (TogglePin row.Id))
+            ]
+            MenuItem.create [
+                MenuItem.header (ThreadRail.archiveLabel (ThreadRail.isArchived marks row.Id))
+                MenuItem.onClick (fun _ -> dispatch (ToggleArchive row.Id))
+            ]
             MenuItem.create [
                 MenuItem.header "Rename"
                 MenuItem.onClick (fun _ -> dispatch (StartRename row.Id))
@@ -809,7 +823,7 @@ let private threadRowMenu (row: ThreadRail.Row) dispatch =
     ]
 
 let private railRows model session selectedId dispatch =
-    ThreadRail.rows session selectedId model.RailFilter
+    ThreadRail.rows session selectedId model.RailFilter model.Marks
     |> List.map (fun row ->
         if model.RenamingId = Some row.Id then
             TextBox.create [
@@ -830,7 +844,7 @@ let private railRows model session selectedId dispatch =
                 Button.horizontalContentAlignment HorizontalAlignment.Left
                 Button.background (if row.Selected then Theme.selected else Theme.card)
                 Button.onClick (fun _ -> dispatch (SelectThread row.Id))
-                Button.contextMenu (threadRowMenu row dispatch)
+                Button.contextMenu (threadRowMenu model.Marks row dispatch)
                 Button.content (
                     StackPanel.create [
                         StackPanel.spacing 2.
@@ -842,9 +856,12 @@ let private railRows model session selectedId dispatch =
                             ]
                             TextBlock.create [
                                 TextBlock.text (
-                                    let badge = ThreadRail.badge row
-                                    if badge = "" then ThreadRail.modeLabel row.Mode
-                                    else ThreadRail.modeLabel row.Mode + " · " + badge)
+                                    let parts =
+                                        [ ThreadRail.modeLabel row.Mode
+                                          ThreadRail.badge row
+                                          ThreadRail.markText model.Marks row.Id ]
+                                        |> List.filter (fun part -> part <> "")
+                                    String.concat " · " parts)
                                 TextBlock.foreground Theme.muted
                                 TextBlock.fontSize 11.
                             ]
@@ -1014,6 +1031,11 @@ let view (model: Model) dispatch =
                             DockPanel.dock Dock.Top
                             StackPanel.spacing 8.
                             StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text Chrome.modeShell
+                                    TextBlock.foreground Theme.muted
+                                    TextBlock.fontSize 11.
+                                ]
                                 DockPanel.create [
                                     DockPanel.children [
                                         ComboBox.create [
@@ -1037,6 +1059,11 @@ let view (model: Model) dispatch =
                                     TextBox.placeHolderText "Filter threads"
                                     TextBox.text model.RailFilter
                                     TextBox.onTextChanged (RailFilterChanged >> dispatch)
+                                ]
+                                Button.create [
+                                    Button.content (ThreadRail.archivedViewLabel model.Marks.ShowArchived)
+                                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                                    Button.onClick (fun _ -> dispatch ToggleArchivedView)
                                 ]
                             ]
                         ]
@@ -1180,7 +1207,7 @@ let view (model: Model) dispatch =
                                         ]
                                     ]
                                     TextBlock.create [
-                                        TextBlock.text (headerInfo.Mode + " · " + headerInfo.Workspace)
+                                        TextBlock.text (Chrome.headerLine headerInfo (ThreadRail.modeLabel headerInfo.Mode))
                                         TextBlock.foreground Theme.muted
                                         TextBlock.fontSize 12.
                                         TextBlock.textWrapping TextWrapping.NoWrap
@@ -1370,6 +1397,16 @@ let view (model: Model) dispatch =
             elif CommandMenu.isToggleBottom args.Key args.KeyModifiers then
                 args.Handled <- true
                 dispatch ToggleBottom
+            elif CommandMenu.isTogglePin args.Key args.KeyModifiers then
+                args.Handled <- true
+                match model.SelectedThreadId with
+                | Some threadId -> dispatch (TogglePin threadId)
+                | None -> ()
+            elif CommandMenu.isRename args.Key args.KeyModifiers then
+                args.Handled <- true
+                match model.SelectedThreadId with
+                | Some threadId -> dispatch (StartRename threadId)
+                | None -> ()
             elif Chrome.isToggleWorkspace args.Key args.KeyModifiers then
                 args.Handled <- true
                 dispatch ToggleWorkspace

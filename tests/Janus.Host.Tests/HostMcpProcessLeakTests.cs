@@ -42,6 +42,33 @@ public class HostMcpProcessLeakTests
     }
 
     [Fact]
+    public async Task WaitForPidRetriesWhileWriterStillOwnsFile()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var pidFile = Path.Combine(Path.GetTempPath(), "janus-mcp-pid-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Task<int> waitForPid;
+            using (var writer = new FileStream(pidFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                writer.Write("12345"u8);
+                Assert.True(File.Exists(pidFile));
+                waitForPid = McpHangCommand.WaitForPidAsync(pidFile);
+            }
+
+            Assert.Equal(12345, await waitForPid);
+        }
+        finally
+        {
+            File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
     public async Task DetachThreadMcpKillsStdioChild()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-detach-" + Guid.NewGuid().ToString("N"));
@@ -103,7 +130,7 @@ public class HostMcpProcessLeakTests
     [Fact]
     public async Task HostDisposeKillsEnvStdioChild()
     {
-        var (command, args, pidFile) = McpHangCommand.Create();
+        var (command, args, _) = McpHangCommand.Create();
         await McpTestEnv.Gate.WaitAsync();
         var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
         var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
@@ -111,18 +138,15 @@ public class HostMcpProcessLeakTests
         Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", command);
         Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", args);
         Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND_2", null);
-        int pid;
         try
         {
             var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-env-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(data);
-            var engine = new CodingLiteTurnEngine(
-                new NoOpChatClient(),
-                new CodingLiteMode(),
-                ChatClientFactory.CreateMcpClients());
+            var clients = ChatClientFactory.CreateMcpClients();
+            var pid = Assert.IsType<McpStdioClient>(Assert.Single(clients)).ProcessId;
+            var engine = new CodingLiteTurnEngine(new NoOpChatClient(), new CodingLiteMode(), clients);
             await using (var host = new JanusHost(data, engine))
             {
-                pid = await McpHangCommand.WaitForPidAsync(pidFile);
                 Assert.True(McpHangCommand.IsAlive(pid));
             }
 

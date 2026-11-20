@@ -1,5 +1,6 @@
 module Janus.App.Tests.ChromeTests
 
+open System.IO
 open Avalonia.Input
 open Xunit
 open Janus.Ahp
@@ -105,11 +106,11 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         let second = Option.get a.SelectedThreadId
         Assert.Equal("cowork", (requireThread second a.Client).Mode)
         a <- fst (update (RailFilterChanged "Alpha") a)
-        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter
+        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
         Assert.Equal(1, filtered.Length)
         Assert.Equal("Alpha", filtered.Head.Title)
         Assert.Equal("", b.RailFilter)
-        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter).Length >= 2)
+        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.Marks).Length >= 2)
         a <- fst (update (StartRename first) a)
         Assert.Equal(Some first, a.RenamingId)
         a <- { a with TitleDraft = "Alpha renamed" }
@@ -180,7 +181,11 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
 [<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(8, CommandMenu.catalog.Length)
+        Assert.Equal(9, CommandMenu.catalog.Length)
+        Assert.Equal("Rename thread", (CommandMenu.filtered "rename").Head.Title)
+        Assert.Equal("Ctrl+Alt+R", (CommandMenu.filtered "rename").Head.Keys)
+        Assert.True(CommandMenu.isRename Key.R (KeyModifiers.Control ||| KeyModifiers.Alt))
+        Assert.False(CommandMenu.isRename Key.R KeyModifiers.Control)
         Assert.Equal("New thread", (CommandMenu.filtered "new").Head.Title)
         Assert.True(CommandMenu.filtered "browser" |> List.isEmpty)
         use harness = new Harness("janus-cmd-", ScriptedTurnEngine())
@@ -197,6 +202,115 @@ let commandMenuFiltersAndNewThreadHitsExistingMsg () =
         model <- fst (update ToggleCommandMenu model)
         model <- fst (update CloseCommandMenu model)
         Assert.False(model.CommandMenuOpen)
+        view model ignore |> ignore
+    }
+
+
+[<Fact>]
+let pinAndArchiveStayOnThisWindowAndDoNotTouchRollout () =
+    task {
+        use harness = new Harness("janus-pin-", ScriptedTurnEngine())
+        use other = harness.Host.Subscribe()
+        let mutable a, _ = init harness.Host harness.Workspace
+        let mutable b, _ = init other harness.Workspace
+        a <- fst (update NewThread a)
+        let first = Option.get a.SelectedThreadId
+        a <- { a with TitleDraft = "Alpha" }
+        a <- fst (update SetTitle a)
+        a <- { a with TitleDraft = "Beta" }
+        a <- fst (update NewThread a)
+        let second = Option.get a.SelectedThreadId
+        b <- fst (update Snapshot b)
+        let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
+        let rollout = File.ReadAllBytes(rolloutPath)
+        let before = requireThread second a.Client
+        Assert.False(CommandMenu.isTogglePin Key.P KeyModifiers.Control)
+        Assert.False(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Shift))
+        Assert.True(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Alt))
+        a <- fst (update (TogglePin second) a)
+        a <- fst (update (ToggleArchive first) a)
+        Assert.True((rollout = File.ReadAllBytes(rolloutPath)))
+        let after = requireThread second a.Client
+        Assert.Equal(before.Turns.Length, after.Turns.Length)
+        Assert.Equal(before.Title, after.Title)
+        Assert.Equal(before.Mode, after.Mode)
+        Assert.True(a.Client.Snapshot.TryThread first |> Option.isSome)
+        let shown = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
+        Assert.Equal(second, shown.Head.Id)
+        Assert.False(shown |> List.exists (fun row -> row.Id = first))
+        Assert.Equal(ThreadRail.emptyMarks, b.Marks)
+        let otherRows = ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.Marks
+        Assert.True(otherRows |> List.exists (fun row -> row.Id = first))
+        a <- fst (update ToggleArchivedView a)
+        let archivedRows = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
+        Assert.Equal<string list>([ first ], archivedRows |> List.map (fun row -> row.Id))
+        view a ignore |> ignore
+        view b ignore |> ignore
+    }
+
+
+[<Fact>]
+let nextAndPrevThreadFollowVisibleSidebarRows () =
+    task {
+        use harness = new Harness("janus-cycle-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let first = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "Red" }
+        model <- fst (update SetTitle model)
+        model <- { model with TitleDraft = "Blue" }
+        model <- fst (update NewThread model)
+        let second = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "Green" }
+        model <- fst (update NewThread model)
+        let third = Option.get model.SelectedThreadId
+        model <- fst (update (TogglePin second) model)
+        model <- fst (update (SelectThread first) model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update (TogglePin second) model)
+        model <- fst (update (RailFilterChanged "r") model)
+        model <- fst (update (SelectThread first) model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update PrevThread model)
+        Assert.Equal(Some first, model.SelectedThreadId)
+        model <- fst (update (RailFilterChanged "") model)
+        model <- fst (update (ToggleArchive second) model)
+        model <- fst (update (SelectThread first) model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update ToggleArchivedView model)
+        model <- fst (update NextThread model)
+        Assert.Equal(Some second, model.SelectedThreadId)
+        Assert.True(CommandMenu.isNextThread Key.Tab KeyModifiers.Control)
+        Assert.True(CommandMenu.isPrevThread Key.Tab (KeyModifiers.Control ||| KeyModifiers.Shift))
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let renameCommandUsesStartRenameAndDoesNotCallHost () =
+    task {
+        use harness = new Harness("janus-rename-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "Alpha" }
+        model <- fst (update SetTitle model)
+        let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
+        let rollout = File.ReadAllBytes(rolloutPath)
+        model <- fst (update ToggleCommandMenu model)
+        model <- fst (update (CommandQueryChanged "rename") model)
+        model <- fst (update (RunCommand "rename-thread") model)
+        Assert.False(model.CommandMenuOpen)
+        Assert.Equal(Some threadId, model.RenamingId)
+        Assert.Equal("Alpha", (requireThread threadId model.Client).Title)
+        Assert.True((rollout = File.ReadAllBytes(rolloutPath)))
+        model <- fst (update CancelRename model)
+        Assert.Equal(None, model.RenamingId)
+        model <- fst (update (StartRename threadId) model)
+        Assert.Equal(Some threadId, model.RenamingId)
+        Assert.Equal("Alpha", model.TitleDraft)
         view model ignore |> ignore
     }
 

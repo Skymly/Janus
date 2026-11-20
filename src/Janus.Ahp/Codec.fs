@@ -8,7 +8,7 @@ type ActionDto =
       Title: string
       Workspace: string
       TurnId: string
-      Text: string
+      Text: string | null
       ApprovalId: string
       Accepted: bool
       Decision: string
@@ -324,28 +324,33 @@ let toDto action =
     | ThreadGrantRevoked(threadId, kind) ->
         { emptyDto with Type = "ThreadGrantRevoked"; ThreadId = threadId; Kind = kind }
 
+let private textOrEmpty (value: string | null) =
+    match value with
+    | null -> ""
+    | text -> text
+
 let ofDto dto =
     match dto.Type with
     | "ThreadCreated" ->
         let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
         ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode)
-    | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, dto.Text)
+    | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
     | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto (actionDtoFromItem dto))
     | "ApprovalResolved" ->
         ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, parseDecision dto.Accepted dto.Decision)
     | "ApprovalDiscarded" -> ApprovalDiscarded(dto.ThreadId, dto.TurnId, dto.ApprovalId)
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
-    | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, dto.Text)
-    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId, if isNull dto.Text then "" else dto.Text)
+    | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
+    | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
     | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
-    | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, dto.Text)
+    | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, textOrEmpty dto.Text)
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
     | "ThreadWorkspaceSet" -> ThreadWorkspaceSet(dto.ThreadId, dto.Workspace)
     | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
-    | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, dto.Text)
+    | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, textOrEmpty dto.Text)
     | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
     | "ThreadMcpDetached" -> ThreadMcpDetached(dto.ThreadId, dto.Title)
     | "ThreadGrantRevoked" -> ThreadGrantRevoked(dto.ThreadId, dto.Kind)
@@ -360,7 +365,7 @@ let tryApproval item =
 type TurnDto =
     { Id: string
       Status: string
-      Error: string
+      Error: string | null
       Items: ItemDto[] }
 
 [<CLIMutable>]
@@ -375,7 +380,7 @@ type ThreadDto =
       Title: string
       Workspace: string
       Mode: string
-      ForkedFrom: string
+      ForkedFrom: string | null
       QueuedText: string
       QueuedTexts: string[]
       McpName: string
@@ -401,7 +406,7 @@ type ChangesetDto =
 [<CLIMutable>]
 type SessionDto =
     { Id: string
-      FocusedThreadId: string
+      FocusedThreadId: string | null
       Threads: ThreadDto[]
       Changesets: ChangesetDto[] }
 
@@ -431,7 +436,10 @@ let private turnFromDto (dto: TurnDto) : Turn =
     { Id = dto.Id
       Status = parseTurnStatus dto.Status
       Items = arr dto.Items |> Array.map itemFromDto |> Array.toList
-      Error = if System.String.IsNullOrEmpty dto.Error then None else Some dto.Error }
+      Error =
+        match dto.Error with
+        | null | "" -> None
+        | error -> Some error }
 
 let private threadToDto (thread: Thread) : ThreadDto =
     let mcpName, mcpCommand, mcpArgs = ThreadMcp.legacyHead thread.McpBindings
@@ -457,7 +465,10 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       Title = dto.Title
       Workspace = dto.Workspace
       Mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
-      ForkedFrom = if System.String.IsNullOrEmpty dto.ForkedFrom then None else Some dto.ForkedFrom
+      ForkedFrom =
+        match dto.ForkedFrom with
+        | null | "" -> None
+        | forkedFrom -> Some forkedFrom
       Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList
       QueuedText = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
       McpBindings =
@@ -505,5 +516,8 @@ let sessionFromDto (dto: SessionDto) : Session =
           Threads = arr dto.Threads |> Array.map threadFromDto |> Array.toList
           Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.toList
           Terminals = []
-          FocusedThreadId = if System.String.IsNullOrEmpty dto.FocusedThreadId then None else Some dto.FocusedThreadId }
+          FocusedThreadId =
+            match dto.FocusedThreadId with
+            | null | "" -> None
+            | focused -> Some focused }
 

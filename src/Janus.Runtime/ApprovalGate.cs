@@ -2,7 +2,9 @@ namespace Janus.Runtime;
 
 public sealed class ApprovalGate
 {
-    private readonly Dictionary<string, Pending> _pending = new();
+    // The Host registers before publishing; the engine may wait after the client replies.
+    // Keep the decision readable until the Turn ends.
+    private readonly Dictionary<string, Request> _requests = new();
     private readonly HashSet<(string ThreadId, ApprovalKind Kind)> _grants = [];
     private readonly object _gate = new();
 
@@ -15,19 +17,18 @@ public sealed class ApprovalGate
         TaskCompletionSource<ApprovalDecision> source;
         lock (_gate)
         {
-            if (_grants.Contains((threadId, kind)))
-            {
-                return ApprovalDecision.Accept;
-            }
-
-            if (_pending.TryGetValue(approvalId, out var existing))
+            if (_requests.TryGetValue(approvalId, out var existing))
             {
                 source = existing.Source;
+            }
+            else if (_grants.Contains((threadId, kind)))
+            {
+                return ApprovalDecision.Accept;
             }
             else
             {
                 source = new TaskCompletionSource<ApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _pending[approvalId] = new Pending(source, threadId, kind);
+                _requests[approvalId] = new Request(source, threadId, kind);
             }
         }
 
@@ -64,21 +65,20 @@ public sealed class ApprovalGate
 
     public bool TryResolve(string approvalId, ApprovalDecision decision)
     {
-        Pending? pending;
         lock (_gate)
         {
-            if (!_pending.Remove(approvalId, out pending))
+            if (!_requests.TryGetValue(approvalId, out var request) || !request.Source.TrySetResult(decision))
             {
                 return false;
             }
 
             if (decision == ApprovalDecision.AcceptForSession)
             {
-                _grants.Add((pending.ThreadId, pending.Kind));
+                _grants.Add((request.ThreadId, request.Kind));
             }
-        }
 
-        return pending.Source.TrySetResult(decision);
+            return true;
+        }
     }
 
     public void CancelAll()
@@ -86,8 +86,8 @@ public sealed class ApprovalGate
         List<TaskCompletionSource<ApprovalDecision>> sources;
         lock (_gate)
         {
-            sources = _pending.Values.Select(pending => pending.Source).ToList();
-            _pending.Clear();
+            sources = _requests.Values.Select(request => request.Source).ToList();
+            _requests.Clear();
         }
 
         foreach (var source in sources)
@@ -96,7 +96,7 @@ public sealed class ApprovalGate
         }
     }
 
-    private sealed record Pending(
+    private sealed record Request(
         TaskCompletionSource<ApprovalDecision> Source,
         string ThreadId,
         ApprovalKind Kind);
