@@ -9,61 +9,33 @@ public class ScriptedTurnEngineTests
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workspace);
-        var engine = new ScriptedTurnEngine();
         var approvals = new ApprovalGate();
         var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
-        var events = new List<RuntimeEvent>();
-
-        var mailbox = new SteerMailbox();
-        var run = Task.Run(async () =>
-        {
-            await foreach (var ev in engine.RunAsync(request, approvals, mailbox, CancellationToken.None))
-            {
-                events.Add(ev);
-            }
-        });
-
-        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.WriteFile));
-        Assert.True(approvals.TryResolve("turn1:write", true));
-
-        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.RunCommand));
-        Assert.True(approvals.TryResolve("turn1:cmd", true));
-
-        await run;
+        var events = await RunWithApprovalsAsync(request, approvals, new SteerMailbox());
+        Assert.Collection(events.OfType<ApprovalRequestedEvent>(),
+            write => Assert.Equal(ApprovalKind.WriteFile, write.Kind),
+            command => Assert.Equal(ApprovalKind.RunCommand, command.Kind));
         Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
         Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Completed);
         Assert.Contains(events, e => e is TurnCompletedEvent);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
 
-
     [Fact]
     public async Task ConsumesSteerBetweenApprovals()
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-steer-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workspace);
-        var engine = new ScriptedTurnEngine();
         var approvals = new ApprovalGate();
         var mailbox = new SteerMailbox();
         var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
-        var events = new List<RuntimeEvent>();
-
-        var run = Task.Run(async () =>
+        var events = await RunWithApprovalsAsync(request, approvals, mailbox, pending =>
         {
-            await foreach (var ev in engine.RunAsync(request, approvals, mailbox, CancellationToken.None))
+            if (pending.Kind == ApprovalKind.WriteFile)
             {
-                events.Add(ev);
+                mailbox.Post("please mention STEER-TOKEN");
             }
         });
-
-        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.WriteFile));
-        mailbox.Post("please mention STEER-TOKEN");
-        Assert.True(approvals.TryResolve("turn1:write", true));
-
-        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.RunCommand));
-        Assert.True(approvals.TryResolve("turn1:cmd", true));
-
-        await run;
         Assert.Contains(events, e => e is AgentMessageEvent message && message.Text.Contains("STEER-TOKEN"));
     }
 
@@ -72,28 +44,16 @@ public class ScriptedTurnEngineTests
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-runtime-grant-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workspace);
-        var engine = new ScriptedTurnEngine();
         var approvals = new ApprovalGate();
         approvals.Grant("t1", ApprovalKind.WriteFile);
         var request = new TurnRequest("t1", "turn1", workspace, "edit readme", new CodingLiteMode());
-        var events = new List<RuntimeEvent>();
-
-        var run = Task.Run(async () =>
-        {
-            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
-            {
-                events.Add(ev);
-            }
-        });
-
-        await WaitFor(() => events.OfType<ApprovalRequestedEvent>().Any(e => e.Kind == ApprovalKind.RunCommand));
-        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent requested && requested.Kind == ApprovalKind.WriteFile);
-        Assert.True(approvals.TryResolve("turn1:cmd", true));
-
-        await run;
+        var events = await RunWithApprovalsAsync(request, approvals, new SteerMailbox());
+        var pending = Assert.Single(events.OfType<ApprovalRequestedEvent>());
+        Assert.Equal(ApprovalKind.RunCommand, pending.Kind);
         Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
     }
+
     [Fact]
     public async Task EmitsPlanBeforeAndAfterFileChange()
     {
@@ -127,17 +87,27 @@ public class ScriptedTurnEngineTests
         Assert.True(firstPlan >= 0 && firstPlan < file && file < secondPlan);
     }
 
-    private static async Task WaitFor(Func<bool> condition)
+    private static async Task<List<RuntimeEvent>> RunWithApprovalsAsync(
+        TurnRequest request,
+        ApprovalGate approvals,
+        SteerMailbox mailbox,
+        Action<ApprovalRequestedEvent>? beforeResolve = null)
     {
-        var start = DateTime.UtcNow;
-        while (!condition())
+        var engine = new ScriptedTurnEngine();
+        var events = new List<RuntimeEvent>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await foreach (var ev in engine.RunAsync(request, approvals, mailbox, timeout.Token))
         {
-            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(5))
+            events.Add(ev);
+            if (ev is ApprovalRequestedEvent pending)
             {
-                throw new TimeoutException("Condition not met.");
+                // The Host registers the approval before publishing it to clients.
+                _ = approvals.WaitAsync(pending.ThreadId, pending.Kind, pending.ApprovalId, timeout.Token);
+                beforeResolve?.Invoke(pending);
+                Assert.True(approvals.TryResolve(pending.ApprovalId, true));
             }
-
-            await Task.Delay(20);
         }
+
+        return events;
     }
 }
