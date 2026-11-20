@@ -2,7 +2,7 @@
 
 General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, ACP adapters.
 
-0.87 shipped as `v0.87.0` — see [docs/plans/0.87.md](docs/plans/0.87.md). Current target: none. 0.86 is [docs/plans/0.86.md](docs/plans/0.86.md).
+0.88 shipped as `v0.88.0` — see [docs/plans/0.88.md](docs/plans/0.88.md). Current target: none. 0.87 is [docs/plans/0.87.md](docs/plans/0.87.md).
 
 ## Run desktop
 
@@ -60,7 +60,6 @@ dotnet test Janus.slnx --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!
 ## Local live model
 
 Real-model checks use MiniMax (`MiniMax` env) or a local LM Studio server on `http://127.0.0.1:1234`. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
-
 
 
 
