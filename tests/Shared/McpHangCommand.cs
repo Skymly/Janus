@@ -4,6 +4,8 @@ namespace Janus.Tests.Shared;
 
 public static class McpHangCommand
 {
+    private const int SharingViolation = unchecked((int)0x80070020);
+
     public static (string Command, string Args, string PidFile) Create()
     {
         var (command, argList, pidFile) = CreateWithArgList();
@@ -45,10 +47,17 @@ public static class McpHangCommand
         {
             if (File.Exists(pidFile))
             {
-                var text = (await File.ReadAllTextAsync(pidFile).ConfigureAwait(false)).Trim();
-                if (int.TryParse(text, out var pid) && pid > 0)
+                try
                 {
-                    return pid;
+                    var text = (await File.ReadAllTextAsync(pidFile).ConfigureAwait(false)).Trim();
+                    if (int.TryParse(text, out var pid) && pid > 0)
+                    {
+                        return pid;
+                    }
+                }
+                catch (IOException ex) when (ex.HResult == SharingViolation)
+                {
+                    // The fixture may have created the file but not closed its writer yet.
                 }
             }
 

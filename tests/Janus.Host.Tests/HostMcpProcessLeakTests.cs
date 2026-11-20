@@ -42,6 +42,33 @@ public class HostMcpProcessLeakTests
     }
 
     [Fact]
+    public async Task WaitForPidRetriesWhileWriterStillOwnsFile()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var pidFile = Path.Combine(Path.GetTempPath(), "janus-mcp-pid-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Task<int> waitForPid;
+            using (var writer = new FileStream(pidFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                writer.Write("12345"u8);
+                Assert.True(File.Exists(pidFile));
+                waitForPid = McpHangCommand.WaitForPidAsync(pidFile);
+            }
+
+            Assert.Equal(12345, await waitForPid);
+        }
+        finally
+        {
+            File.Delete(pidFile);
+        }
+    }
+
+    [Fact]
     public async Task DetachThreadMcpKillsStdioChild()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-detach-" + Guid.NewGuid().ToString("N"));
