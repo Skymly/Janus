@@ -53,6 +53,8 @@ let private isCode (role: ItemRole) =
 
 let view (block: Block) (onAccept: string -> unit) (onDecline: string -> unit) (onAcceptForThread: string -> unit) =
     let surface = block.Surface
+    // FuncUI can reuse the button for a card with a different approval ID.
+    let approvalSubscription = SubPatchOptions.OnChangeOf surface.ApprovalId
     Border.create [
         Border.background (cardBrush block)
         Border.borderBrush (if block.Pending then Theme.approvalLine else Theme.line)
@@ -105,15 +107,15 @@ let view (block: Block) (onAccept: string -> unit) (onDecline: string -> unit) (
                         StackPanel.children [
                             Button.create [
                                 Button.content "Accept"
-                                Button.onClick (fun _ -> onAccept surface.ApprovalId)
+                                Button.onClick ((fun _ -> onAccept surface.ApprovalId), approvalSubscription)
                             ]
                             Button.create [
                                 Button.content "Decline"
-                                Button.onClick (fun _ -> onDecline surface.ApprovalId)
+                                Button.onClick ((fun _ -> onDecline surface.ApprovalId), approvalSubscription)
                             ]
                             Button.create [
                                 Button.content "Accept for thread"
-                                Button.onClick (fun _ -> onAcceptForThread surface.ApprovalId)
+                                Button.onClick ((fun _ -> onAcceptForThread surface.ApprovalId), approvalSubscription)
                             ]
                         ]
                     ]
