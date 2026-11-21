@@ -138,14 +138,23 @@ public sealed class WorkspaceTools
 
         var start = new System.Diagnostics.ProcessStartInfo
         {
-            FileName = "cmd.exe",
-            Arguments = "/c " + command,
             WorkingDirectory = WorkspacePath.CanonicalDirectory(_request.Workspace),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        if (OperatingSystem.IsWindows())
+        {
+            start.FileName = "cmd.exe";
+            start.Arguments = "/c " + command;
+        }
+        else
+        {
+            start.FileName = "/bin/sh";
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(command);
+        }
 
         using var process = System.Diagnostics.Process.Start(start);
         if (process is null)

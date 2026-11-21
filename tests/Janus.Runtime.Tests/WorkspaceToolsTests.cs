@@ -109,6 +109,24 @@ public class WorkspaceToolsTests
     }
 
     [Fact]
+    public async Task ApprovedCommandRedirectsOutputToQuotedWorkspaceFile()
+    {
+        var workspace = Directory.CreateTempSubdirectory("janus-command-");
+        try
+        {
+            var tools = ToolsFor(workspace.FullName);
+            var output = await tools.RunCommandAsync("echo shell-ok>\"file with spaces.txt\"");
+
+            Assert.Equal("Completed", output);
+            Assert.Equal(["shell-ok"], File.ReadAllLines(Path.Combine(workspace.FullName, "file with spaces.txt")));
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CommandTimeoutKillsProcessAndFails()
     {
         var (_, request, approvals, events, _) = Create();
