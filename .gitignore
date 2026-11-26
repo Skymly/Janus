@@ -50,3 +50,7 @@ coverage*
 # Local scratch
 artifacts/
 
+# Local scratch directories
+.scratch/
+.Local/
+.Temp/
