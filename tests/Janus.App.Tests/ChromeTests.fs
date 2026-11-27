@@ -21,19 +21,21 @@ let private thread title mode =
       ForgottenKinds = [] }
 
 [<Fact>]
-let chromeDefaultsOpenRailAndWorkspaceWithCollapsedBottom () =
+let chromeDefaultsOpenRailWithWorkspaceAndBottomCollapsed () =
     let chrome = Chrome.defaults
     Assert.True(chrome.RailOpen)
-    Assert.True(chrome.WorkspaceOpen)
+    Assert.False(chrome.WorkspaceOpen)
     Assert.False(chrome.BottomOpen)
-    Assert.Equal(260., chrome.RailWidth)
+    Assert.Equal(244., chrome.RailWidth)
     Assert.Equal(280., chrome.WorkspaceWidth)
 
 [<Fact>]
 let chromeToggleAndClampStayOnThisWindow () =
-    let closed = Chrome.defaults |> Chrome.toggleRail |> Chrome.toggleWorkspace
+    let closed = Chrome.defaults |> Chrome.toggleRail
+    let workspaceOpened = Chrome.defaults |> Chrome.toggleWorkspace
     Assert.False(closed.RailOpen)
-    Assert.False(closed.WorkspaceOpen)
+    Assert.True(workspaceOpened.WorkspaceOpen)
+    Assert.False((workspaceOpened |> Chrome.toggleWorkspace).WorkspaceOpen)
     Assert.Equal(Chrome.minRailWidth, (Chrome.setRailWidth 10. Chrome.defaults).RailWidth)
     Assert.Equal(Chrome.minWorkspaceWidth, (Chrome.setWorkspaceWidth 10. Chrome.defaults).WorkspaceWidth)
     Assert.Equal(320., (Chrome.setRailWidth 320. Chrome.defaults).RailWidth)
@@ -62,11 +64,10 @@ let shellChromeIsPerWindowAndViewRendersClosedPanes () =
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
         Assert.True(a.Chrome.RailOpen)
-        Assert.True(a.Chrome.WorkspaceOpen)
+        Assert.False(a.Chrome.WorkspaceOpen)
         Assert.False(a.Chrome.BottomOpen)
         Assert.Equal(Chrome.defaults.RailWidth, a.Chrome.RailWidth)
         a <- fst (update ToggleRail a)
-        a <- fst (update ToggleWorkspace a)
         a <- fst (update (SetRailWidth 40.) a)
         a <- fst (update (SetWorkspaceWidth 40.) a)
         Assert.False(a.Chrome.RailOpen)
@@ -74,7 +75,7 @@ let shellChromeIsPerWindowAndViewRendersClosedPanes () =
         Assert.Equal(Chrome.minRailWidth, a.Chrome.RailWidth)
         Assert.Equal(Chrome.minWorkspaceWidth, a.Chrome.WorkspaceWidth)
         Assert.True(b.Chrome.RailOpen)
-        Assert.True(b.Chrome.WorkspaceOpen)
+        Assert.False(b.Chrome.WorkspaceOpen)
         Assert.Equal(Chrome.defaults.RailWidth, b.Chrome.RailWidth)
         view a ignore |> ignore
         view b ignore |> ignore

@@ -5,7 +5,7 @@ open Janus.Ahp
 
 let minRailWidth = 180.
 let minWorkspaceWidth = 200.
-let defaultRailWidth = 260.
+let defaultRailWidth = 244.
 let defaultWorkspaceWidth = 280.
 
 type WorkspaceTab =
@@ -33,7 +33,7 @@ type State =
 
 let defaults =
     { RailOpen = true
-      WorkspaceOpen = true
+      WorkspaceOpen = false
       BottomOpen = false
       RailWidth = defaultRailWidth
       WorkspaceWidth = defaultWorkspaceWidth
