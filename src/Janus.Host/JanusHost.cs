@@ -1,5 +1,6 @@
 using Janus.Ahp;
 using Janus.Runtime;
+using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
 using ApprovalDecision = Janus.Runtime.ApprovalDecision;
 using AhpThread = Janus.Ahp.Thread;
@@ -10,18 +11,20 @@ namespace Janus.Host;
 public sealed class JanusHost : IAhpClient, IAsyncDisposable
 {
     private readonly RolloutStore _rollout;
+    private readonly HostModelCatalog _models;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly TurnDirector _turns;
     private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
     private int _disposed;
 
-    public JanusHost(string dataDirectory, ITurnEngine engine)
+    public JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers = null)
     {
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
+        _models = new HostModelCatalog(providers);
         _session = HostResume.Replay(_rollout.ReadAll());
-        _turns = new TurnDirector(engine, () => _session, Apply, OnRuntimeEventAsync);
+        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);
@@ -220,6 +223,92 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         {
             _gate.Release();
         }
+    }
+
+    public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
+        SetThreadMark(AhpAction.NewThreadPinnedSet(threadId, pinned), out error);
+
+    public bool SetThreadArchived(string threadId, bool archived, out string? error) =>
+        SetThreadMark(AhpAction.NewThreadArchivedSet(threadId, archived), out error);
+
+    private bool SetThreadMark(AhpAction action, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            return TryCommitThreadUpdate(action, out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool TryListModels(out string[] modelIds, out string? error) => _models.TryList(out modelIds, out error);
+
+    public bool SetThreadModel(string threadId, string? modelId, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            if (modelId is not null)
+            {
+                if (thread.Mode == "external")
+                {
+                    error = "External Threads use the model selected by the external agent.";
+                    return false;
+                }
+
+                if (!_models.TryList(out var modelIds, out error))
+                {
+                    return false;
+                }
+
+                if (!modelIds.Contains(modelId, StringComparer.Ordinal))
+                {
+                    error = $"Model '{modelId}' is unavailable in the Host catalog.";
+                    return false;
+                }
+            }
+
+            var choice = modelId is null ? FSharpOption<string>.None : FSharpOption<string>.Some(modelId);
+            return TryCommitThreadUpdate(AhpAction.NewThreadModelSet(threadId, choice), out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private bool TryCommitThreadUpdate(AhpAction action, out string? error)
+    {
+        if (_disposed != 0)
+        {
+            error = "Host disposed.";
+            return false;
+        }
+
+        var reduced = Reducer.reduce(_session, action);
+        if (reduced.IsError)
+        {
+            error = Describe(reduced.ErrorValue);
+            return false;
+        }
+
+        if (!ReferenceEquals(_session, reduced.ResultValue))
+        {
+            Commit(action, reduced.ResultValue);
+        }
+
+        error = null;
+        return true;
     }
 
     public bool SetThreadWorkspace(string threadId, string workspace, out string? error)
@@ -582,8 +671,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             throw new InvalidOperationException(result.ErrorValue.ToString());
         }
 
-        _session = result.ResultValue;
+        Commit(action, result.ResultValue);
+    }
+
+    private void Commit(AhpAction action, Session session)
+    {
         _rollout.Append(action);
+        _session = session;
         foreach (var subscriber in _subscribers.ToArray())
         {
             subscriber.Receive(action, _session);

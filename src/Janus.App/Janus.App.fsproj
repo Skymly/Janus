@@ -17,6 +17,7 @@
     <Compile Include="Inspector.fs" />
     <Compile Include="Chrome.fs" />
     <Compile Include="CommandMenu.fs" />
+    <Compile Include="ProviderSetup.fs" />
     <Compile Include="Shell.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

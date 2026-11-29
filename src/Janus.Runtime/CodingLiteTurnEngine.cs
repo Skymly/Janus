@@ -33,6 +33,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         _tools = tools ?? WorkspaceToolLimits.FromEnvironment();
     }
 
+    internal string? BoundRoute { private get; init; }
+
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
         ApprovalGate approvals,
@@ -124,7 +126,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 ChatOptions = new ChatOptions
                 {
-                    Instructions = request.Mode.Instructions,
+                    Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model)),
                     Tools = tools
                 },
                 MaximumIterationsPerRequest = maxIterations,

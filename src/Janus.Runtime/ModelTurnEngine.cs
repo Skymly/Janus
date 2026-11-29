@@ -1,0 +1,46 @@
+using System.Runtime.CompilerServices;
+
+namespace Janus.Runtime;
+
+internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? defaultSettings = null) : ITurnEngine, IAsyncDisposable
+{
+    private readonly ScriptedTurnEngine _scripted = new(compact);
+    private readonly Lazy<IReadOnlyList<IMcpClient>> _mcp = new(ChatClientFactory.CreateMcpClients);
+
+    public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+        TurnRequest request,
+        ApprovalGate approvals,
+        SteerMailbox mailbox,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var chosen = request.Model ?? defaultSettings;
+        if (chosen is null)
+        {
+            await foreach (var ev in _scripted.RunAsync(request, approvals, mailbox, cancellationToken).ConfigureAwait(false))
+            {
+                yield return ev;
+            }
+
+            yield break;
+        }
+
+        using var client = ChatClientFactory.CreateChatClient(chosen, request.ThreadId);
+        await using var engine = new CodingLiteTurnEngine(client, compact: compact) { BoundRoute = TurnInstructions.DescribeRoute(chosen) };
+        var modelRequest = request with { ExtraMcp = _mcp.Value.Concat(request.Extra).ToArray() };
+        await foreach (var ev in engine.RunAsync(modelRequest, approvals, mailbox, cancellationToken).ConfigureAwait(false))
+        {
+            yield return ev;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_mcp.IsValueCreated)
+        {
+            foreach (var client in _mcp.Value)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+}

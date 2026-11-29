@@ -8,7 +8,8 @@ public sealed record TurnRequest(
     IMode Mode,
     IReadOnlyList<HistoryItem>? History = null,
     bool ForceCompact = false,
-    IReadOnlyList<IMcpClient>? ExtraMcp = null)
+    IReadOnlyList<IMcpClient>? ExtraMcp = null,
+    ModelSettings? Model = null)
 {
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
 

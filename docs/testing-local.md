@@ -39,6 +39,32 @@ Resolution, first match:
 
 `JANUS_MODEL` and `JANUS_BASE_URL` override the selected provider. A selected remote provider with no key does not fall through to MiniMax.
 
+## First-party provider pilots
+
+Three built-in pilots need no `providers.json`:
+
+| ID | Model | Endpoint | Env var | Probe (GET, bearer) |
+|---|---|---|---|---|
+| `openai` | `gpt-5.4-mini` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `/v1/models/gpt-5.4-mini` |
+| `deepseek` | `deepseek-flash` | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | `/user/balance` |
+| `opencode-go` | `deepseek-v4.1-flash` | `https://opencode.ai/inference/go/openai/v1` | `OPENCODE_API_KEY` | `/inference/go/v1/usage` |
+
+Desktop setup: rail bottom **模型提供商…** or the composer model menu entry **管理提供商…**. `验证并保存` runs one fixed permission probe against the registered probe URL and only writes the key after the probe passes. An empty input verifies the already-configured credential without writing anything. On Windows, keys are DPAPI-encrypted (CurrentUser scope, per-provider entropy) into `%LOCALAPPDATA%\Janus\credentials\<id>.bin` with atomic writes; elsewhere saving is refused and the env var is the only credential path. `移除本机密钥` deletes only the local slot and never touches the environment.
+
+Notes:
+
+- The probe checks permission only — it does not generate inference and does not prove quota. DeepSeek reports "authenticated but insufficient balance" when `is_available` is false; OpenCode Go parses `{"usage":{"rolling":...,"weekly":...,"monthly":...}}` and reports when any window is `rate-limited`.
+- `opencode-go` is the Go **subscription** route (`/inference/go/...`) intended for coding use, not pay-as-you-go — but a subscription is not a guarantee of zero charges: disable **Extra Usage** in the OpenCode Console to avoid credit spillover. Chat requests carry `User-Agent: Janus/1.0` and a stable opaque per-Thread `x-opencode-session` header (SHA256 of the Thread ID; differs across Threads).
+- `deepseek` pins `"thinking":{"type":"disabled"}` in every `/chat/completions` POST, including streamed tool calls. The same pin applies to OpenCode Go requests whose wire model is exactly `deepseek-v4.1-flash` (its Go catalog entry advertises `reasoning_content`); it is never injected for `hy3` or any other model.
+- `opencode-go` default vs explicit: when `JANUS_PROVIDER=opencode-go` selects the built-in provider, an unpinned Thread uses `deepseek-v4.1-flash`; saving a Go key alone does not change the global default; `opencode-go/hy3` stays in the catalog while a credential exists so Threads already pinned to it keep working — nothing rewrites the rollout. Note Go workspace policy may require Global region permission for some models; a `RegionError`/`DataPolicyError` 403 then means adjusting workspace policy, not the key.
+- Redirects and cookies are disabled for pilot traffic, and non-success provider responses are sanitized before the SDK parses them, so provider bodies cannot leak keys or raw payloads into errors.
+- A custom `providers.json` provider with the same ID (case-insensitive) shadows the whole pilot — catalog entry and credentials — so the saved key can never migrate to a custom base URL.
+- `JANUS_PROVIDER=<pilot>` binds that pilot explicitly; without its own key it fails instead of falling back to generic or unrelated credentials.
+- Go 403 troubleshooting: a passing `GET /inference/go/v1/usage` probe does **not** prove entitlement to call the model — inference is authorized separately per workspace, region and data policy. On a 403 Janus reports the provider's structured error type when it is one of the documented ones: `EntitlementError` (check the key's workspace Go subscription and account entitlement in the OpenCode Console), `RegionError` (inference rejected by region policy), `DataPolicyError` (rejected by workspace data/privacy settings). Anything else is reported as a generic Go refusal. Do not clear the saved key or rollout and do not switch to pay-as-you-go routes; none of those address an entitlement/policy refusal. If Visual Studio breaks on the SDK exception while debugging, press **F5 (Continue)** — do not terminate — so the Runtime can record the turn as `Failed` with the sanitized reason instead of leaving an in-progress turn behind. If you only see an old recovered turn (`Stopped — Host restarted before the turn finished`), start a fresh Coding Thread, select `opencode-go/deepseek-v4.1-flash` (or the legacy `opencode-go/hy3` if your workspace requires it), and retry one short prompt yourself (this counts as inference). When sharing diagnostics, share only the sanitized status/error type — never credentials, logs containing request details, or whole provider responses. Reference: [OpenCode Go docs](https://opencode.ai/docs/console/go/).
+- Qualified model IDs appear in the Host catalog only while a credential exists: `openai/gpt-5.4-mini`, `deepseek/deepseek-flash`, `opencode-go/deepseek-v4.1-flash` (plus legacy `opencode-go/hy3`). Saving a key does not change any Thread; removing it makes the next Turn start fail with a credential error while the rollout keeps only the model reference.
+- Identity and routing: the model picker uses the qualified selector (`opencode-go/deepseek-v4.1-flash`), while each Janus-local Turn carries the requested provider/model IDs in its system instructions so the assistant can answer identity questions from the routing it was actually given. Those instructions only record what Janus *requested* — they never verify what backend, developer, or client interface actually served the response, and a requested ID is not proof of either. Instructions are built per Turn; older Turns in the rollout are unchanged.
+
+
 ## MiniMax
 
 | Item | Value |

@@ -156,6 +156,27 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool SetThreadTitle(string threadId, string title, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadSetTitle, new { threadId, title }), out error);
 
+    public bool TryListModels(out string[] modelIds, out string? error)
+    {
+        var result = SendRequest(AhpMethods.ModelList, null);
+        var ok = ReadOk(result, out error);
+        modelIds = ok ? result?["models"]?.Deserialize<string[]>(AhpJson.Options) ?? [] : [];
+        return ok;
+    }
+
+    public bool SetThreadModel(string threadId, string? modelId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetModel, new JsonObject
+        {
+            ["threadId"] = threadId,
+            ["modelId"] = modelId
+        }), out error);
+
+    public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetPinned, new { threadId, pinned }), out error);
+
+    public bool SetThreadArchived(string threadId, bool archived, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetArchived, new { threadId, archived }), out error);
+
     public bool SetThreadWorkspace(string threadId, string workspace, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadSetWorkspace, new { threadId, workspace }), out error);
 

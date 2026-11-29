@@ -31,6 +31,20 @@ Custom OpenAI-compatible provider (OpenCode / CC Switch style). `%AppData%\Janus
 
 `JANUS_PROVIDER=lmstudio` selects that block even if `MiniMax` is set. Loopback (`127.0.0.1` / `localhost`) does not need a key. See [docs/testing-local.md](docs/testing-local.md).
 
+## First-party providers
+
+Three curated providers are built in; no `providers.json` needed:
+
+| ID | Model | Env var |
+|---|---|---|
+| `openai` | `gpt-5.4-mini` | `OPENAI_API_KEY` |
+| `deepseek` | `deepseek-flash` | `DEEPSEEK_API_KEY` |
+| `opencode-go` | `deepseek-v4.1-flash` | `OPENCODE_API_KEY` |
+
+In the desktop app, open **模型提供商…** (rail bottom, or the composer model menu) to verify and save a key. On Windows the key is encrypted with DPAPI (CurrentUser) into `%LOCALAPPDATA%\Janus\credentials\<id>.bin` — never `providers.json`, never the rollout, never sent over AHP. Other platforms use the environment variables above. Verification performs a single fixed GET probe (no chat is generated). Saving a key does not switch any Thread: pick `openai/gpt-5.4-mini` etc. in the composer model menu. Two same-user desktop processes share the saved store; the Host re-reads it for each model list and Turn.
+
+Precedence: a custom `providers.json` entry with the same ID (case-insensitive) shadows the whole built-in pilot, including its catalog entry and authentication, so a paid key is never sent to a custom URL. Explicit `JANUS_PROVIDER=deepseek` binds that pilot only and never falls through to unrelated credentials. `opencode-go` defaults to `deepseek-v4.1-flash`; the legacy `hy3` remains selectable as `opencode-go/hy3` for explicitly pinned Threads (neither rewrites existing Threads). `opencode-go` targets the OpenCode **Go subscription** endpoint (`https://opencode.ai/inference/go/openai/v1`) intended for coding use, not pay-as-you-go; requests carry a stable per-Thread `x-opencode-session` header. A Go subscription is not a guarantee of zero charges: keep **Extra Usage** disabled in the OpenCode Console to avoid credit spillover. DeepSeek requests pin `"thinking":{"type":"disabled"}` on every chat completion. See [docs/testing-local.md](docs/testing-local.md) for details.
+
 Real model (your acceptance). MiniMax Token Plan is picked up from the `MiniMax` env var automatically when no custom provider is selected. Or set an OpenAI-compatible key:
 
 ```powershell

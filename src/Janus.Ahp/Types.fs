@@ -154,6 +154,9 @@ type Thread =
       Title: string
       Workspace: string
       Mode: string
+      Model: string option
+      Pinned: bool
+      Archived: bool
       ForkedFrom: string option
       Turns: Turn list
       QueuedText: string list
@@ -164,6 +167,8 @@ type Thread =
         this.ForkedFrom |> Option.toObj
 
     member this.QueuedTextOrNull = ThreadQueue.head this.QueuedText
+
+    member this.ModelOrNull = Option.toObj this.Model
 
     member this.ActiveTurn =
         this.Turns |> List.tryFind (fun turn -> turn.Status = InProgress)
@@ -224,6 +229,9 @@ type Action =
     | ThreadPromptCleared of threadId: string
     | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
+    | ThreadModelSet of threadId: string * modelId: string option
+    | ThreadPinnedSet of threadId: string * pinned: bool
+    | ThreadArchivedSet of threadId: string * archived: bool
     | ThreadWorkspaceSet of threadId: string * workspace: string
     | ThreadDeleted of threadId: string
     | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string

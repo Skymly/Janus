@@ -22,11 +22,12 @@ public static class LocalAhp
         string dataDirectory,
         ITurnEngine engine,
         int port,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<ProviderResolution>? providers = null)
     {
         if (TryBind(port, out var listener))
         {
-            return HostAsync(dataDirectory, engine, listener, port);
+            return HostAsync(dataDirectory, engine, listener, port, providers);
         }
 
         return AttachAsync(dataDirectory, port, cancellationToken);
@@ -36,7 +37,8 @@ public static class LocalAhp
         string dataDirectory,
         ITurnEngine engine,
         int port,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<ProviderResolution>? providers = null)
     {
         _ = cancellationToken;
         if (!TryBind(port, out var listener))
@@ -45,7 +47,7 @@ public static class LocalAhp
                 $"Could not bind 127.0.0.1:{port}. {DescribeOccupant(port)}");
         }
 
-        return HostAsync(dataDirectory, engine, listener, port);
+        return HostAsync(dataDirectory, engine, listener, port, providers);
     }
 
     internal static string DescribeOccupant(int port)
@@ -103,13 +105,14 @@ public static class LocalAhp
         string dataDirectory,
         ITurnEngine engine,
         TcpListener listener,
-        int port)
+        int port,
+        Func<ProviderResolution>? providers)
     {
         JanusHost host;
         string token;
         try
         {
-            host = new JanusHost(dataDirectory, engine);
+            host = new JanusHost(dataDirectory, engine, providers);
             token = AhpToken.WriteNew(dataDirectory);
         }
         catch

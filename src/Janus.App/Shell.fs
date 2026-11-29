@@ -38,7 +38,8 @@ type Model =
       ExpandedPatches: string list
       CommandMenuOpen: bool
       CommandQuery: string
-      Marks: ThreadRail.Marks }
+      ModelCatalog: string list
+      ShowArchived: bool }
 
 type Msg =
     | Snapshot
@@ -48,6 +49,8 @@ type Msg =
     | SelectThread of string
     | TitleDraftChanged of string
     | SetTitle
+    | SetModel of threadId: string * modelId: string option
+    | RefreshModelCatalog
     | SetWorkspace
     | McpNameChanged of string
     | McpCommandChanged of string
@@ -93,8 +96,14 @@ type Msg =
     | JumpThread of int
     | ToggleBottom
     | TogglePin of threadId: string
-    | ToggleArchive of threadId: string
+    | SetPinned of threadId: string * pinned: bool
+    | SetArchived of threadId: string * archived: bool
     | ToggleArchivedView
+
+let private readModelCatalog (client: IAhpClient) fallback =
+    let mutable ids = Array.empty<string>
+    let mutable error = null
+    if client.TryListModels(&ids, &error) then Array.toList ids else fallback
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -133,7 +142,8 @@ let init (client: IAhpClient) workspace =
       ExpandedPatches = []
       CommandMenuOpen = false
       CommandQuery = ""
-      Marks = ThreadRail.emptyMarks },
+      ModelCatalog = readModelCatalog client []
+      ShowArchived = false },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -190,6 +200,14 @@ let rec update (msg: Msg) (model: Model) =
                 Revision = if ok then model.Revision + 1 else model.Revision
                 RenamingId = if ok then None else model.RenamingId
                 EditingTitle = if ok then false else model.EditingTitle }, Cmd.none
+    | SetModel(threadId, modelId) ->
+        let ok, status = HostCommand.setModel model.Client threadId modelId
+        { model with
+            Status = status
+            ModelCatalog = readModelCatalog model.Client model.ModelCatalog
+            Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | RefreshModelCatalog ->
+        { model with ModelCatalog = readModelCatalog model.Client model.ModelCatalog }, Cmd.none
     | SetWorkspace ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -215,8 +233,7 @@ let rec update (msg: Msg) (model: Model) =
                 SelectedThreadId = selected
                 TitleDraft = title
                 Status = status
-                Revision = model.Revision + 1
-                Marks = ThreadRail.forget threadId model.Marks }, Cmd.none
+                Revision = model.Revision + 1 }, Cmd.none
         else
             { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
@@ -261,7 +278,9 @@ let rec update (msg: Msg) (model: Model) =
                     Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not start turn." else string error
-                { model with Status = status }, Cmd.none
+                { model with
+                    Status = status
+                    ModelCatalog = readModelCatalog model.Client model.ModelCatalog }, Cmd.none
     | Queue ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -414,23 +433,29 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleBottom ->
         { model with Chrome = Chrome.toggleBottom model.Chrome }, Cmd.none
     | NextThread ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
         match ThreadRail.neighbor rows model.SelectedThreadId 1 with
         | Some id -> update (SelectThread id) model
         | None -> model, Cmd.none
     | PrevThread ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
         match ThreadRail.neighbor rows model.SelectedThreadId -1 with
         | Some id -> update (SelectThread id) model
         | None -> model, Cmd.none
     | TogglePin threadId ->
-        { model with Marks = ThreadRail.togglePin threadId model.Marks }, Cmd.none
-    | ToggleArchive threadId ->
-        { model with Marks = ThreadRail.toggleArchive threadId model.Marks }, Cmd.none
+        match model.Client.Snapshot.TryThread threadId with
+        | Some thread -> update (SetPinned(threadId, not thread.Pinned)) model
+        | None -> { model with Status = "Thread not found." }, Cmd.none
+    | SetPinned(threadId, pinned) ->
+        let ok, status = HostCommand.setPinned model.Client threadId pinned
+        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | SetArchived(threadId, archived) ->
+        let ok, status = HostCommand.setArchived model.Client threadId archived
+        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | ToggleArchivedView ->
-        { model with Marks = { model.Marks with ShowArchived = not model.Marks.ShowArchived } }, Cmd.none
+        { model with ShowArchived = not model.ShowArchived }, Cmd.none
     | JumpThread index ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.Marks
+        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
         if index >= 0 && index < rows.Length then update (SelectThread rows[index].Id) model
         else model, Cmd.none
     | RunCommand id ->
@@ -846,16 +871,16 @@ let private inspectorChildren model dispatch (thread: Thread) =
         | Chrome.Thread -> threadTab
     tabBar :: body
 
-let private threadRowMenu (marks: ThreadRail.Marks) (row: ThreadRail.Row) dispatch =
+let private threadRowMenu (row: ThreadRail.Row) dispatch =
     ContextMenu.create [
         ContextMenu.viewItems [
             MenuItem.create [
-                MenuItem.header (ThreadRail.pinLabel (ThreadRail.isPinned marks row.Id))
-                MenuItem.onClick (fun _ -> dispatch (TogglePin row.Id))
+                MenuItem.header (ThreadRail.pinLabel row.Pinned)
+                MenuItem.onClick (fun _ -> dispatch (SetPinned(row.Id, not row.Pinned)))
             ]
             MenuItem.create [
-                MenuItem.header (ThreadRail.archiveLabel (ThreadRail.isArchived marks row.Id))
-                MenuItem.onClick (fun _ -> dispatch (ToggleArchive row.Id))
+                MenuItem.header (ThreadRail.archiveLabel row.Archived)
+                MenuItem.onClick (fun _ -> dispatch (SetArchived(row.Id, not row.Archived)))
             ]
             MenuItem.create [
                 MenuItem.header "Rename"
@@ -870,7 +895,7 @@ let private threadRowMenu (marks: ThreadRail.Marks) (row: ThreadRail.Row) dispat
     ]
 
 let private railRows model session selectedId dispatch =
-    ThreadRail.rows session selectedId model.RailFilter model.Marks
+    ThreadRail.rows session selectedId model.RailFilter model.ShowArchived
     |> List.map (fun row ->
         if model.RenamingId = Some row.Id then
             TextBox.create [
@@ -895,7 +920,7 @@ let private railRows model session selectedId dispatch =
                 Button.padding (Thickness(10., 7.))
                 Control.tip row.Title
                 Button.onClick (fun _ -> dispatch (SelectThread row.Id))
-                Button.contextMenu (threadRowMenu model.Marks row dispatch)
+                Button.contextMenu (threadRowMenu row dispatch)
                 Button.content (
                     StackPanel.create [
                         StackPanel.spacing 2.
@@ -914,7 +939,7 @@ let private railRows model session selectedId dispatch =
                                     let parts =
                                         [ ThreadRail.modeLabel row.Mode
                                           ThreadRail.badge row
-                                          ThreadRail.markText model.Marks row.Id ]
+                                          ThreadRail.markText row ]
                                         |> List.filter (fun part -> part <> "")
                                     String.concat " · " parts)
                                 TextBlock.foreground Theme.muted
@@ -936,6 +961,65 @@ let view (model: Model) dispatch =
         |> Option.bind session.TryThread
     let primary = ComposerBar.primary selected
     let queued = ComposerBar.queued selected
+    let openProviderSetup () =
+        ProviderSetup.tryShow (fun qualifiedId ->
+            dispatch RefreshModelCatalog
+            let mutable ids: string[] = [||]
+            let mutable listError = null
+            model.Client.TryListModels(&ids, &listError) && (ids |> Array.exists ((=) qualifiedId)))
+
+    let modelPicker =
+        match selected with
+        | Some thread when thread.Mode <> "external" ->
+            let current, choices = ComposerBar.modelChoices thread.Model model.ModelCatalog
+            let menuItems =
+                choices
+                |> List.map (fun choice ->
+                    MenuItem.create [
+                        MenuItem.header (string choice)
+                        MenuItem.isEnabled (choice.Available && choice.Id <> current.Id)
+                        MenuItem.onClick (
+                            (fun _ -> dispatch (SetModel(thread.Id, choice.Id))),
+                            SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                    ] |> iview)
+            [ StackPanel.create [
+                DockPanel.dock Dock.Left
+                StackPanel.orientation Orientation.Horizontal
+                StackPanel.spacing 6.
+                StackPanel.maxWidth 190.
+                StackPanel.children [
+                    TextBlock.create [
+                        TextBlock.text "模型"
+                        TextBlock.foreground Theme.muted
+                        TextBlock.fontSize 12.
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                    ]
+                    Button.create [
+                        Button.padding (Thickness(8., 4.))
+                        Control.tip (string current)
+                        Button.content (
+                            TextBlock.create [
+                                TextBlock.text (string current + " ▾")
+                                TextBlock.maxWidth 136.
+                                TextBlock.maxLines 1
+                                TextBlock.textWrapping TextWrapping.NoWrap
+                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            ])
+                        Button.onClick (fun _ -> dispatch RefreshModelCatalog)
+                        Button.flyout (
+                            MenuFlyout.create [
+                                MenuFlyout.viewItems (
+                                    menuItems
+                                    @ [ MenuItem.create [
+                                            MenuItem.header "管理提供商…"
+                                            MenuItem.onClick (fun _ -> openProviderSetup ())
+                                        ] |> iview ]
+                                )
+                            ])
+                    ]
+                ]
+              ] |> iview ]
+        | _ -> []
 
     let conversation =
         ScrollViewer.create [
@@ -1055,29 +1139,30 @@ let view (model: Model) dispatch =
             DockPanel.create [
                 DockPanel.lastChildFill false
                 DockPanel.margin (Thickness(0., 4., 0., 0.))
-                DockPanel.children [
-                    StackPanel.create [
-                        DockPanel.dock Dock.Right
-                        StackPanel.orientation Orientation.Horizontal
-                        StackPanel.spacing 6.
-                        StackPanel.children [
-                            Button.create [
-                                Button.content (ComposerBar.label primary)
-                                Button.classes [ "evergreen" ]
-                                Button.minWidth 76.
-                                Button.padding (Thickness(14., 7.))
-                                Button.isEnabled (ComposerBar.sendEnabled primary)
-                                Button.onClick (fun _ -> dispatch Send)
-                            ]
-                            Button.create [
-                                Button.content "⋯"
-                                Button.padding (Thickness(9., 5.))
-                                Control.tip "Composer actions"
-                                Button.onClick (fun _ -> dispatch ToggleComposerMenu)
-                            ]
-                        ]
-                    ]
-                ]
+                DockPanel.children (
+                    [ StackPanel.create [
+                          DockPanel.dock Dock.Right
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.spacing 6.
+                          StackPanel.children [
+                              Button.create [
+                                  Button.content (ComposerBar.label primary)
+                                  Button.classes [ "evergreen" ]
+                                  Button.minWidth 76.
+                                  Button.padding (Thickness(14., 7.))
+                                  Button.isEnabled (ComposerBar.sendEnabled primary)
+                                  Button.onClick (fun _ -> dispatch Send)
+                              ]
+                              Button.create [
+                                  Button.content "⋯"
+                                  Button.padding (Thickness(9., 5.))
+                                  Control.tip "Composer actions"
+                                  Button.onClick (fun _ -> dispatch ToggleComposerMenu)
+                              ]
+                          ]
+                      ]
+                      |> iview ]
+                    @ modelPicker)
             ]
             |> iview
         let statusText = model.Status
@@ -1184,7 +1269,7 @@ let view (model: Model) dispatch =
                                     DockPanel.children [
                                         Button.create [
                                             DockPanel.dock Dock.Right
-                                            Button.content (ThreadRail.archivedViewLabel model.Marks.ShowArchived)
+                                            Button.content (ThreadRail.archivedViewLabel model.ShowArchived)
                                             Button.fontSize 11.
                                             Button.padding (Thickness(6., 2.))
                                             Control.tip "Switch between active and archived threads"
@@ -1200,6 +1285,16 @@ let view (model: Model) dispatch =
                                     ]
                                 ]
                             ]
+                        ]
+                        Button.create [
+                            DockPanel.dock Dock.Bottom
+                            Button.content "模型提供商…"
+                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                            Button.horizontalContentAlignment HorizontalAlignment.Left
+                            Button.padding (Thickness(4., 6.))
+                            Button.margin (Thickness(0., 8., 0., 0.))
+                            Control.tip "Configure first-party provider credentials"
+                            Button.onClick (fun _ -> openProviderSetup ())
                         ]
                         ScrollViewer.create [
                             ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
@@ -1653,7 +1748,14 @@ let subscriptions (model: Model) : Sub<Msg> =
         let handler =
             EventHandler(fun _ _ -> Dispatcher.UIThread.Post(fun () -> dispatch Snapshot))
         model.Client.SnapshotChanged.AddHandler handler
+        let onModel = EventHandler<Janus.Ahp.Action>(fun _ action ->
+            match action with
+            | ThreadModelSet _ -> Dispatcher.UIThread.Post(fun () -> dispatch RefreshModelCatalog)
+            | _ -> ())
+        model.Client.ActionApplied.AddHandler onModel
         { new IDisposable with
-            member _.Dispose() = model.Client.SnapshotChanged.RemoveHandler handler }
+            member _.Dispose() =
+                model.Client.SnapshotChanged.RemoveHandler handler
+                model.Client.ActionApplied.RemoveHandler onModel }
 
     [ [ "snapshot" ], snapshotSub ]

@@ -7,13 +7,13 @@ open Janus.Ahp
 open Janus.Host
 open Janus.Runtime
 
-type Harness(prefix: string, engine: ITurnEngine) =
+type Harness(prefix: string, engine: ITurnEngine, ?providers: Func<ProviderResolution>) =
     let root = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"))
     let workspace = Path.Combine(root, "ws")
     do
         Directory.CreateDirectory workspace |> ignore
         File.WriteAllText(Path.Combine(workspace, "README.md"), "hello")
-    let host = new JanusHost(root, engine)
+    let host = new JanusHost(root, engine, Option.toObj providers)
 
     member _.Root = root
     member _.Workspace = workspace

@@ -19,6 +19,10 @@ internal static class AhpMethods
     public const string ThreadFork = "thread/fork";
     public const string ThreadRollback = "thread/rollback";
     public const string ThreadSetTitle = "thread/set-title";
+    public const string ThreadSetModel = "thread/set-model";
+    public const string ModelList = "model/list";
+    public const string ThreadSetPinned = "thread/set-pinned";
+    public const string ThreadSetArchived = "thread/set-archived";
     public const string ThreadSetWorkspace = "thread/set-workspace";
     public const string ThreadDelete = "thread/delete";
     public const string ThreadCompact = "thread/compact";
@@ -41,6 +45,10 @@ internal static class AhpMethods
         ThreadFork,
         ThreadRollback,
         ThreadSetTitle,
+        ThreadSetModel,
+        ModelList,
+        ThreadSetPinned,
+        ThreadSetArchived,
         ThreadSetWorkspace,
         ThreadDelete,
         ThreadCompact,
@@ -90,6 +98,20 @@ internal static class AhpMethods
             ThreadSetTitle => host.SetThreadTitle(ReadString(@params, "threadId"), ReadString(@params, "title"), out var titleError)
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
+            ThreadSetModel => SetModel(host, @params),
+            ModelList => host.TryListModels(out var modelIds, out var catalogError)
+                ? new { Ok = true, Models = modelIds }
+                : OkResult.Fail(catalogError),
+            ThreadSetPinned when TryReadBoolean(@params, "pinned", out var pinned) =>
+                host.SetThreadPinned(ReadString(@params, "threadId"), pinned, out var pinError)
+                    ? OkResult.Success()
+                    : OkResult.Fail(pinError),
+            ThreadSetArchived when TryReadBoolean(@params, "archived", out var archived) =>
+                host.SetThreadArchived(ReadString(@params, "threadId"), archived, out var archiveError)
+                    ? OkResult.Success()
+                    : OkResult.Fail(archiveError),
+            ThreadSetPinned => OkResult.Fail("pinned must be a boolean."),
+            ThreadSetArchived => OkResult.Fail("archived must be a boolean."),
             ThreadSetWorkspace => host.SetThreadWorkspace(
                     ReadString(@params, "threadId"),
                     ReadString(@params, "workspace"),
@@ -125,6 +147,24 @@ internal static class AhpMethods
             _ => OkResult.Fail("Unknown method: " + method)
         };
 
+    private static OkResult SetModel(IAhpClient host, JsonNode? @params)
+    {
+        if (@params is not JsonObject args || !args.TryGetPropertyValue("modelId", out var rawModel))
+        {
+            return OkResult.Fail("modelId must be a string or null.");
+        }
+
+        string? modelId = null;
+        if (rawModel is not null && (rawModel is not JsonValue value || !value.TryGetValue(out modelId)))
+        {
+            return OkResult.Fail("modelId must be a string or null.");
+        }
+
+        return host.SetThreadModel(ReadString(args, "threadId"), modelId, out var error)
+            ? OkResult.Success()
+            : OkResult.Fail(error);
+    }
+
     private static ThreadIdResult Create(IAhpClient host, JsonNode? @params)
     {
         var created = host.TryCreateThread(
@@ -143,6 +183,12 @@ internal static class AhpMethods
 
     private static string ReadString(JsonNode? @params, string name) =>
         @params?[name]?.GetValue<string>() ?? "";
+
+    private static bool TryReadBoolean(JsonNode? @params, string name, out bool value)
+    {
+        value = false;
+        return @params is JsonObject args && args[name] is JsonValue field && field.TryGetValue(out value);
+    }
 
     private static int ReadCount(JsonNode? @params)
     {

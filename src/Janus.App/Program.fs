@@ -90,6 +90,12 @@ module UiStyles =
 type MainWindow(client: IAhpClient, workspace: string) as this =
     inherit HostWindow()
 
+    let refreshCatalog dispatch =
+        let handler = EventHandler(fun _ _ -> dispatch Shell.RefreshModelCatalog)
+        this.Activated.AddHandler handler
+        { new IDisposable with
+            member _.Dispose() = this.Activated.RemoveHandler handler }
+
     do
         base.Title <- Shell.windowTitle
         base.Width <- 1280.
@@ -97,7 +103,7 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
         base.FontFamily <- Theme.ui
         Program.mkProgram (fun () -> Shell.init client workspace) Shell.update Shell.view
         |> Program.withHost this
-        |> Program.withSubscription Shell.subscriptions
+        |> Program.withSubscription (fun model -> ([ "model-catalog" ], refreshCatalog) :: Shell.subscriptions model)
         |> Program.runWithAvaloniaSyncDispatch ()
 
 type App(client: IAhpClient, workspace: string) =

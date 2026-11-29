@@ -1,27 +1,14 @@
 using Janus.Host;
 using Janus.Runtime;
-using Microsoft.Extensions.AI;
 
 namespace Janus.Protocols.Acp;
 
 public static class HostEngines
 {
-    public static ITurnEngine Create(bool fake, CompactSettings? compact = null)
-    {
-        IChatClient? summarize = null;
-        if (!fake)
-        {
-            var settings = ChatClientFactory.FromEnvironment();
-            if (settings is not null)
-            {
-                summarize = ChatClientFactory.CreateChatClient(settings);
-            }
-        }
-
-        return new CompositeTurnEngine(
-            ChatClientFactory.CreateEngine(fake, compact),
-            new ExternalAcpTurnEngine(LoopbackAcp.ConnectAsync, compact, summarize));
-    }
+    public static ITurnEngine Create(bool fake, CompactSettings? compact = null) =>
+        new CompositeTurnEngine(
+            fake ? new ScriptedTurnEngine(compact) : ChatClientFactory.CreateModelTurnEngine(compact),
+            new ExternalAcpTurnEngine(LoopbackAcp.ConnectAsync, compact));
 
     public static Task<LocalAhpSession> ListenOrAttachAsync(
         bool fake,
@@ -32,7 +19,8 @@ public static class HostEngines
             dataDirectory ?? LocalAhp.DefaultDataDirectory,
             Create(fake),
             port ?? LocalAhp.ResolvePort(),
-            cancellationToken);
+            cancellationToken,
+            fake ? null : () => ProviderResolution.FromProcess());
 
     public static Task<LocalAhpSession> ListenAsync(
         bool fake,
@@ -43,5 +31,6 @@ public static class HostEngines
             dataDirectory ?? LocalAhp.DefaultDataDirectory,
             Create(fake),
             port ?? LocalAhp.ResolvePort(),
-            cancellationToken);
+            cancellationToken,
+            fake ? null : () => ProviderResolution.FromProcess());
 }

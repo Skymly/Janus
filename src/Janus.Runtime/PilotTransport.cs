@@ -1,0 +1,206 @@
+using System.ClientModel.Primitives;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Janus.Runtime;
+
+internal static class PilotTransport
+{
+    internal static HttpClient Shared { get; } = CreateSharedClient();
+
+    internal static HttpClient CreateClient(HttpMessageHandler inner) =>
+        new(new PilotTransformHandler(inner), disposeHandler: true);
+
+    private static HttpClient CreateSharedClient()
+    {
+        var inner = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false
+        };
+        return new HttpClient(new PilotTransformHandler(inner), disposeHandler: true);
+    }
+
+    private static readonly Uri GoChatEndpoint = new(
+        ProviderPilots.All.Single(pilot => pilot.Id == "opencode-go").BaseUrl.TrimEnd('/') + "/chat/completions");
+
+    private const int MaxGoErrorBytes = 8 * 1024;
+
+    private static bool IsGoChatEndpoint(HttpRequestMessage request) =>
+        request.Method == HttpMethod.Post
+        && request.RequestUri is not null
+        && string.Equals(
+            request.RequestUri.AbsoluteUri,
+            GoChatEndpoint.AbsoluteUri,
+            StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPilotHost(Uri? uri) =>
+        uri is not null && ProviderPilots.All.Any(pilot =>
+            string.Equals(new Uri(pilot.BaseUrl).Host, uri.Host, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(new Uri(pilot.ProbeUrl).Host, uri.Host, StringComparison.OrdinalIgnoreCase));
+
+    private static async Task<string> DescribeGoForbiddenAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        const string fallback = "OpenCode Go 拒绝了模型推理请求。用量验证通过并不代表有权调用该模型。请在 OpenCode Console 核对当前密钥所属工作区、Go 订阅和模型访问策略。";
+        try
+        {
+            if (response.Content.Headers.ContentLength > MaxGoErrorBytes)
+            {
+                return fallback;
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(1));
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            var buffer = new byte[MaxGoErrorBytes + 1];
+            var total = 0;
+            while (total <= MaxGoErrorBytes)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), timeout.Token).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+            }
+
+            if (total > MaxGoErrorBytes || total == 0)
+            {
+                return fallback;
+            }
+
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, total));
+            if (!document.RootElement.TryGetProperty("error", out var error)
+                || error.ValueKind != JsonValueKind.Object
+                || !error.TryGetProperty("type", out var typeElement)
+                || typeElement.ValueKind != JsonValueKind.String)
+            {
+                return fallback;
+            }
+
+            return typeElement.GetString() switch
+            {
+                "EntitlementError" => "OpenCode Go (EntitlementError)：请核对该密钥所属工作区的 Go 订阅和账户授权。",
+                "RegionError" => "OpenCode Go (RegionError)：推理被区域策略拒绝，请联系工作区管理员核对允许的区域。",
+                "DataPolicyError" => "OpenCode Go (DataPolicyError)：推理被工作区数据策略拒绝，请联系管理员核对该模型的隐私设置。",
+                _ => fallback
+            };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return fallback;
+        }
+        catch (JsonException)
+        {
+            return fallback;
+        }
+        catch (IOException)
+        {
+            return fallback;
+        }
+        catch (HttpRequestException)
+        {
+            return fallback;
+        }
+        catch (InvalidOperationException)
+        {
+            return fallback;
+        }
+    }
+
+    private sealed class PilotTransformHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri is not null
+                && string.Equals(request.RequestUri.Host, "api.deepseek.com", StringComparison.OrdinalIgnoreCase)
+                && request.Method == HttpMethod.Post
+                && string.Equals(request.RequestUri.AbsolutePath, "/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                await InsertDeepSeekThinkingAsync(request, onlyForGoFlashModel: false, cancellationToken).ConfigureAwait(false);
+            }
+            else if (IsGoChatEndpoint(request))
+            {
+                await InsertDeepSeekThinkingAsync(request, onlyForGoFlashModel: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode && IsPilotHost(request.RequestUri))
+            {
+                var safeMessage = "Provider request failed.";
+                if (response.StatusCode == HttpStatusCode.Forbidden && IsGoChatEndpoint(request))
+                {
+                    safeMessage = await DescribeGoForbiddenAsync(response, cancellationToken).ConfigureAwait(false);
+                }
+
+                response.Content.Dispose();
+                response.Content = new StringContent(
+                    JsonSerializer.Serialize(new { error = new { message = safeMessage } }),
+                    Encoding.UTF8,
+                    "application/json");
+                response.ReasonPhrase = "Provider error";
+            }
+
+            return response;
+        }
+
+        private static async Task InsertDeepSeekThinkingAsync(HttpRequestMessage request, bool onlyForGoFlashModel, CancellationToken cancellationToken)
+        {
+            if (request.Content is null)
+            {
+                return;
+            }
+
+            var body = await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var root = JsonNode.Parse(body) as JsonObject ?? new JsonObject();
+            if (onlyForGoFlashModel
+                && !string.Equals(root["model"]?.GetValue<string>(), "deepseek-v4.1-flash", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            root["thinking"] = new JsonObject
+            {
+                ["type"] = "disabled"
+            };
+
+            var replacement = new StringContent(root.ToJsonString(), Encoding.UTF8, "application/json");
+            request.Content.Dispose();
+            request.Content = replacement;
+        }
+    }
+}
+
+internal sealed class OpenCodeGoHeadersPolicy(string sessionId) : PipelinePolicy
+{
+    public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        ProcessNext(message, pipeline, currentIndex);
+    }
+
+    public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        await ProcessNextAsync(message, pipeline, currentIndex).ConfigureAwait(false);
+    }
+
+    private void Apply(PipelineMessage message)
+    {
+        message.Request.Headers.Set("x-opencode-session", sessionId);
+        message.Request.Headers.Set("User-Agent", "Janus/1.0");
+    }
+}
+
+internal static class OpenCodeSession
+{
+    public static string ForThread(string threadId)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes("Janus.OpenCodeSession/v1/" + threadId));
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+}

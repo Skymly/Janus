@@ -8,6 +8,7 @@ namespace Janus.Host;
 internal sealed class TurnDirector : IAsyncDisposable
 {
     private readonly ITurnEngine _engine;
+    private readonly HostModelCatalog _models;
     private readonly Func<Session> _session;
     private readonly Action<AhpAction> _apply;
     private readonly Func<RuntimeEvent, Task> _onEvent;
@@ -16,11 +17,13 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     public TurnDirector(
         ITurnEngine engine,
+        HostModelCatalog models,
         Func<Session> session,
         Action<AhpAction> apply,
         Func<RuntimeEvent, Task> onEvent)
     {
         _engine = engine;
+        _models = models;
         _session = session;
         _apply = apply;
         _onEvent = onEvent;
@@ -45,6 +48,13 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
+        ModelSettings? model = null;
+        if ((thread.Mode != "external" || forceCompact)
+            && !_models.TryResolve(thread.ModelOrNull, out model, out error))
+        {
+            return false;
+        }
+
         var turnId = Guid.NewGuid().ToString("N");
         var started = AhpAction.NewTurnStarted(threadId, turnId, text);
         var reduced = Reducer.reduce(_session(), started);
@@ -65,7 +75,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             pack,
             ThreadHistory.FromCompleted(thread),
             forceCompact,
-            McpFor(threadId));
+            McpFor(threadId),
+            model);
         _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
         return true;
     }
@@ -341,15 +352,18 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     private void ConsumeQueue(string threadId)
     {
-        var thread = _session().TryThreadOrNull(threadId);
-        var queued = thread is null ? null : ThreadQueue.head(thread.QueuedText);
-        if (string.IsNullOrEmpty(queued))
+        while (_session().TryThreadOrNull(threadId)?.QueuedTextOrNull is { Length: > 0 } queued)
         {
-            return;
-        }
+            _apply(AhpAction.NewThreadPromptConsumed(threadId));
+            if (TryStart(threadId, queued, out var error))
+            {
+                return;
+            }
 
-        _apply(AhpAction.NewThreadPromptConsumed(threadId));
-        _ = TryStart(threadId, queued, out _);
+            var turnId = Guid.NewGuid().ToString("N");
+            _apply(AhpAction.NewTurnStarted(threadId, turnId, queued));
+            _apply(AhpAction.NewTurnFailed(threadId, turnId, error ?? "Could not start queued turn."));
+        }
     }
 
     private static ApprovalGate CreateGate(AhpThread thread, IMode mode)

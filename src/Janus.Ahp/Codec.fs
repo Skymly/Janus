@@ -1,12 +1,20 @@
 module Janus.Ahp.Codec
 
 open Janus.Ahp
+open System
+open System.Text.Json.Serialization
 
 type ActionDto =
     { Type: string
       ThreadId: string
       Title: string
       Workspace: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Model: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Pinned: Nullable<bool>
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Archived: Nullable<bool>
       TurnId: string
       Text: string | null
       ApprovalId: string
@@ -32,6 +40,9 @@ let emptyDto =
       ThreadId = ""
       Title = ""
       Workspace = ""
+      Model = null
+      Pinned = Nullable()
+      Archived = Nullable()
       TurnId = ""
       Text = ""
       ApprovalId = ""
@@ -306,6 +317,12 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
+    | ThreadModelSet(threadId, modelId) ->
+        { emptyDto with Type = "ThreadModelSet"; ThreadId = threadId; Model = Option.toObj modelId }
+    | ThreadPinnedSet(threadId, pinned) ->
+        { emptyDto with Type = "ThreadPinnedSet"; ThreadId = threadId; Pinned = Nullable pinned }
+    | ThreadArchivedSet(threadId, archived) ->
+        { emptyDto with Type = "ThreadArchivedSet"; ThreadId = threadId; Archived = Nullable archived }
     | ThreadWorkspaceSet(threadId, workspace) ->
         { emptyDto with Type = "ThreadWorkspaceSet"; ThreadId = threadId; Workspace = workspace }
     | ThreadDeleted threadId ->
@@ -348,6 +365,9 @@ let ofDto dto =
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
+    | "ThreadModelSet" -> ThreadModelSet(dto.ThreadId, Option.ofObj dto.Model)
+    | "ThreadPinnedSet" -> ThreadPinnedSet(dto.ThreadId, dto.Pinned.Value)
+    | "ThreadArchivedSet" -> ThreadArchivedSet(dto.ThreadId, dto.Archived.Value)
     | "ThreadWorkspaceSet" -> ThreadWorkspaceSet(dto.ThreadId, dto.Workspace)
     | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
     | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, textOrEmpty dto.Text)
@@ -380,6 +400,9 @@ type ThreadDto =
       Title: string
       Workspace: string
       Mode: string
+      Model: string | null
+      Pinned: bool
+      Archived: bool
       ForkedFrom: string | null
       QueuedText: string
       QueuedTexts: string[]
@@ -447,6 +470,9 @@ let private threadToDto (thread: Thread) : ThreadDto =
       Title = thread.Title
       Workspace = thread.Workspace
       Mode = thread.Mode
+      Model = thread.ModelOrNull
+      Pinned = thread.Pinned
+      Archived = thread.Archived
       ForkedFrom = Option.toObj thread.ForkedFrom
       QueuedText = match ThreadQueue.head thread.QueuedText with null -> "" | text -> text
       QueuedTexts = ThreadQueue.encode thread.QueuedText
@@ -465,6 +491,9 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       Title = dto.Title
       Workspace = dto.Workspace
       Mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
+      Model = Option.ofObj dto.Model
+      Pinned = dto.Pinned
+      Archived = dto.Archived
       ForkedFrom =
         match dto.ForkedFrom with
         | null | "" -> None

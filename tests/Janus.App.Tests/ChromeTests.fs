@@ -14,6 +14,9 @@ let private thread title mode =
       Title = title
       Workspace = "ws"
       Mode = mode
+      Model = None
+      Pinned = false
+      Archived = false
       ForkedFrom = None
       Turns = []
       QueuedText = []
@@ -107,11 +110,11 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         let second = Option.get a.SelectedThreadId
         Assert.Equal("cowork", (requireThread second a.Client).Mode)
         a <- fst (update (RailFilterChanged "Alpha") a)
-        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
+        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.ShowArchived
         Assert.Equal(1, filtered.Length)
         Assert.Equal("Alpha", filtered.Head.Title)
         Assert.Equal("", b.RailFilter)
-        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.Marks).Length >= 2)
+        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.ShowArchived).Length >= 2)
         a <- fst (update (StartRename first) a)
         Assert.Equal(Some first, a.RenamingId)
         a <- { a with TitleDraft = "Alpha renamed" }
@@ -208,7 +211,7 @@ let commandMenuFiltersAndNewThreadHitsExistingMsg () =
 
 
 [<Fact>]
-let pinAndArchiveStayOnThisWindowAndDoNotTouchRollout () =
+let pinAndArchiveAreSharedWhileArchivedViewStaysPerWindow () =
     task {
         use harness = new Harness("janus-pin-", ScriptedTurnEngine())
         use other = harness.Host.Subscribe()
@@ -222,30 +225,59 @@ let pinAndArchiveStayOnThisWindowAndDoNotTouchRollout () =
         a <- fst (update NewThread a)
         let second = Option.get a.SelectedThreadId
         b <- fst (update Snapshot b)
-        let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
-        let rollout = File.ReadAllBytes(rolloutPath)
-        let before = requireThread second a.Client
         Assert.False(CommandMenu.isTogglePin Key.P KeyModifiers.Control)
         Assert.False(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Shift))
         Assert.True(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Alt))
         a <- fst (update (TogglePin second) a)
-        a <- fst (update (ToggleArchive first) a)
-        Assert.True((rollout = File.ReadAllBytes(rolloutPath)))
-        let after = requireThread second a.Client
-        Assert.Equal(before.Turns.Length, after.Turns.Length)
-        Assert.Equal(before.Title, after.Title)
-        Assert.Equal(before.Mode, after.Mode)
-        Assert.True(a.Client.Snapshot.TryThread first |> Option.isSome)
-        let shown = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
-        Assert.Equal(second, shown.Head.Id)
-        Assert.False(shown |> List.exists (fun row -> row.Id = first))
-        Assert.Equal(ThreadRail.emptyMarks, b.Marks)
-        let otherRows = ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailFilter b.Marks
-        Assert.True(otherRows |> List.exists (fun row -> row.Id = first))
+        let rows model = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
+        Assert.Equal<string list>([ second; first ], rows b |> List.map (fun row -> row.Id))
+        a <- fst (update (SetArchived(first, true)) a)
+        b <- fst (update Snapshot b)
+        Assert.True((requireThread first b.Client).Archived)
+        Assert.True((requireThread second b.Client).Pinned)
+        Assert.Equal<string list>([ second ], rows a |> List.map (fun row -> row.Id))
+        Assert.Equal<string list>([ second ], rows b |> List.map (fun row -> row.Id))
         a <- fst (update ToggleArchivedView a)
-        let archivedRows = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailFilter a.Marks
-        Assert.Equal<string list>([ first ], archivedRows |> List.map (fun row -> row.Id))
+        Assert.False(b.ShowArchived)
+        Assert.Equal<string list>([ first ], rows a |> List.map (fun row -> row.Id))
+        a <- fst (update (SetArchived(first, false)) a)
+        Assert.Empty(rows a)
+        Assert.Equal<string list>([ second; first ], rows b |> List.map (fun row -> row.Id))
         view a ignore |> ignore
+        view b ignore |> ignore
+    }
+
+[<Fact>]
+let composerShowsTheSharedModelAndRetainsAnUnavailableChoice () =
+    task {
+        let mutable catalog = ProviderCatalog.Parse """{"providers":{"test":{"models":{"alpha":{},"beta":{}}}}}"""
+        let providers = System.Func<ProviderResolution>(fun () ->
+            ProviderResolution.Isolated(System.Collections.Generic.Dictionary<string, string | null>(), catalog))
+        use harness = new Harness("janus-model-", ScriptedTurnEngine(), providers)
+        use other = harness.Host.Subscribe()
+        let mutable a, _ = init harness.Host harness.Workspace
+        let mutable b, _ = init other harness.Workspace
+        a <- fst (update NewThread a)
+        let threadId = Option.get a.SelectedThreadId
+        b <- fst (update (SelectThread threadId) b)
+
+        let choice model =
+            ComposerBar.modelChoices (requireThread threadId model.Client).Model model.ModelCatalog |> fst
+
+        Assert.Equal("默认", (choice a).ToString())
+        a <- fst (update (SetModel(threadId, Some "test/beta")) a)
+        b <- fst (update Snapshot b)
+        Assert.Equal("test/beta", (choice b).ToString())
+
+        catalog <- ProviderCatalog.Parse """{"providers":{"test":{"models":{"alpha":{}}}}}"""
+        b <- fst (update RefreshModelCatalog b)
+        Assert.Equal("test/beta（不可用）", (choice b).ToString())
+        Assert.False((choice b).Available)
+        b <- fst (update (ComposerChanged "retain this prompt") b)
+        b <- fst (update Send b)
+        Assert.Contains("test/beta", b.Status)
+        Assert.Equal("retain this prompt", b.Composer)
+        Assert.Equal(Some "test/beta", (choice a).Id)
         view b ignore |> ignore
     }
 
@@ -277,7 +309,7 @@ let nextAndPrevThreadFollowVisibleSidebarRows () =
         model <- fst (update PrevThread model)
         Assert.Equal(Some first, model.SelectedThreadId)
         model <- fst (update (RailFilterChanged "") model)
-        model <- fst (update (ToggleArchive second) model)
+        model <- fst (update (SetArchived(second, true)) model)
         model <- fst (update (SelectThread first) model)
         model <- fst (update NextThread model)
         Assert.Equal(Some third, model.SelectedThreadId)

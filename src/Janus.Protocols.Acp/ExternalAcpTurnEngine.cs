@@ -31,18 +31,23 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         if (request.ForceCompact)
         {
             var (messages, compaction) = ModelContext.Build(request, compact: _compact);
-            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request, _compact) && _summarize is not null)
+            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request, _compact))
             {
                 try
                 {
-                    var summarized = await _summarize.GetResponseAsync(
-                        ModelContext.SummarizeRequest(request),
-                        new ChatOptions { Tools = [] },
-                        cancellationToken).ConfigureAwait(false);
-                    var summary = summarized.Text;
-                    if (!string.IsNullOrWhiteSpace(summary))
+                    using var modelClient = _summarize is null && request.Model is { } model
+                        ? ChatClientFactory.CreateChatClient(model)
+                        : null;
+                    if ((_summarize ?? modelClient) is { } summarizer)
                     {
-                        (messages, compaction) = ModelContext.Build(request, summary, _compact);
+                        var summarized = await summarizer.GetResponseAsync(
+                            ModelContext.SummarizeRequest(request),
+                            new ChatOptions { Tools = [] },
+                            cancellationToken).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(summarized.Text))
+                        {
+                            (messages, compaction) = ModelContext.Build(request, summarized.Text, _compact);
+                        }
                     }
                 }
                 catch (Exception)

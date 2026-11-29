@@ -64,6 +64,18 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool SetThreadTitle(string threadId, string title, out string? error) =>
         _host.SetThreadTitle(threadId, title, out error);
 
+    public bool TryListModels(out string[] modelIds, out string? error) =>
+        _host.TryListModels(out modelIds, out error);
+
+    public bool SetThreadModel(string threadId, string? modelId, out string? error) =>
+        _host.SetThreadModel(threadId, modelId, out error);
+
+    public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
+        _host.SetThreadPinned(threadId, pinned, out error);
+
+    public bool SetThreadArchived(string threadId, bool archived, out string? error) =>
+        _host.SetThreadArchived(threadId, archived, out error);
+
     public bool SetThreadWorkspace(string threadId, string workspace, out string? error) =>
         _host.SetThreadWorkspace(threadId, workspace, out error);
 

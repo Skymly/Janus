@@ -1,10 +1,17 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using Microsoft.Extensions.AI;
 using OpenAI;
 
 namespace Janus.Runtime;
 
-public sealed record ModelSettings(string ApiKey, string Model, string? BaseUrl, string? ProviderId = null);
+public sealed record ModelSettings(string ApiKey, string Model, string? BaseUrl, string? ProviderId = null)
+{
+    internal bool IsPilot { get; init; }
+
+    public override string ToString() =>
+        (ProviderId ?? "custom") + "/" + Model;
+}
 
 public static class ChatClientFactory
 {
@@ -25,10 +32,17 @@ public static class ChatClientFactory
 
         if (envProvider is not null)
         {
-            var named = FromNamedProvider(resolution, envProvider, envKey, envModel, envBase);
-            if (named is not null)
+            if (ProviderPilots.TryGet(envProvider, out var pilot)
+                && pilot is not null
+                && !ProviderPilots.IsShadowed(resolution, pilot))
             {
-                return named;
+                ProviderPilots.TryResolve(resolution, pilot.Id, out var pilotSettings, out _);
+                return pilotSettings;
+            }
+
+            if (resolution.Catalog.Providers.ContainsKey(envProvider))
+            {
+                return FromNamedProvider(resolution, envProvider, envKey, envModel, envBase);
             }
         }
 
@@ -70,7 +84,10 @@ public static class ChatClientFactory
         return null;
     }
 
-    public static IChatClient CreateChatClient(ModelSettings settings)
+    public static IChatClient CreateChatClient(ModelSettings settings, string? threadId = null) =>
+        CreateChatClient(settings, threadId, pilotHttp: null);
+
+    internal static IChatClient CreateChatClient(ModelSettings settings, string? threadId, HttpClient? pilotHttp)
     {
         var options = new OpenAIClientOptions();
         if (!string.IsNullOrWhiteSpace(settings.BaseUrl))
@@ -78,19 +95,137 @@ public static class ChatClientFactory
             options.Endpoint = new Uri(settings.BaseUrl);
         }
 
+        if (settings.IsPilot
+            && settings.ProviderId is not null
+            && ProviderPilots.TryGet(settings.ProviderId, out var pilot)
+            && pilot is not null)
+        {
+            options.Endpoint = new Uri(pilot.BaseUrl);
+            options.Transport = new HttpClientPipelineTransport(pilotHttp ?? PilotTransport.Shared);
+            if (pilot.Id == "opencode-go")
+            {
+                var stableThread = threadId ?? "standalone-" + Guid.NewGuid().ToString("N");
+                options.AddPolicy(
+                    new OpenCodeGoHeadersPolicy(OpenCodeSession.ForThread(stableThread)),
+                    PipelinePosition.BeforeTransport);
+            }
+        }
+
         return new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
             .GetChatClient(settings.Model)
             .AsIChatClient();
     }
 
-    public static ITurnEngine CreateEngine(bool forceFake = false, CompactSettings? compact = null)
+    public static bool TryResolveCatalogModel(
+        ProviderResolution resolution, string modelId, out ModelSettings? settings, out string? error)
+    {
+        var (providerId, model) = SplitModel(modelId);
+        settings = null;
+        if (providerId is not null
+            && ProviderPilots.TryGet(providerId, out var pilot)
+            && pilot is not null
+            && string.Equals(providerId, pilot.Id, StringComparison.Ordinal)
+            && !ProviderPilots.IsShadowed(resolution, pilot))
+        {
+            if (model is null || !ProviderPilots.IsSupportedModel(pilot, model))
+            {
+                error = $"Model '{modelId}' is unavailable in the Host catalog.";
+                return false;
+            }
+
+            if (ProviderPilots.TryResolve(resolution, pilot.Id, out settings, out var credentialError))
+            {
+                settings = settings! with { Model = model };
+                error = null;
+                return true;
+            }
+
+            error = $"Model '{modelId}' has no configured credentials. {credentialError}";
+            return false;
+        }
+
+        if (providerId is null || model is null
+            || !resolution.Catalog.Providers.TryGetValue(providerId, out var provider)
+            || provider.Id != providerId
+            || !provider.Models.TryGetValue(model, out var registered)
+            || registered.Id != model)
+        {
+            error = $"Model '{modelId}' is unavailable in the Host catalog.";
+            return false;
+        }
+
+        settings = Bind(resolution, provider, registered.Id, envModel: null, envBase: null, providerId);
+        error = settings is null ? $"Model '{modelId}' has no configured credentials." : null;
+        return settings is not null;
+    }
+
+    public static bool TryResolveDefault(ProviderResolution resolution, out ModelSettings? settings, out string? error)
+    {
+        settings = Resolve(resolution);
+        error = null;
+        if (settings is not null)
+        {
+            return true;
+        }
+
+        var explicitId = NonEmpty(resolution.Env("JANUS_PROVIDER"));
+        if (explicitId is not null)
+        {
+            if (ProviderPilots.TryGet(explicitId, out var pilot)
+                && pilot is not null
+                && !ProviderPilots.IsShadowed(resolution, pilot))
+            {
+                error = $"Explicit provider '{pilot.Id}' has no configured credential. Save a local key or set {pilot.EnvName}.";
+                return false;
+            }
+
+            if (resolution.Catalog.Providers.ContainsKey(explicitId))
+            {
+                error = $"Explicit provider '{explicitId}' has no configured credentials.";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static IReadOnlyList<string> ListModelIds(ProviderResolution resolution) =>
+        resolution.Catalog.ModelIds
+            .Concat(ProviderPilots.AvailableModelIds(resolution))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+    public static ITurnEngine CreateModelTurnEngine(CompactSettings? compact = null) =>
+        new ModelTurnEngine(compact);
+
+    public static ITurnEngine CreateEngine(bool forceFake = false, CompactSettings? compact = null) =>
+        forceFake
+            ? new ScriptedTurnEngine(compact)
+            : CreateEngine(false, compact, ProviderResolution.FromProcess());
+
+    internal static ITurnEngine CreateEngine(bool forceFake, CompactSettings? compact, ProviderResolution resolution)
     {
         if (!forceFake)
         {
-            var settings = FromEnvironment();
+            var settings = Resolve(resolution);
             if (settings is not null)
             {
-                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClients(), compact);
+                if (settings.IsPilot)
+                {
+                    return new ModelTurnEngine(compact, settings);
+                }
+
+                return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClients(), compact) { BoundRoute = TurnInstructions.DescribeRoute(settings) };
+            }
+
+            var explicitId = NonEmpty(resolution.Env("JANUS_PROVIDER"));
+            if (explicitId is not null
+                && (ProviderPilots.TryGet(explicitId, out var explicitPilot) && explicitPilot is not null
+                    || resolution.Catalog.Providers.ContainsKey(explicitId)))
+            {
+                return new ConfigErrorTurnEngine(
+                    $"Explicit provider '{explicitId}' has no configured credentials. Fix the configuration or unset JANUS_PROVIDER.");
             }
         }
 
@@ -272,4 +407,18 @@ public static class ChatClientFactory
 
     private static string? NonEmpty(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}
+
+internal sealed class ConfigErrorTurnEngine(string message) : ITurnEngine
+{
+    public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+        TurnRequest request,
+        ApprovalGate approvals,
+        SteerMailbox mailbox,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        yield return new TurnFailedEvent(request.ThreadId, request.TurnId, message);
+        await Task.CompletedTask.ConfigureAwait(false);
+    }
 }

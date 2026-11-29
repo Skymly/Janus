@@ -8,6 +8,28 @@ type Primary =
     | Steer
     | Disabled
 
+type ModelChoice =
+    { Id: string option
+      Available: bool }
+
+    override this.ToString() =
+        match this.Id with
+        | None -> "默认"
+        | Some id when this.Available -> id
+        | Some id -> id + "（不可用）"
+
+let modelChoices current catalog =
+    let defaultChoice = { Id = None; Available = true }
+    let available = catalog |> List.map (fun id -> { Id = Some id; Available = true })
+    match current with
+    | None -> defaultChoice, defaultChoice :: available
+    | Some id ->
+        match available |> List.tryFind (fun choice -> choice.Id = current) with
+        | Some choice -> choice, defaultChoice :: available
+        | None ->
+            let unavailable = { Id = Some id; Available = false }
+            unavailable, defaultChoice :: unavailable :: available
+
 let primary (thread: Thread option) =
     match thread with
     | None -> Disabled

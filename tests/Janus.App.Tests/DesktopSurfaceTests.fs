@@ -12,6 +12,9 @@ let private thread title mode turns queued =
       Title = title
       Workspace = "ws"
       Mode = mode
+      Model = None
+      Pinned = false
+      Archived = false
       ForkedFrom = None
       Turns = turns
       QueuedText = queued
@@ -80,16 +83,16 @@ let threadRailMarksRunningQueuedAndSelected () =
         thread "Alpha" "coding" [ turn "n1" InProgress [] ] []
     let queued = { running with Id = "q"; Title = "Beta"; Turns = []; QueuedText = [ "next" ] }
     let session = { Session.empty with Threads = [ running; queued ] }
-    let allRows = ThreadRail.rows session (Some "q") "" ThreadRail.emptyMarks
+    let allRows = ThreadRail.rows session (Some "q") "" false
     Assert.Equal("running", ThreadRail.badge allRows[0])
     Assert.Equal("queued", ThreadRail.badge allRows[1])
     Assert.False(allRows[0].Selected)
     Assert.True(allRows[1].Selected)
     Assert.Equal("coding", allRows[0].Mode)
-    let alpha = ThreadRail.rows session (Some "q") "Alpha" ThreadRail.emptyMarks
+    let alpha = ThreadRail.rows session (Some "q") "Alpha" false
     Assert.Equal("Alpha", alpha.Head.Title)
     Assert.Equal(1, alpha.Length)
-    Assert.Equal(1, (ThreadRail.rows session (Some "q") "be" ThreadRail.emptyMarks).Length)
+    Assert.Equal(1, (ThreadRail.rows session (Some "q") "be" false).Length)
     Assert.True(ThreadRail.canDelete allRows[1])
     Assert.False(ThreadRail.canDelete allRows[0])
     Assert.Equal<string list>([ "coding"; "cowork"; "external" ], ThreadRail.modeIds)
@@ -169,21 +172,21 @@ let pinSortsSidebarAndArchiveLeavesTheDefaultRows () =
         { alpha with
             Id = "c"
             Title = "Gamma"
+            Pinned = true
             Turns = [ turn "n1" Completed [ UserMessage("u", "keep") ] ] }
     let session = { Session.empty with Threads = [ alpha; beta; gamma ] }
-    let pinned = ThreadRail.emptyMarks |> ThreadRail.togglePin "c"
-    let rows = ThreadRail.rows session None "" pinned
+    let rows = ThreadRail.rows session None "" false
     Assert.Equal<string list>([ "c"; "a"; "b" ], rows |> List.map (fun row -> row.Id))
     Assert.Equal<string list>([ "a"; "b"; "c" ], session.Threads |> List.map (fun item -> item.Id))
     Assert.Equal(1, (Option.get (session.TryThread "c")).Turns.Length)
-    Assert.Equal("pinned", ThreadRail.markText pinned "c")
-    let filtered = ThreadRail.rows session None "Alpha" pinned
+    Assert.Equal("pinned", ThreadRail.markText rows.Head)
+    let filtered = ThreadRail.rows session None "Alpha" false
     Assert.Equal<string list>([ "a" ], filtered |> List.map (fun row -> row.Id))
-    let archived = pinned |> ThreadRail.toggleArchive "b"
-    let visible = ThreadRail.rows session None "" archived
+    let archived = { session with Threads = [ alpha; { beta with Archived = true }; gamma ] }
+    let visible = ThreadRail.rows archived None "" false
     Assert.Equal<string list>([ "c"; "a" ], visible |> List.map (fun row -> row.Id))
-    Assert.Empty(ThreadRail.rows session None "Beta" archived)
-    let archivedView = ThreadRail.rows session None "" { archived with ShowArchived = true }
+    Assert.Empty(ThreadRail.rows archived None "Beta" false)
+    let archivedView = ThreadRail.rows archived None "" true
     Assert.Equal<string list>([ "b" ], archivedView |> List.map (fun row -> row.Id))
     Assert.Equal("Unpin", ThreadRail.pinLabel true)
     Assert.Equal("Archive", ThreadRail.archiveLabel false)
@@ -194,11 +197,10 @@ let pinSortsSidebarAndArchiveLeavesTheDefaultRows () =
 [<Fact>]
 let sidebarNeighborFollowsFilterPinAndArchive () =
     let alpha = { thread "Alpha" "coding" [] [] with Id = "a" }
-    let beta = { alpha with Id = "b"; Title = "Beta" }
+    let beta = { alpha with Id = "b"; Title = "Beta"; Pinned = true; Archived = true }
     let gamma = { alpha with Id = "c"; Title = "Gamma" }
     let session = { Session.empty with Threads = [ alpha; beta; gamma ] }
-    let marks = ThreadRail.emptyMarks |> ThreadRail.togglePin "b" |> ThreadRail.toggleArchive "b"
-    let rows = ThreadRail.rows session (Some "a") "" marks
+    let rows = ThreadRail.rows session (Some "a") "" false
     Assert.Equal<string list>([ "a"; "c" ], rows |> List.map (fun row -> row.Id))
     Assert.Equal(Some "c", ThreadRail.neighbor rows (Some "a") 1)
     Assert.Equal(Some "a", ThreadRail.neighbor rows (Some "c") 1)
@@ -207,12 +209,12 @@ let sidebarNeighborFollowsFilterPinAndArchive () =
     let blue = { alpha with Id = "u"; Title = "Blue" }
     let green = { alpha with Id = "g"; Title = "Green" }
     let named = { Session.empty with Threads = [ red; blue; green ] }
-    let filtered = ThreadRail.rows named (Some "u") "r" ThreadRail.emptyMarks
+    let filtered = ThreadRail.rows named (Some "u") "r" false
     Assert.Equal<string list>([ "r"; "g" ], filtered |> List.map (fun row -> row.Id))
     Assert.Equal(Some "g", ThreadRail.neighbor filtered (Some "r") 1)
     Assert.Equal(Some "r", ThreadRail.neighbor filtered (Some "u") 1)
     Assert.Equal(Some "g", ThreadRail.neighbor filtered None -1)
-    let archived = ThreadRail.rows session None "" { marks with ShowArchived = true }
+    let archived = ThreadRail.rows session None "" true
     Assert.Equal(Some "b", ThreadRail.neighbor archived None 1)
     Assert.Equal(None, ThreadRail.neighbor [] None 1)
 

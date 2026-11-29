@@ -21,6 +21,8 @@ let turnRowShowsLeftover () =
           Items = []
           Error = Some "leftover" }
     Assert.Equal("Turn t1 (Aborted) leftover", text turn)
+    Assert.Equal("Stopped — Host restarted before the turn finished", headline turn)
+    Assert.Equal("Failed — HTTP 403 forbidden", headline { turn with Status = Failed; Error = Some "HTTP 403 forbidden" })
 
 [<Fact>]
 let turnRowHeadlineUsesReadableStatus () =

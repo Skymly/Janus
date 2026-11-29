@@ -122,6 +122,9 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   Title = title
                   Workspace = workspace
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
+                  Model = None
+                  Pinned = false
+                  Archived = false
                   ForkedFrom = None
                   Turns = []
                   QueuedText = []
@@ -239,6 +242,9 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Title = source.Title
                               Workspace = source.Workspace
                               Mode = source.Mode
+                              Model = source.Model
+                              Pinned = false
+                              Archived = false
                               ForkedFrom = Some sourceThreadId
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
@@ -298,6 +304,24 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                 Error(EmptyTitle threadId)
             else
                 Ok(replaceThread session { thread with Title = cleaned }))
+
+    | ThreadModelSet(threadId, modelId) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            if thread.Model = modelId then session
+            else replaceThread session { thread with Model = modelId })
+
+    | ThreadPinnedSet(threadId, pinned) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            if thread.Pinned = pinned then session
+            else replaceThread session { thread with Pinned = pinned })
+
+    | ThreadArchivedSet(threadId, archived) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            if thread.Archived = archived then session
+            else replaceThread session { thread with Archived = archived })
 
     | ThreadWorkspaceSet(threadId, workspace) ->
         requireThread session threadId

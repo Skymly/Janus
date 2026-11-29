@@ -41,6 +41,14 @@ public interface IAhpClient
 
     bool SetThreadTitle(string threadId, string title, out string? error);
 
+    bool TryListModels(out string[] modelIds, out string? error);
+
+    bool SetThreadModel(string threadId, string? modelId, out string? error);
+
+    bool SetThreadPinned(string threadId, bool pinned, out string? error);
+
+    bool SetThreadArchived(string threadId, bool archived, out string? error);
+
     bool SetThreadWorkspace(string threadId, string workspace, out string? error);
 
     bool DeleteThread(string threadId, out string? error);

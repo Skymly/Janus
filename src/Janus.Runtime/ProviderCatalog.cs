@@ -22,6 +22,9 @@ public sealed record ProviderCatalog(
 {
     public const string DefaultFileName = "providers.json";
 
+    public IEnumerable<string> ModelIds =>
+        Providers.Values.SelectMany(provider => provider.Models.Values.Select(model => provider.Id + "/" + model.Id));
+
     public static ProviderCatalog Empty { get; } = new(
         null,
         null,
@@ -297,10 +300,15 @@ public sealed record ProviderCatalog(
 public sealed record ProviderResolution(
     Func<string, string?> Env,
     ProviderCatalog Catalog,
-    Func<string, string?>? DiscoverModel = null)
+    Func<string, string?>? DiscoverModel = null,
+    Func<string, string?>? SavedPilotKey = null)
 {
     public static ProviderResolution FromProcess(ProviderCatalog? catalog = null) =>
-        new(Environment.GetEnvironmentVariable, catalog ?? ProviderCatalog.Load(), ProviderCatalog.DiscoverModel);
+        new(
+            Environment.GetEnvironmentVariable,
+            catalog ?? ProviderCatalog.Load(),
+            ProviderCatalog.DiscoverModel,
+            PilotKeyStore.Read);
 
     public static ProviderResolution Isolated(IReadOnlyDictionary<string, string?> env, ProviderCatalog? catalog = null)
     {

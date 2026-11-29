@@ -10,16 +10,13 @@ type Row =
       Label: string
       Running: bool
       Queued: bool
+      Pinned: bool
+      Archived: bool
       Selected: bool }
 
 type ModeChoice =
     { Id: string
       Label: string }
-
-type Marks =
-    { Pinned: Set<string>
-      Archived: Set<string>
-      ShowArchived: bool }
 
 let modes =
     [ { Id = "coding"; Label = "Coding" }
@@ -33,28 +30,6 @@ let modeLabel mode =
     | Some item -> item.Label
     | None -> mode
 
-let emptyMarks =
-    { Pinned = Set.empty
-      Archived = Set.empty
-      ShowArchived = false }
-
-let isPinned (marks: Marks) id = Set.contains id marks.Pinned
-
-let isArchived (marks: Marks) id = Set.contains id marks.Archived
-
-let togglePin id (marks: Marks) =
-    if isPinned marks id then { marks with Pinned = Set.remove id marks.Pinned }
-    else { marks with Pinned = Set.add id marks.Pinned }
-
-let toggleArchive id (marks: Marks) =
-    if isArchived marks id then { marks with Archived = Set.remove id marks.Archived }
-    else { marks with Archived = Set.add id marks.Archived }
-
-let forget id (marks: Marks) =
-    { marks with
-        Pinned = Set.remove id marks.Pinned
-        Archived = Set.remove id marks.Archived }
-
 let pinLabel pinned = if pinned then "Unpin" else "Pin"
 
 let archiveLabel archived = if archived then "Unarchive" else "Archive"
@@ -62,8 +37,8 @@ let archiveLabel archived = if archived then "Unarchive" else "Archive"
 let archivedViewLabel showArchived =
     if showArchived then "Default" else "Archived"
 
-let markText (marks: Marks) id =
-    if isPinned marks id then "pinned" else ""
+let markText (row: Row) =
+    if row.Pinned then "pinned" else ""
 
 let row (session: Session) selectedId (thread: Thread) : Row =
     { Id = thread.Id
@@ -72,6 +47,8 @@ let row (session: Session) selectedId (thread: Thread) : Row =
       Label = ThreadLabel.threadLabel session thread
       Running = thread.ActiveTurn.IsSome
       Queued = not thread.QueuedText.IsEmpty
+      Pinned = thread.Pinned
+      Archived = thread.Archived
       Selected = selectedId = Some thread.Id }
 
 let matches (filter: string) (thread: Thread) =
@@ -79,16 +56,10 @@ let matches (filter: string) (thread: Thread) =
     needle = ""
     || thread.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
 
-let private visible (marks: Marks) (thread: Thread) =
-    Set.contains thread.Id marks.Archived = marks.ShowArchived
-
-let private pinRank (marks: Marks) (thread: Thread) =
-    if isPinned marks thread.Id then 0 else 1
-
-let rows (session: Session) selectedId filter (marks: Marks) =
+let rows (session: Session) selectedId filter showArchived =
     session.Threads
-    |> List.filter (fun thread -> visible marks thread && matches filter thread)
-    |> List.sortBy (pinRank marks)
+    |> List.filter (fun thread -> thread.Archived = showArchived && matches filter thread)
+    |> List.sortBy (fun thread -> if thread.Pinned then 0 else 1)
     |> List.map (row session selectedId)
 
 let badge (row: Row) =

@@ -18,4 +18,5 @@ let headline (turn: Turn) =
     | InProgress -> "In progress"
     | Completed -> "Completed"
     | Failed -> "Failed" + error
+    | Aborted when turn.Error = Some "leftover" -> "Stopped — Host restarted before the turn finished"
     | Aborted -> "Stopped" + error

@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
@@ -25,6 +27,187 @@ public class LocalAhpWebSocketTests
         Assert.Equal("Demo", seen.Title);
         Assert.Equal(workspace, seen.Workspace);
         Assert.Equal(threadId, hostSide.Client.FindThread(threadId)!.Id);
+    }
+
+    [Fact]
+    public async Task ThreadModelFansOutPersistsAndBindsAtTurnStart()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-thread-model");
+        var catalogPath = Path.Combine(data, ProviderCatalog.DefaultFileName);
+        const string catalog = """
+            {"model":"test/alpha","providers":{"test":{
+                "baseUrl":"https://example.invalid/v1","env":["TEST_PROVIDER_KEY"],
+                "models":{"alpha":{},"beta":{}}
+            }}}
+            """;
+        await File.WriteAllTextAsync(catalogPath, catalog);
+        ProviderResolution Providers() => ProviderResolution.Isolated(
+            new Dictionary<string, string?>
+            {
+                ["TEST_PROVIDER_KEY"] = "test-only",
+                ["JANUS_MODEL"] = "default-override",
+                ["JANUS_BASE_URL"] = "https://default.example.invalid/v1"
+            },
+            ProviderCatalog.Load(catalogPath));
+
+        string threadId;
+        var engine = new HeldTurnEngine();
+        await using (var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers))
+        {
+            var client = hostSide.Client;
+            threadId = client.CreateThread("Demo", workspace);
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            Assert.True(attached.Client.TryListModels(out var modelIds, out var listError), listError);
+            Assert.Equal(new[] { "test/alpha", "test/beta" }, modelIds);
+            Assert.Null((await WaitFor(() => attached.Client.FindThread(threadId))).ModelOrNull);
+
+            Assert.True(client.TryStartTurn(threadId, "hold", out var startError), startError);
+            var first = await engine.NextRequestAsync();
+            Assert.Equal("default-override", first.Model?.Model);
+            Assert.Equal("https://default.example.invalid/v1", first.Model?.BaseUrl);
+
+            Assert.True(attached.Client.SetThreadModel(threadId, "test/beta", out var setError), setError);
+            Assert.Equal("test/beta", client.FindThread(threadId)!.ModelOrNull);
+            await WaitFor(() => attached.Client.FindThread(threadId)?.ModelOrNull == "test/beta");
+            Assert.True(client.QueueTurn(threadId, "next", out var queueError), queueError);
+            Assert.Equal(first.TurnId, client.FindActiveTurn(threadId)?.Id);
+            Assert.Equal("default-override", first.Model?.Model);
+            engine.Release();
+
+            var next = await engine.NextRequestAsync();
+            Assert.Equal("next", next.UserText);
+            Assert.Equal("beta", next.Model?.Model);
+            Assert.Equal("https://example.invalid/v1", next.Model?.BaseUrl);
+            await WaitFor(() => client.FindActiveTurn(threadId) is null);
+            Assert.Equal(catalog, await File.ReadAllTextAsync(catalogPath));
+        }
+
+        await using (var restarted = await LocalAhp.ListenAsync(
+            data, new ScriptedTurnEngine(), FreePort(), providers: Providers))
+        {
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), restarted.Port);
+            Assert.Equal("test/beta", (await WaitFor(() => attached.Client.FindThread(threadId))).ModelOrNull);
+
+            Assert.True(attached.Client.SetThreadModel(threadId, null, out var clearError), clearError);
+            await WaitFor(() => attached.Client.FindThread(threadId) is { ModelOrNull: null });
+        }
+
+        await using var reopened = new JanusHost(data, new ScriptedTurnEngine(), Providers);
+        Assert.Null(reopened.FindThread(threadId)!.ModelOrNull);
+    }
+
+    [Fact]
+    public async Task RemovedModelFailsDirectAndQueuedStartsWithoutFallback()
+    {
+        var (data, workspace, _) = NewEndpoint("removed-model");
+        var catalog = ProviderCatalog.Parse("""
+            {"model":"test/alpha","providers":{"test":{"apiKey":"test-only","models":{"alpha":{},"beta":{}}}}}
+            """);
+        var engine = new HeldTurnEngine();
+        await using var host = new JanusHost(data, engine, () => ProviderResolution.Isolated(
+            new Dictionary<string, string?>(), catalog));
+        var threadId = host.CreateThread("Demo", workspace);
+        Assert.True(host.SetThreadModel(threadId, "test/beta", out var pickError), pickError);
+        Assert.True(host.TryStartTurn(threadId, "hold", out var startError), startError);
+        Assert.Equal("beta", (await engine.NextRequestAsync()).Model?.Model);
+        Assert.True(host.QueueTurn(threadId, "queued", out _));
+
+        catalog = ProviderCatalog.Parse("""
+            {"model":"test/alpha","providers":{"test":{"apiKey":"test-only","models":{"alpha":{}}}}}
+            """);
+        engine.Release();
+        await WaitFor(() => host.FindThread(threadId)?.Turns.Length == 2 && host.FindActiveTurn(threadId) is null);
+
+        var thread = host.FindThread(threadId)!;
+        Assert.True(thread.Turns[0].Status.IsCompleted);
+        Assert.True(thread.Turns[1].Status.IsFailed);
+        Assert.Contains("test/beta", thread.Turns[1].Error!.Value);
+        Assert.False(host.TryStartTurn(threadId, "direct", out var modelError));
+        Assert.Contains("unavailable", modelError);
+        Assert.Contains("test/beta", modelError);
+        Assert.Equal("test/beta", host.FindThread(threadId)!.ModelOrNull);
+        Assert.False(engine.HasRequest);
+
+        Assert.True(host.SetThreadModel(threadId, "test/alpha", out var replacementError), replacementError);
+        Assert.True(host.TryStartTurn(threadId, "retry", out var retryError), retryError);
+        Assert.Equal("alpha", (await engine.NextRequestAsync()).Model?.Model);
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
+    }
+
+    [Fact]
+    public async Task ThreadMarksFanOutAndSurviveHostRestart()
+    {
+        var (data, _, port) = NewEndpoint("ws-thread-marks");
+        const string threadId = "legacy";
+        var rolloutPath = Path.Combine(data, "rollout.jsonl");
+        const string legacy = """{"type":"ThreadCreated","threadId":"legacy","title":"Old","workspace":"ws"}""";
+        await File.WriteAllTextAsync(rolloutPath, legacy + Environment.NewLine);
+
+        await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
+        {
+            await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            var before = await WaitFor(() => clientSide.Client.FindThread(threadId));
+            Assert.False(before.Pinned);
+            Assert.False(before.Archived);
+
+            Assert.True(clientSide.Client.SetThreadPinned(threadId, true, out var pinError), pinError);
+            Assert.True(hostSide.Client.FindThread(threadId)!.Pinned);
+            Assert.True(hostSide.Client.SetThreadArchived(threadId, true, out var archiveError), archiveError);
+            await WaitFor(() => clientSide.Client.FindThread(threadId) is { Pinned: true, Archived: true });
+
+            Assert.True(clientSide.Client.SetThreadPinned(threadId, true, out var retryError), retryError);
+            var rollout = await File.ReadAllLinesAsync(rolloutPath);
+            Assert.Equal(legacy, rollout[0]);
+            Assert.Equal(3, rollout.Length);
+        }
+
+        await using (var restarted = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), FreePort()))
+        {
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), restarted.Port);
+            var restored = await WaitFor(() => attached.Client.FindThread(threadId));
+            Assert.True(restored.Pinned);
+            Assert.True(restored.Archived);
+
+            Assert.True(attached.Client.SetThreadArchived(threadId, false, out var archiveError), archiveError);
+            Assert.True(attached.Client.SetThreadPinned(threadId, false, out var pinError), pinError);
+            await WaitFor(() => attached.Client.FindThread(threadId) is { Pinned: false, Archived: false });
+            Assert.False(restarted.Client.FindThread(threadId)!.Pinned);
+            Assert.False(restarted.Client.FindThread(threadId)!.Archived);
+        }
+
+        await using var reopened = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), FreePort());
+        Assert.False(reopened.Client.FindThread(threadId)!.Pinned);
+        Assert.False(reopened.Client.FindThread(threadId)!.Archived);
+    }
+
+    [Fact]
+    public async Task ArchivingKeepsTheTurnActiveAndDoesNotMarkItsFork()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-archive-active");
+        await using var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var client = hostSide.Client;
+        var threadId = client.CreateThread("Demo", workspace);
+        Assert.True(client.TryStartTurn(threadId, "edit readme", out _));
+        await WaitFor(() => HasApprovalKind(client, threadId, "Write"));
+        var active = client.FindActiveTurn(threadId)!;
+
+        Assert.True(client.SetThreadPinned(threadId, true, out var pinError), pinError);
+        Assert.True(client.SetThreadArchived(threadId, true, out var archiveError), archiveError);
+        Assert.Equal(active.Id, client.FindActiveTurn(threadId)?.Id);
+        Assert.True(HasApprovalKind(client, threadId, "Write"));
+
+        var approval = active.Items.Select(Codec.tryApproval).First(item => item is not null)!.Value;
+        Assert.True(client.ResolveApproval(threadId, approval.Item1, false));
+        await WaitFor(() => client.FindActiveTurn(threadId) is null);
+        Assert.True(client.FindThread(threadId)!.Turns[0].Status.IsCompleted);
+
+        var forkId = client.ForkThread(threadId, active.Id, out var forkError);
+        Assert.True(forkId is not null, forkError);
+        var fork = client.FindThread(forkId)!;
+        Assert.False(fork.Pinned);
+        Assert.False(fork.Archived);
+        Assert.True(client.FindThread(threadId)!.Pinned);
+        Assert.True(client.FindThread(threadId)!.Archived);
     }
 
     [Fact]
@@ -431,6 +614,122 @@ public class LocalAhpWebSocketTests
             }
 
             await Task.Delay(30);
+        }
+    }
+
+    [Fact]
+    public async Task PilotModelListsPicksStartsAndFailsAfterKeyRemoval()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-pilot");
+        const string pilotKey = "pilot-secret-key-must-not-leak";
+        var savedKeys = new Dictionary<string, string?> { ["deepseek"] = pilotKey };
+        ProviderResolution Providers() => new(
+            _ => null,
+            ProviderCatalog.Empty,
+            null,
+            id => savedKeys.TryGetValue(id, out var value) ? value : null);
+
+        var engine = new HeldTurnEngine();
+        string threadId;
+        await using (var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers))
+        {
+            var client = hostSide.Client;
+            threadId = client.CreateThread("Demo", workspace);
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+
+            Assert.True(attached.Client.TryListModels(out var modelIds, out var listError), listError);
+            Assert.Equal(new[] { "deepseek/deepseek-flash" }, modelIds);
+
+            Assert.True(attached.Client.SetThreadModel(threadId, "deepseek/deepseek-flash", out var setError), setError);
+            Assert.Equal("deepseek/deepseek-flash", client.FindThread(threadId)!.ModelOrNull);
+            Assert.True(client.TryStartTurn(threadId, "hold", out var startError), startError);
+            var first = await engine.NextRequestAsync();
+            Assert.Equal("deepseek-flash", first.Model?.Model);
+            Assert.Equal("https://api.deepseek.com", first.Model?.BaseUrl);
+            Assert.Equal("deepseek", first.Model!.ProviderId);
+            engine.Release();
+            await WaitFor(() => client.FindActiveTurn(threadId) is null);
+
+            savedKeys.Remove("deepseek");
+            Assert.True(attached.Client.TryListModels(out var afterRemoval, out var relistError), relistError);
+            Assert.Empty(afterRemoval);
+            Assert.False(client.TryStartTurn(threadId, "direct", out var modelError));
+            Assert.Contains("deepseek/deepseek-flash", modelError);
+            Assert.DoesNotContain(pilotKey, modelError);
+            Assert.False(engine.HasRequest);
+        }
+
+        var rollout = await File.ReadAllTextAsync(Path.Combine(data, "rollout.jsonl"));
+        Assert.Contains("deepseek/deepseek-flash", rollout);
+        Assert.DoesNotContain(pilotKey, rollout);
+        Assert.DoesNotContain("api.deepseek.com", rollout.Replace("deepseek/deepseek-flash", ""));
+    }
+
+    [Fact]
+    public async Task ExplicitPilotMissingKeyFailsHostDefaultInsteadOfScriptedOrUnrelatedFallback()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-pilot-explicit-missing");
+        const string unrelatedKey = "unrelated-generic-key-must-not-leak";
+        var savedKeys = new Dictionary<string, string?>();
+        ProviderResolution Providers() => new(
+            name => name switch
+            {
+                "JANUS_PROVIDER" => "deepseek",
+                "JANUS_API_KEY" => unrelatedKey,
+                _ => null
+            },
+            ProviderCatalog.Empty,
+            null,
+            id => savedKeys.TryGetValue(id, out var value) ? value : null);
+
+        var engine = new HeldTurnEngine();
+        await using var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers);
+        var client = hostSide.Client;
+        var threadId = client.CreateThread("Demo", workspace);
+
+        Assert.True(client.TryListModels(out var listed, out var listError), listError);
+        Assert.Empty(listed);
+        Assert.False(client.TryStartTurn(threadId, "direct", out var startError));
+        Assert.Contains("deepseek", startError);
+        Assert.Contains("DEEPSEEK_API_KEY", startError);
+        Assert.DoesNotContain(unrelatedKey, startError);
+        Assert.False(engine.HasRequest);
+
+        savedKeys["deepseek"] = "pilot-key-now-present";
+        Assert.True(client.TryListModels(out var afterSave, out var relistError), relistError);
+        Assert.Equal(new[] { "deepseek/deepseek-flash" }, afterSave);
+        Assert.True(client.TryStartTurn(threadId, "hold", out var retryError), retryError);
+        var first = await engine.NextRequestAsync();
+        Assert.Equal("deepseek-flash", first.Model?.Model);
+        engine.Release();
+        await WaitFor(() => client.FindActiveTurn(threadId) is null);
+    }
+
+    private sealed class HeldTurnEngine : ITurnEngine
+    {
+        private readonly Channel<TurnRequest> _requests = Channel.CreateUnbounded<TurnRequest>();
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool HasRequest => _requests.Reader.TryPeek(out _);
+
+        public async Task<TurnRequest> NextRequestAsync() =>
+            await _requests.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
+
+        public void Release() => _release.TrySetResult();
+
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(
+            TurnRequest request,
+            ApprovalGate approvals,
+            SteerMailbox mailbox,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            _requests.Writer.TryWrite(request);
+            if (request.UserText == "hold")
+            {
+                await _release.Task.WaitAsync(cancellationToken);
+            }
+
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
         }
     }
 }

@@ -15,6 +15,20 @@ let setTitle (client: IAhpClient) threadId title =
     let mutable error: string | null = null
     finish (client.SetThreadTitle(threadId, title, &error)) error "Title updated." "Could not set title."
 
+let setModel (client: IAhpClient) threadId modelId =
+    let mutable error: string | null = null
+    finish (client.SetThreadModel(threadId, Option.toObj modelId, &error)) error "Next Turn model updated." "Could not set model."
+
+let setPinned (client: IAhpClient) threadId pinned =
+    let mutable error: string | null = null
+    let status = if pinned then "Thread pinned." else "Thread unpinned."
+    finish (client.SetThreadPinned(threadId, pinned, &error)) error status "Could not update pin."
+
+let setArchived (client: IAhpClient) threadId archived =
+    let mutable error: string | null = null
+    let status = if archived then "Thread archived." else "Thread unarchived."
+    finish (client.SetThreadArchived(threadId, archived, &error)) error status "Could not update archive."
+
 let setWorkspace (client: IAhpClient) threadId workspace =
     let mutable error: string | null = null
     finish (client.SetThreadWorkspace(threadId, workspace, &error)) error "Workspace updated." "Could not set workspace."
