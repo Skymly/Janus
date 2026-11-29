@@ -185,7 +185,7 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
 [<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(9, CommandMenu.catalog.Length)
+        Assert.Equal(12, CommandMenu.catalog.Length)
         Assert.Equal("Rename thread", (CommandMenu.filtered "rename").Head.Title)
         Assert.Equal("Ctrl+Alt+R", (CommandMenu.filtered "rename").Head.Keys)
         Assert.True(CommandMenu.isRename Key.R (KeyModifiers.Control ||| KeyModifiers.Alt))

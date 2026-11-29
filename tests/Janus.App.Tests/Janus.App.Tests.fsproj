@@ -9,6 +9,7 @@
     <Compile Include="TurnRowTests.fs" />
     <Compile Include="DesktopSurfaceTests.fs" />
     <Compile Include="ChromeTests.fs" />
+    <Compile Include="UiEnhancementTests.fs" />
     <Compile Include="ShellWalkthroughTests.fs" />
   </ItemGroup>
   <ItemGroup>

@@ -37,13 +37,14 @@ let private tryLoadResolution () =
 /// refreshAndCheck: called with the qualified model id after a save; refreshes the
 /// model catalog and returns whether the Host currently lists that model.
 let show (owner: Window) (refreshAndCheck: string -> bool) =
+    let p = Theme.current ()
     let cts = new CancellationTokenSource()
     let window = Window()
     window.Title <- "模型提供商"
     window.Width <- 470.
     window.SizeToContent <- SizeToContent.Height
     window.CanResize <- false
-    window.Background <- Theme.background
+    window.Background <- p.Background
     window.WindowStartupLocation <- WindowStartupLocation.CenterOwner
 
     let picker = ComboBox()
@@ -51,19 +52,19 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
     picker.SelectedIndex <- 0
     picker.HorizontalAlignment <- HorizontalAlignment.Stretch
 
-    let details = textBlock "" 12. Theme.muted TextWrapping.Wrap
-    let status = textBlock "" 12. Theme.muted TextWrapping.Wrap
+    let details = textBlock "" 12. p.Muted TextWrapping.Wrap
+    let status = textBlock "" 12. p.Muted TextWrapping.Wrap
 
     let keyLink = SelectableTextBlock()
     keyLink.FontSize <- 11.5
-    keyLink.Foreground <- Theme.muted
+    keyLink.Foreground <- p.Muted
 
     let entry = TextBox()
     entry.PasswordChar <- '●'
     entry.PlaceholderText <- "粘贴 API 密钥；留空则验证已配置的凭证"
     entry.MinHeight <- 32.
 
-    let message = textBlock "" 12.5 Theme.muted TextWrapping.Wrap
+    let message = textBlock "" 12.5 p.Muted TextWrapping.Wrap
 
     let verifyButton = Button()
     verifyButton.Content <- "验证并保存"
@@ -79,7 +80,7 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
     closeButton.Padding <- Thickness(10., 7.)
     closeButton.Click.Add(fun _ -> window.Close())
 
-    let storageHint = textBlock "" 11.5 Theme.muted TextWrapping.Wrap
+    let storageHint = textBlock "" 11.5 p.Muted TextWrapping.Wrap
 
     window.Closed.Add(fun _ ->
         cts.Cancel()
@@ -138,7 +139,7 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
         if verifyRunning then () else
         verifyRunning <- true
         setBusy true
-        message.Foreground <- Theme.muted
+        message.Foreground <- p.Muted
         message.Text <- "正在验证权限（不会发起对话）…"
         let pilot = selectedPilot ()
         let entered = match entry.Text with null -> "" | text -> text.Trim()
@@ -148,10 +149,10 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
                 if cts.IsCancellationRequested then () else
                 if result.Ok then
                     if entered = "" then
-                        message.Foreground <- Theme.accent
+                        message.Foreground <- p.Accent
                         message.Text <- result.Message + "（验证的是已配置的凭证，未修改保存内容。）"
                     elif not PilotKeyStore.CanSaveLocally then
-                        message.Foreground <- Theme.accent
+                        message.Foreground <- p.Accent
                         message.Text <- sprintf "验证通过，但当前系统无法本机保存。请设置环境变量 %s 并重启 Host。" pilot.EnvName
                     else
                         let saved, saveError = PilotKeyStore.TrySave(pilot.Id, entered)
@@ -159,7 +160,7 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
                             entry.Text <- ""
                             let qualifiedId = pilot.Id + "/" + pilot.Model
                             let listed = refreshAndCheck qualifiedId
-                            message.Foreground <- Theme.accent
+                            message.Foreground <- p.Accent
                             message.Text <-
                                 if listed then
                                     sprintf "已验证并保存。在输入区的模型菜单选择 %s；已进行的 Turn 不变。" qualifiedId
@@ -167,14 +168,14 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
                                     "已保存/已验证，但当前 Host 未提供该模型；检查是否以 --fake 启动或使用不同配置。"
                             refreshStatus ()
                         else
-                            message.Foreground <- Theme.danger
+                            message.Foreground <- p.Danger
                             message.Text <- saveError
                 else
-                    message.Foreground <- Theme.danger
+                    message.Foreground <- p.Danger
                     message.Text <- result.Message
             with _ ->
                 if not cts.IsCancellationRequested then
-                    message.Foreground <- Theme.danger
+                    message.Foreground <- p.Danger
                     message.Text <- "验证中断，请检查网络后重试。"
             verifyRunning <- false
             if not cts.IsCancellationRequested then
@@ -186,15 +187,15 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
         let pilot = selectedPilot ()
         let removed, removeError = PilotKeyStore.TryForget pilot.Id
         if removed then
-            message.Foreground <- Theme.accent
+            message.Foreground <- p.Accent
             message.Text <- "已移除本机密钥（环境变量不受影响）。"
             refreshAndCheck (pilot.Id + "/" + pilot.Model) |> ignore
             refreshStatus ()
         else
-            message.Foreground <- Theme.danger
+            message.Foreground <- p.Danger
             message.Text <- removeError)
 
-    let note = textBlock "验证仅检查凭证权限，不保证推理额度；保存密钥不会切换当前 Thread 的模型。" 11.5 Theme.muted TextWrapping.Wrap
+    let note = textBlock "验证仅检查凭证权限，不保证推理额度；保存密钥不会切换当前 Thread 的模型。" 11.5 p.Muted TextWrapping.Wrap
 
     let buttons = StackPanel()
     buttons.Orientation <- Orientation.Horizontal
@@ -207,8 +208,8 @@ let show (owner: Window) (refreshAndCheck: string -> bool) =
     let layout = StackPanel()
     layout.Margin <- Thickness 22.
     layout.Spacing <- 10.
-    layout.Children.Add(textBlock "模型提供商" 20. Theme.text TextWrapping.NoWrap)
-    layout.Children.Add(textBlock "为内置提供商配置 API 密钥；OpenCode Go 另可选用 hy3。" 12.5 Theme.muted TextWrapping.Wrap)
+    layout.Children.Add(textBlock "模型提供商" 20. p.Text TextWrapping.NoWrap)
+    layout.Children.Add(textBlock "为内置提供商配置 API 密钥；OpenCode Go 另可选用 hy3。" 12.5 p.Muted TextWrapping.Wrap)
     layout.Children.Add picker
     layout.Children.Add details
     layout.Children.Add keyLink

@@ -10,6 +10,8 @@
     <Compile Include="TurnRow.fs" />
     <Compile Include="HostCommand.fs" />
     <Compile Include="Theme.fs" />
+    <Compile Include="MarkdownView.fs" />
+    <Compile Include="DiffView.fs" />
     <Compile Include="ItemView.fs" />
     <Compile Include="Conversation.fs" />
     <Compile Include="ComposerBar.fs" />

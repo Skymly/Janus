@@ -15,6 +15,30 @@ let firstUserText (turn: Turn) =
         | UserMessage(_, text) -> Some text
         | _ -> None)
 
+let lastAgentText (turn: Turn) =
+    turn.Items
+    |> List.tryPick (function
+        | AgentMessage(_, text) -> Some text
+        | _ -> None)
+    |> function
+        | Some _ ->
+            turn.Items
+            |> List.choose (function
+                | AgentMessage(_, text) -> Some text
+                | _ -> None)
+            |> List.tryLast
+        | None -> None
+
+let isActivityRole (role: ItemRole) =
+    match role with
+    | Thought | CommandLine | FileEdit | ToolUse | Compact -> true
+    | _ -> false
+
+let activitySummary (blocks: ItemView.Block list) =
+    let activity = blocks |> List.filter (fun b -> not b.Pending && isActivityRole b.Surface.Role)
+    let running = activity |> List.exists (fun b -> b.Surface.Status = "Running" || b.Surface.Status = "InProgress")
+    activity.Length, running
+
 let private canRetry (thread: Thread) (turn: Turn) busy =
     not busy
     && (match List.tryLast thread.Turns with

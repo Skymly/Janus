@@ -17,7 +17,10 @@ let catalog =
       { Id = "fork-last"; Title = "Fork last completed"; Keys = "" }
       { Id = "rollback-last"; Title = "Rollback last"; Keys = "" }
       { Id = "compact"; Title = "Compact"; Keys = "" }
-      { Id = "focus-composer"; Title = "Focus composer"; Keys = "" } ]
+      { Id = "focus-composer"; Title = "Focus composer"; Keys = "" }
+      { Id = "toggle-theme"; Title = "Toggle dark / light theme"; Keys = "" }
+      { Id = "toggle-group-workspace"; Title = "Group threads by workspace"; Keys = "" }
+      { Id = "toggle-archived"; Title = "Toggle archived threads"; Keys = "" } ]
 
 let matches (filter: string) (item: Item) =
     let needle = filter.Trim()
@@ -25,6 +28,12 @@ let matches (filter: string) (item: Item) =
     || item.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
 
 let filtered filter = catalog |> List.filter (matches filter)
+
+let clampSelection (index: int) (count: int) =
+    if count <= 0 then 0
+    elif index < 0 then 0
+    elif index >= count then count - 1
+    else index
 
 let commandGesture = KeyGesture(Key.K, KeyModifiers.Control)
 let paletteGesture = KeyGesture(Key.P, KeyModifiers.Control ||| KeyModifiers.Shift)

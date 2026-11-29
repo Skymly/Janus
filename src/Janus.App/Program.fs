@@ -6,6 +6,8 @@ open Avalonia.Controls.ApplicationLifetimes
 open Avalonia.FuncUI.Hosts
 open Avalonia.Themes.Fluent
 open Avalonia.Controls
+open Avalonia.Input
+open Avalonia.Markup.Xaml.MarkupExtensions
 open Avalonia.Media
 open Avalonia.Styling
 open Elmish
@@ -15,36 +17,54 @@ open Janus.Runtime
 open Janus.Protocols.Acp
 
 module UiStyles =
+    let private dyn (key: string) = DynamicResourceExtension(key)
+
     let addButtonStyles (styles: Styles) =
         let baseButton = Style(fun x -> x.OfType<Button>())
         baseButton.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
-        baseButton.Setters.Add(Setter(Button.ForegroundProperty, Theme.text))
+        baseButton.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
         baseButton.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
         baseButton.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
         baseButton.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
         baseButton.Setters.Add(Setter(Button.PaddingProperty, Thickness(10., 6.)))
         baseButton.Setters.Add(Setter(Button.FontSizeProperty, 13.))
+        baseButton.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.Hand)))
         styles.Add(baseButton)
 
         let hover = Style(fun x -> x.OfType<Button>().Class(":pointerover"))
-        hover.Setters.Add(Setter(Button.BackgroundProperty, Theme.selected))
+        hover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
         styles.Add(hover)
 
         let focused = Style(fun x -> x.OfType<Button>().Class(":focus"))
-        focused.Setters.Add(Setter(Button.BorderBrushProperty, Theme.accent))
+        focused.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusAccentBrush"))
         styles.Add(focused)
 
         let disabled = Style(fun x -> x.OfType<Button>().Class(":disabled"))
-        disabled.Setters.Add(Setter(Button.BackgroundProperty, Theme.panel))
-        disabled.Setters.Add(Setter(Button.ForegroundProperty, Theme.muted))
+        disabled.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSurfaceAltBrush"))
+        disabled.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusMutedBrush"))
         styles.Add(disabled)
 
+        let subtle = Style(fun x -> x.OfType<Button>().Class("subtle"))
+        subtle.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSurfaceAltBrush"))
+        subtle.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineBrush"))
+        subtle.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
+        styles.Add(subtle)
+
+        let subtleHover = Style(fun x -> x.OfType<Button>().Class("subtle").Class(":pointerover"))
+        subtleHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
+        subtleHover.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineStrongBrush"))
+        styles.Add(subtleHover)
+
+        let textBase = Style(fun x -> x.OfType<TextBox>())
+        textBase.Setters.Add(Setter(TextBox.BorderBrushProperty, dyn "JanusLineBrush"))
+        styles.Add(textBase)
+
         let textFocused = Style(fun x -> x.OfType<TextBox>().Class(":focus"))
-        textFocused.Setters.Add(Setter(TextBox.BorderBrushProperty, Theme.accent))
+        textFocused.Setters.Add(Setter(TextBox.BorderBrushProperty, dyn "JanusAccentBrush"))
         styles.Add(textFocused)
 
         let composerInput = Style(fun x -> x.OfType<TextBox>().Class("composerInput"))
-        composerInput.Setters.Add(Setter(TextBox.PlaceholderForegroundProperty, Theme.muted))
+        composerInput.Setters.Add(Setter(TextBox.PlaceholderForegroundProperty, dyn "JanusMutedBrush"))
         styles.Add(composerInput)
 
         for state in [ ":disabled"; ":pointerover"; ":focus" ] do
@@ -61,31 +81,45 @@ module UiStyles =
             styles.Add(templateBorder)
 
         let composerFrame = Style(fun x -> x.OfType<Border>().Class("composerFrame"))
-        composerFrame.Setters.Add(Setter(Border.BorderBrushProperty, Theme.line))
+        composerFrame.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusLineBrush"))
         styles.Add(composerFrame)
 
         let composerFrameFocused = Style(fun x -> x.OfType<Border>().Class("composerFrame").Class(":focus-within"))
-        composerFrameFocused.Setters.Add(Setter(Border.BorderBrushProperty, Theme.accent))
+        composerFrameFocused.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
         styles.Add(composerFrameFocused)
 
+        let splitter = Style(fun x -> x.OfType<Border>().Class("paneSplitter"))
+        splitter.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.SizeWestEast)))
+        splitter.Setters.Add(Setter(Border.BackgroundProperty, dyn "JanusLineBrush"))
+        styles.Add(splitter)
+
+        let splitterHover = Style(fun x -> x.OfType<Border>().Class("paneSplitter").Class(":pointerover"))
+        splitterHover.Setters.Add(Setter(Border.BackgroundProperty, dyn "JanusAccentBrush"))
+        styles.Add(splitterHover)
+
         let accent = Style(fun x -> x.OfType<Button>().Class("evergreen"))
-        accent.Setters.Add(Setter(Button.BackgroundProperty, Theme.accent))
+        accent.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusAccentBrush"))
         accent.Setters.Add(Setter(Button.ForegroundProperty, Brushes.White))
         styles.Add(accent)
 
         let accentHover = Style(fun x -> x.OfType<Button>().Class("evergreen").Class(":pointerover"))
-        accentHover.Setters.Add(Setter(Button.BackgroundProperty, Theme.accentStrong))
+        accentHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusAccentStrongBrush"))
         accentHover.Setters.Add(Setter(Button.ForegroundProperty, Brushes.White))
         styles.Add(accentHover)
 
         let accentDisabled = Style(fun x -> x.OfType<Button>().Class("evergreen").Class(":disabled"))
-        accentDisabled.Setters.Add(Setter(Button.BackgroundProperty, Theme.panel))
-        accentDisabled.Setters.Add(Setter(Button.ForegroundProperty, Theme.muted))
+        accentDisabled.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSurfaceAltBrush"))
+        accentDisabled.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusMutedBrush"))
         styles.Add(accentDisabled)
 
         let danger = Style(fun x -> x.OfType<Button>().Class("danger"))
-        danger.Setters.Add(Setter(Button.ForegroundProperty, Theme.danger))
+        danger.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusDangerBrush"))
         styles.Add(danger)
+
+        let dangerHover = Style(fun x -> x.OfType<Button>().Class("danger").Class(":pointerover"))
+        dangerHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusDangerSoftBrush"))
+        dangerHover.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusDangerBrush"))
+        styles.Add(dangerHover)
 
 type MainWindow(client: IAhpClient, workspace: string) as this =
     inherit HostWindow()
@@ -100,6 +134,8 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
         base.Title <- Shell.windowTitle
         base.Width <- 1280.
         base.Height <- 800.
+        base.MinWidth <- 880.
+        base.MinHeight <- 560.
         base.FontFamily <- Theme.ui
         Program.mkProgram (fun () -> Shell.init client workspace) Shell.update Shell.view
         |> Program.withHost this
@@ -111,7 +147,7 @@ type App(client: IAhpClient, workspace: string) =
 
     override this.Initialize() =
         this.Styles.Add(FluentTheme())
-        this.RequestedThemeVariant <- Avalonia.Styling.ThemeVariant.Light
+        Theme.applyToApplication Theme.Dark
         UiStyles.addButtonStyles this.Styles
 
     override this.OnFrameworkInitializationCompleted() =

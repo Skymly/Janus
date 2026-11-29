@@ -1,14 +1,17 @@
 module Janus.App.Shell
 
 open System
-open System.IO
 open Avalonia
 open Avalonia.Controls
-open Avalonia.FuncUI.DSL
-open Avalonia.Layout
-open Avalonia.Input
-open Avalonia.Media
+open Avalonia.Controls.ApplicationLifetimes
 open Avalonia.Controls.Primitives
+open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
+open Avalonia.Input
+open Avalonia.Input.Platform
+open Avalonia.Layout
+open Avalonia.Media
+open Avalonia.Platform.Storage
 open Avalonia.Threading
 open Elmish
 open Janus.Ahp
@@ -39,7 +42,16 @@ type Model =
       CommandMenuOpen: bool
       CommandQuery: string
       ModelCatalog: string list
-      ShowArchived: bool }
+      ShowArchived: bool
+      ThemeMode: Theme.Mode
+      GroupByWorkspace: bool
+      ModeFilter: string option
+      CollapsedWorkspaces: Set<string>
+      ExpandedItems: Set<string>
+      ExpandedTurnActivities: Set<string>
+      CommandSelectedIndex: int
+      SearchOpen: bool
+      CopiedNotice: string option }
 
 type Msg =
     | Snapshot
@@ -99,11 +111,76 @@ type Msg =
     | SetPinned of threadId: string * pinned: bool
     | SetArchived of threadId: string * archived: bool
     | ToggleArchivedView
+    | ToggleTheme
+    | ToggleGroupByWorkspace
+    | SetModeFilter of string option
+    | ToggleWorkspaceGroup of string
+    | ToggleSearch
+    | ToggleActivityItem of string
+    | ToggleTurnActivity of string
+    | ExpandAllPatches of string list
+    | CollapseAllPatches
+    | NewThreadInWorkspace of string
+    | ApplyWorkspaceFolder of string
+    | DetachMcpByName of string
+    | CopyText of string
+    | DismissStatus
+    | MoveCommandSelection of int
 
 let private readModelCatalog (client: IAhpClient) fallback =
     let mutable ids = Array.empty<string>
     let mutable error = null
     if client.TryListModels(&ids, &error) then Array.toList ids else fallback
+
+let private activeMainWindow () : Window option =
+    match Application.Current with
+    | null -> None
+    | app ->
+        match app.ApplicationLifetime with
+        | :? IClassicDesktopStyleApplicationLifetime as desktop ->
+            match desktop.MainWindow with
+            | null -> None
+            | win -> Some win
+        | _ -> None
+
+let private copyToClipboard (text: string) =
+    if not (String.IsNullOrEmpty text) then
+        match activeMainWindow () with
+        | None -> ()
+        | Some win ->
+            try
+                match TopLevel.GetTopLevel(win) with
+                | null -> ()
+                | top ->
+                    match top.Clipboard with
+                    | null -> ()
+                    | clipboard -> ClipboardExtensions.SetTextAsync(clipboard, text) |> ignore
+            with _ -> ()
+
+let private pickWorkspaceFolder (onPicked: string -> unit) =
+    match activeMainWindow () with
+    | None -> ()
+    | Some win ->
+        try
+            match TopLevel.GetTopLevel(win) with
+            | null -> ()
+            | top ->
+                let sp = top.StorageProvider
+                if sp.CanPickFolder then
+                    let opts = FolderPickerOpenOptions(Title = "Choose workspace folder", AllowMultiple = false)
+                    task {
+                        try
+                            let! folders = sp.OpenFolderPickerAsync(opts)
+                            if folders.Count > 0 then
+                                match StorageProviderExtensions.TryGetLocalPath(folders[0]) with
+                                | null -> ()
+                                | path when not (String.IsNullOrWhiteSpace path) ->
+                                    Dispatcher.UIThread.Post(fun () -> onPicked path)
+                                | _ -> ()
+                        with _ -> ()
+                    }
+                    |> ignore
+        with _ -> ()
 
 let init (client: IAhpClient) workspace =
     let threads = client.Snapshot.Threads
@@ -143,7 +220,16 @@ let init (client: IAhpClient) workspace =
       CommandMenuOpen = false
       CommandQuery = ""
       ModelCatalog = readModelCatalog client []
-      ShowArchived = false },
+      ShowArchived = false
+      ThemeMode = Theme.Dark
+      GroupByWorkspace = true
+      ModeFilter = None
+      CollapsedWorkspaces = Set.empty
+      ExpandedItems = Set.empty
+      ExpandedTurnActivities = Set.empty
+      CommandSelectedIndex = 0
+      SearchOpen = false
+      CopiedNotice = None },
     Cmd.none
 
 let private newThreadTitle (draft: string) =
@@ -155,6 +241,41 @@ let private firstUserText (turn: Turn) =
     |> List.tryPick (function
         | UserMessage(_, text) -> Some text
         | _ -> None)
+
+let private visibleRows (model: Model) =
+    ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
+    |> ThreadRail.filterByMode model.ModeFilter
+
+let private toggleSetKey key (set: Set<string>) =
+    if Set.contains key set then Set.remove key set else Set.add key set
+
+let private createThreadInWorkspace (model: Model) (workspacePath: string) =
+    if model.Mode = "cowork" then
+        let title = newThreadTitle model.TitleDraft
+        let id = model.Client.CreateThread(title, "", "cowork")
+        { model with
+            SelectedThreadId = Some id
+            TitleDraft = title
+            Status = "Thread created."
+            Revision = model.Revision + 1 },
+        Cmd.none
+    else
+        let mode = if String.IsNullOrWhiteSpace model.Mode then "coding" else model.Mode
+        let mutable accepted = ""
+        let mutable error = null
+        if WorkspacePath.TryAccept(mode, workspacePath, &accepted, &error) then
+            let title = newThreadTitle model.TitleDraft
+            let id = model.Client.CreateThread(title, accepted, mode)
+            { model with
+                Workspace = accepted
+                SelectedThreadId = Some id
+                TitleDraft = title
+                Status = "Thread created."
+                Revision = model.Revision + 1 },
+            Cmd.none
+        else
+            let status = if isNull error then WorkspacePath.MissingFolder else string error
+            { model with Status = status }, Cmd.none
 
 let rec update (msg: Msg) (model: Model) =
 
@@ -177,7 +298,12 @@ let rec update (msg: Msg) (model: Model) =
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.attachMcp model.Client threadId model.McpName model.McpCommand model.McpArgs
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            { model with
+                Status = status
+                McpName = if ok then "" else model.McpName
+                McpCommand = if ok then "" else model.McpCommand
+                McpArgs = if ok then "" else model.McpArgs
+                Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | ClearMcp ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -189,6 +315,12 @@ let rec update (msg: Msg) (model: Model) =
         | None -> { model with Status = "Create a thread first." }, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.detachMcp model.Client threadId model.McpName
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | DetachMcpByName name ->
+        match model.SelectedThreadId with
+        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | Some threadId ->
+            let ok, status = HostCommand.detachMcp model.Client threadId name
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | SetTitle ->
         match model.SelectedThreadId with
@@ -214,6 +346,17 @@ let rec update (msg: Msg) (model: Model) =
         | Some threadId ->
             let ok, status = HostCommand.setWorkspace model.Client threadId model.Workspace
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | ApplyWorkspaceFolder path ->
+        let updated = { model with Workspace = path }
+        match updated.SelectedThreadId with
+        | Some threadId ->
+            match updated.Client.FindThread threadId with
+            | null -> updated, Cmd.none
+            | thread when thread.ActiveTurn.IsNone ->
+                let ok, status = HostCommand.setWorkspace updated.Client threadId path
+                { updated with Status = status; Revision = if ok then updated.Revision + 1 else updated.Revision }, Cmd.none
+            | _ -> updated, Cmd.none
+        | None -> updated, Cmd.none
     | Delete threadId ->
         let ok, status = HostCommand.delete model.Client threadId
         if ok then
@@ -237,21 +380,8 @@ let rec update (msg: Msg) (model: Model) =
         else
             { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
-    | NewThread when model.Mode = "cowork" ->
-        let title = newThreadTitle model.TitleDraft
-        let id = model.Client.CreateThread(title, "", "cowork")
-        { model with SelectedThreadId = Some id; TitleDraft = title; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
-    | NewThread ->
-        let mode = if String.IsNullOrWhiteSpace model.Mode then "coding" else model.Mode
-        let mutable accepted = ""
-        let mutable error = null
-        if WorkspacePath.TryAccept(mode, model.Workspace, &accepted, &error) then
-            let title = newThreadTitle model.TitleDraft
-            let id = model.Client.CreateThread(title, accepted, mode)
-            { model with SelectedThreadId = Some id; TitleDraft = title; Status = "Thread created."; Revision = model.Revision + 1 }, Cmd.none
-        else
-            let status = if isNull error then WorkspacePath.MissingFolder else string error
-            { model with Status = status }, Cmd.none
+    | NewThread -> createThreadInWorkspace model model.Workspace
+    | NewThreadInWorkspace ws -> createThreadInWorkspace model ws
     | Send ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -421,24 +551,34 @@ let rec update (msg: Msg) (model: Model) =
             else
                 key :: model.ExpandedPatches
         { model with ExpandedPatches = expanded }, Cmd.none
+    | ExpandAllPatches keys ->
+        { model with ExpandedPatches = keys |> List.distinct }, Cmd.none
+    | CollapseAllPatches ->
+        { model with ExpandedPatches = [] }, Cmd.none
     | ToggleCommandMenu ->
         { model with
             CommandMenuOpen = not model.CommandMenuOpen
             CommandQuery = ""
+            CommandSelectedIndex = 0
             HeaderMenuOpen = false
             ComposerMenuOpen = false }, Cmd.none
     | CloseCommandMenu ->
-        { model with CommandMenuOpen = false; CommandQuery = "" }, Cmd.none
-    | CommandQueryChanged text -> { model with CommandQuery = text }, Cmd.none
+        { model with CommandMenuOpen = false; CommandQuery = ""; CommandSelectedIndex = 0 }, Cmd.none
+    | CommandQueryChanged text ->
+        { model with CommandQuery = text; CommandSelectedIndex = 0 }, Cmd.none
+    | MoveCommandSelection delta ->
+        let count = (CommandMenu.filtered model.CommandQuery).Length
+        let nextIndex = CommandMenu.clampSelection (model.CommandSelectedIndex + delta) count
+        { model with CommandSelectedIndex = nextIndex }, Cmd.none
     | ToggleBottom ->
         { model with Chrome = Chrome.toggleBottom model.Chrome }, Cmd.none
     | NextThread ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
+        let rows = visibleRows model
         match ThreadRail.neighbor rows model.SelectedThreadId 1 with
         | Some id -> update (SelectThread id) model
         | None -> model, Cmd.none
     | PrevThread ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
+        let rows = visibleRows model
         match ThreadRail.neighbor rows model.SelectedThreadId -1 with
         | Some id -> update (SelectThread id) model
         | None -> model, Cmd.none
@@ -454,12 +594,39 @@ let rec update (msg: Msg) (model: Model) =
         { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | ToggleArchivedView ->
         { model with ShowArchived = not model.ShowArchived }, Cmd.none
+    | ToggleTheme ->
+        let next =
+            match model.ThemeMode with
+            | Theme.Dark -> Theme.Light
+            | Theme.Light -> Theme.Dark
+        Theme.applyToApplication next
+        { model with ThemeMode = next }, Cmd.none
+    | ToggleGroupByWorkspace ->
+        { model with GroupByWorkspace = not model.GroupByWorkspace }, Cmd.none
+    | SetModeFilter modeOpt ->
+        { model with ModeFilter = modeOpt }, Cmd.none
+    | ToggleWorkspaceGroup key ->
+        { model with CollapsedWorkspaces = toggleSetKey key model.CollapsedWorkspaces }, Cmd.none
+    | ToggleSearch ->
+        let next = not model.SearchOpen
+        { model with
+            SearchOpen = next
+            RailFilter = if next then model.RailFilter else "" }, Cmd.none
+    | ToggleActivityItem itemId ->
+        { model with ExpandedItems = toggleSetKey itemId model.ExpandedItems }, Cmd.none
+    | ToggleTurnActivity turnId ->
+        { model with ExpandedTurnActivities = toggleSetKey turnId model.ExpandedTurnActivities }, Cmd.none
+    | CopyText text ->
+        copyToClipboard text
+        { model with Status = "Copied to clipboard."; CopiedNotice = Some "Copied" }, Cmd.none
+    | DismissStatus ->
+        { model with Status = "Ready"; CopiedNotice = None }, Cmd.none
     | JumpThread index ->
-        let rows = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailFilter model.ShowArchived
+        let rows = visibleRows model
         if index >= 0 && index < rows.Length then update (SelectThread rows[index].Id) model
         else model, Cmd.none
     | RunCommand id ->
-        let closed = { model with CommandMenuOpen = false; CommandQuery = "" }
+        let closed = { model with CommandMenuOpen = false; CommandQuery = ""; CommandSelectedIndex = 0 }
         match id with
         | "new-thread" -> update NewThread closed
         | "rename-thread" ->
@@ -469,6 +636,9 @@ let rec update (msg: Msg) (model: Model) =
         | "toggle-rail" -> update ToggleRail closed
         | "toggle-workspace" -> update ToggleWorkspace closed
         | "toggle-bottom" -> update ToggleBottom closed
+        | "toggle-theme" -> update ToggleTheme closed
+        | "toggle-group-workspace" -> update ToggleGroupByWorkspace closed
+        | "toggle-archived" -> update ToggleArchivedView closed
         | "fork-last" ->
             match closed.SelectedThreadId |> Option.bind closed.Client.Snapshot.TryThread with
             | Some thread ->
@@ -487,9 +657,7 @@ let rec update (msg: Msg) (model: Model) =
         | "focus-composer" -> closed, Cmd.none
         | _ -> closed, Cmd.none
 
-
-
-let private iview (value: Avalonia.FuncUI.Types.IView) = value
+let private iview (value: IView) = value
 
 let private gridOf (control: Control) =
     let rec walk (current: Control) =
@@ -499,7 +667,7 @@ let private gridOf (control: Control) =
         | _ -> None
     walk control
 
-let private paneSplitter column readColumn minimum onWidth =
+let private paneSplitter (p: Theme.Palette) column readColumn minimum onWidth =
     let applyWidth (grid: Grid) width =
         if readColumn >= 0 && readColumn < grid.ColumnDefinitions.Count && width > 0. then
             let clamped = if width < minimum then minimum else width
@@ -509,9 +677,10 @@ let private paneSplitter column readColumn minimum onWidth =
             0.
     Border.create [
         Grid.column column
-        Border.width 4.
-        Border.minWidth 4.
-        Border.background Theme.panel
+        Border.classes [ "paneSplitter" ]
+        Border.width 3.
+        Border.minWidth 3.
+        Border.background p.Line
         Border.onPointerPressed (fun args ->
             match args.Source with
             | :? IInputElement as source ->
@@ -546,137 +715,493 @@ let private paneSplitter column readColumn minimum onWidth =
             args.Handled <- true)
     ]
 
-let private itemDispatch threadId dispatch block =
-    ItemView.view
+let private itemDispatch (p: Theme.Palette) (expandedItems: Set<string>) threadId dispatch (block: ItemView.Block) =
+    let expanded = Set.contains block.Surface.Id expandedItems
+    ItemView.viewStyled
+        p
+        expanded
+        (fun itemId -> dispatch (ToggleActivityItem itemId))
+        (fun text -> dispatch (CopyText text))
         block
         (fun id -> dispatch (Approve(threadId, id, true)))
         (fun id -> dispatch (Approve(threadId, id, false)))
         (fun id -> dispatch (AcceptForThread(threadId, id)))
     |> iview
 
-let private emptyState dispatch title hint (action: (string * Msg) option) =
-    StackPanel.create [
-        StackPanel.spacing 12.
-        StackPanel.margin (Thickness(0., 28., 0., 12.))
-        StackPanel.children (
-            [ TextBlock.create [
-                  TextBlock.text "JANUS  /  WORKSPACE"
-                  TextBlock.foreground Theme.accent
-                  TextBlock.fontSize 11.
-                  TextBlock.fontWeight FontWeight.SemiBold
-              ]
-              |> iview
-              TextBlock.create [
-                  TextBlock.text title
-                  TextBlock.foreground Theme.text
-                  TextBlock.fontFamily Theme.display
-                  TextBlock.fontSize 32.
-                  TextBlock.textWrapping TextWrapping.Wrap
-              ]
-              |> iview
-              TextBlock.create [
-                  TextBlock.text hint
-                  TextBlock.foreground Theme.muted
-                  TextBlock.fontSize 14.
-                  TextBlock.maxWidth 560.
-                  TextBlock.horizontalAlignment HorizontalAlignment.Left
-                  TextBlock.textWrapping TextWrapping.Wrap
-              ]
-              |> iview ]
-            @ (match action with
-               | Some(label, message) ->
-                   [ Button.create [
-                         Button.content label
-                         Button.classes [ "evergreen" ]
-                         Button.horizontalAlignment HorizontalAlignment.Left
-                         Button.padding (Thickness(14., 8.))
-                         Button.onClick (fun _ -> dispatch message)
-                     ]
-                     |> iview ]
-               | None -> [])
+let private modePillSelector (p: Theme.Palette) (currentMode: string) dispatch =
+    Border.create [
+        Border.background p.SurfaceAlt
+        Border.borderBrush p.Line
+        Border.borderThickness (Thickness 1.)
+        Border.cornerRadius 8.
+        Border.padding 2.
+        Border.child (
+            Grid.create [
+                Grid.columnDefinitions "*,*,*"
+                Grid.children (
+                    ThreadRail.modes
+                    |> List.mapi (fun idx m ->
+                        let active = String.Equals(currentMode, m.Id, StringComparison.OrdinalIgnoreCase)
+                        Button.create [
+                            Grid.column idx
+                            Button.content m.Label
+                            Button.fontSize 11.5
+                            Button.fontWeight (if active then FontWeight.SemiBold else FontWeight.Normal)
+                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                            Button.horizontalContentAlignment HorizontalAlignment.Center
+                            Button.padding (Thickness(6., 4.))
+                            Button.cornerRadius 6.
+                            Button.borderThickness 0.
+                            Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+                            Button.foreground (if active then (p.Text :> IBrush) else (p.Muted :> IBrush))
+                            Button.onClick (fun _ -> dispatch (ModeChanged m.Id))
+                        ]
+                        |> iview)
+                )
+            ]
+        )
+    ]
+
+let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option) =
+    let currentWs =
+        match thread with
+        | Some t -> t.Workspace
+        | None -> model.Workspace
+    let currentMode =
+        match thread with
+        | Some t -> t.Mode
+        | None -> model.Mode
+    let wsName = ThreadRail.workspaceName currentWs currentMode
+    let headlineText =
+        match thread with
+        | None -> sprintf "What shall we build in %s?" wsName
+        | Some _ -> sprintf "Start a turn in %s" wsName
+    let hintText =
+        match thread with
+        | None -> "Choose a workspace folder and mode, or create a new thread to begin."
+        | Some _ -> "Describe a task below. Enter sends, Shift+Enter adds a line, and Ctrl+K opens commands."
+    let starterPrompts =
+        [ "Summarize this workspace and recent changes"
+          "Find potential bugs or edge cases in the code"
+          "Write tests for the core module" ]
+    Border.create [
+        Border.horizontalAlignment HorizontalAlignment.Center
+        Border.verticalAlignment VerticalAlignment.Center
+        Border.margin (Thickness(0., 48., 0., 24.))
+        Border.maxWidth 560.
+        Border.child (
+            StackPanel.create [
+                StackPanel.spacing 14.
+                StackPanel.horizontalAlignment HorizontalAlignment.Center
+                StackPanel.children (
+                    [ Border.create [
+                          Border.width 42.
+                          Border.height 42.
+                          Border.cornerRadius 12.
+                          Border.background p.AccentSoft
+                          Border.borderBrush p.Accent
+                          Border.borderThickness (Thickness 1.)
+                          Border.horizontalAlignment HorizontalAlignment.Center
+                          Border.child (
+                              TextBlock.create [
+                                  TextBlock.text "J"
+                                  TextBlock.foreground p.Accent
+                                  TextBlock.fontFamily Theme.display
+                                  TextBlock.fontSize 22.
+                                  TextBlock.fontWeight FontWeight.Bold
+                                  TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                  TextBlock.verticalAlignment VerticalAlignment.Center
+                              ]
+                          )
+                      ]
+                      |> iview
+                      TextBlock.create [
+                          TextBlock.text headlineText
+                          TextBlock.foreground p.Text
+                          TextBlock.fontFamily Theme.display
+                          TextBlock.fontSize 28.
+                          TextBlock.fontWeight FontWeight.SemiBold
+                          TextBlock.horizontalAlignment HorizontalAlignment.Center
+                          TextBlock.textAlignment TextAlignment.Center
+                          TextBlock.textWrapping TextWrapping.Wrap
+                      ]
+                      |> iview
+                      TextBlock.create [
+                          TextBlock.text hintText
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 13.5
+                          TextBlock.horizontalAlignment HorizontalAlignment.Center
+                          TextBlock.textAlignment TextAlignment.Center
+                          TextBlock.textWrapping TextWrapping.Wrap
+                      ]
+                      |> iview
+                      StackPanel.create [
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.horizontalAlignment HorizontalAlignment.Center
+                          StackPanel.spacing 8.
+                          StackPanel.children [
+                              Button.create [
+                                  Button.content ("📁 " + wsName)
+                                  Button.classes [ "subtle" ]
+                                  Button.fontSize 12.
+                                  Button.padding (Thickness(10., 5.))
+                                  Control.tip currentWs
+                                  Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                              ]
+                              Border.create [
+                                  Border.background p.SurfaceAlt
+                                  Border.borderBrush p.Line
+                                  Border.borderThickness (Thickness 1.)
+                                  Border.cornerRadius 7.
+                                  Border.padding (Thickness(10., 5.))
+                                  Border.child (
+                                      TextBlock.create [
+                                          TextBlock.text (Chrome.modeShell + " · " + ThreadRail.modeLabel currentMode)
+                                          TextBlock.foreground p.Muted
+                                          TextBlock.fontSize 12.
+                                      ]
+                                  )
+                              ]
+                          ]
+                      ]
+                      |> iview ]
+                    @ (match thread with
+                       | None ->
+                           [ StackPanel.create [
+                                 StackPanel.spacing 10.
+                                 StackPanel.horizontalAlignment HorizontalAlignment.Center
+                                 StackPanel.width 280.
+                                 StackPanel.children [
+                                     modePillSelector p model.Mode dispatch |> iview
+                                     Button.create [
+                                         Button.content "New thread"
+                                         Button.classes [ "evergreen" ]
+                                         Button.horizontalAlignment HorizontalAlignment.Center
+                                         Button.padding (Thickness(18., 9.))
+                                         Button.onClick (fun _ -> dispatch NewThread)
+                                     ]
+                                     |> iview
+                                 ]
+                             ]
+                             |> iview ]
+                       | Some _ ->
+                           [ WrapPanel.create [
+                                 WrapPanel.orientation Orientation.Horizontal
+                                 WrapPanel.horizontalAlignment HorizontalAlignment.Center
+                                 WrapPanel.margin (Thickness(0., 6., 0., 0.))
+                                 WrapPanel.children (
+                                     starterPrompts
+                                     |> List.map (fun prompt ->
+                                         Button.create [
+                                             Button.content prompt
+                                             Button.classes [ "subtle" ]
+                                             Button.fontSize 12.
+                                             Button.padding (Thickness(10., 6.))
+                                             Button.margin (Thickness(3., 3.))
+                                             Button.onClick (fun _ -> dispatch (ComposerChanged prompt))
+                                         ]
+                                         |> iview)
+                                 )
+                             ]
+                             |> iview ]))
+            ]
         )
     ]
     |> iview
 
-let private conversationChildren dispatch (thread: Thread option) =
-    match thread with
-    | None ->
-        [ emptyState dispatch
-            "What are we working on?"
-            "Create a thread, then write the first prompt in the composer below."
-            (Some("New thread", NewThread)) ]
-    | Some t when t.Turns.IsEmpty ->
-        [ emptyState dispatch
-            "What are we working on?"
-            "Write a prompt below; Enter sends it and Shift+Enter adds a line."
-            None ]
-    | Some t ->
-        let sections = Conversation.sections t
-        let pending =
-            sections
-            |> List.collect (fun section -> section.Blocks)
-            |> List.filter (fun block -> block.Pending)
-        let pendingViews =
-            if List.isEmpty pending then
-                []
-            else
-                pending |> List.map (itemDispatch t.Id dispatch)
-        let turnCards =
-            sections
-            |> List.collect (fun section ->
-                let actionViews =
-                    [ if section.CanFork then
+let private renderTurnActivityGroup
+    (p: Theme.Palette)
+    (model: Model)
+    dispatch
+    (threadId: string)
+    (turn: Turn)
+    (activityBlocks: ItemView.Block list)
+    =
+    if activityBlocks.IsEmpty then
+        []
+    else
+        let count, anyRunning = Conversation.activitySummary activityBlocks
+        let isActiveTurn = turn.Status = InProgress
+        let groupOpen =
+            isActiveTurn
+            || anyRunning
+            || Set.contains turn.Id model.ExpandedTurnActivities
+        let verb = if isActiveTurn || anyRunning then "Working" else "Worked"
+        let stepWord = if count = 1 then "step" else "steps"
+        let summaryLabel = sprintf "%s · %d %s" verb count stepWord
+        let glyph = if isActiveTurn || anyRunning then "●" else "✓"
+        let glyphBrush : IBrush = if isActiveTurn || anyRunning then p.RunningDot :> IBrush else p.Accent :> IBrush
+        let chevron = if groupOpen then "▾" else "▸"
+        [ Border.create [
+              Border.background p.Surface
+              Border.borderBrush p.Line
+              Border.borderThickness (Thickness 1.)
+              Border.cornerRadius 10.
+              Border.padding (Thickness(10., 6.))
+              Border.child (
+                  StackPanel.create [
+                      StackPanel.spacing 4.
+                      StackPanel.children (
+                          [ Button.create [
+                                Button.horizontalAlignment HorizontalAlignment.Stretch
+                                Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                                Button.background Brushes.Transparent
+                                Button.borderThickness 0.
+                                Button.padding (Thickness(4., 3.))
+                                Button.onClick (fun _ -> dispatch (ToggleTurnActivity turn.Id))
+                                Button.content (
+                                    DockPanel.create [
+                                        DockPanel.children [
+                                            TextBlock.create [
+                                                DockPanel.dock Dock.Right
+                                                TextBlock.text chevron
+                                                TextBlock.foreground p.Muted
+                                                TextBlock.fontSize 11.
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                            ]
+                                            StackPanel.create [
+                                                StackPanel.orientation Orientation.Horizontal
+                                                StackPanel.spacing 7.
+                                                StackPanel.children [
+                                                    TextBlock.create [
+                                                        TextBlock.text glyph
+                                                        TextBlock.foreground glyphBrush
+                                                        TextBlock.fontSize 10.5
+                                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                                    ]
+                                                    TextBlock.create [
+                                                        TextBlock.text summaryLabel
+                                                        TextBlock.foreground p.TextSecondary
+                                                        TextBlock.fontSize 12.
+                                                        TextBlock.fontWeight FontWeight.Medium
+                                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                )
+                            ]
+                            |> iview ]
+                          @ (if groupOpen then
+                                 [ StackPanel.create [
+                                       StackPanel.spacing 3.
+                                       StackPanel.margin (Thickness(4., 2., 0., 2.))
+                                       StackPanel.children (
+                                           activityBlocks
+                                           |> List.map (itemDispatch p model.ExpandedItems threadId dispatch))
+                                   ]
+                                   |> iview ]
+                             else
+                                 []))
+                  ]
+              )
+          ]
+          |> iview ]
+
+let private renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread) (section: Conversation.TurnSection) =
+    let turn = section.Turn
+    let nonPending = section.Blocks |> List.filter (fun b -> not b.Pending)
+    let userBlocks = nonPending |> List.filter (fun b -> b.Surface.Role = UserText)
+    let activityBlocks = nonPending |> List.filter (fun b -> Conversation.isActivityRole b.Surface.Role)
+    let planBlocks = nonPending |> List.filter (fun b -> b.Surface.Role = PlanView)
+    let agentAndOther =
+        nonPending
+        |> List.filter (fun b ->
+            b.Surface.Role <> UserText
+            && not (Conversation.isActivityRole b.Surface.Role)
+            && b.Surface.Role <> PlanView)
+
+    let statusBanner =
+        match turn.Status with
+        | Completed -> []
+        | InProgress ->
+            [ StackPanel.create [
+                  StackPanel.orientation Orientation.Horizontal
+                  StackPanel.spacing 7.
+                  StackPanel.margin (Thickness(2., 2., 0., 0.))
+                  StackPanel.children [
+                      TextBlock.create [
+                          TextBlock.text "●"
+                          TextBlock.foreground p.RunningDot
+                          TextBlock.fontSize 10.
+                          TextBlock.verticalAlignment VerticalAlignment.Center
+                      ]
+                      TextBlock.create [
+                          TextBlock.text section.Headline
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 12.
+                          TextBlock.fontWeight FontWeight.Medium
+                      ]
+                  ]
+              ]
+              |> iview ]
+        | Failed ->
+            [ Border.create [
+                  Border.background p.DangerSoft
+                  Border.borderBrush p.Danger
+                  Border.borderThickness (Thickness 1.)
+                  Border.cornerRadius 8.
+                  Border.padding (Thickness(10., 7.))
+                  Border.child (
+                      SelectableTextBlock.create [
+                          SelectableTextBlock.text section.Headline
+                          SelectableTextBlock.foreground p.Danger
+                          SelectableTextBlock.fontSize 12.5
+                          SelectableTextBlock.textWrapping TextWrapping.Wrap
+                      ]
+                  )
+              ]
+              |> iview ]
+        | Aborted ->
+            [ Border.create [
+                  Border.background p.SurfaceAlt
+                  Border.borderBrush p.Line
+                  Border.borderThickness (Thickness 1.)
+                  Border.cornerRadius 8.
+                  Border.padding (Thickness(10., 6.))
+                  Border.child (
+                      TextBlock.create [
+                          TextBlock.text section.Headline
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 12.
+                          TextBlock.textWrapping TextWrapping.Wrap
+                      ]
+                  )
+              ]
+              |> iview ]
+
+    let footerActions =
+        let replyText = Conversation.lastAgentText turn
+        if not section.CanFork && not section.CanRetry && replyText.IsNone then
+            []
+        else
+            [ StackPanel.create [
+                  StackPanel.orientation Orientation.Horizontal
+                  StackPanel.spacing 4.
+                  StackPanel.margin (Thickness(0., 2., 0., 4.))
+                  StackPanel.children [
+                      match replyText with
+                      | Some txt ->
+                          Button.create [
+                              Button.content "Copy"
+                              Button.fontSize 11.
+                              Button.foreground p.Muted
+                              Button.padding (Thickness(8., 3.))
+                              Button.onClick (fun _ -> dispatch (CopyText txt))
+                          ]
+                          |> iview
+                      | None -> ()
+                      if section.CanFork then
                           Button.create [
                               Button.content "Fork"
-                              Button.padding (Thickness(8., 4.))
-                              Button.onClick (fun _ -> dispatch (Fork(t.Id, section.Turn.Id)))
+                              Button.fontSize 11.
+                              Button.foreground p.Muted
+                              Button.padding (Thickness(8., 3.))
+                              Button.onClick (fun _ -> dispatch (Fork(thread.Id, turn.Id)))
                           ]
                           |> iview
                       if section.CanRetry then
                           Button.create [
                               Button.content "Retry"
-                              Button.padding (Thickness(8., 4.))
-                              Button.onClick (fun _ -> dispatch (Retry t.Id))
+                              Button.fontSize 11.
+                              Button.foreground p.Muted
+                              Button.padding (Thickness(8., 3.))
+                              Button.onClick (fun _ -> dispatch (Retry thread.Id))
                           ]
-                          |> iview ]
-                let header =
-                    DockPanel.create [
-                        DockPanel.margin (Thickness(0., 8., 0., 2.))
-                        DockPanel.children [
-                            StackPanel.create [
-                                DockPanel.dock Dock.Right
-                                StackPanel.orientation Orientation.Horizontal
-                                StackPanel.spacing 4.
-                                StackPanel.children actionViews
-                            ]
-                            TextBlock.create [
-                                TextBlock.text section.Headline
-                                TextBlock.fontSize 12.
-                                TextBlock.fontWeight FontWeight.SemiBold
-                                TextBlock.foreground Theme.muted
-                                TextBlock.textWrapping TextWrapping.Wrap
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ]
-                        ]
-                    ]
-                    |> iview
-                header
-                :: (section.Blocks
-                    |> List.filter (fun block -> not block.Pending)
-                    |> List.map (itemDispatch t.Id dispatch)))
-        pendingViews @ turnCards
+                          |> iview
+                  ]
+              ]
+              |> iview ]
 
-let private inspectorChildren model dispatch (thread: Thread) =
+    let bodyViews =
+        (userBlocks |> List.map (itemDispatch p model.ExpandedItems thread.Id dispatch))
+        @ (renderTurnActivityGroup p model dispatch thread.Id turn activityBlocks)
+        @ (planBlocks |> List.map (itemDispatch p model.ExpandedItems thread.Id dispatch))
+        @ (agentAndOther |> List.map (itemDispatch p model.ExpandedItems thread.Id dispatch))
+        @ statusBanner
+        @ footerActions
+
+    StackPanel.create [
+        StackPanel.spacing 8.
+        StackPanel.margin (Thickness(0., 4., 0., 10.))
+        StackPanel.children bodyViews
+    ]
+    |> iview
+
+let private conversationChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread option) =
+    match thread with
+    | None -> [ emptyState model p dispatch None ]
+    | Some t when t.Turns.IsEmpty -> [ emptyState model p dispatch (Some t) ]
+    | Some t ->
+        Conversation.sections t
+        |> List.map (renderTurnSection model p dispatch t)
+
+let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
     let busy = thread.ActiveTurn.IsSome
     let session = model.Client.Snapshot
     let files = Inspector.files session thread.Id
     let bindings = Inspector.mcpSummary thread
-    let planRows = Inspector.plans thread
+    let planDetails = Inspector.planDetails thread
+    let grants = ThreadGrants.live thread |> List.ofSeq
+    let totals = Inspector.diffTotals files
+    let totalsText = DiffView.formatStats totals
+
+    let tabBar =
+        Border.create [
+            Border.background p.SurfaceAlt
+            Border.borderBrush p.Line
+            Border.borderThickness (Thickness 1.)
+            Border.cornerRadius 8.
+            Border.padding 3.
+            Border.child (
+                Grid.create [
+                    Grid.columnDefinitions "*,*,*"
+                    Grid.children (
+                        Chrome.tabs
+                        |> List.mapi (fun idx tab ->
+                            let active = model.Chrome.WorkspaceTab = tab
+                            let countSuffix =
+                                match tab with
+                                | Chrome.Changes when not files.IsEmpty -> sprintf " (%d)" files.Length
+                                | Chrome.Plan when not planDetails.IsEmpty -> sprintf " (%d)" planDetails.Length
+                                | _ -> ""
+                            Button.create [
+                                Grid.column idx
+                                Button.content (Chrome.tabLabel tab + countSuffix)
+                                Button.fontSize 12.
+                                Button.fontWeight (if active then FontWeight.SemiBold else FontWeight.Normal)
+                                Button.horizontalAlignment HorizontalAlignment.Stretch
+                                Button.horizontalContentAlignment HorizontalAlignment.Center
+                                Button.padding (Thickness(6., 5.))
+                                Button.cornerRadius 6.
+                                Button.borderThickness 0.
+                                Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+                                Button.foreground (if active then (p.Text :> IBrush) else (p.Muted :> IBrush))
+                                Button.onClick (fun _ -> dispatch (SelectWorkspaceTab tab))
+                            ]
+                            |> iview)
+                    )
+                ]
+            )
+        ]
+        |> iview
+
     let fileViews =
         if files.IsEmpty then
-            [ TextBlock.create [
-                  TextBlock.text "No file changes yet."
-                  TextBlock.foreground Theme.muted
+            [ Border.create [
+                  Border.background p.Card
+                  Border.borderBrush p.Line
+                  Border.borderThickness (Thickness 1.)
+                  Border.cornerRadius 8.
+                  Border.padding 12.
+                  Border.child (
+                      TextBlock.create [
+                          TextBlock.text "No file changes yet."
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 12.5
+                      ]
+                  )
               ]
               |> iview ]
         else
@@ -684,186 +1209,448 @@ let private inspectorChildren model dispatch (thread: Thread) =
             |> List.map (fun file ->
                 let key = Inspector.fileKey file
                 let expanded = List.contains key model.ExpandedPatches
+                let statText = DiffView.formatStats (DiffView.stats file.Patch)
                 Border.create [
-                    Border.background Theme.card
+                    Border.background p.Card
+                    Border.borderBrush p.Line
+                    Border.borderThickness (Thickness 1.)
                     Border.cornerRadius 8.
                     Border.padding 8.
                     Border.child (
                         StackPanel.create [
-                            StackPanel.spacing 4.
+                            StackPanel.spacing 6.
                             StackPanel.children [
                                 Button.create [
-                                    Button.content (file.Path + " · " + file.Status)
                                     Button.horizontalAlignment HorizontalAlignment.Stretch
-                                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                                    Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                                    Button.background Brushes.Transparent
+                                    Button.borderThickness 0.
+                                    Button.padding (Thickness(4., 3.))
+                                    Control.tip file.Path
                                     Button.onClick (fun _ -> dispatch (TogglePatch key))
+                                    Button.content (
+                                        Grid.create [
+                                            Grid.columnDefinitions "*,Auto,Auto"
+                                            Grid.children [
+                                                TextBlock.create [
+                                                    Grid.column 0
+                                                    TextBlock.text file.Path
+                                                    TextBlock.foreground p.Text
+                                                    TextBlock.fontFamily Theme.mono
+                                                    TextBlock.fontSize 11.5
+                                                    TextBlock.maxLines 1
+                                                    TextBlock.textWrapping TextWrapping.NoWrap
+                                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                                TextBlock.create [
+                                                    Grid.column 1
+                                                    TextBlock.text statText
+                                                    TextBlock.foreground p.Accent
+                                                    TextBlock.fontFamily Theme.mono
+                                                    TextBlock.fontSize 11.
+                                                    TextBlock.margin (Thickness(6., 0., 6., 0.))
+                                                    TextBlock.isVisible (statText <> "")
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                                TextBlock.create [
+                                                    Grid.column 2
+                                                    TextBlock.text (if expanded then "▾" else "▸")
+                                                    TextBlock.foreground p.Muted
+                                                    TextBlock.fontSize 11.
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                            ]
+                                        ]
+                                    )
                                 ]
-                                TextBlock.create [
-                                    TextBlock.text file.Patch
-                                    TextBlock.isVisible expanded
-                                    TextBlock.foreground Theme.muted
-                                    TextBlock.fontFamily Theme.mono
-                                    TextBlock.fontSize 11.
-                                    TextBlock.textWrapping TextWrapping.Wrap
+                                Border.create [
+                                    Border.isVisible expanded
+                                    Border.child (DiffView.render p file.Patch)
                                 ]
                             ]
                         ]
                     )
                 ]
                 |> iview)
+
+    let changesHeader =
+        DockPanel.create [
+            DockPanel.children [
+                if not files.IsEmpty then
+                    StackPanel.create [
+                        DockPanel.dock Dock.Right
+                        StackPanel.orientation Orientation.Horizontal
+                        StackPanel.spacing 4.
+                        StackPanel.children [
+                            Button.create [
+                                Button.content "Expand all"
+                                Button.fontSize 11.
+                                Button.padding (Thickness(6., 2.))
+                                Button.onClick (fun _ -> dispatch (ExpandAllPatches (files |> List.map Inspector.fileKey)))
+                            ]
+                            Button.create [
+                                Button.content "Collapse"
+                                Button.fontSize 11.
+                                Button.padding (Thickness(6., 2.))
+                                Button.onClick (fun _ -> dispatch CollapseAllPatches)
+                            ]
+                        ]
+                    ]
+                StackPanel.create [
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 6.
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.text "Changes"
+                            TextBlock.fontWeight FontWeight.SemiBold
+                            TextBlock.foreground p.Text
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                        ]
+                        TextBlock.create [
+                            TextBlock.text totalsText
+                            TextBlock.foreground p.Accent
+                            TextBlock.fontFamily Theme.mono
+                            TextBlock.fontSize 11.
+                            TextBlock.isVisible (totalsText <> "")
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        |> iview
+
     let planViews =
-        if planRows.IsEmpty then
-            [ TextBlock.create [
-                  TextBlock.text "No plan yet."
-                  TextBlock.foreground Theme.muted
+        if planDetails.IsEmpty then
+            [ Border.create [
+                  Border.background p.Card
+                  Border.borderBrush p.Line
+                  Border.borderThickness (Thickness 1.)
+                  Border.cornerRadius 8.
+                  Border.padding 12.
+                  Border.child (
+                      TextBlock.create [
+                          TextBlock.text "No plan yet."
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 12.5
+                      ]
+                  )
               ]
               |> iview ]
         else
-            planRows
+            planDetails
             |> List.map (fun plan ->
+                let ratio =
+                    if plan.TotalCount = 0 then 0.
+                    else float plan.CompletedCount / float plan.TotalCount
                 Border.create [
-                    Border.background Theme.card
+                    Border.background p.Card
+                    Border.borderBrush p.Line
+                    Border.borderThickness (Thickness 1.)
                     Border.cornerRadius 8.
-                    Border.padding 8.
+                    Border.padding 10.
                     Border.child (
                         StackPanel.create [
-                            StackPanel.spacing 4.
+                            StackPanel.spacing 6.
                             StackPanel.children (
-                                [ TextBlock.create [
-                                      TextBlock.text plan.Title
-                                      TextBlock.foreground Theme.text
-                                      TextBlock.fontWeight FontWeight.Medium
+                                [ DockPanel.create [
+                                      DockPanel.children [
+                                          TextBlock.create [
+                                              DockPanel.dock Dock.Right
+                                              TextBlock.text (sprintf "%d/%d" plan.CompletedCount plan.TotalCount)
+                                              TextBlock.foreground p.Accent
+                                              TextBlock.fontSize 11.
+                                              TextBlock.fontWeight FontWeight.SemiBold
+                                              TextBlock.verticalAlignment VerticalAlignment.Center
+                                          ]
+                                          TextBlock.create [
+                                              TextBlock.text plan.Title
+                                              TextBlock.foreground p.Text
+                                              TextBlock.fontSize 13.
+                                              TextBlock.fontWeight FontWeight.SemiBold
+                                              TextBlock.textWrapping TextWrapping.Wrap
+                                          ]
+                                      ]
+                                  ]
+                                  |> iview
+                                  ProgressBar.create [
+                                      ProgressBar.minimum 0.
+                                      ProgressBar.maximum 1.
+                                      ProgressBar.value ratio
+                                      ProgressBar.height 4.
+                                      ProgressBar.foreground p.Accent
+                                      ProgressBar.background p.SurfaceAlt
                                   ]
                                   |> iview ]
                                 @ (plan.Steps
                                    |> List.map (fun step ->
-                                       TextBlock.create [
-                                           TextBlock.text step
-                                           TextBlock.foreground Theme.muted
-                                           TextBlock.fontSize 12.
+                                       let marker, markerBrush : string * IBrush =
+                                           match step.Status with
+                                           | PlanStepStatus.Completed -> "✓", (p.Accent :> IBrush)
+                                           | PlanStepStatus.InProgress -> "●", (p.RunningDot :> IBrush)
+                                           | PlanStepStatus.Pending -> "○", (p.Muted :> IBrush)
+                                       Grid.create [
+                                           Grid.columnDefinitions "16,*"
+                                           Grid.children [
+                                               TextBlock.create [
+                                                   Grid.column 0
+                                                   TextBlock.text marker
+                                                   TextBlock.foreground markerBrush
+                                                   TextBlock.fontSize 11.
+                                                   TextBlock.verticalAlignment VerticalAlignment.Center
+                                               ]
+                                               TextBlock.create [
+                                                   Grid.column 1
+                                                   TextBlock.text step.Label
+                                                   TextBlock.foreground (if step.Status = PlanStepStatus.Completed then (p.Muted :> IBrush) else (p.Text :> IBrush))
+                                                   TextBlock.fontSize 12.
+                                                   TextBlock.textWrapping TextWrapping.Wrap
+                                               ]
+                                           ]
                                        ]
-                                       |> iview))
-                            )
+                                       |> iview)))
                         ]
                     )
                 ]
                 |> iview)
-    let mcpViews =
-        if bindings.IsEmpty then
+
+    let mcpListViews =
+        if thread.McpBindings.IsEmpty then
             [ TextBlock.create [
                   TextBlock.text "None attached."
-                  TextBlock.foreground Theme.muted
+                  TextBlock.foreground p.Muted
+                  TextBlock.fontSize 12.
               ]
               |> iview ]
         else
-            bindings
-            |> List.map (fun line ->
-                TextBlock.create [
-                    TextBlock.text line
-                    TextBlock.foreground Theme.text
-                    TextBlock.textWrapping TextWrapping.Wrap
+            List.zip thread.McpBindings bindings
+            |> List.map (fun (binding, summary) ->
+                Border.create [
+                    Border.background p.SurfaceAlt
+                    Border.borderBrush p.Line
+                    Border.borderThickness (Thickness 1.)
+                    Border.cornerRadius 6.
+                    Border.padding (Thickness(8., 5.))
+                    Border.child (
+                        DockPanel.create [
+                            DockPanel.children [
+                                Button.create [
+                                    DockPanel.dock Dock.Right
+                                    Button.content "×"
+                                    Button.fontSize 12.
+                                    Button.padding (Thickness(6., 1.))
+                                    Control.tip ("Detach " + binding.Name)
+                                    Button.onClick (fun _ -> dispatch (DetachMcpByName binding.Name))
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text summary
+                                    TextBlock.foreground p.Text
+                                    TextBlock.fontSize 11.5
+                                    TextBlock.fontFamily Theme.mono
+                                    TextBlock.textWrapping TextWrapping.Wrap
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                ]
+                            ]
+                        ]
+                    )
                 ]
                 |> iview)
-    let tabBar =
-        StackPanel.create [
-            StackPanel.orientation Orientation.Horizontal
-            StackPanel.spacing 4.
-            StackPanel.children (
-                Chrome.tabs
-                |> List.map (fun tab ->
-                    Button.create [
-                        Button.content (Chrome.tabLabel tab)
-                        Button.fontSize 12.
-                        Button.padding (Thickness(8., 4.))
-                        Button.borderThickness 0.
-                        Button.background (if model.Chrome.WorkspaceTab = tab then (Theme.selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                        Button.onClick (fun _ -> dispatch (SelectWorkspaceTab tab))
-                    ]
-                    |> iview)
-            )
-        ]
-        |> iview
-    let changes =
-        [ TextBlock.create [
-              TextBlock.text "Changes"
-              TextBlock.fontWeight FontWeight.SemiBold
-              TextBlock.foreground Theme.text
+
+    let threadTab =
+        [ Border.create [
+              Border.background p.Card
+              Border.borderBrush p.Line
+              Border.borderThickness (Thickness 1.)
+              Border.cornerRadius 8.
+              Border.padding 10.
+              Border.child (
+                  StackPanel.create [
+                      StackPanel.spacing 7.
+                      StackPanel.children [
+                          TextBlock.create [
+                              TextBlock.text "Workspace"
+                              TextBlock.foreground p.Text
+                              TextBlock.fontSize 12.5
+                              TextBlock.fontWeight FontWeight.SemiBold
+                          ]
+                          TextBox.create [
+                              TextBox.text model.Workspace
+                              TextBox.fontSize 12.
+                              TextBox.onTextChanged (WorkspaceChanged >> dispatch)
+                          ]
+                          StackPanel.create [
+                              StackPanel.orientation Orientation.Horizontal
+                              StackPanel.spacing 6.
+                              StackPanel.children [
+                                  Button.create [
+                                      Button.content "Browse…"
+                                      Button.classes [ "subtle" ]
+                                      Button.fontSize 12.
+                                      Button.isEnabled (not busy)
+                                      Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                                  ]
+                                  Button.create [
+                                      Button.content "Set workspace"
+                                      Button.classes [ "subtle" ]
+                                      Button.fontSize 12.
+                                      Button.isEnabled (not busy)
+                                      Button.onClick (fun _ -> dispatch SetWorkspace)
+                                  ]
+                              ]
+                          ]
+                      ]
+                  ]
+              )
+          ]
+          |> iview
+          Border.create [
+              Border.background p.Card
+              Border.borderBrush p.Line
+              Border.borderThickness (Thickness 1.)
+              Border.cornerRadius 8.
+              Border.padding 10.
+              Border.child (
+                  StackPanel.create [
+                      StackPanel.spacing 7.
+                      StackPanel.children [
+                          DockPanel.create [
+                              DockPanel.children [
+                                  Button.create [
+                                      DockPanel.dock Dock.Right
+                                      Button.content "Forget grant"
+                                      Button.classes [ "subtle" ]
+                                      Button.fontSize 11.
+                                      Button.padding (Thickness(7., 3.))
+                                      Button.isEnabled (not grants.IsEmpty)
+                                      Button.onClick (fun _ -> dispatch ForgetGrant)
+                                  ]
+                                  TextBlock.create [
+                                      TextBlock.text "Session grants"
+                                      TextBlock.foreground p.Text
+                                      TextBlock.fontSize 12.5
+                                      TextBlock.fontWeight FontWeight.SemiBold
+                                      TextBlock.verticalAlignment VerticalAlignment.Center
+                                  ]
+                              ]
+                          ]
+                          if grants.IsEmpty then
+                              TextBlock.create [
+                                  TextBlock.text "No standing approvals."
+                                  TextBlock.foreground p.Muted
+                                  TextBlock.fontSize 12.
+                              ]
+                              |> iview
+                          else
+                              WrapPanel.create [
+                                  WrapPanel.orientation Orientation.Horizontal
+                                  WrapPanel.children (
+                                      grants
+                                      |> List.map (fun g ->
+                                          Border.create [
+                                              Border.background p.AccentSoft
+                                              Border.cornerRadius 6.
+                                              Border.padding (Thickness(7., 3.))
+                                              Border.margin (Thickness(0., 0., 5., 5.))
+                                              Border.child (
+                                                  TextBlock.create [
+                                                      TextBlock.text g
+                                                      TextBlock.foreground p.Accent
+                                                      TextBlock.fontSize 11.
+                                                      TextBlock.fontWeight FontWeight.Medium
+                                                  ]
+                                              )
+                                          ]
+                                          |> iview)
+                                  )
+                              ]
+                              |> iview
+                      ]
+                  ]
+              )
+          ]
+          |> iview
+          Border.create [
+              Border.background p.Card
+              Border.borderBrush p.Line
+              Border.borderThickness (Thickness 1.)
+              Border.cornerRadius 8.
+              Border.padding 10.
+              Border.child (
+                  StackPanel.create [
+                      StackPanel.spacing 7.
+                      StackPanel.children (
+                          [ TextBlock.create [
+                                TextBlock.text "MCP servers"
+                                TextBlock.fontWeight FontWeight.SemiBold
+                                TextBlock.foreground p.Text
+                                TextBlock.fontSize 12.5
+                            ]
+                            |> iview ]
+                          @ mcpListViews
+                          @ [ TextBox.create [
+                                  TextBox.text model.McpName
+                                  TextBox.placeHolderText "MCP name"
+                                  TextBox.fontSize 12.
+                                  TextBox.onTextChanged (McpNameChanged >> dispatch)
+                              ]
+                              |> iview
+                              TextBox.create [
+                                  TextBox.text model.McpCommand
+                                  TextBox.placeHolderText "MCP command"
+                                  TextBox.fontSize 12.
+                                  TextBox.onTextChanged (McpCommandChanged >> dispatch)
+                              ]
+                              |> iview
+                              TextBox.create [
+                                  TextBox.text model.McpArgs
+                                  TextBox.placeHolderText "MCP args"
+                                  TextBox.fontSize 12.
+                                  TextBox.onTextChanged (McpArgsChanged >> dispatch)
+                              ]
+                              |> iview
+                              WrapPanel.create [
+                                  WrapPanel.orientation Orientation.Horizontal
+                                  WrapPanel.children [
+                                      Button.create [
+                                          Button.content "Attach MCP"
+                                          Button.classes [ "evergreen" ]
+                                          Button.fontSize 12.
+                                          Button.margin (Thickness(0., 0., 6., 4.))
+                                          Button.onClick (fun _ -> dispatch Attach)
+                                      ]
+                                      Button.create [
+                                          Button.content "Detach MCP"
+                                          Button.classes [ "subtle" ]
+                                          Button.fontSize 12.
+                                          Button.margin (Thickness(0., 0., 6., 4.))
+                                          Button.onClick (fun _ -> dispatch Detach)
+                                      ]
+                                      Button.create [
+                                          Button.content "Clear MCP"
+                                          Button.classes [ "subtle" ]
+                                          Button.fontSize 12.
+                                          Button.margin (Thickness(0., 0., 0., 4.))
+                                          Button.onClick (fun _ -> dispatch ClearMcp)
+                                      ]
+                                  ]
+                              ]
+                              |> iview ])
+                  ]
+              )
           ]
           |> iview ]
-        @ fileViews
+
+    let changes = [ changesHeader ] @ fileViews
     let planTab =
         [ TextBlock.create [
               TextBlock.text "Plan"
               TextBlock.fontWeight FontWeight.SemiBold
-              TextBlock.foreground Theme.text
+              TextBlock.foreground p.Text
           ]
           |> iview ]
         @ planViews
-    let threadTab =
-        [ TextBlock.create [
-              TextBlock.text "Workspace"
-              TextBlock.foreground Theme.muted
-              TextBlock.fontSize 12.
-          ]
-          |> iview
-          TextBox.create [
-              TextBox.text model.Workspace
-              TextBox.onTextChanged (WorkspaceChanged >> dispatch)
-          ]
-          |> iview
-          Button.create [
-              Button.content "Set workspace"
-              Button.isEnabled (not busy)
-              Button.onClick (fun _ -> dispatch SetWorkspace)
-          ]
-          |> iview
-          TextBlock.create [
-              TextBlock.text "MCP"
-              TextBlock.fontWeight FontWeight.SemiBold
-              TextBlock.foreground Theme.text
-              TextBlock.margin (Thickness(0., 8., 0., 0.))
-          ]
-          |> iview ]
-        @ mcpViews
-        @ [ TextBox.create [
-                TextBox.text model.McpName
-                TextBox.placeHolderText "MCP name"
-                TextBox.onTextChanged (McpNameChanged >> dispatch)
-            ]
-            |> iview
-            TextBox.create [
-                TextBox.text model.McpCommand
-                TextBox.placeHolderText "MCP command"
-                TextBox.onTextChanged (McpCommandChanged >> dispatch)
-            ]
-            |> iview
-            TextBox.create [
-                TextBox.text model.McpArgs
-                TextBox.placeHolderText "MCP args"
-                TextBox.onTextChanged (McpArgsChanged >> dispatch)
-            ]
-            |> iview
-            Button.create [
-                Button.content "Attach MCP"
-                Button.onClick (fun _ -> dispatch Attach)
-            ]
-            |> iview
-            Button.create [
-                Button.content "Detach MCP"
-                Button.onClick (fun _ -> dispatch Detach)
-            ]
-            |> iview
-            Button.create [
-                Button.content "Clear MCP"
-                Button.onClick (fun _ -> dispatch ClearMcp)
-            ]
-            |> iview
-            Button.create [
-                Button.content "Forget grant"
-                Button.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
-                Button.onClick (fun _ -> dispatch ForgetGrant)
-            ]
-            |> iview ]
+
     let body =
         match model.Chrome.WorkspaceTab with
         | Chrome.Changes -> changes
@@ -894,73 +1681,193 @@ let private threadRowMenu (row: ThreadRail.Row) dispatch =
         ]
     ]
 
-let private railRows model session selectedId dispatch =
-    ThreadRail.rows session selectedId model.RailFilter model.ShowArchived
-    |> List.map (fun row ->
-        if model.RenamingId = Some row.Id then
-            TextBox.create [
-                TextBox.text model.TitleDraft
-                TextBox.onTextChanged (TitleDraftChanged >> dispatch)
-                TextBox.onKeyDown (fun args ->
-                    if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
-                        args.Handled <- true
-                        dispatch SetTitle
-                    elif args.Key = Key.Escape then
-                        args.Handled <- true
-                        dispatch CancelRename)
-            ]
-            |> iview
-        else
-            Button.create [
-                Button.horizontalAlignment HorizontalAlignment.Stretch
-                Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                Button.background (if row.Selected then (Theme.selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                Button.borderThickness 0.
-                Button.cornerRadius 7.
-                Button.padding (Thickness(10., 7.))
-                Control.tip row.Title
-                Button.onClick (fun _ -> dispatch (SelectThread row.Id))
-                Button.contextMenu (threadRowMenu row dispatch)
-                Button.content (
-                    StackPanel.create [
-                        StackPanel.spacing 2.
-                        StackPanel.children [
-                            TextBlock.create [
-                                TextBlock.text row.Title
-                                TextBlock.foreground Theme.text
-                                TextBlock.fontSize 14.
-                                TextBlock.fontWeight (if row.Selected then FontWeight.SemiBold else FontWeight.Normal)
-                                TextBlock.textWrapping TextWrapping.NoWrap
-                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                TextBlock.maxLines 1
-                            ]
-                            TextBlock.create [
-                                TextBlock.text (
-                                    let parts =
-                                        [ ThreadRail.modeLabel row.Mode
-                                          ThreadRail.badge row
-                                          ThreadRail.markText row ]
-                                        |> List.filter (fun part -> part <> "")
-                                    String.concat " · " parts)
-                                TextBlock.foreground Theme.muted
-                                TextBlock.fontSize 11.
-                                TextBlock.textWrapping TextWrapping.NoWrap
-                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                TextBlock.maxLines 1
+let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (row: ThreadRail.Row) =
+    if model.RenamingId = Some row.Id then
+        TextBox.create [
+            TextBox.text model.TitleDraft
+            TextBox.fontSize 13.
+            TextBox.onTextChanged (TitleDraftChanged >> dispatch)
+            TextBox.onKeyDown (fun args ->
+                if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
+                    args.Handled <- true
+                    dispatch SetTitle
+                elif args.Key = Key.Escape then
+                    args.Handled <- true
+                    dispatch CancelRename)
+        ]
+        |> iview
+    else
+        let dotColor : IBrush =
+            if row.HasPendingApproval then p.ApprovalBorder :> IBrush
+            elif row.Running then p.RunningDot :> IBrush
+            elif row.Queued then p.QueuedDot :> IBrush
+            elif row.Selected then p.Accent :> IBrush
+            else p.Muted :> IBrush
+        let statusTag = ThreadRail.badge row
+        let turnMeta =
+            if row.TurnCount > 0 then sprintf "%d turns" row.TurnCount
+            else ""
+        let metaParts =
+            [ ThreadRail.modeLabel row.Mode
+              if statusTag <> "" then statusTag
+              if turnMeta <> "" then turnMeta
+              if row.Pinned then "pinned" ]
+        Button.create [
+            Button.horizontalAlignment HorizontalAlignment.Stretch
+            Button.horizontalContentAlignment HorizontalAlignment.Stretch
+            Button.background (if row.Selected then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+            Button.borderThickness 0.
+            Button.cornerRadius 7.
+            Button.padding (Thickness(9., 6.))
+            Control.tip (row.Title + (if String.IsNullOrWhiteSpace row.Workspace then "" else "\n" + row.Workspace))
+            Button.onClick (fun _ -> dispatch (SelectThread row.Id))
+            Button.contextMenu (threadRowMenu row dispatch)
+            Button.content (
+                Grid.create [
+                    Grid.columnDefinitions "12,*"
+                    Grid.children [
+                        Border.create [
+                            Grid.column 0
+                            Border.width 6.
+                            Border.height 6.
+                            Border.cornerRadius 3.
+                            Border.background dotColor
+                            Border.verticalAlignment VerticalAlignment.Center
+                            Border.horizontalAlignment HorizontalAlignment.Left
+                        ]
+                        StackPanel.create [
+                            Grid.column 1
+                            StackPanel.spacing 1.
+                            StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text row.Title
+                                    TextBlock.foreground p.Text
+                                    TextBlock.fontSize 13.
+                                    TextBlock.fontWeight (if row.Selected then FontWeight.SemiBold else FontWeight.Normal)
+                                    TextBlock.textWrapping TextWrapping.NoWrap
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                    TextBlock.maxLines 1
+                                ]
+                                TextBlock.create [
+                                    TextBlock.text (String.concat " · " metaParts)
+                                    TextBlock.foreground p.Muted
+                                    TextBlock.fontSize 10.5
+                                    TextBlock.textWrapping TextWrapping.NoWrap
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                    TextBlock.maxLines 1
+                                ]
                             ]
                         ]
                     ]
-                )
-            ]
-            |> iview)
+                ]
+            )
+        ]
+        |> iview
+
+let private railRows (model: Model) (p: Theme.Palette) dispatch =
+    let items = visibleRows model
+    if items.IsEmpty then
+        [ TextBlock.create [
+              TextBlock.text (if model.ShowArchived then "No archived threads." else "No matching threads.")
+              TextBlock.foreground p.Muted
+              TextBlock.fontSize 12.
+              TextBlock.margin (Thickness(6., 10., 6., 0.))
+          ]
+          |> iview ]
+    elif not model.GroupByWorkspace then
+        items |> List.map (renderRailRow model p dispatch)
+    else
+        let pinned, groups = ThreadRail.groupByWorkspace items
+        let pinnedViews =
+            if pinned.IsEmpty then
+                []
+            else
+                [ TextBlock.create [
+                      TextBlock.text "PINNED"
+                      TextBlock.foreground p.Muted
+                      TextBlock.fontSize 10.5
+                      TextBlock.fontWeight FontWeight.SemiBold
+                      TextBlock.margin (Thickness(6., 4., 6., 2.))
+                  ]
+                  |> iview ]
+                @ (pinned |> List.map (renderRailRow model p dispatch))
+        let groupViews =
+            groups
+            |> List.collect (fun group ->
+                let collapsed = Set.contains group.Key model.CollapsedWorkspaces
+                let chevron = if collapsed then "▸" else "▾"
+                let groupHeader =
+                    DockPanel.create [
+                        DockPanel.margin (Thickness(2., 8., 2., 2.))
+                        DockPanel.children [
+                            if not (String.IsNullOrWhiteSpace group.FullPath) then
+                                Button.create [
+                                    DockPanel.dock Dock.Right
+                                    Button.content "+"
+                                    Button.fontSize 12.
+                                    Button.padding (Thickness(5., 1.))
+                                    Button.foreground p.Muted
+                                    Control.tip ("New thread in " + group.FullPath)
+                                    Button.onClick (fun _ -> dispatch (NewThreadInWorkspace group.FullPath))
+                                ]
+                            Button.create [
+                                Button.horizontalAlignment HorizontalAlignment.Stretch
+                                Button.horizontalContentAlignment HorizontalAlignment.Left
+                                Button.background Brushes.Transparent
+                                Button.borderThickness 0.
+                                Button.padding (Thickness(4., 3.))
+                                Control.tip (if String.IsNullOrWhiteSpace group.FullPath then group.Name else group.FullPath)
+                                Button.onClick (fun _ -> dispatch (ToggleWorkspaceGroup group.Key))
+                                Button.content (
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Horizontal
+                                        StackPanel.spacing 5.
+                                        StackPanel.children [
+                                            TextBlock.create [
+                                                TextBlock.text chevron
+                                                TextBlock.foreground p.Muted
+                                                TextBlock.fontSize 10.5
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                            ]
+                                            TextBlock.create [
+                                                TextBlock.text ("📁 " + group.Name)
+                                                TextBlock.foreground p.TextSecondary
+                                                TextBlock.fontSize 11.5
+                                                TextBlock.fontWeight FontWeight.SemiBold
+                                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                            ]
+                                            TextBlock.create [
+                                                TextBlock.text (sprintf "%d" group.Rows.Length)
+                                                TextBlock.foreground p.Muted
+                                                TextBlock.fontSize 10.5
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                            ]
+                                        ]
+                                    ]
+                                )
+                            ]
+                        ]
+                    ]
+                    |> iview
+                if collapsed then
+                    [ groupHeader ]
+                else
+                    groupHeader :: (group.Rows |> List.map (renderRailRow model p dispatch)))
+        pinnedViews @ groupViews
 
 let view (model: Model) dispatch =
+    let p = Theme.palette model.ThemeMode
     let session = model.Client.Snapshot
     let selected =
         model.SelectedThreadId
         |> Option.bind session.TryThread
     let primary = ComposerBar.primary selected
     let queued = ComposerBar.queued selected
+    let pendingApprovals =
+        match selected with
+        | Some t -> Conversation.pending t
+        | None -> []
     let openProviderSetup () =
         ProviderSetup.tryShow (fun qualifiedId ->
             dispatch RefreshModelCatalog
@@ -986,21 +1893,24 @@ let view (model: Model) dispatch =
                 DockPanel.dock Dock.Left
                 StackPanel.orientation Orientation.Horizontal
                 StackPanel.spacing 6.
-                StackPanel.maxWidth 190.
+                StackPanel.maxWidth 290.
                 StackPanel.children [
                     TextBlock.create [
                         TextBlock.text "模型"
-                        TextBlock.foreground Theme.muted
+                        TextBlock.foreground p.Muted
                         TextBlock.fontSize 12.
                         TextBlock.verticalAlignment VerticalAlignment.Center
                     ]
                     Button.create [
-                        Button.padding (Thickness(8., 4.))
+                        Button.classes [ "subtle" ]
+                        Button.padding (Thickness(9., 4.))
                         Control.tip (string current)
                         Button.content (
                             TextBlock.create [
                                 TextBlock.text (string current + " ▾")
-                                TextBlock.maxWidth 136.
+                                TextBlock.foreground p.Text
+                                TextBlock.fontSize 12.
+                                TextBlock.maxWidth 230.
                                 TextBlock.maxLines 1
                                 TextBlock.textWrapping TextWrapping.NoWrap
                                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
@@ -1024,67 +1934,133 @@ let view (model: Model) dispatch =
     let conversation =
         ScrollViewer.create [
             ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
-            ScrollViewer.background Theme.background
+            ScrollViewer.background p.Background
             ScrollViewer.content (
                 StackPanel.create [
                     StackPanel.horizontalAlignment HorizontalAlignment.Stretch
-                    StackPanel.maxWidth 800.
-                    StackPanel.margin (Thickness(24., 18., 24., 20.))
-                    StackPanel.spacing 9.
-                    StackPanel.children (conversationChildren dispatch selected)
+                    StackPanel.maxWidth 820.
+                    StackPanel.margin (Thickness(28., 18., 28., 22.))
+                    StackPanel.spacing 6.
+                    StackPanel.children (conversationChildren model p dispatch selected)
                 ]
             )
         ]
 
+    let pendingOverlay =
+        match selected with
+        | Some t when not pendingApprovals.IsEmpty ->
+            [ Border.create [
+                  Border.horizontalAlignment HorizontalAlignment.Stretch
+                  Border.maxWidth 820.
+                  Border.margin (Thickness(24., 6., 24., 2.))
+                  Border.child (
+                      StackPanel.create [
+                          StackPanel.spacing 8.
+                          StackPanel.children (pendingApprovals |> List.map (itemDispatch p model.ExpandedItems t.Id dispatch))
+                      ]
+                  )
+              ]
+              |> iview ]
+        | _ -> []
+
     let composer =
-        let queueRow =
-            DockPanel.create [
-                DockPanel.lastChildFill true
-                DockPanel.isVisible (not queued.IsEmpty)
-                DockPanel.children [
-                    StackPanel.create [
-                        DockPanel.dock Dock.Right
-                        StackPanel.orientation Orientation.Horizontal
-                        StackPanel.spacing 6.
-                        StackPanel.children [
-                            Button.create [
-                                Button.content "Drop"
-                                Button.padding (Thickness(6., 2.))
-                                Control.tip "Drop the next queued prompt"
-                                Button.onClick (fun _ -> dispatch DropQueue)
-                            ]
-                            Button.create [
-                                Button.content "Clear"
-                                Button.padding (Thickness(6., 2.))
-                                Control.tip "Clear the queued prompts"
-                                Button.onClick (fun _ -> dispatch ClearQueue)
-                            ]
-                        ]
-                    ]
-                    TextBlock.create [
-                        TextBlock.text (
-                            match queued with
-                            | head :: rest ->
-                                let extra = if rest.IsEmpty then "" else sprintf " +%d" rest.Length
-                                "Queued: " + head + extra
-                            | [] -> "")
-                        TextBlock.foreground Theme.muted
-                        TextBlock.fontSize 12.
-                        TextBlock.textWrapping TextWrapping.NoWrap
-                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                    ]
-                ]
-            ]
-            |> iview
+        let contextStrip =
+            match selected with
+            | None -> []
+            | Some t ->
+                let wsLeaf = ThreadRail.workspaceName t.Workspace t.Mode
+                [ Border.create [
+                      Border.background p.SurfaceAlt
+                      Border.borderBrush p.Line
+                      Border.borderThickness (Thickness(0., 0., 0., 1.))
+                      Border.cornerRadius (CornerRadius(13., 13., 0., 0.))
+                      Border.padding (Thickness(12., 5.))
+                      Border.child (
+                          DockPanel.create [
+                              DockPanel.children [
+                                  if not queued.IsEmpty then
+                                      StackPanel.create [
+                                          DockPanel.dock Dock.Right
+                                          StackPanel.orientation Orientation.Horizontal
+                                          StackPanel.spacing 4.
+                                          StackPanel.children [
+                                              Button.create [
+                                                  Button.content "Drop"
+                                                  Button.fontSize 11.
+                                                  Button.padding (Thickness(6., 2.))
+                                                  Control.tip "Drop the next queued prompt"
+                                                  Button.onClick (fun _ -> dispatch DropQueue)
+                                              ]
+                                              Button.create [
+                                                  Button.content "Clear"
+                                                  Button.fontSize 11.
+                                                  Button.padding (Thickness(6., 2.))
+                                                  Control.tip "Clear the queued prompts"
+                                                  Button.onClick (fun _ -> dispatch ClearQueue)
+                                              ]
+                                          ]
+                                      ]
+                                  StackPanel.create [
+                                      StackPanel.orientation Orientation.Horizontal
+                                      StackPanel.spacing 8.
+                                      StackPanel.children [
+                                          Button.create [
+                                              Button.content ("📁 " + wsLeaf)
+                                              Button.fontSize 11.5
+                                              Button.padding (Thickness(6., 2.))
+                                              Button.foreground p.TextSecondary
+                                              Control.tip (if String.IsNullOrWhiteSpace t.Workspace then "Set workspace folder" else t.Workspace)
+                                              Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                                          ]
+                                          Border.create [
+                                              Border.background p.Selected
+                                              Border.cornerRadius 5.
+                                              Border.padding (Thickness(6., 2.))
+                                              Border.child (
+                                                  TextBlock.create [
+                                                      TextBlock.text (ThreadRail.modeLabel t.Mode)
+                                                      TextBlock.foreground p.Text
+                                                      TextBlock.fontSize 11.
+                                                  ]
+                                              )
+                                          ]
+                                          if t.ActiveTurn.IsSome then
+                                              TextBlock.create [
+                                                  TextBlock.text "● Running"
+                                                  TextBlock.foreground p.RunningDot
+                                                  TextBlock.fontSize 11.
+                                                  TextBlock.verticalAlignment VerticalAlignment.Center
+                                              ]
+                                          if not queued.IsEmpty then
+                                              let extra = if queued.Tail.IsEmpty then "" else sprintf " +%d" queued.Tail.Length
+                                              TextBlock.create [
+                                                  TextBlock.text ("Queued: " + queued.Head + extra)
+                                                  TextBlock.foreground p.QueuedDot
+                                                  TextBlock.fontSize 11.
+                                                  TextBlock.maxWidth 260.
+                                                  TextBlock.maxLines 1
+                                                  TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                                  TextBlock.verticalAlignment VerticalAlignment.Center
+                                              ]
+                                      ]
+                                  ]
+                              ]
+                          ]
+                      )
+                  ]
+                  |> iview ]
         let input =
             TextBox.create [
                 TextBox.classes [ "composerInput" ]
-                TextBox.placeHolderText "Ask Janus to edit the workspace"
+                TextBox.placeHolderText (
+                    if ComposerBar.canStop selected then "Steer the active turn, or press Ctrl+Enter to queue…"
+                    else "Ask Janus to edit, debug, or inspect the workspace…")
                 TextBox.text model.Composer
-                TextBox.minHeight 50.
-                TextBox.maxHeight 148.
-                TextBox.padding (Thickness(3., 6.))
+                TextBox.foreground p.Text
+                TextBox.fontSize 14.
+                TextBox.minHeight 48.
+                TextBox.maxHeight 160.
+                TextBox.padding (Thickness(4., 6.))
                 TextBox.background Brushes.Transparent
                 TextBox.borderThickness 0.
                 TextBox.acceptsReturn true
@@ -1092,7 +2068,11 @@ let view (model: Model) dispatch =
                 TextBox.isEnabled (ComposerBar.sendEnabled primary)
                 TextBox.onTextChanged (ComposerChanged >> dispatch)
                 TextBox.onKeyDown (fun args ->
-                    if args.Key = Input.Key.Enter && args.KeyModifiers &&& Input.KeyModifiers.Shift = Input.KeyModifiers.None then
+                    if args.Key = Input.Key.Enter && args.KeyModifiers = Input.KeyModifiers.Control then
+                        if ComposerBar.canQueue selected model.Composer then
+                            args.Handled <- true
+                            dispatch Queue
+                    elif args.Key = Input.Key.Enter && args.KeyModifiers &&& Input.KeyModifiers.Shift = Input.KeyModifiers.None then
                         args.Handled <- true
                         dispatch Send
                     elif args.Key = Input.Key.Up && args.KeyModifiers = Input.KeyModifiers.None && String.IsNullOrWhiteSpace model.Composer then
@@ -1100,51 +2080,62 @@ let view (model: Model) dispatch =
                         dispatch RestorePrompt)
             ]
             |> iview
-        let menuRow =
-            WrapPanel.create [
-                WrapPanel.orientation Orientation.Horizontal
-                WrapPanel.margin (Thickness(0., 2., 0., 0.))
-                WrapPanel.isVisible model.ComposerMenuOpen
-                WrapPanel.children [
-                    Button.create [
-                        Button.content "Queue"
-                        Button.margin (Thickness(0., 0., 6., 6.))
-                        Button.isEnabled (ComposerBar.canQueue selected model.Composer)
-                        Button.onClick (fun _ ->
-                            dispatch ToggleComposerMenu
-                            dispatch Queue)
+        let composerFlyout =
+            MenuFlyout.create [
+                MenuFlyout.viewItems [
+                    MenuItem.create [
+                        MenuItem.header "Queue next turn (Ctrl+Enter)"
+                        MenuItem.isEnabled (ComposerBar.canQueue selected model.Composer)
+                        MenuItem.onClick (fun _ -> dispatch Queue)
                     ]
-                    Button.create [
-                        Button.content "Stop turn"
-                        Button.margin (Thickness(0., 0., 6., 6.))
-                        Button.isEnabled (ComposerBar.canStop selected)
-                        Button.onClick (fun _ ->
-                            dispatch ToggleComposerMenu
-                            dispatch StopTurn)
+                    MenuItem.create [
+                        MenuItem.header "Stop turn"
+                        MenuItem.isEnabled (ComposerBar.canStop selected)
+                        MenuItem.onClick (fun _ -> dispatch StopTurn)
                     ]
-                    Button.create [
-                        Button.content "Cancel"
-                        Button.margin (Thickness(0., 0., 0., 6.))
-                        Button.isEnabled (ComposerBar.canStop selected)
-                        Button.onClick (fun _ ->
-                            dispatch ToggleComposerMenu
+                    MenuItem.create [
+                        MenuItem.header "Interrupt turn"
+                        MenuItem.isEnabled (ComposerBar.canStop selected)
+                        MenuItem.onClick (fun _ ->
                             match model.SelectedThreadId with
                             | Some threadId -> dispatch (Cancel threadId)
                             | None -> ())
                     ]
                 ]
             ]
-            |> iview
         let footer =
             DockPanel.create [
                 DockPanel.lastChildFill false
-                DockPanel.margin (Thickness(0., 4., 0., 0.))
+                DockPanel.margin (Thickness(0., 2., 0., 0.))
                 DockPanel.children (
                     [ StackPanel.create [
                           DockPanel.dock Dock.Right
                           StackPanel.orientation Orientation.Horizontal
                           StackPanel.spacing 6.
                           StackPanel.children [
+                              if ComposerBar.canQueue selected model.Composer then
+                                  Button.create [
+                                      Button.content "Queue"
+                                      Button.classes [ "subtle" ]
+                                      Button.fontSize 12.
+                                      Button.padding (Thickness(10., 6.))
+                                      Control.tip "Queue for after this turn (Ctrl+Enter)"
+                                      Button.onClick (fun _ -> dispatch Queue)
+                                  ]
+                                  |> iview
+                              if ComposerBar.canStop selected then
+                                  Button.create [
+                                      Button.content "■ Stop"
+                                      Button.classes [ "danger" ]
+                                      Button.fontSize 12.
+                                      Button.padding (Thickness(10., 6.))
+                                      Control.tip "Interrupt active turn"
+                                      Button.onClick (fun _ ->
+                                          match model.SelectedThreadId with
+                                          | Some threadId -> dispatch (Cancel threadId)
+                                          | None -> ())
+                                  ]
+                                  |> iview
                               Button.create [
                                   Button.content (ComposerBar.label primary)
                                   Button.classes [ "evergreen" ]
@@ -1153,12 +2144,14 @@ let view (model: Model) dispatch =
                                   Button.isEnabled (ComposerBar.sendEnabled primary)
                                   Button.onClick (fun _ -> dispatch Send)
                               ]
+                              |> iview
                               Button.create [
                                   Button.content "⋯"
-                                  Button.padding (Thickness(9., 5.))
+                                  Button.padding (Thickness(8., 5.))
                                   Control.tip "Composer actions"
-                                  Button.onClick (fun _ -> dispatch ToggleComposerMenu)
+                                  Button.flyout composerFlyout
                               ]
+                              |> iview
                           ]
                       ]
                       |> iview ]
@@ -1166,135 +2159,251 @@ let view (model: Model) dispatch =
             ]
             |> iview
         let statusText = model.Status
+        let statusVisible = model.Status <> "Ready" && not (String.IsNullOrWhiteSpace model.Status)
         let statusLine =
-            TextBlock.create [
-                TextBlock.margin (Thickness(0., 2., 0., 0.))
-                TextBlock.foreground Theme.muted
-                TextBlock.fontSize 11.
-                TextBlock.text statusText
-                TextBlock.maxLines 2
-                TextBlock.textWrapping TextWrapping.Wrap
-                TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                Control.tip statusText
-                TextBlock.isVisible (model.Status <> "Ready" && not (String.IsNullOrWhiteSpace model.Status))
+            DockPanel.create [
+                DockPanel.isVisible statusVisible
+                DockPanel.margin (Thickness(4., 4., 4., 0.))
+                DockPanel.children [
+                    Button.create [
+                        DockPanel.dock Dock.Right
+                        Button.content "×"
+                        Button.fontSize 11.
+                        Button.foreground p.Muted
+                        Button.padding (Thickness(5., 1.))
+                        Button.onClick (fun _ -> dispatch DismissStatus)
+                    ]
+                    TextBlock.create [
+                        TextBlock.foreground p.Muted
+                        TextBlock.fontSize 11.5
+                        TextBlock.text statusText
+                        TextBlock.maxLines 2
+                        TextBlock.textWrapping TextWrapping.Wrap
+                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        Control.tip statusText
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                    ]
+                ]
             ]
             |> iview
-        Border.create [
+        StackPanel.create [
             DockPanel.dock Dock.Bottom
-            Border.horizontalAlignment HorizontalAlignment.Stretch
-            Border.maxWidth 800.
-            Border.margin (Thickness(22., 8., 22., 16.))
-            Border.classes [ "composerFrame" ]
-            Border.background Theme.card
-            Border.borderThickness (Thickness 1.)
-            Border.cornerRadius 12.
-            Border.padding (Thickness(12., 10.))
-            Border.child (
-                StackPanel.create [
-                    StackPanel.spacing 6.
-                    StackPanel.children [ queueRow; input; menuRow; footer; statusLine ]
+            StackPanel.spacing 4.
+            StackPanel.children (
+                pendingApprovals |> ignore
+                pendingOverlay
+                @ [ Border.create [
+                        Border.horizontalAlignment HorizontalAlignment.Stretch
+                        Border.maxWidth 820.
+                        Border.margin (Thickness(24., 4., 24., 14.))
+                        Border.classes [ "composerFrame" ]
+                        Border.background p.Card
+                        Border.borderThickness (Thickness 1.)
+                        Border.cornerRadius 14.
+                        Border.child (
+                            StackPanel.create [
+                                StackPanel.children (
+                                    contextStrip
+                                    @ [ StackPanel.create [
+                                            StackPanel.margin (Thickness(12., 8., 12., 10.))
+                                            StackPanel.spacing 6.
+                                            StackPanel.children [ input; footer; statusLine ]
+                                        ]
+                                        |> iview ])
+                            ]
+                        )
+                    ]
+                    |> iview ])
+        ]
+
+    let railOptionsFlyout =
+        MenuFlyout.create [
+            MenuFlyout.viewItems [
+                MenuItem.create [
+                    MenuItem.header (if model.GroupByWorkspace then "✓ Group by workspace" else "Group by workspace")
+                    MenuItem.onClick (fun _ -> dispatch ToggleGroupByWorkspace)
                 ]
-            )
+                MenuItem.create [
+                    MenuItem.header (if model.ShowArchived then "✓ Show archived threads" else "Show archived threads")
+                    MenuItem.onClick (fun _ -> dispatch ToggleArchivedView)
+                ]
+                Separator.create [] |> iview
+                MenuItem.create [
+                    MenuItem.header (if model.ModeFilter.IsNone then "✓ All modes" else "All modes")
+                    MenuItem.onClick (fun _ -> dispatch (SetModeFilter None))
+                ]
+                for m in ThreadRail.modes do
+                    MenuItem.create [
+                        MenuItem.header (if model.ModeFilter = Some m.Id then "✓ " + m.Label + " only" else m.Label + " only")
+                        MenuItem.onClick (fun _ -> dispatch (SetModeFilter (Some m.Id)))
+                    ]
+            ]
         ]
 
     let rail =
         Border.create [
-            Border.background Theme.panel
-            Border.borderBrush Theme.line
-            Border.borderThickness (Thickness(0., 0., 1., 0.))
+            Border.background p.Surface
             Border.child (
                 DockPanel.create [
-                    DockPanel.margin 12.
+                    DockPanel.margin (Thickness(10., 10., 10., 10.))
                     DockPanel.children [
                         StackPanel.create [
                             DockPanel.dock Dock.Top
-                            StackPanel.spacing 10.
+                            StackPanel.spacing 8.
                             StackPanel.children [
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 8.
-                                    StackPanel.children [
-                                        Border.create [
-                                            Border.width 8.
-                                            Border.height 8.
-                                            Border.cornerRadius 4.
-                                            Border.background Theme.accent
-                                            Border.verticalAlignment VerticalAlignment.Center
+                                DockPanel.create [
+                                    DockPanel.children [
+                                        StackPanel.create [
+                                            DockPanel.dock Dock.Right
+                                            StackPanel.orientation Orientation.Horizontal
+                                            StackPanel.spacing 2.
+                                            StackPanel.children [
+                                                Button.create [
+                                                    Button.content "⌕"
+                                                    Button.fontSize 13.
+                                                    Button.padding (Thickness(6., 3.))
+                                                    Button.background (if model.SearchOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+                                                    Control.tip "Filter threads"
+                                                    Button.onClick (fun _ -> dispatch ToggleSearch)
+                                                ]
+                                                Button.create [
+                                                    Button.content "+"
+                                                    Button.fontSize 14.
+                                                    Button.padding (Thickness(7., 2.))
+                                                    Control.tip "New thread (Ctrl+N)"
+                                                    Button.onClick (fun _ -> dispatch NewThread)
+                                                ]
+                                                Button.create [
+                                                    Button.content "⋯"
+                                                    Button.fontSize 13.
+                                                    Button.padding (Thickness(6., 3.))
+                                                    Control.tip "Thread list options"
+                                                    Button.flyout railOptionsFlyout
+                                                ]
+                                            ]
                                         ]
-                                        TextBlock.create [
-                                            TextBlock.text "Janus"
-                                            TextBlock.foreground Theme.text
-                                            TextBlock.fontFamily Theme.display
-                                            TextBlock.fontSize 25.
-                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                        StackPanel.create [
+                                            StackPanel.orientation Orientation.Horizontal
+                                            StackPanel.spacing 7.
+                                            StackPanel.children [
+                                                Border.create [
+                                                    Border.width 8.
+                                                    Border.height 8.
+                                                    Border.cornerRadius 4.
+                                                    Border.background p.Accent
+                                                    Border.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                                TextBlock.create [
+                                                    TextBlock.text "Janus"
+                                                    TextBlock.foreground p.Text
+                                                    TextBlock.fontFamily Theme.display
+                                                    TextBlock.fontSize 18.
+                                                    TextBlock.fontWeight FontWeight.SemiBold
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                            ]
                                         ]
                                     ]
                                 ]
                                 Button.create [
-                                    Button.content "New thread"
+                                    Button.content "+  New thread"
                                     Button.classes [ "evergreen" ]
                                     Button.horizontalAlignment HorizontalAlignment.Stretch
-                                    Button.padding (Thickness(10., 8.))
+                                    Button.padding (Thickness(10., 7.))
                                     Button.onClick (fun _ -> dispatch NewThread)
                                 ]
-                                DockPanel.create [
-                                    DockPanel.children [
-                                        TextBlock.create [
-                                            DockPanel.dock Dock.Left
-                                            TextBlock.width 36.
-                                            TextBlock.text Chrome.modeShell
-                                            TextBlock.foreground Theme.muted
-                                            TextBlock.fontSize 12.
-                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                StackPanel.create [
+                                    StackPanel.spacing 3.
+                                    StackPanel.children [
+                                        DockPanel.create [
+                                            DockPanel.children [
+                                                TextBlock.create [
+                                                    DockPanel.dock Dock.Right
+                                                    TextBlock.text (if model.ShowArchived then "Archived" else "Active")
+                                                    TextBlock.foreground p.Muted
+                                                    TextBlock.fontSize 10.5
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                                TextBlock.create [
+                                                    TextBlock.text Chrome.modeShell
+                                                    TextBlock.foreground p.Muted
+                                                    TextBlock.fontSize 11.
+                                                    TextBlock.fontWeight FontWeight.Medium
+                                                ]
+                                            ]
                                         ]
-                                        ComboBox.create [
-                                            ComboBox.horizontalAlignment HorizontalAlignment.Stretch
-                                            ComboBox.dataItems ThreadRail.modeIds
-                                            ComboBox.selectedItem model.Mode
-                                            ComboBox.onSelectedItemChanged (fun item ->
-                                                match item with
-                                                | :? string as mode -> dispatch (ModeChanged mode)
-                                                | _ -> ())
-                                        ]
+                                        modePillSelector p model.Mode dispatch |> iview
                                     ]
                                 ]
-                                TextBox.create [
-                                    TextBox.placeHolderText "Filter threads"
-                                    TextBox.minHeight 30.
-                                    TextBox.text model.RailFilter
-                                    TextBox.onTextChanged (RailFilterChanged >> dispatch)
-                                ]
-                                DockPanel.create [
-                                    DockPanel.margin (Thickness(0., 2., 0., 0.))
-                                    DockPanel.children [
-                                        Button.create [
-                                            DockPanel.dock Dock.Right
-                                            Button.content (ThreadRail.archivedViewLabel model.ShowArchived)
-                                            Button.fontSize 11.
-                                            Button.padding (Thickness(6., 2.))
-                                            Control.tip "Switch between active and archived threads"
-                                            Button.onClick (fun _ -> dispatch ToggleArchivedView)
-                                        ]
-                                        TextBlock.create [
-                                            TextBlock.text "Threads"
-                                            TextBlock.foreground Theme.muted
-                                            TextBlock.fontSize 11.
-                                            TextBlock.fontWeight FontWeight.SemiBold
-                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                if model.SearchOpen || not (String.IsNullOrEmpty model.RailFilter) then
+                                    DockPanel.create [
+                                        DockPanel.children [
+                                            if not (String.IsNullOrEmpty model.RailFilter) then
+                                                Button.create [
+                                                    DockPanel.dock Dock.Right
+                                                    Button.content "×"
+                                                    Button.fontSize 12.
+                                                    Button.padding (Thickness(6., 2.))
+                                                    Button.onClick (fun _ -> dispatch (RailFilterChanged ""))
+                                                ]
+                                            TextBox.create [
+                                                TextBox.placeHolderText "Filter threads…"
+                                                TextBox.fontSize 12.
+                                                TextBox.minHeight 28.
+                                                TextBox.text model.RailFilter
+                                                TextBox.onTextChanged (RailFilterChanged >> dispatch)
+                                            ]
                                         ]
                                     ]
-                                ]
+                                    |> iview
                             ]
                         ]
-                        Button.create [
+                        Border.create [
                             DockPanel.dock Dock.Bottom
-                            Button.content "模型提供商…"
-                            Button.horizontalAlignment HorizontalAlignment.Stretch
-                            Button.horizontalContentAlignment HorizontalAlignment.Left
-                            Button.padding (Thickness(4., 6.))
-                            Button.margin (Thickness(0., 8., 0., 0.))
-                            Control.tip "Configure first-party provider credentials"
-                            Button.onClick (fun _ -> openProviderSetup ())
+                            Border.borderBrush p.Line
+                            Border.borderThickness (Thickness(0., 1., 0., 0.))
+                            Border.padding (Thickness(0., 8., 0., 0.))
+                            Border.margin (Thickness(0., 6., 0., 0.))
+                            Border.child (
+                                StackPanel.create [
+                                    StackPanel.spacing 4.
+                                    StackPanel.children [
+                                        Button.create [
+                                            Button.content "模型提供商…"
+                                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                                            Button.horizontalContentAlignment HorizontalAlignment.Left
+                                            Button.fontSize 12.
+                                            Button.padding (Thickness(6., 5.))
+                                            Control.tip "Configure first-party provider credentials"
+                                            Button.onClick (fun _ -> openProviderSetup ())
+                                        ]
+                                        Grid.create [
+                                            Grid.columnDefinitions "*,Auto"
+                                            Grid.children [
+                                                Button.create [
+                                                    Grid.column 0
+                                                    Button.content (if model.ThemeMode = Theme.Dark then "☀  Light" else "☾  Dark")
+                                                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                                                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                                                    Button.fontSize 12.
+                                                    Button.padding (Thickness(6., 5.))
+                                                    Control.tip "Toggle dark / light theme"
+                                                    Button.onClick (fun _ -> dispatch ToggleTheme)
+                                                ]
+                                                Button.create [
+                                                    Grid.column 1
+                                                    Button.content "Ctrl+K"
+                                                    Button.classes [ "subtle" ]
+                                                    Button.fontSize 10.5
+                                                    Button.padding (Thickness(7., 4.))
+                                                    Control.tip "Command palette (Ctrl+K)"
+                                                    Button.onClick (fun _ -> dispatch ToggleCommandMenu)
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            )
                         ]
                         ScrollViewer.create [
                             ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
@@ -1302,7 +2411,7 @@ let view (model: Model) dispatch =
                                 StackPanel.create [
                                     StackPanel.spacing 2.
                                     StackPanel.margin (Thickness(0., 8., 0., 0.))
-                                    StackPanel.children (railRows model session model.SelectedThreadId dispatch)
+                                    StackPanel.children (railRows model p dispatch)
                                 ]
                             )
                         ]
@@ -1313,9 +2422,7 @@ let view (model: Model) dispatch =
 
     let inspector =
         Border.create [
-            Border.background Theme.panel
-            Border.borderBrush Theme.line
-            Border.borderThickness (Thickness(1., 0., 0., 0.))
+            Border.background p.Surface
             Border.child (
                 ScrollViewer.create [
                     ScrollViewer.content (
@@ -1324,8 +2431,15 @@ let view (model: Model) dispatch =
                             StackPanel.spacing 10.
                             StackPanel.children (
                                 match selected with
-                                | None -> []
-                                | Some thread -> inspectorChildren model dispatch thread)
+                                | None ->
+                                    [ TextBlock.create [
+                                          TextBlock.text "Select or create a thread to inspect changes, plans, and workspace settings."
+                                          TextBlock.foreground p.Muted
+                                          TextBlock.fontSize 12.5
+                                          TextBlock.textWrapping TextWrapping.Wrap
+                                      ]
+                                      |> iview ]
+                                | Some thread -> inspectorChildren model p dispatch thread)
                         ]
                     )
                 ]
@@ -1333,18 +2447,6 @@ let view (model: Model) dispatch =
         ]
 
     let headerInfo = Chrome.header selected
-    let menuButton (label: string) (enabled: bool) (message: Msg) =
-        Button.create [
-            Button.content label
-            Button.fontSize 12.
-            Button.padding (Thickness(8., 4.))
-            Button.margin (Thickness(0., 0., 4., 4.))
-            Button.isEnabled enabled
-            Button.onClick (fun _ ->
-                dispatch ToggleHeaderMenu
-                dispatch message)
-        ]
-        |> iview
 
     let hiddenHotkeys =
         [ Button.create [
@@ -1388,28 +2490,111 @@ let view (model: Model) dispatch =
           ]
           |> iview ]
 
+    let headerMenuFlyout =
+        MenuFlyout.create [
+            MenuFlyout.viewItems (
+                match selected with
+                | None -> []
+                | Some thread ->
+                    let busy = thread.ActiveTurn.IsSome
+                    [ MenuItem.create [
+                          MenuItem.header "Rename"
+                          MenuItem.onClick (fun _ -> dispatch EditTitle)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header (ThreadRail.pinLabel thread.Pinned)
+                          MenuItem.onClick (fun _ -> dispatch (SetPinned(thread.Id, not thread.Pinned)))
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header (ThreadRail.archiveLabel thread.Archived)
+                          MenuItem.onClick (fun _ -> dispatch (SetArchived(thread.Id, not thread.Archived)))
+                      ]
+                      |> iview
+                      Separator.create [] |> iview
+                      match Inspector.lastCompleted thread with
+                      | Some lastCompleted ->
+                          MenuItem.create [
+                              MenuItem.header "Fork last completed"
+                              MenuItem.isEnabled (not busy)
+                              MenuItem.onClick (fun _ -> dispatch (Fork(thread.Id, lastCompleted.Id)))
+                          ]
+                          |> iview
+                      | None -> ()
+                      MenuItem.create [
+                          MenuItem.header "Rollback last"
+                          MenuItem.isEnabled (not busy && not thread.Turns.IsEmpty)
+                          MenuItem.onClick (fun _ -> dispatch (Rollback thread.Id))
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header "Rollback two"
+                          MenuItem.isEnabled (not busy && thread.Turns.Length >= 2)
+                          MenuItem.onClick (fun _ -> dispatch (RollbackTwo thread.Id))
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header "Compact"
+                          MenuItem.isEnabled (not busy && not thread.Turns.IsEmpty)
+                          MenuItem.onClick (fun _ -> dispatch (Compact thread.Id))
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header "Forget grant"
+                          MenuItem.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
+                          MenuItem.onClick (fun _ -> dispatch ForgetGrant)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header "Choose workspace folder…"
+                          MenuItem.isEnabled (not busy)
+                          MenuItem.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                      ]
+                      |> iview
+                      Separator.create [] |> iview
+                      MenuItem.create [
+                          MenuItem.header "Delete thread"
+                          MenuItem.foreground p.Danger
+                          MenuItem.isEnabled (not busy)
+                          MenuItem.onClick (fun _ -> dispatch (Delete thread.Id))
+                      ]
+                      |> iview ]
+            )
+        ]
+
+    let changeCount =
+        match selected with
+        | Some t -> (Inspector.files session t.Id).Length
+        | None -> 0
+
+    let workspaceButtonLabel =
+        if changeCount > 0 then sprintf "Workspace · %d" changeCount
+        else "Workspace"
+
     let headerActions =
         StackPanel.create [
             DockPanel.dock Dock.Right
             StackPanel.orientation Orientation.Horizontal
             StackPanel.spacing 4.
+            StackPanel.verticalAlignment VerticalAlignment.Center
             StackPanel.children (
                 hiddenHotkeys
                 @ [ Button.create [
-                        Button.content "☰"
-                        Button.fontSize 15.
+                        Button.content ">_"
+                        Button.fontSize 11.5
+                        Button.fontFamily Theme.mono
                         Button.padding (Thickness(8., 4.))
-                        Button.background (if model.Chrome.RailOpen then (Theme.selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                        Control.tip "Threads (Ctrl+B)"
-                        Button.hotKey Chrome.railGesture
-                        Button.onClick (fun _ -> dispatch ToggleRail)
+                        Button.background (if model.Chrome.BottomOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+                        Control.tip "Console (Ctrl+J)"
+                        Button.onClick (fun _ -> dispatch ToggleBottom)
                     ]
                     |> iview
                     Button.create [
-                        Button.content "Workspace"
+                        Button.content workspaceButtonLabel
                         Button.fontSize 12.
-                        Button.padding (Thickness(8., 4.))
-                        Button.background (if model.Chrome.WorkspaceOpen then (Theme.selected :> IBrush) else (Brushes.Transparent :> IBrush))
+                        Button.padding (Thickness(9., 4.))
+                        Button.background (if model.Chrome.WorkspaceOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
                         Control.tip "Workspace inspector (Ctrl+Alt+B)"
                         Button.hotKey Chrome.workspaceGesture
                         Button.onClick (fun _ -> dispatch ToggleWorkspace)
@@ -1421,9 +2606,24 @@ let view (model: Model) dispatch =
                         Button.padding (Thickness(8., 3.))
                         Button.isEnabled selected.IsSome
                         Control.tip (if selected.IsSome then "Thread actions" else "Select a thread for actions")
-                        Button.onClick (fun _ -> dispatch ToggleHeaderMenu)
+                        Button.flyout headerMenuFlyout
                     ]
                     |> iview ])
+        ]
+        |> iview
+
+    let railToggleBtn =
+        Button.create [
+            DockPanel.dock Dock.Left
+            Button.content "☰"
+            Button.fontSize 14.
+            Button.padding (Thickness(7., 4.))
+            Button.margin (Thickness(0., 0., 10., 0.))
+            Button.background (if model.Chrome.RailOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+            Control.tip "Threads (Ctrl+B)"
+            Button.hotKey Chrome.railGesture
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.onClick (fun _ -> dispatch ToggleRail)
         ]
         |> iview
 
@@ -1431,9 +2631,9 @@ let view (model: Model) dispatch =
         if headerInfo.Empty then
             TextBlock.create [
                 TextBlock.text "No thread selected"
-                TextBlock.foreground Theme.muted
-                TextBlock.fontFamily Theme.display
-                TextBlock.fontSize 21.
+                TextBlock.foreground p.Muted
+                TextBlock.fontSize 15.
+                TextBlock.fontWeight FontWeight.Medium
                 TextBlock.verticalAlignment VerticalAlignment.Center
             ]
             |> iview
@@ -1442,8 +2642,9 @@ let view (model: Model) dispatch =
                 if model.EditingTitle then
                     TextBox.create [
                         TextBox.text model.TitleDraft
-                        TextBox.fontSize 20.
-                        TextBox.padding (Thickness(4., 2.))
+                        TextBox.fontSize 15.
+                        TextBox.minWidth 180.
+                        TextBox.padding (Thickness(6., 3.))
                         TextBox.onTextChanged (TitleDraftChanged >> dispatch)
                         TextBox.onKeyDown (fun args ->
                             if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
@@ -1456,18 +2657,17 @@ let view (model: Model) dispatch =
                     |> iview
                 else
                     Button.create [
-                        Button.horizontalAlignment HorizontalAlignment.Stretch
-                        Button.horizontalContentAlignment HorizontalAlignment.Left
+                        Button.horizontalAlignment HorizontalAlignment.Left
                         Button.background Brushes.Transparent
                         Button.borderThickness 0.
-                        Button.padding (Thickness(0., 0., 0., 1.))
+                        Button.padding (Thickness(4., 2.))
                         Control.tip (headerInfo.Title + " — click to rename")
                         Button.content (
                             TextBlock.create [
                                 TextBlock.text headerInfo.Title
-                                TextBlock.foreground Theme.text
-                                TextBlock.fontFamily Theme.display
-                                TextBlock.fontSize 22.
+                                TextBlock.foreground p.Text
+                                TextBlock.fontSize 15.5
+                                TextBlock.fontWeight FontWeight.SemiBold
                                 TextBlock.maxLines 1
                                 TextBlock.textWrapping TextWrapping.NoWrap
                                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
@@ -1475,69 +2675,37 @@ let view (model: Model) dispatch =
                         Button.onClick (fun _ -> dispatch EditTitle)
                     ]
                     |> iview
-            let threadMenu =
-                WrapPanel.create [
-                    WrapPanel.orientation Orientation.Horizontal
-                    WrapPanel.margin (Thickness(0., 6., 0., 0.))
-                    WrapPanel.isVisible model.HeaderMenuOpen
-                    WrapPanel.children (
-                        match selected with
-                        | None -> []
-                        | Some thread ->
-                            let busy = thread.ActiveTurn.IsSome
-                            let fork =
-                                match Inspector.lastCompleted thread with
-                                | Some lastCompleted ->
-                                    [ menuButton "Fork last completed" (not busy) (Fork(thread.Id, lastCompleted.Id)) ]
-                                | None -> []
-                            fork
-                            @ [ menuButton "Rollback last" (not busy && not thread.Turns.IsEmpty) (Rollback thread.Id)
-                                menuButton "Rollback two" (not busy && thread.Turns.Length >= 2) (RollbackTwo thread.Id)
-                                menuButton "Compact" (not busy && not thread.Turns.IsEmpty) (Compact thread.Id)
-                                menuButton "Forget grant" (not (List.isEmpty (ThreadGrants.live thread))) ForgetGrant
-                                menuButton "Set workspace" (not busy) SetWorkspace
-                                Button.create [
-                                    Button.content "Delete"
-                                    Button.classes [ "danger" ]
-                                    Button.fontSize 12.
-                                    Button.padding (Thickness(8., 4.))
-                                    Button.margin (Thickness(0., 0., 0., 4.))
-                                    Button.isEnabled (not busy)
-                                    Button.onClick (fun _ ->
-                                        dispatch ToggleHeaderMenu
-                                        dispatch (Delete thread.Id))
-                                ]
-                                |> iview ])
-                ]
-                |> iview
+            let wsLeaf = ThreadRail.workspaceName headerInfo.Workspace headerInfo.Mode
             StackPanel.create [
-                StackPanel.spacing 2.
+                StackPanel.orientation Orientation.Horizontal
+                StackPanel.spacing 8.
+                StackPanel.verticalAlignment VerticalAlignment.Center
                 StackPanel.children [
                     titleEditor
-                    Grid.create [
-                        Grid.columnDefinitions "Auto,*"
-                        Grid.children [
+                    Border.create [
+                        Border.background p.SurfaceAlt
+                        Border.borderBrush p.Line
+                        Border.borderThickness (Thickness 1.)
+                        Border.cornerRadius 6.
+                        Border.padding (Thickness(7., 2.))
+                        Border.verticalAlignment VerticalAlignment.Center
+                        Border.child (
                             TextBlock.create [
-                                Grid.column 0
                                 TextBlock.text (Chrome.modeShell + " · " + ThreadRail.modeLabel headerInfo.Mode)
-                                TextBlock.foreground Theme.muted
-                                TextBlock.fontSize 12.
-                                TextBlock.margin (Thickness(0., 0., 8., 0.))
-                                TextBlock.textWrapping TextWrapping.NoWrap
+                                TextBlock.foreground p.Muted
+                                TextBlock.fontSize 11.
                             ]
-                            TextBlock.create [
-                                Grid.column 1
-                                TextBlock.text headerInfo.Workspace
-                                TextBlock.foreground Theme.muted
-                                TextBlock.fontSize 12.
-                                TextBlock.maxLines 1
-                                TextBlock.textWrapping TextWrapping.NoWrap
-                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                Control.tip headerInfo.Workspace
-                            ]
-                        ]
+                        )
                     ]
-                    threadMenu
+                    Button.create [
+                        Button.content ("📁 " + wsLeaf)
+                        Button.classes [ "subtle" ]
+                        Button.fontSize 11.
+                        Button.padding (Thickness(7., 2.))
+                        Button.verticalAlignment VerticalAlignment.Center
+                        Control.tip (if String.IsNullOrWhiteSpace headerInfo.Workspace then "Choose workspace folder" else headerInfo.Workspace)
+                        Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                    ]
                 ]
             ]
             |> iview
@@ -1545,13 +2713,14 @@ let view (model: Model) dispatch =
     let header =
         Border.create [
             DockPanel.dock Dock.Top
-            Border.background Theme.panel
-            Border.borderBrush Theme.line
+            Border.background p.Surface
+            Border.borderBrush p.Line
             Border.borderThickness (Thickness(0., 0., 0., 1.))
-            Border.padding (Thickness(18., 9., 18., 8.))
+            Border.padding (Thickness(14., 8., 14., 8.))
             Border.child (
                 DockPanel.create [
                     DockPanel.children [
+                        railToggleBtn
                         headerActions
                         titleContent
                     ]
@@ -1559,20 +2728,139 @@ let view (model: Model) dispatch =
             )
         ]
 
+    let consoleEntries =
+        match selected with
+        | Some t -> Inspector.consoleEntries t
+        | None -> []
+
     let bottomSlot =
         Border.create [
             DockPanel.dock Dock.Bottom
-            Border.height (if model.Chrome.BottomOpen then 120. else 0.)
+            Border.height (if model.Chrome.BottomOpen then 210. else 0.)
             Border.clipToBounds true
-            Border.background Theme.panel
-            Border.borderBrush Theme.line
+            Border.background p.Surface
+            Border.borderBrush p.Line
             Border.borderThickness (Thickness(0., 1., 0., 0.))
             Border.child (
-                TextBlock.create [
-                    TextBlock.text "Bottom panel"
-                    TextBlock.foreground Theme.muted
-                    TextBlock.margin (Thickness 8.)
-                    TextBlock.isVisible model.Chrome.BottomOpen
+                DockPanel.create [
+                    DockPanel.isVisible model.Chrome.BottomOpen
+                    DockPanel.children [
+                        Border.create [
+                            DockPanel.dock Dock.Top
+                            Border.background p.SurfaceAlt
+                            Border.borderBrush p.Line
+                            Border.borderThickness (Thickness(0., 0., 0., 1.))
+                            Border.padding (Thickness(12., 5.))
+                            Border.child (
+                                DockPanel.create [
+                                    DockPanel.children [
+                                        Button.create [
+                                            DockPanel.dock Dock.Right
+                                            Button.content "×"
+                                            Button.fontSize 13.
+                                            Button.padding (Thickness(6., 1.))
+                                            Control.tip "Close console (Ctrl+J)"
+                                            Button.onClick (fun _ -> dispatch ToggleBottom)
+                                        ]
+                                        StackPanel.create [
+                                            StackPanel.orientation Orientation.Horizontal
+                                            StackPanel.spacing 8.
+                                            StackPanel.children [
+                                                TextBlock.create [
+                                                    TextBlock.text "Console"
+                                                    TextBlock.foreground p.Text
+                                                    TextBlock.fontSize 12.
+                                                    TextBlock.fontWeight FontWeight.SemiBold
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                                TextBlock.create [
+                                                    TextBlock.text (sprintf "%d entries" consoleEntries.Length)
+                                                    TextBlock.foreground p.Muted
+                                                    TextBlock.fontSize 11.
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            )
+                        ]
+                        ScrollViewer.create [
+                            ScrollViewer.padding (Thickness(12., 8.))
+                            ScrollViewer.content (
+                                if consoleEntries.IsEmpty then
+                                    TextBlock.create [
+                                        TextBlock.text "No command or tool output in this thread yet."
+                                        TextBlock.foreground p.Muted
+                                        TextBlock.fontSize 12.
+                                    ]
+                                    |> iview
+                                else
+                                    StackPanel.create [
+                                        StackPanel.spacing 8.
+                                        StackPanel.children (
+                                            consoleEntries
+                                            |> List.map (fun entry ->
+                                                Border.create [
+                                                    Border.background p.CodeBg
+                                                    Border.borderBrush p.Line
+                                                    Border.borderThickness (Thickness 1.)
+                                                    Border.cornerRadius 7.
+                                                    Border.padding (Thickness(10., 6.))
+                                                    Border.child (
+                                                        StackPanel.create [
+                                                            StackPanel.spacing 4.
+                                                            StackPanel.children [
+                                                                DockPanel.create [
+                                                                    DockPanel.children [
+                                                                        StackPanel.create [
+                                                                            DockPanel.dock Dock.Right
+                                                                            StackPanel.orientation Orientation.Horizontal
+                                                                            StackPanel.spacing 6.
+                                                                            StackPanel.children [
+                                                                                TextBlock.create [
+                                                                                    TextBlock.text entry.Status
+                                                                                    TextBlock.foreground (if entry.Status = "Failed" || entry.Status = "Declined" then (p.Danger :> IBrush) else (p.Accent :> IBrush))
+                                                                                    TextBlock.fontSize 11.
+                                                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                                                ]
+                                                                                Button.create [
+                                                                                    Button.content "Copy"
+                                                                                    Button.fontSize 10.5
+                                                                                    Button.padding (Thickness(6., 1.))
+                                                                                    Button.onClick (fun _ -> dispatch (CopyText (if String.IsNullOrWhiteSpace entry.Output then entry.Title else entry.Output)))
+                                                                                ]
+                                                                            ]
+                                                                        ]
+                                                                        TextBlock.create [
+                                                                            TextBlock.text (entry.Kind + " · " + entry.Title)
+                                                                            TextBlock.foreground p.Text
+                                                                            TextBlock.fontFamily Theme.mono
+                                                                            TextBlock.fontSize 11.5
+                                                                            TextBlock.fontWeight FontWeight.SemiBold
+                                                                        ]
+                                                                    ]
+                                                                ]
+                                                                if not (String.IsNullOrWhiteSpace entry.Output) then
+                                                                    SelectableTextBlock.create [
+                                                                        SelectableTextBlock.text entry.Output
+                                                                        SelectableTextBlock.foreground p.TextSecondary
+                                                                        SelectableTextBlock.fontFamily Theme.mono
+                                                                        SelectableTextBlock.fontSize 11.5
+                                                                        SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                                                    ]
+                                                                    |> iview
+                                                            ]
+                                                        ]
+                                                    )
+                                                ]
+                                                |> iview)
+                                        )
+                                    ]
+                                    |> iview
+                            )
+                        ]
+                    ]
                 ]
             )
         ]
@@ -1589,8 +2877,8 @@ let view (model: Model) dispatch =
     let chromeGrid =
         let railOpen = model.Chrome.RailOpen
         let workspaceOpen = model.Chrome.WorkspaceOpen
-        let railCols = string (int (System.Math.Round model.Chrome.RailWidth)) + ", 4"
-        let workspaceCols = "4, " + string (int (System.Math.Round model.Chrome.WorkspaceWidth))
+        let railCols = string (int (System.Math.Round model.Chrome.RailWidth)) + ", 3"
+        let workspaceCols = "3, " + string (int (System.Math.Round model.Chrome.WorkspaceWidth))
         let railChild column =
             Border.create [
                 Grid.column column
@@ -1615,23 +2903,23 @@ let view (model: Model) dispatch =
                 railCols + ", *, " + workspaceCols,
                 [
                     railChild 0
-                    paneSplitter 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
+                    paneSplitter p 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
                     centerChild 2
-                    paneSplitter 3 4 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
+                    paneSplitter p 3 4 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
                     workspaceChild 4
                 ]
             | true, false ->
                 railCols + ", *",
                 [
                     railChild 0
-                    paneSplitter 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
+                    paneSplitter p 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
                     centerChild 2
                 ]
             | false, true ->
                 "*, " + workspaceCols,
                 [
                     centerChild 0
-                    paneSplitter 1 2 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
+                    paneSplitter p 1 2 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
                     workspaceChild 2
                 ]
             | false, false ->
@@ -1644,91 +2932,149 @@ let view (model: Model) dispatch =
 
     let shell =
         DockPanel.create [
-        DockPanel.background Theme.background
-        DockPanel.fontFamily Theme.ui
-        DockPanel.focusable true
-        DockPanel.onKeyDown (fun args ->
-            if model.CommandMenuOpen && CommandMenu.isEscape args.Key then
-                args.Handled <- true
-                dispatch CloseCommandMenu
-            elif CommandMenu.isCommandMenu args.Key args.KeyModifiers then
-                args.Handled <- true
-                dispatch ToggleCommandMenu
-            elif CommandMenu.isNewThread args.Key args.KeyModifiers then
-                args.Handled <- true
-                dispatch NewThread
-            elif CommandMenu.isPrevThread args.Key args.KeyModifiers then
-                args.Handled <- true
-                dispatch PrevThread
-            elif CommandMenu.isNextThread args.Key args.KeyModifiers then
-                args.Handled <- true
-                dispatch NextThread
-            elif CommandMenu.isToggleBottom args.Key args.KeyModifiers then
-                args.Handled <- true
-                dispatch ToggleBottom
-            elif CommandMenu.isTogglePin args.Key args.KeyModifiers then
-                args.Handled <- true
-                match model.SelectedThreadId with
-                | Some threadId -> dispatch (TogglePin threadId)
-                | None -> ()
-            elif CommandMenu.isRename args.Key args.KeyModifiers then
-                args.Handled <- true
-                match model.SelectedThreadId with
-                | Some threadId -> dispatch (StartRename threadId)
-                | None -> ()
-            else
-                match CommandMenu.jumpIndex args.Key args.KeyModifiers with
-                | Some index ->
+            DockPanel.background p.Background
+            DockPanel.fontFamily Theme.ui
+            DockPanel.focusable true
+            DockPanel.onKeyDown (fun args ->
+                if model.CommandMenuOpen && CommandMenu.isEscape args.Key then
                     args.Handled <- true
-                    dispatch (JumpThread index)
-                | None -> ())
-        DockPanel.children [
-            bottomSlot
-            chromeGrid
+                    dispatch CloseCommandMenu
+                elif CommandMenu.isCommandMenu args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    dispatch ToggleCommandMenu
+                elif CommandMenu.isNewThread args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    dispatch NewThread
+                elif CommandMenu.isPrevThread args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    dispatch PrevThread
+                elif CommandMenu.isNextThread args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    dispatch NextThread
+                elif CommandMenu.isToggleBottom args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    dispatch ToggleBottom
+                elif CommandMenu.isTogglePin args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    match model.SelectedThreadId with
+                    | Some threadId -> dispatch (TogglePin threadId)
+                    | None -> ()
+                elif CommandMenu.isRename args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    match model.SelectedThreadId with
+                    | Some threadId -> dispatch (StartRename threadId)
+                    | None -> ()
+                else
+                    match CommandMenu.jumpIndex args.Key args.KeyModifiers with
+                    | Some index ->
+                        args.Handled <- true
+                        dispatch (JumpThread index)
+                    | None -> ())
+            DockPanel.children [
+                bottomSlot
+                chromeGrid
+            ]
         ]
-    ]
+
+    let filteredCommands = CommandMenu.filtered model.CommandQuery
+    let clampedIndex = CommandMenu.clampSelection model.CommandSelectedIndex filteredCommands.Length
 
     let commandPalette =
         Border.create [
             Border.isVisible model.CommandMenuOpen
-            Border.horizontalAlignment HorizontalAlignment.Center
-            Border.verticalAlignment VerticalAlignment.Top
-            Border.margin (Thickness(0., 48., 0., 0.))
-            Border.background Theme.panel
-            Border.borderBrush Theme.line
-            Border.borderThickness (Thickness 1.)
-            Border.padding 12.
-            Border.minWidth 360.
+            Border.background p.Scrim
+            Border.onPointerPressed (fun _ -> dispatch CloseCommandMenu)
             Border.child (
-                StackPanel.create [
-                    StackPanel.spacing 8.
-                    StackPanel.children (
-                        [ TextBox.create [
-                              TextBox.placeHolderText "Run a command"
-                              TextBox.text model.CommandQuery
-                              TextBox.onTextChanged (CommandQueryChanged >> dispatch)
-                              TextBox.onKeyDown (fun args ->
-                                  if args.Key = Key.Escape then
-                                      args.Handled <- true
-                                      dispatch CloseCommandMenu
-                                  elif args.Key = Key.Enter then
-                                      args.Handled <- true
-                                      match CommandMenu.filtered model.CommandQuery with
-                                      | head :: _ -> dispatch (RunCommand head.Id)
-                                      | [] -> ())
-                          ]
-                          |> iview ]
-                        @ (CommandMenu.filtered model.CommandQuery
-                           |> List.map (fun item ->
-                               Button.create [
-                                   Button.content (
-                                       if item.Keys = "" then item.Title
-                                       else item.Title + "  " + item.Keys)
-                                   Button.horizontalAlignment HorizontalAlignment.Stretch
-                                   Button.horizontalContentAlignment HorizontalAlignment.Left
-                                   Button.onClick (fun _ -> dispatch (RunCommand item.Id))
-                               ]
-                               |> iview))
+                Border.create [
+                    Border.horizontalAlignment HorizontalAlignment.Center
+                    Border.verticalAlignment VerticalAlignment.Top
+                    Border.margin (Thickness(0., 68., 0., 0.))
+                    Border.background p.Surface
+                    Border.borderBrush p.LineStrong
+                    Border.borderThickness (Thickness 1.)
+                    Border.cornerRadius 12.
+                    Border.boxShadow (BoxShadow.Parse("0 10 28 0 #55000000"))
+                    Border.padding 12.
+                    Border.minWidth 460.
+                    Border.maxWidth 560.
+                    Border.onPointerPressed (fun args -> args.Handled <- true)
+                    Border.child (
+                        StackPanel.create [
+                            StackPanel.spacing 8.
+                            StackPanel.children (
+                                [ TextBox.create [
+                                      TextBox.placeHolderText "Type a command…"
+                                      TextBox.text model.CommandQuery
+                                      TextBox.fontSize 13.5
+                                      TextBox.onTextChanged (CommandQueryChanged >> dispatch)
+                                      TextBox.onKeyDown (fun args ->
+                                          if args.Key = Key.Escape then
+                                              args.Handled <- true
+                                              dispatch CloseCommandMenu
+                                          elif args.Key = Key.Down then
+                                              args.Handled <- true
+                                              dispatch (MoveCommandSelection 1)
+                                          elif args.Key = Key.Up then
+                                              args.Handled <- true
+                                              dispatch (MoveCommandSelection -1)
+                                          elif args.Key = Key.Enter then
+                                              args.Handled <- true
+                                              if clampedIndex >= 0 && clampedIndex < filteredCommands.Length then
+                                                  dispatch (RunCommand filteredCommands[clampedIndex].Id))
+                                  ]
+                                  |> iview ]
+                                @ (if filteredCommands.IsEmpty then
+                                       [ TextBlock.create [
+                                             TextBlock.text "No matching commands."
+                                             TextBlock.foreground p.Muted
+                                             TextBlock.fontSize 12.
+                                             TextBlock.margin (Thickness(4., 4.))
+                                         ]
+                                         |> iview ]
+                                   else
+                                       filteredCommands
+                                       |> List.mapi (fun idx item ->
+                                           let active = idx = clampedIndex
+                                           Button.create [
+                                               Button.horizontalAlignment HorizontalAlignment.Stretch
+                                               Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                                               Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
+                                               Button.borderThickness 0.
+                                               Button.cornerRadius 7.
+                                               Button.padding (Thickness(10., 7.))
+                                               Button.onClick (fun _ -> dispatch (RunCommand item.Id))
+                                               Button.content (
+                                                   DockPanel.create [
+                                                       DockPanel.children [
+                                                           if item.Keys <> "" then
+                                                               Border.create [
+                                                                   DockPanel.dock Dock.Right
+                                                                   Border.background p.SurfaceAlt
+                                                                   Border.borderBrush p.Line
+                                                                   Border.borderThickness (Thickness 1.)
+                                                                   Border.cornerRadius 5.
+                                                                   Border.padding (Thickness(6., 2.))
+                                                                   Border.child (
+                                                                       TextBlock.create [
+                                                                           TextBlock.text item.Keys
+                                                                           TextBlock.foreground p.Muted
+                                                                           TextBlock.fontFamily Theme.mono
+                                                                           TextBlock.fontSize 10.5
+                                                                       ]
+                                                                   )
+                                                               ]
+                                                           TextBlock.create [
+                                                               TextBlock.text item.Title
+                                                               TextBlock.foreground p.Text
+                                                               TextBlock.fontSize 13.
+                                                               TextBlock.verticalAlignment VerticalAlignment.Center
+                                                           ]
+                                                       ]
+                                                   ]
+                                               )
+                                           ]
+                                           |> iview)))
+                        ]
                     )
                 ]
             )
@@ -1740,8 +3086,6 @@ let view (model: Model) dispatch =
             commandPalette |> iview
         ]
     ]
-
-
 
 let subscriptions (model: Model) : Sub<Msg> =
     let snapshotSub dispatch =
