@@ -1,5 +1,7 @@
 # Goal: Production Harness
 
+> **历史目标（已完成并被架构更新取代）**：本目标对应 0.82 接入 `HarnessAgent` 的阶段。执行面现已由 [ADR-0005](../adr/0005-meai-turn-loop-not-maf.md) 决定迁出 MAF，改用 MEAI 显式 Turn 循环；后续执行以 [0.92 计划](../plans/0.92.md) 与 [MEAI Turn Loop 目标](meai-turn-loop.md) 为准。
+
 无人值守执行。不要问用户。读完本文件、`CONTEXT.md`、`docs/adr/0001-*.md`…`0004-*.md` 再改代码。用 CONTEXT 的词：Session / Thread / Turn / Item / Steer / Mode / Host / Runtime。禁止把一条对话叫 Session，禁止把 Harness 叫成 Host。
 
 ## 目标

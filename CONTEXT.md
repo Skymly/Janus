@@ -57,7 +57,7 @@ _Avoid_：把 Client 叫 Session；把 ACP 的 session 叫 Client
 _Avoid_：Server（太泛）；App（那是 AHP client）
 
 **Runtime**：
-跑 Turn 的执行器（MAF Harness + 工具 + 审批 await）。只发事件，不持有 UI 树。
-_Avoid_：Agent（太泛）；Harness（那是 MAF 的实现细节）
+跑 Turn 的执行器（MEAI `IChatClient` 显式 Turn 循环 + 工具 + 审批 await）。只发事件，不持有 UI 树。
+_Avoid_：Agent（太泛）；Harness（历史 MAF 术语，不要再当领域词）
 
 
