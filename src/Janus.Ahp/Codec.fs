@@ -10,7 +10,17 @@ type ActionDto =
       Title: string
       Workspace: string
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      WorkMode: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      ApprovalPolicy: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       Model: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      ThinkingLevel: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      ContextWindowTokens: Nullable<int>
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      FastMode: Nullable<bool>
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       Pinned: Nullable<bool>
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
@@ -40,7 +50,12 @@ let emptyDto =
       ThreadId = ""
       Title = ""
       Workspace = ""
+      WorkMode = null
+      ApprovalPolicy = null
       Model = null
+      ThinkingLevel = null
+      ContextWindowTokens = Nullable()
+      FastMode = Nullable()
       Pinned = Nullable()
       Archived = Nullable()
       TurnId = ""
@@ -201,6 +216,8 @@ let private parseApprovalStatus value =
     | "Accepted" -> ApprovalStatus.Accepted
     | "Declined" -> ApprovalStatus.Declined
     | "AcceptedForSession" -> ApprovalStatus.AcceptedForSession
+    | "AutoApproved" -> ApprovalStatus.AutoApproved
+    | "AssistApproved" -> ApprovalStatus.AssistApproved
     | _ -> ApprovalStatus.Pending
 
 let itemFromDto (dto: ItemDto) =
@@ -317,8 +334,19 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
+    | ThreadWorkModeSet(threadId, workMode) ->
+        { emptyDto with Type = "ThreadWorkModeSet"; ThreadId = threadId; WorkMode = Option.toObj workMode }
+    | ThreadApprovalPolicySet(threadId, approvalPolicy) ->
+        { emptyDto with Type = "ThreadApprovalPolicySet"; ThreadId = threadId; ApprovalPolicy = Option.toObj approvalPolicy }
     | ThreadModelSet(threadId, modelId) ->
         { emptyDto with Type = "ThreadModelSet"; ThreadId = threadId; Model = Option.toObj modelId }
+    | ThreadModelOptionsSet(threadId, thinkingLevel, contextWindowTokens, fastMode) ->
+        { emptyDto with
+            Type = "ThreadModelOptionsSet"
+            ThreadId = threadId
+            ThinkingLevel = Option.toObj thinkingLevel
+            ContextWindowTokens = Option.toNullable contextWindowTokens
+            FastMode = Option.toNullable fastMode }
     | ThreadPinnedSet(threadId, pinned) ->
         { emptyDto with Type = "ThreadPinnedSet"; ThreadId = threadId; Pinned = Nullable pinned }
     | ThreadArchivedSet(threadId, archived) ->
@@ -365,7 +393,15 @@ let ofDto dto =
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
+    | "ThreadWorkModeSet" -> ThreadWorkModeSet(dto.ThreadId, Option.ofObj dto.WorkMode)
+    | "ThreadApprovalPolicySet" -> ThreadApprovalPolicySet(dto.ThreadId, Option.ofObj dto.ApprovalPolicy)
     | "ThreadModelSet" -> ThreadModelSet(dto.ThreadId, Option.ofObj dto.Model)
+    | "ThreadModelOptionsSet" ->
+        ThreadModelOptionsSet(
+            dto.ThreadId,
+            Option.ofObj dto.ThinkingLevel,
+            Option.ofNullable dto.ContextWindowTokens,
+            Option.ofNullable dto.FastMode)
     | "ThreadPinnedSet" -> ThreadPinnedSet(dto.ThreadId, dto.Pinned.Value)
     | "ThreadArchivedSet" -> ThreadArchivedSet(dto.ThreadId, dto.Archived.Value)
     | "ThreadWorkspaceSet" -> ThreadWorkspaceSet(dto.ThreadId, dto.Workspace)
@@ -400,7 +436,17 @@ type ThreadDto =
       Title: string
       Workspace: string
       Mode: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      WorkMode: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      ApprovalPolicy: string | null
       Model: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      ThinkingLevel: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      ContextWindowTokens: Nullable<int>
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      FastMode: Nullable<bool>
       Pinned: bool
       Archived: bool
       ForkedFrom: string | null
@@ -470,7 +516,12 @@ let private threadToDto (thread: Thread) : ThreadDto =
       Title = thread.Title
       Workspace = thread.Workspace
       Mode = thread.Mode
+      WorkMode = thread.WorkModeOrNull
+      ApprovalPolicy = thread.ApprovalPolicyOrNull
       Model = thread.ModelOrNull
+      ThinkingLevel = thread.ThinkingLevelOrNull
+      ContextWindowTokens = thread.ContextWindowTokensOrNull
+      FastMode = thread.FastModeOrNull
       Pinned = thread.Pinned
       Archived = thread.Archived
       ForkedFrom = Option.toObj thread.ForkedFrom
@@ -491,7 +542,12 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       Title = dto.Title
       Workspace = dto.Workspace
       Mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
+      WorkMode = Option.ofObj dto.WorkMode
+      ApprovalPolicy = Option.ofObj dto.ApprovalPolicy
       Model = Option.ofObj dto.Model
+      ThinkingLevel = Option.ofObj dto.ThinkingLevel
+      ContextWindowTokens = Option.ofNullable dto.ContextWindowTokens
+      FastMode = Option.ofNullable dto.FastMode
       Pinned = dto.Pinned
       Archived = dto.Archived
       ForkedFrom =

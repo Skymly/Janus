@@ -20,7 +20,10 @@ internal static class AhpMethods
     public const string ThreadRollback = "thread/rollback";
     public const string ThreadSetTitle = "thread/set-title";
     public const string ThreadSetModel = "thread/set-model";
+    public const string ThreadSetWorkMode = "thread/set-work-mode";
+    public const string ThreadSetApprovalPolicy = "thread/set-approval-policy";
     public const string ModelList = "model/list";
+    public const string ThreadSetModelOptions = "thread/set-model-options";
     public const string ThreadSetPinned = "thread/set-pinned";
     public const string ThreadSetArchived = "thread/set-archived";
     public const string ThreadSetWorkspace = "thread/set-workspace";
@@ -46,7 +49,10 @@ internal static class AhpMethods
         ThreadRollback,
         ThreadSetTitle,
         ThreadSetModel,
+        ThreadSetWorkMode,
+        ThreadSetApprovalPolicy,
         ModelList,
+        ThreadSetModelOptions,
         ThreadSetPinned,
         ThreadSetArchived,
         ThreadSetWorkspace,
@@ -99,9 +105,10 @@ internal static class AhpMethods
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
             ThreadSetModel => SetModel(host, @params),
-            ModelList => host.TryListModels(out var modelIds, out var catalogError)
-                ? new { Ok = true, Models = modelIds }
-                : OkResult.Fail(catalogError),
+            ThreadSetWorkMode => SetWorkMode(host, @params),
+            ThreadSetApprovalPolicy => SetApprovalPolicy(host, @params),
+            ModelList => ListModels(host),
+            ThreadSetModelOptions => SetModelOptions(host, @params),
             ThreadSetPinned when TryReadBoolean(@params, "pinned", out var pinned) =>
                 host.SetThreadPinned(ReadString(@params, "threadId"), pinned, out var pinError)
                     ? OkResult.Success()
@@ -161,6 +168,96 @@ internal static class AhpMethods
         }
 
         return host.SetThreadModel(ReadString(args, "threadId"), modelId, out var error)
+            ? OkResult.Success()
+            : OkResult.Fail(error);
+    }
+
+    private static OkResult SetWorkMode(IAhpClient host, JsonNode? @params)
+    {
+        if (@params is not JsonObject args || !args.TryGetPropertyValue("workMode", out var rawWorkMode))
+        {
+            return OkResult.Fail("workMode must be a string or null.");
+        }
+
+        string? workMode = null;
+        if (rawWorkMode is not null && (rawWorkMode is not JsonValue value || !value.TryGetValue(out workMode)))
+        {
+            return OkResult.Fail("workMode must be a string or null.");
+        }
+
+        return host.SetThreadWorkMode(ReadString(args, "threadId"), workMode, out var error)
+            ? OkResult.Success()
+            : OkResult.Fail(error);
+    }
+
+    private static OkResult SetApprovalPolicy(IAhpClient host, JsonNode? @params)
+    {
+        if (@params is not JsonObject args || !args.TryGetPropertyValue("approvalPolicy", out var rawPolicy))
+        {
+            return OkResult.Fail("approvalPolicy must be a string or null.");
+        }
+
+        string? approvalPolicy = null;
+        if (rawPolicy is not null && (rawPolicy is not JsonValue value || !value.TryGetValue(out approvalPolicy)))
+        {
+            return OkResult.Fail("approvalPolicy must be a string or null.");
+        }
+
+        return host.SetThreadApprovalPolicy(ReadString(args, "threadId"), approvalPolicy, out var error)
+            ? OkResult.Success()
+            : OkResult.Fail(error);
+    }
+
+    private static object ListModels(IAhpClient host)
+    {
+        if (!host.TryListModels(out var modelIds, out var catalogError))
+        {
+            return OkResult.Fail(catalogError);
+        }
+
+        var descriptors = host.TryListModelDescriptors(out var list, out _) ? list : [];
+        return new { Ok = true, Models = modelIds, Descriptors = descriptors };
+    }
+
+    private static OkResult SetModelOptions(IAhpClient host, JsonNode? @params)
+    {
+        if (@params is not JsonObject args)
+        {
+            return OkResult.Fail("Invalid model options payload.");
+        }
+
+        string? thinkingLevel = null;
+        if (args.TryGetPropertyValue("thinkingLevel", out var rawThinking) && rawThinking is not null)
+        {
+            if (rawThinking is not JsonValue tv || !tv.TryGetValue(out thinkingLevel))
+            {
+                return OkResult.Fail("thinkingLevel must be a string or null.");
+            }
+        }
+
+        int? contextWindowTokens = null;
+        if (args.TryGetPropertyValue("contextWindowTokens", out var rawContext) && rawContext is not null)
+        {
+            if (rawContext is not JsonValue cv || !cv.TryGetValue(out int tokens))
+            {
+                return OkResult.Fail("contextWindowTokens must be an integer or null.");
+            }
+
+            contextWindowTokens = tokens;
+        }
+
+        bool? fastMode = null;
+        if (args.TryGetPropertyValue("fastMode", out var rawFast) && rawFast is not null)
+        {
+            if (rawFast is not JsonValue fv || !fv.TryGetValue(out bool fast))
+            {
+                return OkResult.Fail("fastMode must be a boolean or null.");
+            }
+
+            fastMode = fast;
+        }
+
+        return host.SetThreadModelOptions(ReadString(args, "threadId"), thinkingLevel, contextWindowTokens, fastMode, out var error)
             ? OkResult.Success()
             : OkResult.Fail(error);
     }

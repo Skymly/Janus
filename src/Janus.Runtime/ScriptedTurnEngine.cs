@@ -35,6 +35,39 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             yield return compaction;
         }
 
+        if (request.Mode.Name.Equals("coding", StringComparison.OrdinalIgnoreCase) && request.WorkMode is { Id: "ask" })
+        {
+            ConsumeSteer();
+            yield return new AgentMessageEvent(
+                request.ThreadId,
+                request.TurnId,
+                request.TurnId + ":agent",
+                WithSteer("Ask mode (read-only): inspected workspace without modifying files.", steered));
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield break;
+        }
+
+        if (request.Mode.Name.Equals("coding", StringComparison.OrdinalIgnoreCase) && request.WorkMode is { Id: "plan" })
+        {
+            ConsumeSteer();
+            yield return new PlanUpdatedEvent(
+                request.ThreadId,
+                request.TurnId,
+                planId,
+                "Implementation Plan",
+                [
+                    new PlanStepState("s1", "Inspect workspace", PlanStepStatus.Pending),
+                    new PlanStepState("s2", "Implement requested changes", PlanStepStatus.Pending)
+                ]);
+            yield return new AgentMessageEvent(
+                request.ThreadId,
+                request.TurnId,
+                request.TurnId + ":agent",
+                WithSteer("Plan mode (read-only): drafted plan without modifying files.", steered));
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield break;
+        }
+
         yield return new PlanUpdatedEvent(
             request.ThreadId,
             request.TurnId,
@@ -45,28 +78,17 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                 new PlanStepState("s2", "Show git diff", PlanStepStatus.Pending)
             ]);
 
-        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.WriteFile))
+        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.WriteFile)
+            && request.ApprovalPolicy != ApprovalPolicyKind.Bypass)
         {
-            yield return new ApprovalRequestedEvent(
-                request.ThreadId,
-                request.TurnId,
-                writeApprovalId,
-                writeApprovalId,
-                ApprovalKind.WriteFile,
-                $"Write {relativePath}");
-
-            var writeDecision = await WaitForApproval(
-                approvals, request.ThreadId, ApprovalKind.WriteFile, writeApprovalId, cancellationToken);
-            ConsumeSteer();
-            if (writeDecision is null)
+            var writeCtx = new ApprovalContext(ApprovalKind.WriteFile, $"Write {relativePath}", request.Workspace, Path: relativePath);
+            var (evaluated, evalEvent, promptSummary, judgeDeclined) = await TryEvaluatePolicyAsync(request, writeCtx, writeApprovalId, cancellationToken);
+            if (evalEvent is not null)
             {
-                yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-                yield break;
+                yield return evalEvent;
             }
 
-            yield return new ApprovalResolvedEvent(
-                request.ThreadId, request.TurnId, writeApprovalId, writeDecision.Value);
-            if (writeDecision == ApprovalDecision.Decline)
+            if (judgeDeclined)
             {
                 yield return new FileChangeEvent(
                     request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
@@ -74,6 +96,38 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                     request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
                 yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
                 yield break;
+            }
+
+            if (!evaluated)
+            {
+                yield return new ApprovalRequestedEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    writeApprovalId,
+                    writeApprovalId,
+                    ApprovalKind.WriteFile,
+                    promptSummary);
+
+                var writeDecision = await WaitForApproval(
+                    approvals, request.ThreadId, ApprovalKind.WriteFile, writeApprovalId, cancellationToken);
+                ConsumeSteer();
+                if (writeDecision is null)
+                {
+                    yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                    yield break;
+                }
+
+                yield return new ApprovalResolvedEvent(
+                    request.ThreadId, request.TurnId, writeApprovalId, writeDecision.Value);
+                if (writeDecision == ApprovalDecision.Decline)
+                {
+                    yield return new FileChangeEvent(
+                        request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
+                    yield return new AgentMessageEvent(
+                        request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
+                    yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                    yield break;
+                }
             }
         }
 
@@ -97,28 +151,17 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                 new PlanStepState("s2", "Show git diff", PlanStepStatus.InProgress)
             ]);
 
-        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.RunCommand))
+        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.RunCommand)
+            && request.ApprovalPolicy != ApprovalPolicyKind.Bypass)
         {
-            yield return new ApprovalRequestedEvent(
-                request.ThreadId,
-                request.TurnId,
-                commandApprovalId,
-                commandApprovalId,
-                ApprovalKind.RunCommand,
-                "git diff");
-
-            var commandDecision = await WaitForApproval(
-                approvals, request.ThreadId, ApprovalKind.RunCommand, commandApprovalId, cancellationToken);
-            ConsumeSteer();
-            if (commandDecision is null)
+            var cmdCtx = new ApprovalContext(ApprovalKind.RunCommand, "git diff", request.Workspace, Command: "git diff");
+            var (evaluated, evalEvent, promptSummary, judgeDeclined) = await TryEvaluatePolicyAsync(request, cmdCtx, commandApprovalId, cancellationToken);
+            if (evalEvent is not null)
             {
-                yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-                yield break;
+                yield return evalEvent;
             }
 
-            yield return new ApprovalResolvedEvent(
-                request.ThreadId, request.TurnId, commandApprovalId, commandDecision.Value);
-            if (commandDecision == ApprovalDecision.Decline)
+            if (judgeDeclined)
             {
                 yield return new CommandExecutionEvent(
                     request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
@@ -129,6 +172,41 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                     WithSteer("Command was declined after writing the file.", steered));
                 yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
                 yield break;
+            }
+
+            if (!evaluated)
+            {
+                yield return new ApprovalRequestedEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    commandApprovalId,
+                    commandApprovalId,
+                    ApprovalKind.RunCommand,
+                    promptSummary);
+
+                var commandDecision = await WaitForApproval(
+                    approvals, request.ThreadId, ApprovalKind.RunCommand, commandApprovalId, cancellationToken);
+                ConsumeSteer();
+                if (commandDecision is null)
+                {
+                    yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                    yield break;
+                }
+
+                yield return new ApprovalResolvedEvent(
+                    request.ThreadId, request.TurnId, commandApprovalId, commandDecision.Value);
+                if (commandDecision == ApprovalDecision.Decline)
+                {
+                    yield return new CommandExecutionEvent(
+                        request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
+                    yield return new AgentMessageEvent(
+                        request.ThreadId,
+                        request.TurnId,
+                        request.TurnId + ":agent",
+                        WithSteer("Command was declined after writing the file.", steered));
+                    yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                    yield break;
+                }
             }
         }
 
@@ -176,5 +254,70 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         {
             return null;
         }
+    }
+
+    private static async Task<(bool AutoApproved, RuntimeEvent? Event, string PromptSummary, bool JudgeDeclined)> TryEvaluatePolicyAsync(
+        TurnRequest request,
+        ApprovalContext ctx,
+        string approvalId,
+        CancellationToken cancellationToken)
+    {
+        if (request.ApprovalPolicy == ApprovalPolicyKind.Auto)
+        {
+            var evaluation = ApprovalRules.EvaluateAuto(ctx);
+            if (evaluation.Verdict == ApprovalVerdictKind.Allow)
+            {
+                var ev = new ApprovalEvaluatedEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    approvalId + ":approval",
+                    approvalId,
+                    ctx.Kind,
+                    $"{ctx.Summary} ({evaluation.Reason})",
+                    ApprovalOutcomeStatus.AutoApproved);
+                return (true, ev, ctx.Summary, false);
+            }
+
+            return (false, null, $"{ctx.Summary}\n[自动审批] {evaluation.Reason}", false);
+        }
+
+        if (request.ApprovalPolicy == ApprovalPolicyKind.Assist)
+        {
+            if (request.ApprovalJudge is null)
+            {
+                return (false, null, $"{ctx.Summary}\n[辅助审批] No auxiliary approval model configured.", false);
+            }
+
+            var evaluation = await request.ApprovalJudge.EvaluateAsync(ctx, cancellationToken).ConfigureAwait(false);
+            if (evaluation.Verdict == ApprovalVerdictKind.Allow)
+            {
+                var ev = new ApprovalEvaluatedEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    approvalId + ":approval",
+                    approvalId,
+                    ctx.Kind,
+                    $"{ctx.Summary} ({evaluation.Reason})",
+                    ApprovalOutcomeStatus.AssistApproved);
+                return (true, ev, ctx.Summary, false);
+            }
+
+            if (evaluation.Verdict == ApprovalVerdictKind.Deny)
+            {
+                var ev = new ApprovalEvaluatedEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    approvalId + ":approval",
+                    approvalId,
+                    ctx.Kind,
+                    $"{ctx.Summary} ({evaluation.Reason})",
+                    ApprovalOutcomeStatus.Declined);
+                return (false, ev, ctx.Summary, true);
+            }
+
+            return (false, null, $"{ctx.Summary}\n[辅助审批] {evaluation.Reason}", false);
+        }
+
+        return (false, null, ctx.Summary, false);
     }
 }

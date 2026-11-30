@@ -19,6 +19,25 @@ let setModel (client: IAhpClient) threadId modelId =
     let mutable error: string | null = null
     finish (client.SetThreadModel(threadId, Option.toObj modelId, &error)) error "Next Turn model updated." "Could not set model."
 
+let setModelOptions (client: IAhpClient) threadId (thinkingLevel: string option) (contextWindowTokens: int option) (fastMode: bool option) =
+    let mutable error: string | null = null
+    let ok =
+        client.SetThreadModelOptions(
+            threadId,
+            Option.toObj thinkingLevel,
+            Option.toNullable contextWindowTokens,
+            Option.toNullable fastMode,
+            &error)
+    finish ok error "Model options updated." "Could not update model options."
+
+let setWorkMode (client: IAhpClient) threadId (workMode: string option) =
+    let mutable error: string | null = null
+    finish (client.SetThreadWorkMode(threadId, Option.toObj workMode, &error)) error "Work mode updated." "Could not set work mode."
+
+let setApprovalPolicy (client: IAhpClient) threadId (policy: string option) =
+    let mutable error: string | null = null
+    finish (client.SetThreadApprovalPolicy(threadId, Option.toObj policy, &error)) error "Approval policy updated." "Could not set approval policy."
+
 let setPinned (client: IAhpClient) threadId pinned =
     let mutable error: string | null = null
     let status = if pinned then "Thread pinned." else "Thread unpinned."

@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace Janus.Runtime;
 
-public sealed record ProviderModel(string Id, string? Name);
+public sealed record ProviderModel(string Id, string? Name, ModelCapabilityOverrides? Capabilities = null);
 
 public sealed record ProviderDefinition(
     string Id,
@@ -281,11 +281,122 @@ public sealed record ProviderCatalog(
                 continue;
             }
 
-            models[id] = new ProviderModel(id, value is JsonObject model ? Text(model["name"]) : Text(value));
+            models[id] = value is JsonObject model
+                ? new ProviderModel(id, Text(model["name"]), ReadModelCapabilities(model))
+                : new ProviderModel(id, Text(value));
         }
 
         return models;
     }
+
+    private static ModelCapabilityOverrides? ReadModelCapabilities(JsonObject model)
+    {
+        var thinkingLevels = ReadStringArray(model["thinkingLevels"] ?? model["reasoningLevels"] ?? model["reasoning_levels"]);
+        var defaultThinkingLevel = Text(model["defaultThinkingLevel"] ?? model["defaultReasoningLevel"]);
+        var maxOutputTokens = PositiveInt(model["maxOutputTokens"] ?? model["max_output_tokens"]);
+        var defaultContextWindow = PositiveInt(model["defaultContextWindow"] ?? model["default_context_window"]);
+        var contextWindows = ReadContextWindows(model["contextWindows"] ?? model["context_windows"], model["contextWindow"] ?? model["context_window"]);
+
+        bool? fastSupported = null;
+        FastWireKind? fastWire = null;
+        string? fastModelId = null;
+        string? fastHint = null;
+        var fastNode = model["fast"];
+        if (fastNode is JsonValue fastBool && fastBool.TryGetValue<bool>(out var enabled))
+        {
+            fastSupported = enabled;
+            fastWire = enabled ? FastWireKind.ServiceTierPriority : FastWireKind.None;
+        }
+        else if (fastNode is JsonObject fastObj)
+        {
+            if (fastObj["supported"] is JsonValue sup && sup.TryGetValue<bool>(out var supVal))
+            {
+                fastSupported = supVal;
+            }
+
+            fastModelId = Text(fastObj["fastModel"] ?? fastObj["fast_model"]);
+            fastHint = Text(fastObj["hint"]);
+            var tier = Text(fastObj["serviceTier"] ?? fastObj["service_tier"]);
+            if (!string.IsNullOrWhiteSpace(fastModelId))
+            {
+                fastSupported ??= true;
+                fastWire = FastWireKind.ModelVariantSwap;
+            }
+            else if (!string.IsNullOrWhiteSpace(tier))
+            {
+                fastSupported ??= true;
+                fastWire = FastWireKind.ServiceTierPriority;
+            }
+        }
+
+        if (thinkingLevels is null
+            && defaultThinkingLevel is null
+            && maxOutputTokens is null
+            && defaultContextWindow is null
+            && contextWindows is null
+            && fastSupported is null
+            && fastWire is null
+            && fastModelId is null
+            && fastHint is null)
+        {
+            return null;
+        }
+
+        return new ModelCapabilityOverrides(
+            ThinkingLevels: thinkingLevels,
+            DefaultThinkingLevel: defaultThinkingLevel,
+            DefaultContextWindowTokens: defaultContextWindow,
+            MaxOutputTokens: maxOutputTokens,
+            ContextWindows: contextWindows,
+            FastSupported: fastSupported,
+            FastWire: fastWire,
+            FastModelId: fastModelId,
+            FastHint: fastHint);
+    }
+
+    private static string[]? ReadStringArray(JsonNode? node)
+    {
+        if (node is not JsonArray array)
+        {
+            return null;
+        }
+
+        var items = array.Select(Text).OfType<string>().ToArray();
+        return items.Length == 0 ? null : items;
+    }
+
+    private static ContextWindowOption[]? ReadContextWindows(JsonNode? arrayNode, JsonNode? singleNode)
+    {
+        if (arrayNode is JsonArray array)
+        {
+            var list = new List<ContextWindowOption>();
+            foreach (var item in array)
+            {
+                if (PositiveInt(item) is int tokens)
+                {
+                    list.Add(new ContextWindowOption(tokens, ModelCapabilityRegistry.FormatTokens(tokens)));
+                }
+                else if (item is JsonObject obj && PositiveInt(obj["tokens"]) is int objTokens)
+                {
+                    var label = Text(obj["label"]) ?? ModelCapabilityRegistry.FormatTokens(objTokens);
+                    var hint = Text(obj["hint"]);
+                    list.Add(new ContextWindowOption(objTokens, label, hint));
+                }
+            }
+
+            return list.Count == 0 ? null : list.ToArray();
+        }
+
+        if (PositiveInt(singleNode) is int singleTokens)
+        {
+            return [new ContextWindowOption(singleTokens, ModelCapabilityRegistry.FormatTokens(singleTokens))];
+        }
+
+        return null;
+    }
+
+    private static int? PositiveInt(JsonNode? node) =>
+        node is JsonValue val && val.TryGetValue<int>(out var n) && n > 0 ? n : null;
 
     private static string? Text(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? NonEmpty(text) : null;

@@ -43,7 +43,15 @@ public interface IAhpClient
 
     bool TryListModels(out string[] modelIds, out string? error);
 
+    bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error);
+
     bool SetThreadModel(string threadId, string? modelId, out string? error);
+
+    bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error);
+
+    bool SetThreadWorkMode(string threadId, string? workMode, out string? error);
+
+    bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error);
 
     bool SetThreadPinned(string threadId, bool pinned, out string? error);
 

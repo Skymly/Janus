@@ -164,11 +164,44 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         return ok;
     }
 
+    public bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error)
+    {
+        var result = SendRequest(AhpMethods.ModelList, null);
+        var ok = ReadOk(result, out error);
+        descriptors = ok
+            ? result?["descriptors"]?.Deserialize<Janus.Runtime.ModelDescriptor[]>(AhpJson.Options) ?? []
+            : [];
+        return ok;
+    }
+
     public bool SetThreadModel(string threadId, string? modelId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadSetModel, new JsonObject
         {
             ["threadId"] = threadId,
             ["modelId"] = modelId
+        }), out error);
+
+    public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetModelOptions, new JsonObject
+        {
+            ["threadId"] = threadId,
+            ["thinkingLevel"] = thinkingLevel,
+            ["contextWindowTokens"] = contextWindowTokens,
+            ["fastMode"] = fastMode
+        }), out error);
+
+    public bool SetThreadWorkMode(string threadId, string? workMode, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetWorkMode, new JsonObject
+        {
+            ["threadId"] = threadId,
+            ["workMode"] = workMode
+        }), out error);
+
+    public bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadSetApprovalPolicy, new JsonObject
+        {
+            ["threadId"] = threadId,
+            ["approvalPolicy"] = approvalPolicy
         }), out error);
 
     public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>

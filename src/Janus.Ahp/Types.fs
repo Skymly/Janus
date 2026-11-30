@@ -10,6 +10,8 @@ type ApprovalStatus =
     | Accepted
     | Declined
     | AcceptedForSession
+    | AutoApproved
+    | AssistApproved
 
 type CommandStatus =
     | Running
@@ -154,7 +156,12 @@ type Thread =
       Title: string
       Workspace: string
       Mode: string
+      WorkMode: string option
+      ApprovalPolicy: string option
       Model: string option
+      ThinkingLevel: string option
+      ContextWindowTokens: int option
+      FastMode: bool option
       Pinned: bool
       Archived: bool
       ForkedFrom: string option
@@ -168,7 +175,17 @@ type Thread =
 
     member this.QueuedTextOrNull = ThreadQueue.head this.QueuedText
 
+    member this.WorkModeOrNull = Option.toObj this.WorkMode
+
+    member this.ApprovalPolicyOrNull = Option.toObj this.ApprovalPolicy
+
     member this.ModelOrNull = Option.toObj this.Model
+
+    member this.ThinkingLevelOrNull = Option.toObj this.ThinkingLevel
+
+    member this.ContextWindowTokensOrNull = Option.toNullable this.ContextWindowTokens
+
+    member this.FastModeOrNull = Option.toNullable this.FastMode
 
     member this.ActiveTurn =
         this.Turns |> List.tryFind (fun turn -> turn.Status = InProgress)
@@ -229,7 +246,10 @@ type Action =
     | ThreadPromptCleared of threadId: string
     | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
+    | ThreadWorkModeSet of threadId: string * workMode: string option
+    | ThreadApprovalPolicySet of threadId: string * approvalPolicy: string option
     | ThreadModelSet of threadId: string * modelId: string option
+    | ThreadModelOptionsSet of threadId: string * thinkingLevel: string option * contextWindowTokens: int option * fastMode: bool option
     | ThreadPinnedSet of threadId: string * pinned: bool
     | ThreadArchivedSet of threadId: string * archived: bool
     | ThreadWorkspaceSet of threadId: string * workspace: string

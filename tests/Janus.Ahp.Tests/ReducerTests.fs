@@ -817,3 +817,51 @@ let threadWorkspaceSetRoundtripsCodec () =
     match Codec.ofDto (Codec.toDto (ThreadWorkspaceSet("t1", "ws-b"))) with
     | ThreadWorkspaceSet("t1", "ws-b") -> ()
     | other -> failwithf "codec %A" other
+
+[<Fact>]
+let threadWorkModeSetUpdatesIsIdempotentAndForkPreserves () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws-a", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hi")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadWorkModeSet("t1", Some "plan")))
+    Assert.Equal(Some "plan", (Option.get (session.TryThread "t1")).WorkMode)
+    let idempotent = unwrap (Reducer.reduce session (ThreadWorkModeSet("t1", Some "plan")))
+    Assert.True(obj.ReferenceEquals(session, idempotent))
+    let forked = unwrap (Reducer.reduce session (ThreadForked("t2", "t1", "turn1")))
+    Assert.Equal(Some "plan", (Option.get (forked.TryThread "t2")).WorkMode)
+
+[<Fact>]
+let threadApprovalPolicySetUpdatesIsIdempotentAndForkPreserves () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws-a", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hi")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadApprovalPolicySet("t1", Some "auto")))
+    Assert.Equal(Some "auto", (Option.get (session.TryThread "t1")).ApprovalPolicy)
+    let idempotent = unwrap (Reducer.reduce session (ThreadApprovalPolicySet("t1", Some "auto")))
+    Assert.True(obj.ReferenceEquals(session, idempotent))
+    let forked = unwrap (Reducer.reduce session (ThreadForked("t2", "t1", "turn1")))
+    Assert.Equal(Some "auto", (Option.get (forked.TryThread "t2")).ApprovalPolicy)
+
+[<Fact>]
+let threadModelOptionsSetUpdatesIsIdempotentAndForkPreserves () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "Thread", "ws-a", "coding")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnStarted("t1", "turn1", "hi")))
+        |> fun s -> unwrap (Reducer.reduce s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduce s (ThreadModelOptionsSet("t1", Some "xhigh", Some 500_000, Some true)))
+    let thread = Option.get (session.TryThread "t1")
+    Assert.Equal(Some "xhigh", thread.ThinkingLevel)
+    Assert.Equal(Some 500_000, thread.ContextWindowTokens)
+    Assert.Equal(Some true, thread.FastMode)
+    let idempotent = unwrap (Reducer.reduce session (ThreadModelOptionsSet("t1", Some "xhigh", Some 500_000, Some true)))
+    Assert.True(obj.ReferenceEquals(session, idempotent))
+    let forked = unwrap (Reducer.reduce session (ThreadForked("t2", "t1", "turn1")))
+    let forkedThread = Option.get (forked.TryThread "t2")
+    Assert.Equal(Some "xhigh", forkedThread.ThinkingLevel)
+    Assert.Equal(Some 500_000, forkedThread.ContextWindowTokens)
+    Assert.Equal(Some true, forkedThread.FastMode)

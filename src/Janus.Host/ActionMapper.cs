@@ -71,6 +71,15 @@ internal static class ActionMapper
             resolved.TurnId,
             resolved.ApprovalId,
             ToAhp(resolved.Decision)),
+        ApprovalEvaluatedEvent evaluated => AhpAction.NewItemUpserted(
+            evaluated.ThreadId,
+            evaluated.TurnId,
+            Item.NewApproval(
+                evaluated.ItemId,
+                evaluated.ApprovalId,
+                evaluated.Kind.ToString(),
+                evaluated.Summary,
+                ToAhp(evaluated.Status))),
         TurnCompletedEvent completed => AhpAction.NewTurnCompleted(completed.ThreadId, completed.TurnId),
         TurnFailedEvent failed => AhpAction.NewTurnFailed(failed.ThreadId, failed.TurnId, failed.Error),
         TurnAbortedEvent aborted => AhpAction.NewTurnAborted(aborted.ThreadId, aborted.TurnId, "interrupted"),
@@ -87,6 +96,14 @@ internal static class ActionMapper
         Janus.Runtime.ApprovalDecision.Decline => AhpDecision.Decline,
         Janus.Runtime.ApprovalDecision.AcceptForSession => AhpDecision.AcceptForSession,
         _ => throw new ArgumentOutOfRangeException(nameof(decision), decision, null)
+    };
+
+    private static ApprovalStatus ToAhp(ApprovalOutcomeStatus status) => status switch
+    {
+        ApprovalOutcomeStatus.AutoApproved => ApprovalStatus.AutoApproved,
+        ApprovalOutcomeStatus.AssistApproved => ApprovalStatus.AssistApproved,
+        ApprovalOutcomeStatus.Declined => ApprovalStatus.Declined,
+        _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
     };
 
     private static PlanStep ToPlanStep(PlanStepState step) =>

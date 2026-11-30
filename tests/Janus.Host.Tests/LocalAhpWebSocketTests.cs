@@ -705,6 +705,175 @@ public class LocalAhpWebSocketTests
         await WaitFor(() => client.FindActiveTurn(threadId) is null);
     }
 
+    [Fact]
+    public async Task ThreadWorkModeFansOutPersistsAndRoutesThroughTurnDirector()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-work-mode");
+        string codingId;
+        string coworkId;
+        await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
+        {
+            var client = hostSide.Client;
+            codingId = client.CreateThread("Coding", workspace, "coding");
+            coworkId = client.CreateThread("CoWork", workspace, "cowork");
+
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            Assert.Null((await WaitFor(() => attached.Client.FindThread(codingId))).WorkModeOrNull);
+
+            Assert.False(attached.Client.SetThreadWorkMode(coworkId, "ask", out var coworkError));
+            Assert.Contains("coding", coworkError, StringComparison.OrdinalIgnoreCase);
+
+            Assert.False(attached.Client.SetThreadWorkMode(codingId, "bogus", out var invalidError));
+            Assert.Contains("Unsupported", invalidError, StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(attached.Client.SetThreadWorkMode(codingId, "ask", out var askError), askError);
+            await WaitFor(() => client.FindThread(codingId)?.WorkModeOrNull == "ask");
+            Assert.True(client.TryStartTurn(codingId, "question", out var startAskError), startAskError);
+            await WaitFor(() => client.FindActiveTurn(codingId) is null);
+            var askTurn = client.FindThread(codingId)!.Turns[^1];
+            Assert.True(askTurn.Status.IsCompleted);
+            Assert.False(File.Exists(Path.Combine(workspace, "README.md")));
+
+            Assert.True(attached.Client.SetThreadWorkMode(codingId, "plan", out var planError), planError);
+            await WaitFor(() => client.FindThread(codingId)?.WorkModeOrNull == "plan");
+            Assert.True(client.TryStartTurn(codingId, "plan it", out var startPlanError), startPlanError);
+            await WaitFor(() => client.FindActiveTurn(codingId) is null);
+            var planTurn = client.FindThread(codingId)!.Turns[^1];
+            Assert.True(planTurn.Status.IsCompleted);
+            Assert.Contains(planTurn.Items, item => item.IsPlan);
+            Assert.False(File.Exists(Path.Combine(workspace, "README.md")));
+        }
+
+        await using var reopened = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Equal("plan", reopened.FindThread(codingId)!.WorkModeOrNull);
+        Assert.True(reopened.SetThreadWorkMode(codingId, "code", out var codeError), codeError);
+        Assert.Equal("code", reopened.FindThread(codingId)!.WorkModeOrNull);
+        Assert.True(reopened.TryStartTurn(codingId, "edit now", out var editError), editError);
+        var writeApproval = await WaitFor(() =>
+            reopened.FindActiveTurn(codingId)?.Items.FirstOrDefault(item => item.IsApproval));
+        Assert.NotNull(writeApproval);
+    }
+
+    [Fact]
+    public async Task ThreadApprovalPolicyFansOutPersistsAndRoutesThroughTurnDirector()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-approval-policy");
+        string codingId;
+        string coworkId;
+        string externalId;
+        await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
+        {
+            var client = hostSide.Client;
+            codingId = client.CreateThread("Coding", workspace, "coding");
+            coworkId = client.CreateThread("CoWork", workspace, "cowork");
+            externalId = client.CreateThread("External", workspace, "external");
+
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            Assert.Null((await WaitFor(() => attached.Client.FindThread(codingId))).ApprovalPolicyOrNull);
+
+            Assert.False(attached.Client.SetThreadApprovalPolicy(externalId, "auto", out var extError));
+            Assert.Contains("external", extError, StringComparison.OrdinalIgnoreCase);
+
+            Assert.False(attached.Client.SetThreadApprovalPolicy(codingId, "smart", out var invalidError));
+            Assert.Contains("Unsupported", invalidError, StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(attached.Client.SetThreadApprovalPolicy(coworkId, "auto", out var coworkError), coworkError);
+            await WaitFor(() => client.FindThread(coworkId)?.ApprovalPolicyOrNull == "auto");
+
+            Assert.True(attached.Client.SetThreadApprovalPolicy(codingId, "auto", out var autoError), autoError);
+            await WaitFor(() => client.FindThread(codingId)?.ApprovalPolicyOrNull == "auto");
+            Assert.True(client.TryStartTurn(codingId, "auto edit", out var startAutoError), startAutoError);
+            await WaitFor(() => client.FindActiveTurn(codingId) is null);
+            var autoTurn = client.FindThread(codingId)!.Turns[^1];
+            Assert.True(autoTurn.Status.IsCompleted);
+            Assert.Contains(autoTurn.Items, item => item is Item.Approval a && a.status.IsAutoApproved);
+            Assert.True(File.Exists(Path.Combine(workspace, "README.md")));
+
+            Assert.True(attached.Client.SetThreadApprovalPolicy(codingId, "bypass", out var bypassError), bypassError);
+            await WaitFor(() => client.FindThread(codingId)?.ApprovalPolicyOrNull == "bypass");
+            Assert.True(client.TryStartTurn(codingId, "bypass edit", out var startBypassError), startBypassError);
+            await WaitFor(() => client.FindActiveTurn(codingId) is null);
+            Assert.True(client.FindThread(codingId)!.Turns[^1].Status.IsCompleted);
+        }
+
+        await using var reopened = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Equal("bypass", reopened.FindThread(codingId)!.ApprovalPolicyOrNull);
+        Assert.True(reopened.SetThreadApprovalPolicy(codingId, "default", out var defaultError), defaultError);
+        Assert.Equal("default", reopened.FindThread(codingId)!.ApprovalPolicyOrNull);
+        Assert.True(reopened.TryStartTurn(codingId, "prompt again", out var promptError), promptError);
+        var pending = await WaitFor(() =>
+            reopened.FindActiveTurn(codingId)?.Items.FirstOrDefault(item => item is Item.Approval a && a.status.IsPending));
+        Assert.NotNull(pending);
+    }
+
+    [Fact]
+    public async Task ThreadModelOptionsAndDescriptorsFanOutPersistAndBindAtTurnStart()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-model-options");
+        var catalogPath = Path.Combine(data, ProviderCatalog.DefaultFileName);
+        const string catalog = """
+            {
+              "model": "xai/grok-4.7",
+              "providers": {
+                "xai": {
+                  "baseUrl": "https://example.invalid/v1",
+                  "env": ["TEST_XAI_KEY"],
+                  "models": {
+                    "grok-4.7": {}
+                  }
+                }
+              }
+            }
+            """;
+        await File.WriteAllTextAsync(catalogPath, catalog);
+        ProviderResolution Providers() => ProviderResolution.Isolated(
+            new Dictionary<string, string?> { ["TEST_XAI_KEY"] = "xai-test-key" },
+            ProviderCatalog.Load(catalogPath));
+
+        string codingId;
+        string externalId;
+        var engine = new HeldTurnEngine();
+        await using (var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers))
+        {
+            var client = hostSide.Client;
+            codingId = client.CreateThread("Coding", workspace, "coding");
+            externalId = client.CreateThread("External", workspace, "external");
+
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            Assert.True(attached.Client.TryListModelDescriptors(out var descriptors, out var descError), descError);
+            var grokDesc = Assert.Single(descriptors);
+            Assert.Equal("xai/grok-4.7", grokDesc.Id);
+            Assert.Equal([200_000, 500_000], grokDesc.Capabilities.ContextWindows.Select(w => w.Tokens).ToArray());
+
+            Assert.False(attached.Client.SetThreadModelOptions(externalId, "high", 200_000, true, out var extError));
+            Assert.Contains("external", extError, StringComparison.OrdinalIgnoreCase);
+
+            Assert.False(attached.Client.SetThreadModelOptions(codingId, "ultra", 200_000, true, out var badThink));
+            Assert.Contains("Unsupported", badThink, StringComparison.OrdinalIgnoreCase);
+
+            Assert.False(attached.Client.SetThreadModelOptions(codingId, "high", 0, true, out var badCtx));
+            Assert.Contains("positive", badCtx, StringComparison.OrdinalIgnoreCase);
+
+            Assert.True(attached.Client.SetThreadModelOptions(codingId, "xhigh", 500_000, true, out var setError), setError);
+            await WaitFor(() => client.FindThread(codingId)?.ThinkingLevelOrNull == "xhigh");
+
+            Assert.True(client.TryStartTurn(codingId, "run options", out var startError), startError);
+            var req = await engine.NextRequestAsync();
+            Assert.Equal("xhigh", req.ModelOptions?.ThinkingLevel);
+            Assert.Equal(500_000, req.ModelOptions?.ContextWindowTokens);
+            Assert.True(req.ModelOptions?.FastMode);
+            Assert.Equal(500_000, req.ModelCapabilities?.ContextWindows[1].Tokens);
+            engine.Release();
+            await WaitFor(() => client.FindActiveTurn(codingId) is null);
+        }
+
+        await using var reopened = new JanusHost(data, new ScriptedTurnEngine(), Providers);
+        var restored = reopened.FindThread(codingId)!;
+        Assert.Equal("xhigh", restored.ThinkingLevelOrNull);
+        Assert.Equal(500_000, restored.ContextWindowTokensOrNull);
+        Assert.True(restored.FastModeOrNull);
+    }
+
     private sealed class HeldTurnEngine : ITurnEngine
     {
         private readonly Channel<TurnRequest> _requests = Channel.CreateUnbounded<TurnRequest>();

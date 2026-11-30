@@ -246,6 +246,65 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool TryListModels(out string[] modelIds, out string? error) => _models.TryList(out modelIds, out error);
 
+    public bool TryListModelDescriptors(out ModelDescriptor[] descriptors, out string? error) =>
+        _models.TryListDescriptors(out descriptors, out error);
+
+    public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            if (string.Equals(thread.Mode, "external", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "External Threads manage model options in the external agent.";
+                return false;
+            }
+
+            string? normalizedThinking = null;
+            if (!string.IsNullOrWhiteSpace(thinkingLevel))
+            {
+                if (!ModelCapabilityRegistry.IsCanonicalThinkingLevel(thinkingLevel))
+                {
+                    error = $"Unsupported thinking level '{thinkingLevel}'.";
+                    return false;
+                }
+
+                normalizedThinking = thinkingLevel.Trim().ToLowerInvariant();
+            }
+
+            if (contextWindowTokens is int tokens && tokens <= 0)
+            {
+                error = "Context window tokens must be positive.";
+                return false;
+            }
+
+            var thinkingOpt = normalizedThinking is null
+                ? FSharpOption<string>.None
+                : FSharpOption<string>.Some(normalizedThinking);
+            var contextOpt = contextWindowTokens is int cw
+                ? FSharpOption<int>.Some(cw)
+                : FSharpOption<int>.None;
+            var fastOpt = fastMode is bool fm
+                ? FSharpOption<bool>.Some(fm)
+                : FSharpOption<bool>.None;
+
+            return TryCommitThreadUpdate(
+                AhpAction.NewThreadModelOptionsSet(threadId, thinkingOpt, contextOpt, fastOpt),
+                out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public bool SetThreadModel(string threadId, string? modelId, out string? error)
     {
         _gate.Wait();
@@ -280,6 +339,88 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
             var choice = modelId is null ? FSharpOption<string>.None : FSharpOption<string>.Some(modelId);
             return TryCommitThreadUpdate(AhpAction.NewThreadModelSet(threadId, choice), out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool SetThreadWorkMode(string threadId, string? workMode, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            if (!string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Work mode is only supported for coding Threads.";
+                return false;
+            }
+
+            FSharpOption<string> choice;
+            if (workMode is null)
+            {
+                choice = FSharpOption<string>.None;
+            }
+            else if (WorkModes.TryResolve(workMode, out var resolved) && resolved is not null)
+            {
+                choice = FSharpOption<string>.Some(resolved.Id);
+            }
+            else
+            {
+                error = $"Unsupported coding work mode '{workMode}'.";
+                return false;
+            }
+
+            return TryCommitThreadUpdate(AhpAction.NewThreadWorkModeSet(threadId, choice), out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            var thread = FindThread(threadId);
+            if (thread is null)
+            {
+                error = "Thread not found.";
+                return false;
+            }
+
+            if (string.Equals(thread.Mode, "external", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Approval policy is managed by the external agent.";
+                return false;
+            }
+
+            FSharpOption<string> choice;
+            if (approvalPolicy is null)
+            {
+                choice = FSharpOption<string>.None;
+            }
+            else if (ApprovalPolicies.TryResolve(approvalPolicy, out var resolved) && resolved is not null)
+            {
+                choice = FSharpOption<string>.Some(resolved.Id);
+            }
+            else
+            {
+                error = $"Unsupported approval policy '{approvalPolicy}'.";
+                return false;
+            }
+
+            return TryCommitThreadUpdate(AhpAction.NewThreadApprovalPolicySet(threadId, choice), out error);
         }
         finally
         {

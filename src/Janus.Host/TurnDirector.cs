@@ -66,6 +66,26 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         _apply(started);
         var pack = Modes.Resolve(thread.Mode);
+        var workMode = string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase)
+            ? WorkModes.Resolve(thread.WorkModeOrNull)
+            : null;
+        var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
+        ModelCapabilities? capabilities = null;
+        if (thread.Mode != "external")
+        {
+            if (!_models.TryResolveCapabilities(thread.ModelOrNull, out capabilities) && model is not null)
+            {
+                capabilities = ModelCapabilityRegistry.Resolve(model.ProviderId, model.Model);
+            }
+        }
+
+        var thinkingOpt = thread.ThinkingLevelOrNull;
+        int? contextOpt = thread.ContextWindowTokensOrNull.HasValue ? thread.ContextWindowTokensOrNull.Value : null;
+        bool? fastOpt = thread.FastModeOrNull.HasValue ? thread.FastModeOrNull.Value : null;
+        var modelOptions = thinkingOpt is not null || contextOpt is not null || fastOpt is not null
+            ? new ModelOptions(thinkingOpt, contextOpt, fastOpt)
+            : null;
+
         var approvals = CreateGate(thread, pack);
         var request = new TurnRequest(
             threadId,
@@ -76,7 +96,12 @@ internal sealed class TurnDirector : IAsyncDisposable
             ThreadHistory.FromCompleted(thread),
             forceCompact,
             McpFor(threadId),
-            model);
+            model,
+            workMode,
+            approvalPolicy,
+            ApprovalJudge: null,
+            ModelOptions: modelOptions,
+            ModelCapabilities: capabilities);
         _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
         return true;
     }

@@ -67,8 +67,20 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryListModels(out string[] modelIds, out string? error) =>
         _host.TryListModels(out modelIds, out error);
 
+    public bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error) =>
+        _host.TryListModelDescriptors(out descriptors, out error);
+
     public bool SetThreadModel(string threadId, string? modelId, out string? error) =>
         _host.SetThreadModel(threadId, modelId, out error);
+
+    public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
+        _host.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, out error);
+
+    public bool SetThreadWorkMode(string threadId, string? workMode, out string? error) =>
+        _host.SetThreadWorkMode(threadId, workMode, out error);
+
+    public bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error) =>
+        _host.SetThreadApprovalPolicy(threadId, approvalPolicy, out error);
 
     public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
         _host.SetThreadPinned(threadId, pinned, out error);

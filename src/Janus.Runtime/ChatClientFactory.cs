@@ -85,9 +85,16 @@ public static class ChatClientFactory
     }
 
     public static IChatClient CreateChatClient(ModelSettings settings, string? threadId = null) =>
-        CreateChatClient(settings, threadId, pilotHttp: null);
+        CreateChatClient(settings, threadId, effectiveOptions: null, pilotHttp: null);
 
-    internal static IChatClient CreateChatClient(ModelSettings settings, string? threadId, HttpClient? pilotHttp)
+    internal static IChatClient CreateChatClient(ModelSettings settings, string? threadId, HttpClient? pilotHttp) =>
+        CreateChatClient(settings, threadId, effectiveOptions: null, pilotHttp: pilotHttp);
+
+    internal static IChatClient CreateChatClient(
+        ModelSettings settings,
+        string? threadId,
+        EffectiveModelOptions? effectiveOptions,
+        HttpClient? pilotHttp = null)
     {
         var options = new OpenAIClientOptions();
         if (!string.IsNullOrWhiteSpace(settings.BaseUrl))
@@ -111,8 +118,25 @@ public static class ChatClientFactory
             }
         }
 
+        var wireThinking = effectiveOptions is { ThinkingWire: ThinkingWireKind.ReasoningEffort, ThinkingLevel: { Length: > 0 } level }
+            ? level
+            : null;
+        var wireTier = effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority }
+            ? "priority"
+            : null;
+        if (wireThinking is not null || wireTier is not null)
+        {
+            options.AddPolicy(
+                new ModelRequestOptionsPolicy(wireThinking, wireTier),
+                PipelinePosition.BeforeTransport);
+        }
+
+        var wireModel = effectiveOptions is { FastMode: true, FastModelId: { Length: > 0 } fastModel }
+            ? fastModel
+            : settings.Model;
+
         return new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
-            .GetChatClient(settings.Model)
+            .GetChatClient(wireModel)
             .AsIChatClient();
     }
 
@@ -195,6 +219,55 @@ public static class ChatClientFactory
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.Ordinal)
             .ToArray();
+
+    public static IReadOnlyList<ModelDescriptor> ListModelDescriptors(ProviderResolution resolution)
+    {
+        var seen = new Dictionary<string, ModelDescriptor>(StringComparer.OrdinalIgnoreCase);
+        foreach (var provider in resolution.Catalog.Providers.Values)
+        {
+            foreach (var model in provider.Models.Values)
+            {
+                var qualified = provider.Id + "/" + model.Id;
+                var display = string.IsNullOrWhiteSpace(model.Name) ? qualified : model.Name;
+                var caps = ModelCapabilityRegistry.Resolve(provider.Id, model.Id, model.Capabilities);
+                seen[qualified] = new ModelDescriptor(qualified, display, provider.Id, caps);
+            }
+        }
+
+        foreach (var qualified in ProviderPilots.AvailableModelIds(resolution))
+        {
+            if (seen.ContainsKey(qualified))
+            {
+                continue;
+            }
+
+            var (providerId, bareId) = SplitModel(qualified);
+            var caps = ModelCapabilityRegistry.Resolve(providerId, bareId ?? qualified);
+            seen[qualified] = new ModelDescriptor(qualified, qualified, providerId ?? "", caps);
+        }
+
+        return seen.Values.OrderBy(d => d.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    public static ModelCapabilities? ResolveCapabilities(ProviderResolution resolution, string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            var fallback = Resolve(resolution);
+            return fallback is null ? null : ModelCapabilityRegistry.Resolve(fallback.ProviderId, fallback.Model);
+        }
+
+        var (providerId, model) = SplitModel(modelId);
+        if (providerId is not null
+            && resolution.Catalog.Providers.TryGetValue(providerId, out var provider)
+            && model is not null
+            && provider.Models.TryGetValue(model, out var registered))
+        {
+            return ModelCapabilityRegistry.Resolve(provider.Id, registered.Id, registered.Capabilities);
+        }
+
+        return ModelCapabilityRegistry.Resolve(providerId, model ?? modelId);
+    }
 
     public static ITurnEngine CreateModelTurnEngine(CompactSettings? compact = null) =>
         new ModelTurnEngine(compact);

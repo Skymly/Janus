@@ -204,3 +204,82 @@ internal static class OpenCodeSession
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 }
+
+internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string? serviceTier) : PipelinePolicy
+{
+    public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        ProcessNext(message, pipeline, currentIndex);
+    }
+
+    public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        await ApplyAsync(message).ConfigureAwait(false);
+        await ProcessNextAsync(message, pipeline, currentIndex).ConfigureAwait(false);
+    }
+
+    private void Apply(PipelineMessage message)
+    {
+        if (message.Request.Content is null || !IsChatCompletions(message.Request.Uri))
+        {
+            return;
+        }
+
+        using var ms = new MemoryStream();
+        message.Request.Content.WriteTo(ms, CancellationToken.None);
+        var updated = RewriteBody(ms.ToArray());
+        if (updated is not null)
+        {
+            message.Request.Content = System.ClientModel.BinaryContent.Create(BinaryData.FromString(updated));
+        }
+    }
+
+    private async ValueTask ApplyAsync(PipelineMessage message)
+    {
+        if (message.Request.Content is null || !IsChatCompletions(message.Request.Uri))
+        {
+            return;
+        }
+
+        using var ms = new MemoryStream();
+        await message.Request.Content.WriteToAsync(ms, message.CancellationToken).ConfigureAwait(false);
+        var updated = RewriteBody(ms.ToArray());
+        if (updated is not null)
+        {
+            message.Request.Content = System.ClientModel.BinaryContent.Create(BinaryData.FromString(updated));
+        }
+    }
+
+    private string? RewriteBody(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+        {
+            return null;
+        }
+
+        var root = JsonNode.Parse(bytes) as JsonObject;
+        if (root is null)
+        {
+            return null;
+        }
+
+        var changed = false;
+        if (!string.IsNullOrWhiteSpace(reasoningEffort))
+        {
+            root["reasoning_effort"] = reasoningEffort;
+            changed = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(serviceTier))
+        {
+            root["service_tier"] = serviceTier;
+            changed = true;
+        }
+
+        return changed ? root.ToJsonString() : null;
+    }
+
+    private static bool IsChatCompletions(Uri? uri) =>
+        uri is not null && uri.AbsolutePath.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase);
+}

@@ -7,6 +7,13 @@ public enum ApprovalKind
     McpTool
 }
 
+public enum ApprovalOutcomeStatus
+{
+    AutoApproved,
+    AssistApproved,
+    Declined
+}
+
 public enum CommandExecutionStatus
 {
     Running,
@@ -72,6 +79,15 @@ public sealed record ApprovalResolvedEvent(
 {
     public bool Accepted => Decision != ApprovalDecision.Decline;
 }
+
+public sealed record ApprovalEvaluatedEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string ApprovalId,
+    ApprovalKind Kind,
+    string Summary,
+    ApprovalOutcomeStatus Status) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record TurnCompletedEvent(string ThreadId, string TurnId)
     : RuntimeEvent(ThreadId, TurnId);

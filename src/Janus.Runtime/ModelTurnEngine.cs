@@ -24,9 +24,15 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
             yield break;
         }
 
-        using var client = ChatClientFactory.CreateChatClient(chosen, request.ThreadId);
+        var caps = request.ModelCapabilities ?? ModelCapabilityRegistry.Resolve(chosen.ProviderId, chosen.Model);
+        var effective = ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, caps);
+        using var client = ChatClientFactory.CreateChatClient(chosen, request.ThreadId, effective);
         await using var engine = new CodingLiteTurnEngine(client, compact: compact) { BoundRoute = TurnInstructions.DescribeRoute(chosen) };
-        var modelRequest = request with { ExtraMcp = _mcp.Value.Concat(request.Extra).ToArray() };
+        var modelRequest = request with
+        {
+            ModelCapabilities = caps,
+            ExtraMcp = _mcp.Value.Concat(request.Extra).ToArray()
+        };
         await foreach (var ev in engine.RunAsync(modelRequest, approvals, mailbox, cancellationToken).ConfigureAwait(false))
         {
             yield return ev;

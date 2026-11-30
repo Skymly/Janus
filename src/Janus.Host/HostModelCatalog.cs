@@ -12,6 +12,25 @@ internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
         return ok;
     }
 
+    public bool TryListDescriptors(out ModelDescriptor[] descriptors, out string? error)
+    {
+        var ok = TryLoad(out var resolution, out error);
+        descriptors = resolution is null ? [] : ChatClientFactory.ListModelDescriptors(resolution).ToArray();
+        return ok;
+    }
+
+    public bool TryResolveCapabilities(string? modelId, out ModelCapabilities? capabilities)
+    {
+        capabilities = null;
+        if (!TryLoad(out var resolution, out _) || resolution is null)
+        {
+            return false;
+        }
+
+        capabilities = ChatClientFactory.ResolveCapabilities(resolution, modelId);
+        return capabilities is not null;
+    }
+
     public bool TryResolve(string? modelId, out ModelSettings? settings, out string? error)
     {
         settings = null;

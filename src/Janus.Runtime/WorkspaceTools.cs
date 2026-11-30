@@ -9,6 +9,7 @@ public sealed class WorkspaceTools
     private readonly IReadOnlyList<IMcpClient> _mcp;
     private readonly WorkspaceToolLimits _limits;
     private readonly Func<Task>? _beforeNextSample;
+    private readonly IApprovalJudge? _judge;
 
     public WorkspaceTools(
         TurnRequest request,
@@ -17,7 +18,8 @@ public sealed class WorkspaceTools
         CancellationToken cancellationToken,
         IReadOnlyList<IMcpClient>? mcp = null,
         WorkspaceToolLimits? limits = null,
-        Func<Task>? beforeNextSample = null)
+        Func<Task>? beforeNextSample = null,
+        IApprovalJudge? judge = null)
     {
         _request = request;
         _approvals = approvals;
@@ -26,18 +28,27 @@ public sealed class WorkspaceTools
         _mcp = mcp ?? [];
         _limits = limits ?? WorkspaceToolLimits.FromEnvironment();
         _beforeNextSample = beforeNextSample;
+        _judge = judge ?? request.ApprovalJudge;
     }
 
     public async Task<string> CallMcpAsync(string server, string name, string text)
     {
         var approvalId = Guid.NewGuid().ToString("N");
         var itemId = approvalId + ":mcp";
-        if (!await ApproveAsync(ApprovalKind.McpTool, approvalId, "MCP " + server + "/" + name))
+        var ctx = new ApprovalContext(
+            ApprovalKind.McpTool,
+            "MCP " + server + "/" + name,
+            _request.Workspace,
+            Server: server,
+            ToolName: name,
+            Arguments: text);
+        var (allowed, denial) = await ApproveAsync(ctx, approvalId);
+        if (!allowed)
         {
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Declined, string.Empty));
+                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Declined, denial ?? string.Empty));
             await FlushSteerAsync();
-            return "User declined the MCP tool.";
+            return denial ?? "User declined the MCP tool.";
         }
 
         try
@@ -103,12 +114,18 @@ public sealed class WorkspaceTools
     public async Task<string> WriteFileAsync(string path, string contents)
     {
         var approvalId = Guid.NewGuid().ToString("N");
-        if (!await ApproveAsync(ApprovalKind.WriteFile, approvalId, $"Write {path}"))
+        var ctx = new ApprovalContext(
+            ApprovalKind.WriteFile,
+            $"Write {path}",
+            _request.Workspace,
+            Path: path);
+        var (allowed, denial) = await ApproveAsync(ctx, approvalId);
+        if (!allowed)
         {
             await _emit(new FileChangeEvent(
                 _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Declined));
             await FlushSteerAsync();
-            return "User declined the write.";
+            return denial ?? "User declined the write.";
         }
 
         var full = WorkspacePath.Resolve(_request.Workspace, path);
@@ -128,12 +145,18 @@ public sealed class WorkspaceTools
     public async Task<string> RunCommandAsync(string command)
     {
         var approvalId = Guid.NewGuid().ToString("N");
-        if (!await ApproveAsync(ApprovalKind.RunCommand, approvalId, command))
+        var ctx = new ApprovalContext(
+            ApprovalKind.RunCommand,
+            command,
+            _request.Workspace,
+            Command: command);
+        var (allowed, denial) = await ApproveAsync(ctx, approvalId);
+        if (!allowed)
         {
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Declined, string.Empty));
+                _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Declined, denial ?? string.Empty));
             await FlushSteerAsync();
-            return "User declined the command.";
+            return denial ?? "User declined the command.";
         }
 
         var start = new System.Diagnostics.ProcessStartInfo
@@ -211,11 +234,74 @@ public sealed class WorkspaceTools
         _beforeNextSample().GetAwaiter().GetResult();
     }
 
-    private async Task<bool> ApproveAsync(ApprovalKind kind, string approvalId, string summary)
+    private async Task<(bool Allowed, string? DenialMessage)> ApproveAsync(ApprovalContext ctx, string approvalId)
     {
-        if (_approvals.IsGranted(_request.ThreadId, kind))
+        if (_approvals.IsGranted(_request.ThreadId, ctx.Kind))
         {
-            return true;
+            return (true, null);
+        }
+
+        if (_request.ApprovalPolicy == ApprovalPolicyKind.Bypass)
+        {
+            return (true, null);
+        }
+
+        var promptSummary = ctx.Summary;
+        if (_request.ApprovalPolicy == ApprovalPolicyKind.Auto)
+        {
+            var evaluation = ApprovalRules.EvaluateAuto(ctx);
+            if (evaluation.Verdict == ApprovalVerdictKind.Allow)
+            {
+                await _emit(new ApprovalEvaluatedEvent(
+                    _request.ThreadId,
+                    _request.TurnId,
+                    approvalId + ":approval",
+                    approvalId,
+                    ctx.Kind,
+                    $"{ctx.Summary} ({evaluation.Reason})",
+                    ApprovalOutcomeStatus.AutoApproved));
+                return (true, null);
+            }
+
+            promptSummary = $"{ctx.Summary}\n[自动审批] {evaluation.Reason}";
+        }
+        else if (_request.ApprovalPolicy == ApprovalPolicyKind.Assist)
+        {
+            if (_judge is null)
+            {
+                promptSummary = $"{ctx.Summary}\n[辅助审批] No auxiliary approval model configured.";
+            }
+            else
+            {
+                var evaluation = await _judge.EvaluateAsync(ctx, _cancellationToken);
+                if (evaluation.Verdict == ApprovalVerdictKind.Allow)
+                {
+                    await _emit(new ApprovalEvaluatedEvent(
+                        _request.ThreadId,
+                        _request.TurnId,
+                        approvalId + ":approval",
+                        approvalId,
+                        ctx.Kind,
+                        $"{ctx.Summary} ({evaluation.Reason})",
+                        ApprovalOutcomeStatus.AssistApproved));
+                    return (true, null);
+                }
+
+                if (evaluation.Verdict == ApprovalVerdictKind.Deny)
+                {
+                    await _emit(new ApprovalEvaluatedEvent(
+                        _request.ThreadId,
+                        _request.TurnId,
+                        approvalId + ":approval",
+                        approvalId,
+                        ctx.Kind,
+                        $"{ctx.Summary} ({evaluation.Reason})",
+                        ApprovalOutcomeStatus.Declined));
+                    return (false, "Approval judge declined: " + evaluation.Reason);
+                }
+
+                promptSummary = $"{ctx.Summary}\n[辅助审批] {evaluation.Reason}";
+            }
         }
 
         await _emit(new ApprovalRequestedEvent(
@@ -223,12 +309,12 @@ public sealed class WorkspaceTools
             _request.TurnId,
             approvalId,
             approvalId,
-            kind,
-            summary));
+            ctx.Kind,
+            promptSummary));
 
-        var decision = await _approvals.WaitAsync(_request.ThreadId, kind, approvalId, _cancellationToken);
+        var decision = await _approvals.WaitAsync(_request.ThreadId, ctx.Kind, approvalId, _cancellationToken);
         await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, decision));
-        return decision != ApprovalDecision.Decline;
+        return (decision != ApprovalDecision.Decline, null);
     }
 
     private static IReadOnlyList<PlanStepState> ParsePlanSteps(string steps)

@@ -286,7 +286,7 @@ let private activityGlyph (p: Theme.Palette) (surface: ItemSurface) : string * I
     match surface.Status with
     | "Running" | "InProgress" | "Pending" -> "●", (p.RunningDot :> IBrush)
     | "Failed" | "Declined" | "Not active" -> "✕", (p.Danger :> IBrush)
-    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" -> "✓", (p.Accent :> IBrush)
+    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> "✓", (p.Accent :> IBrush)
     | _ -> "◇", (p.Muted :> IBrush)
 
 let private activityHeaderTitle (surface: ItemSurface) =

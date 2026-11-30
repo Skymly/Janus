@@ -42,6 +42,7 @@ type Model =
       CommandMenuOpen: bool
       CommandQuery: string
       ModelCatalog: string list
+      ModelDescriptors: Janus.Runtime.ModelDescriptor list
       ShowArchived: bool
       ThemeMode: Theme.Mode
       GroupByWorkspace: bool
@@ -62,6 +63,13 @@ type Msg =
     | TitleDraftChanged of string
     | SetTitle
     | SetModel of threadId: string * modelId: string option
+    | SetWorkMode of threadId: string * workMode: string
+    | CycleWorkMode
+    | ImplementPlan of threadId: string
+    | SetApprovalPolicy of threadId: string * policy: string
+    | SetThinkingLevel of threadId: string * level: string
+    | SetContextWindow of threadId: string * tokens: int
+    | ToggleFastMode of threadId: string
     | RefreshModelCatalog
     | SetWorkspace
     | McpNameChanged of string
@@ -131,6 +139,11 @@ let private readModelCatalog (client: IAhpClient) fallback =
     let mutable ids = Array.empty<string>
     let mutable error = null
     if client.TryListModels(&ids, &error) then Array.toList ids else fallback
+
+let private readModelDescriptors (client: IAhpClient) fallback =
+    let mutable descriptors = Array.empty<Janus.Runtime.ModelDescriptor>
+    let mutable error = null
+    if client.TryListModelDescriptors(&descriptors, &error) then Array.toList descriptors else fallback
 
 let private activeMainWindow () : Window option =
     match Application.Current with
@@ -220,6 +233,7 @@ let init (client: IAhpClient) workspace =
       CommandMenuOpen = false
       CommandQuery = ""
       ModelCatalog = readModelCatalog client []
+      ModelDescriptors = readModelDescriptors client []
       ShowArchived = false
       ThemeMode = Theme.Dark
       GroupByWorkspace = true
@@ -232,9 +246,21 @@ let init (client: IAhpClient) workspace =
       CopiedNotice = None },
     Cmd.none
 
-let private newThreadTitle (draft: string) =
-    let cleaned = draft.Replace("\r", "").Replace("\n", "").Trim()
-    if String.IsNullOrWhiteSpace cleaned then "Thread" else cleaned
+let private newThreadTitle (model: Model) =
+    let cleaned = model.TitleDraft.Replace("\r", "").Replace("\n", "").Trim()
+    let selectedTitle =
+        model.SelectedThreadId
+        |> Option.bind (fun id ->
+            match model.Client.FindThread id with
+            | null -> None
+            | thread -> Some (thread.Title.Trim()))
+    if String.IsNullOrWhiteSpace cleaned
+       || model.EditingTitle
+       || model.RenamingId.IsSome
+       || selectedTitle = Some cleaned then
+        "Thread"
+    else
+        cleaned
 
 let private firstUserText (turn: Turn) =
     turn.Items
@@ -251,11 +277,14 @@ let private toggleSetKey key (set: Set<string>) =
 
 let private createThreadInWorkspace (model: Model) (workspacePath: string) =
     if model.Mode = "cowork" then
-        let title = newThreadTitle model.TitleDraft
+        let title = newThreadTitle model
         let id = model.Client.CreateThread(title, "", "cowork")
         { model with
             SelectedThreadId = Some id
             TitleDraft = title
+            RenamingId = None
+            EditingTitle = false
+            HeaderMenuOpen = false
             Status = "Thread created."
             Revision = model.Revision + 1 },
         Cmd.none
@@ -264,12 +293,15 @@ let private createThreadInWorkspace (model: Model) (workspacePath: string) =
         let mutable accepted = ""
         let mutable error = null
         if WorkspacePath.TryAccept(mode, workspacePath, &accepted, &error) then
-            let title = newThreadTitle model.TitleDraft
+            let title = newThreadTitle model
             let id = model.Client.CreateThread(title, accepted, mode)
             { model with
                 Workspace = accepted
                 SelectedThreadId = Some id
                 TitleDraft = title
+                RenamingId = None
+                EditingTitle = false
+                HeaderMenuOpen = false
                 Status = "Thread created."
                 Revision = model.Revision + 1 },
             Cmd.none
@@ -337,9 +369,64 @@ let rec update (msg: Msg) (model: Model) =
         { model with
             Status = status
             ModelCatalog = readModelCatalog model.Client model.ModelCatalog
+            ModelDescriptors = readModelDescriptors model.Client model.ModelDescriptors
             Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | SetThinkingLevel(threadId, level) ->
+        match model.Client.Snapshot.TryThread threadId with
+        | Some thread ->
+            let ok, status = HostCommand.setModelOptions model.Client threadId (Some level) thread.ContextWindowTokens thread.FastMode
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        | None -> { model with Status = "Thread not found." }, Cmd.none
+    | SetContextWindow(threadId, tokens) ->
+        match model.Client.Snapshot.TryThread threadId with
+        | Some thread ->
+            let ok, status = HostCommand.setModelOptions model.Client threadId thread.ThinkingLevel (Some tokens) thread.FastMode
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        | None -> { model with Status = "Thread not found." }, Cmd.none
+    | ToggleFastMode threadId ->
+        match model.Client.Snapshot.TryThread threadId with
+        | Some thread ->
+            let controls = ComposerBar.modelControlState thread model.ModelDescriptors
+            let nextFast = not controls.EffectiveFast
+            let ok, status = HostCommand.setModelOptions model.Client threadId thread.ThinkingLevel thread.ContextWindowTokens (Some nextFast)
+            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        | None -> { model with Status = "Thread not found." }, Cmd.none
     | RefreshModelCatalog ->
-        { model with ModelCatalog = readModelCatalog model.Client model.ModelCatalog }, Cmd.none
+        { model with
+            ModelCatalog = readModelCatalog model.Client model.ModelCatalog
+            ModelDescriptors = readModelDescriptors model.Client model.ModelDescriptors }, Cmd.none
+    | SetWorkMode(threadId, workMode) ->
+        let ok, status = HostCommand.setWorkMode model.Client threadId (Some workMode)
+        { model with
+            Status = status
+            Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | SetApprovalPolicy(threadId, policy) ->
+        let ok, status = HostCommand.setApprovalPolicy model.Client threadId (Some policy)
+        { model with
+            Status = status
+            Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+    | CycleWorkMode ->
+        match model.SelectedThreadId |> Option.bind model.Client.Snapshot.TryThread with
+        | Some thread when String.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->
+            let current = ComposerBar.effectiveWorkMode thread
+            let next = ComposerBar.nextWorkMode current.Id
+            let ok, status = HostCommand.setWorkMode model.Client thread.Id (Some next.Id)
+            { model with
+                Status = status
+                Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        | _ -> model, Cmd.none
+    | ImplementPlan threadId ->
+        match model.Client.Snapshot.TryThread threadId with
+        | Some thread when ComposerBar.canImplementPlan (Some thread) ->
+            let ok, status = HostCommand.setWorkMode model.Client threadId (Some "code")
+            if not ok then
+                { model with Status = status }, Cmd.none
+            else
+                let started, startStatus = HostCommand.startTurn model.Client threadId "Execute the plan above."
+                { model with
+                    Status = if started then startStatus else status
+                    Revision = model.Revision + 1 }, Cmd.none
+        | _ -> model, Cmd.none
     | SetWorkspace ->
         match model.SelectedThreadId with
         | None -> { model with Status = "Create a thread first." }, Cmd.none
@@ -1880,6 +1967,68 @@ let view (model: Model) dispatch =
             let mutable listError = null
             model.Client.TryListModels(&ids, &listError) && (ids |> Array.exists ((=) qualifiedId)))
 
+    let workModePicker =
+        match selected with
+        | Some thread when String.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->
+            let current = ComposerBar.effectiveWorkMode thread
+            let items =
+                ComposerBar.workModeChoices
+                |> List.map (fun choice ->
+                    MenuItem.create [
+                        MenuItem.header choice.Label
+                        Control.tip choice.Description
+                        MenuItem.isEnabled (choice.Id <> current.Id)
+                        MenuItem.onClick (
+                            (fun _ -> dispatch (SetWorkMode(thread.Id, choice.Id))),
+                            SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                    ] |> iview)
+            [ Button.create [
+                DockPanel.dock Dock.Left
+                Button.classes [ "subtle" ]
+                Button.padding (Thickness(9., 4.))
+                Button.margin (Thickness(0., 0., 8., 0.))
+                Control.tip (current.Description + " (Shift+Tab)")
+                Button.content (
+                    TextBlock.create [
+                        TextBlock.text (current.Label + " ▾")
+                        TextBlock.foreground p.Text
+                        TextBlock.fontSize 12.
+                    ])
+                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
+              ] |> iview ]
+        | _ -> []
+
+    let approvalPolicyPicker =
+        match selected with
+        | Some thread when thread.Mode <> "external" ->
+            let current = ComposerBar.effectiveApprovalPolicy thread
+            let items =
+                ComposerBar.approvalPolicyChoices
+                |> List.map (fun choice ->
+                    MenuItem.create [
+                        MenuItem.header choice.Label
+                        Control.tip choice.Description
+                        MenuItem.isEnabled (choice.Id <> current.Id)
+                        MenuItem.onClick (
+                            (fun _ -> dispatch (SetApprovalPolicy(thread.Id, choice.Id))),
+                            SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                    ] |> iview)
+            [ Button.create [
+                DockPanel.dock Dock.Left
+                Button.classes [ "subtle" ]
+                Button.padding (Thickness(9., 4.))
+                Button.margin (Thickness(0., 0., 8., 0.))
+                Control.tip current.Description
+                Button.content (
+                    TextBlock.create [
+                        TextBlock.text (current.Label + " ▾")
+                        TextBlock.foreground (if current.IsElevated then p.Danger else p.Text)
+                        TextBlock.fontSize 12.
+                    ])
+                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
+              ] |> iview ]
+        | _ -> []
+
     let modelPicker =
         match selected with
         | Some thread when thread.Mode <> "external" ->
@@ -1934,6 +2083,114 @@ let view (model: Model) dispatch =
                     ]
                 ]
               ] |> iview ]
+        | _ -> []
+
+    let modelCapabilityControls =
+        match selected with
+        | Some thread when thread.Mode <> "external" ->
+            let controls = ComposerBar.modelControlState thread model.ModelDescriptors
+            let thinkingBtn =
+                match controls.ThinkingLevels, controls.EffectiveThinking with
+                | [], _ -> []
+                | levels, current ->
+                    let activeLevel = defaultArg current levels.Head
+                    let items =
+                        levels
+                        |> List.map (fun level ->
+                            MenuItem.create [
+                                MenuItem.header (ComposerBar.thinkingLevelLabel level)
+                                MenuItem.isEnabled (not (String.Equals(level, activeLevel, StringComparison.OrdinalIgnoreCase)))
+                                MenuItem.onClick (
+                                    (fun _ -> dispatch (SetThinkingLevel(thread.Id, level))),
+                                    SubPatchOptions.OnChangeOf (thread.Id, level))
+                            ] |> iview)
+                    [ Button.create [
+                        DockPanel.dock Dock.Left
+                        Button.classes [ "subtle" ]
+                        Button.padding (Thickness(8., 4.))
+                        Button.margin (Thickness(8., 0., 0., 0.))
+                        Control.tip "思考级别"
+                        Button.content (
+                            TextBlock.create [
+                                TextBlock.text ("思考: " + ComposerBar.thinkingLevelLabel activeLevel + " ▾")
+                                TextBlock.foreground p.Text
+                                TextBlock.fontSize 12.
+                            ])
+                        Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
+                      ] |> iview ]
+            let contextControl =
+                match controls.ContextOptions with
+                | [] -> []
+                | [ single ] ->
+                    [ Border.create [
+                        DockPanel.dock Dock.Left
+                        Border.background p.SurfaceAlt
+                        Border.cornerRadius 6.
+                        Border.padding (Thickness(7., 4.))
+                        Border.margin (Thickness(8., 0., 0., 0.))
+                        Control.tip "固定上下文长度"
+                        Border.child (
+                            TextBlock.create [
+                                TextBlock.text single.Label
+                                TextBlock.foreground p.Muted
+                                TextBlock.fontSize 11.5
+                                TextBlock.verticalAlignment VerticalAlignment.Center
+                            ])
+                      ] |> iview ]
+                | options ->
+                    let active = defaultArg controls.EffectiveContext options.Head
+                    let items =
+                        options
+                        |> List.map (fun opt ->
+                            let label =
+                                match opt.Hint with
+                                | null | "" -> opt.Label
+                                | hint -> opt.Label + " · " + hint
+                            MenuItem.create [
+                                MenuItem.header label
+                                MenuItem.isEnabled (opt.Tokens <> active.Tokens)
+                                MenuItem.onClick (
+                                    (fun _ -> dispatch (SetContextWindow(thread.Id, opt.Tokens))),
+                                    SubPatchOptions.OnChangeOf (thread.Id, opt.Tokens))
+                            ] |> iview)
+                    [ Button.create [
+                        DockPanel.dock Dock.Left
+                        Button.classes [ "subtle" ]
+                        Button.padding (Thickness(8., 4.))
+                        Button.margin (Thickness(8., 0., 0., 0.))
+                        Control.tip "上下文长度"
+                        Button.content (
+                            TextBlock.create [
+                                TextBlock.text (active.Label + " ▾")
+                                TextBlock.foreground p.Text
+                                TextBlock.fontSize 12.
+                            ])
+                        Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
+                      ] |> iview ]
+            let fastToggle =
+                if controls.FastSupported then
+                    let tipText =
+                        match controls.FastHint with
+                        | Some hint -> "Fast 模式（" + hint + "）"
+                        | None -> "Fast 模式"
+                    [ Button.create [
+                        DockPanel.dock Dock.Left
+                        Button.classes [ "subtle" ]
+                        Button.padding (Thickness(8., 4.))
+                        Button.margin (Thickness(8., 0., 0., 0.))
+                        Control.tip tipText
+                        Button.content (
+                            TextBlock.create [
+                                TextBlock.text "⚡ Fast"
+                                TextBlock.foreground (if controls.EffectiveFast then p.Accent else p.Muted)
+                                TextBlock.fontSize 12.
+                            ])
+                        Button.onClick (
+                            (fun _ -> dispatch (ToggleFastMode thread.Id)),
+                            SubPatchOptions.OnChangeOf thread.Id)
+                      ] |> iview ]
+                else []
+            thinkingBtn @ contextControl @ fastToggle
         | _ -> []
 
     let conversation =
@@ -2057,9 +2314,7 @@ let view (model: Model) dispatch =
         let input =
             TextBox.create [
                 TextBox.classes [ "composerInput" ]
-                TextBox.placeHolderText (
-                    if ComposerBar.canStop selected then "Steer the active turn, or press Ctrl+Enter to queue…"
-                    else "Ask Janus to edit, debug, or inspect the workspace…")
+                TextBox.placeHolderText (ComposerBar.placeholder selected)
                 TextBox.text model.Composer
                 TextBox.foreground p.Text
                 TextBox.fontSize 14.
@@ -2073,7 +2328,10 @@ let view (model: Model) dispatch =
                 TextBox.isEnabled (ComposerBar.sendEnabled primary)
                 TextBox.onTextChanged (ComposerChanged >> dispatch)
                 TextBox.onKeyDown (fun args ->
-                    if args.Key = Input.Key.Enter && args.KeyModifiers = Input.KeyModifiers.Control then
+                    if args.Key = Input.Key.Tab && args.KeyModifiers = Input.KeyModifiers.Shift then
+                        args.Handled <- true
+                        dispatch CycleWorkMode
+                    elif args.Key = Input.Key.Enter && args.KeyModifiers = Input.KeyModifiers.Control then
                         if ComposerBar.canQueue selected model.Composer then
                             args.Handled <- true
                             dispatch Queue
@@ -2118,6 +2376,19 @@ let view (model: Model) dispatch =
                           StackPanel.orientation Orientation.Horizontal
                           StackPanel.spacing 6.
                           StackPanel.children [
+                              if ComposerBar.canImplementPlan selected then
+                                  match selected with
+                                  | Some thread ->
+                                      Button.create [
+                                          Button.content "切到 Code 执行"
+                                          Button.classes [ "subtle" ]
+                                          Button.fontSize 12.
+                                          Button.padding (Thickness(10., 6.))
+                                          Control.tip "Switch to Code mode and execute the plan"
+                                          Button.onClick (fun _ -> dispatch (ImplementPlan thread.Id))
+                                      ]
+                                      |> iview
+                                  | None -> ()
                               if ComposerBar.canQueue selected model.Composer then
                                   Button.create [
                                       Button.content "Queue"
@@ -2160,7 +2431,10 @@ let view (model: Model) dispatch =
                           ]
                       ]
                       |> iview ]
-                    @ modelPicker)
+                    @ workModePicker
+                    @ approvalPolicyPicker
+                    @ modelPicker
+                    @ modelCapabilityControls)
             ]
             |> iview
         let statusText = model.Status

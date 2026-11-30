@@ -13,7 +13,12 @@ let private makeThread id title workspace mode turns pinned =
       Title = title
       Workspace = workspace
       Mode = mode
+      WorkMode = None
+      ApprovalPolicy = None
       Model = None
+      ThinkingLevel = None
+      ContextWindowTokens = None
+      FastMode = None
       Pinned = pinned
       Archived = false
       ForkedFrom = None
@@ -179,5 +184,150 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
         model <- fst (update (SelectWorkspaceTab Chrome.Thread) model)
         view model ignore |> ignore
         model <- fst (update ToggleTheme model)
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let composerBarAndShellManageCodingWorkModesAndImplementPlan () =
+    task {
+        let baseThread = makeThread "t1" "Work" "ws" "coding" [] false
+        Assert.Equal("code", (ComposerBar.effectiveWorkMode baseThread).Id)
+        Assert.Equal("plan", (ComposerBar.nextWorkMode "code").Id)
+        Assert.Equal("ask", (ComposerBar.nextWorkMode "plan").Id)
+        Assert.Equal("code", (ComposerBar.nextWorkMode "ask").Id)
+        Assert.Contains("read-only", ComposerBar.placeholder (Some { baseThread with WorkMode = Some "ask" }))
+        Assert.Contains("plan", ComposerBar.placeholder (Some { baseThread with WorkMode = Some "plan" }))
+        Assert.False(ComposerBar.canImplementPlan (Some baseThread))
+
+        use harness = new Harness("janus-wm-ui-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+
+        model <- fst (update CycleWorkMode model)
+        Assert.Equal(Some "plan", (requireThread threadId harness.Host).WorkMode)
+        Assert.Equal("Work mode updated.", model.Status)
+
+        model <- { model with Composer = "Draft plan first." }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
+        Assert.True(ComposerBar.canImplementPlan (Some (requireThread threadId harness.Host)))
+
+        model <- fst (update (ImplementPlan threadId) model)
+        Assert.Equal(Some "code", (requireThread threadId harness.Host).WorkMode)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId harness.Host)
+        model <- fst (update (Approve(threadId, pendingId "Write" threadId harness.Host, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId harness.Host)
+        model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId harness.Host, true)) model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
+        Assert.True(System.IO.File.Exists(System.IO.Path.Combine(harness.Workspace, "README.md")))
+
+        model <- fst (update (SetWorkMode(threadId, "ask")) model)
+        Assert.Equal(Some "ask", (requireThread threadId harness.Host).WorkMode)
+    }
+
+[<Fact>]
+let approvalPolicyPickerAndItemViewHandleAllPolicies () =
+    task {
+        let baseThread = makeThread "t1" "Work" "ws" "coding" [] false
+        Assert.Equal("default", (ComposerBar.effectiveApprovalPolicy baseThread).Id)
+        Assert.Equal("auto", (ComposerBar.effectiveApprovalPolicy { baseThread with ApprovalPolicy = Some "AUTO" }).Id)
+        Assert.True((ComposerBar.effectiveApprovalPolicy { baseThread with ApprovalPolicy = Some "bypass" }).IsElevated)
+
+        let autoBlock = ItemView.block (Approval("ap1", "ap1", "WriteFile", "Write a.txt", ApprovalStatus.AutoApproved)) true
+        Assert.False(autoBlock.Pending)
+        let assistBlock = ItemView.block (Approval("ap2", "ap2", "RunCommand", "git diff", ApprovalStatus.AssistApproved)) true
+        Assert.False(assistBlock.Pending)
+        ItemView.view autoBlock ignore ignore ignore |> ignore
+        ItemView.view assistBlock ignore ignore ignore |> ignore
+
+        use harness = new Harness("janus-ap-ui-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+
+        model <- fst (update (SetApprovalPolicy(threadId, "auto")) model)
+        Assert.Equal(Some "auto", (requireThread threadId harness.Host).ApprovalPolicy)
+        Assert.Equal("Approval policy updated.", model.Status)
+
+        model <- { model with Composer = "Edit via auto policy." }
+        model <- fst (update Send model)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
+        Assert.True(System.IO.File.Exists(System.IO.Path.Combine(harness.Workspace, "README.md")))
+        view model ignore |> ignore
+    }
+
+[<Fact>]
+let modelCapabilityControlsClampAndUpdateThreadOptions () =
+    task {
+        let grokDesc =
+            Janus.Runtime.ModelDescriptor(
+                "xai/grok-4.7",
+                "Grok 4.7",
+                "xai",
+                Janus.Runtime.ModelCapabilityRegistry.Resolve("xai", "grok-4.7"))
+        let gptMiniDesc =
+            Janus.Runtime.ModelDescriptor(
+                "openai/gpt-5.4-mini",
+                "gpt-5.4-mini",
+                "openai",
+                Janus.Runtime.ModelCapabilityRegistry.Resolve("openai", "gpt-5.4-mini"))
+        let hy3Desc =
+            Janus.Runtime.ModelDescriptor(
+                "opencode-go/hy3",
+                "hy3",
+                "opencode-go",
+                Janus.Runtime.ModelCapabilityRegistry.Resolve("opencode-go", "hy3"))
+        let descriptors = [ grokDesc; gptMiniDesc; hy3Desc ]
+
+        let baseThread = makeThread "t1" "Work" "ws" "coding" [] false
+        let grokThread =
+            { baseThread with
+                Model = Some "xai/grok-4.7"
+                ThinkingLevel = Some "xhigh"
+                ContextWindowTokens = Some 500_000
+                FastMode = Some true }
+        let grokState = ComposerBar.modelControlState grokThread descriptors
+        Assert.Equal<string list>([ "low"; "medium"; "high"; "xhigh" ], grokState.ThinkingLevels)
+        Assert.Equal(Some "xhigh", grokState.EffectiveThinking)
+        Assert.Equal(2, grokState.ContextOptions.Length)
+        Assert.Equal(Some 500_000, grokState.EffectiveContext |> Option.map (fun o -> o.Tokens))
+        Assert.True(grokState.FastSupported)
+        Assert.True(grokState.EffectiveFast)
+
+        let miniState = ComposerBar.modelControlState { grokThread with Model = Some "openai/gpt-5.4-mini" } descriptors
+        Assert.Equal(Some "high", miniState.EffectiveThinking)
+        Assert.Equal(1, miniState.ContextOptions.Length)
+        Assert.Equal(Some 400_000, miniState.EffectiveContext |> Option.map (fun o -> o.Tokens))
+        Assert.True(miniState.FastSupported)
+
+        let hy3State = ComposerBar.modelControlState { grokThread with Model = Some "opencode-go/hy3" } descriptors
+        Assert.Equal<string list>([ "none"; "low"; "high" ], hy3State.ThinkingLevels)
+        Assert.Equal(Some "high", hy3State.EffectiveThinking)
+        Assert.Equal(1, hy3State.ContextOptions.Length)
+        Assert.Equal(Some 256_000, hy3State.EffectiveContext |> Option.map (fun o -> o.Tokens))
+        Assert.False(hy3State.FastSupported)
+        Assert.False(hy3State.EffectiveFast)
+
+        let unknownState = ComposerBar.modelControlState { grokThread with Model = Some "custom/unknown" } descriptors
+        Assert.Empty(unknownState.ThinkingLevels)
+        Assert.Equal(None, unknownState.EffectiveThinking)
+        Assert.Empty(unknownState.ContextOptions)
+        Assert.Equal(None, unknownState.EffectiveContext)
+        Assert.False(unknownState.FastSupported)
+        Assert.False(unknownState.EffectiveFast)
+
+        use harness = new Harness("janus-mopts-ui-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        model <- { model with ModelDescriptors = descriptors }
+        let threadId = Option.get model.SelectedThreadId
+
+        model <- fst (update (SetThinkingLevel(threadId, "high")) model)
+        Assert.Equal(Some "high", (requireThread threadId harness.Host).ThinkingLevel)
+        model <- fst (update (SetContextWindow(threadId, 500_000)) model)
+        Assert.Equal(Some 500_000, (requireThread threadId harness.Host).ContextWindowTokens)
+        model <- fst (update (ToggleFastMode threadId) model)
+        Assert.Equal(Some true, (requireThread threadId harness.Host).FastMode)
         view model ignore |> ignore
     }

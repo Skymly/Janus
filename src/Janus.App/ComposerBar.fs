@@ -2,11 +2,122 @@ module Janus.App.ComposerBar
 
 open System
 open Janus.Ahp
+open Janus.Runtime
 
 type Primary =
     | Send
     | Steer
     | Disabled
+
+type WorkModeChoice =
+    { Id: string
+      Label: string
+      Description: string }
+
+let workModeChoices =
+    [ { Id = "code"; Label = "Code"; Description = "Read, edit files, and run commands" }
+      { Id = "plan"; Label = "Plan"; Description = "Inspect workspace and draft a plan (read-only)" }
+      { Id = "ask"; Label = "Ask"; Description = "Answer questions without modifying files (read-only)" } ]
+
+let private defaultWorkMode = List.head workModeChoices
+
+let effectiveWorkMode (thread: Thread) =
+    match thread.WorkMode with
+    | None -> defaultWorkMode
+    | Some id ->
+        workModeChoices
+        |> List.tryFind (fun choice -> String.Equals(choice.Id, id.Trim(), StringComparison.OrdinalIgnoreCase))
+        |> Option.defaultValue defaultWorkMode
+
+let nextWorkMode (currentId: string) =
+    match currentId.Trim().ToLowerInvariant() with
+    | "code" -> workModeChoices[1]
+    | "plan" -> workModeChoices[2]
+    | "ask" -> workModeChoices[0]
+    | _ -> workModeChoices[1]
+
+type ApprovalPolicyChoice =
+    { Id: string
+      Label: string
+      Description: string
+      IsElevated: bool }
+
+let approvalPolicyChoices =
+    [ { Id = "default"; Label = "默认审批"; Description = "写文件、执行命令与调用 MCP 前逐次询问"; IsElevated = false }
+      { Id = "auto"; Label = "自动审批"; Description = "纯规则自动放行安全写入与只读/构建命令，高危操作转人工"; IsElevated = false }
+      { Id = "assist"; Label = "辅助审批"; Description = "由辅助模型评估工具风险，不确定或高危操作转人工"; IsElevated = false }
+      { Id = "bypass"; Label = "完全访问"; Description = "工作区边界内自动放行所有写文件、命令与 MCP 调用"; IsElevated = true } ]
+
+let private defaultApprovalPolicy = List.head approvalPolicyChoices
+
+let effectiveApprovalPolicy (thread: Thread) =
+    match thread.ApprovalPolicy with
+    | None -> defaultApprovalPolicy
+    | Some id ->
+        approvalPolicyChoices
+        |> List.tryFind (fun choice -> String.Equals(choice.Id, id.Trim(), StringComparison.OrdinalIgnoreCase))
+        |> Option.defaultValue defaultApprovalPolicy
+
+let thinkingLevelLabel (level: string) =
+    match level.Trim().ToLowerInvariant() with
+    | "none" | "off" -> "Off"
+    | "minimal" -> "Min"
+    | "low" -> "Low"
+    | "medium" -> "Med"
+    | "high" -> "High"
+    | "xhigh" -> "XHigh"
+    | "max" -> "Max"
+    | other -> other
+
+type ModelControlState =
+    { ThinkingLevels: string list
+      EffectiveThinking: string option
+      ContextOptions: ContextWindowOption list
+      EffectiveContext: ContextWindowOption option
+      FastSupported: bool
+      EffectiveFast: bool
+      FastHint: string option }
+
+let emptyModelControlState =
+    { ThinkingLevels = []
+      EffectiveThinking = None
+      ContextOptions = []
+      EffectiveContext = None
+      FastSupported = false
+      EffectiveFast = false
+      FastHint = None }
+
+let modelControlState (thread: Thread) (descriptors: ModelDescriptor list) =
+    let activeDescriptor =
+        match thread.Model with
+        | Some id ->
+            descriptors
+            |> List.tryFind (fun d -> String.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
+            |> Option.orElseWith (fun () ->
+                Some (ModelDescriptor(id, id, "", ModelCapabilityRegistry.Resolve(null, id))))
+        | None -> List.tryHead descriptors
+    match activeDescriptor with
+    | None -> emptyModelControlState
+    | Some desc ->
+        let caps = desc.Capabilities
+        let requested =
+            ModelOptions(
+                Option.toObj thread.ThinkingLevel,
+                Option.toNullable thread.ContextWindowTokens,
+                Option.toNullable thread.FastMode)
+        let effective = ModelCapabilityRegistry.ResolveEffective(requested, caps)
+        let contextOptions = Array.toList caps.ContextWindows
+        let effectiveContext =
+            contextOptions
+            |> List.tryFind (fun o -> o.Tokens = effective.ContextWindowTokens)
+            |> Option.orElse (List.tryHead contextOptions)
+        { ThinkingLevels = Array.toList caps.ThinkingLevels
+          EffectiveThinking = Option.ofObj effective.ThinkingLevel
+          ContextOptions = contextOptions
+          EffectiveContext = effectiveContext
+          FastSupported = caps.FastSupported
+          EffectiveFast = effective.FastMode
+          FastHint = Option.ofObj caps.FastHint }
 
 type ModelChoice =
     { Id: string option
@@ -69,4 +180,32 @@ let remember (prompt: string) (history: string list) =
 let restore (composer: string) (history: string list) =
     if String.IsNullOrWhiteSpace composer then List.tryHead history
     else None
+
+let placeholder (thread: Thread option) =
+    if canStop thread then
+        "Steer the active turn, or press Ctrl+Enter to queue…"
+    else
+        match thread with
+        | Some t when String.Equals(t.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->
+            match (effectiveWorkMode t).Id with
+            | "ask" -> "Ask a question about the workspace (read-only)…"
+            | "plan" -> "Describe the task to inspect and plan before editing…"
+            | _ -> "Ask Janus to edit, debug, or inspect the workspace…"
+        | _ -> "Ask Janus to edit, debug, or inspect the workspace…"
+
+let canImplementPlan (thread: Thread option) =
+    match thread with
+    | Some t when String.Equals(t.Mode, "coding", StringComparison.OrdinalIgnoreCase) && t.ActiveTurn.IsNone ->
+        if (effectiveWorkMode t).Id <> "plan" then
+            false
+        else
+            t.Turns
+            |> List.rev
+            |> List.tryFind (fun turn -> turn.Status = Completed)
+            |> Option.exists (fun turn ->
+                turn.Items
+                |> List.exists (function
+                    | Plan _ -> true
+                    | _ -> false))
+    | _ -> false
 

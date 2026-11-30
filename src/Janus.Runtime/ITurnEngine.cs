@@ -9,7 +9,12 @@ public sealed record TurnRequest(
     IReadOnlyList<HistoryItem>? History = null,
     bool ForceCompact = false,
     IReadOnlyList<IMcpClient>? ExtraMcp = null,
-    ModelSettings? Model = null)
+    ModelSettings? Model = null,
+    WorkModeDescriptor? WorkMode = null,
+    ApprovalPolicyKind ApprovalPolicy = ApprovalPolicyKind.Default,
+    IApprovalJudge? ApprovalJudge = null,
+    ModelOptions? ModelOptions = null,
+    ModelCapabilities? ModelCapabilities = null)
 {
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
 

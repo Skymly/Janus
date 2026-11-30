@@ -46,6 +46,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         var channel = Channel.CreateUnbounded<RuntimeEvent>();
         var mcp = CombineMcp(request);
         var flush = new SteerFlush();
+        var judge = request.ApprovalJudge
+            ?? (request.ApprovalPolicy == ApprovalPolicyKind.Assist ? new ChatClientApprovalJudge(_client) : null);
         var ctx = new WorkspaceTools(
             request,
             approvals,
@@ -53,7 +55,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             cancellationToken,
             mcp,
             _tools,
-            flush.InvokeAsync);
+            flush.InvokeAsync,
+            judge);
 
         var producer = Task.Run(() => ProduceAsync(request, ctx, mailbox, channel.Writer, flush, cancellationToken), cancellationToken);
 
@@ -75,23 +78,41 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
     {
         try
         {
+            var workMode = request.Mode.Name.Equals("coding", StringComparison.OrdinalIgnoreCase)
+                ? (request.WorkMode ?? WorkModes.Default)
+                : null;
             var tools = new List<AITool>
             {
-                AIFunctionFactory.Create(ctx.ReadFile),
-                AIFunctionFactory.Create(ctx.WriteFileAsync),
-                AIFunctionFactory.Create(ctx.RunCommandAsync),
-                AIFunctionFactory.Create(ctx.UpdatePlanAsync)
+                AIFunctionFactory.Create(ctx.ReadFile)
             };
-            foreach (var binding in await McpCatalog.BindAsync(CombineMcp(request), cancellationToken).ConfigureAwait(false))
+            if (workMode is null || workMode.AllowWriteFile)
             {
-                var captured = binding;
-                tools.Add(AIFunctionFactory.Create(
-                    (string text) => ctx.CallMcpAsync(captured.Server, captured.Name, text),
-                    new AIFunctionFactoryOptions
-                    {
-                        Name = captured.FunctionName,
-                        Description = captured.Tool.Description
-                    }));
+                tools.Add(AIFunctionFactory.Create(ctx.WriteFileAsync));
+            }
+
+            if (workMode is null || workMode.AllowRunCommand)
+            {
+                tools.Add(AIFunctionFactory.Create(ctx.RunCommandAsync));
+            }
+
+            if (workMode is null || workMode.AllowUpdatePlan)
+            {
+                tools.Add(AIFunctionFactory.Create(ctx.UpdatePlanAsync));
+            }
+
+            if (workMode is null || workMode.AllowMcpTools)
+            {
+                foreach (var binding in await McpCatalog.BindAsync(CombineMcp(request), cancellationToken).ConfigureAwait(false))
+                {
+                    var captured = binding;
+                    tools.Add(AIFunctionFactory.Create(
+                        (string text) => ctx.CallMcpAsync(captured.Server, captured.Name, text),
+                        new AIFunctionFactoryOptions
+                        {
+                            Name = captured.FunctionName,
+                            Description = captured.Tool.Description
+                        }));
+                }
             }
 
             var (messages, compaction) = ModelContext.Build(request, compact: _compact);
@@ -122,13 +143,43 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             var maxIterations = _harness.MaxIterations;
             var probe = new ProbeChatClient(new NonDisposingChatClient(_client));
+            var capabilities = request.ModelCapabilities
+                ?? (request.Model is not null ? ModelCapabilityRegistry.Resolve(request.Model.ProviderId, request.Model.Model) : null);
+            var effectiveOptions = capabilities is not null
+                ? ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, capabilities)
+                : null;
+            var chatOptions = new ChatOptions
+            {
+                Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode),
+                Tools = tools
+            };
+            if (effectiveOptions is { ThinkingLevel: { Length: > 0 } level, ThinkingWire: ThinkingWireKind.ReasoningEffort })
+            {
+                chatOptions.Reasoning = new ReasoningOptions { Effort = MapReasoningEffort(level) };
+                chatOptions.AdditionalProperties ??= [];
+                chatOptions.AdditionalProperties["reasoning_effort"] = level;
+            }
+
+            if (effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority })
+            {
+                chatOptions.AdditionalProperties ??= [];
+                chatOptions.AdditionalProperties["service_tier"] = "priority";
+            }
+
+            var contextWindowTokens = _harness.ContextWindowTokens
+                ?? (request.ModelOptions?.ContextWindowTokens is int && effectiveOptions is not null
+                    ? effectiveOptions.ContextWindowTokens
+                    : null);
+            var maxOutputTokens = _harness.MaxOutputTokens
+                ?? (request.ModelOptions?.ContextWindowTokens is int && effectiveOptions is not null
+                    ? effectiveOptions.MaxOutputTokens
+                    : null);
+            var enableInLoopCompaction = _harness.EnableInLoopCompaction
+                || (contextWindowTokens is int cw && cw > 0 && maxOutputTokens is int mo && mo > 0 && cw > mo);
+
             var harnessOptions = new HarnessAgentOptions
             {
-                ChatOptions = new ChatOptions
-                {
-                    Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model)),
-                    Tools = tools
-                },
+                ChatOptions = chatOptions,
                 MaximumIterationsPerRequest = maxIterations,
                 DisableAgentModeProvider = true,
                 DisableTodoProvider = true,
@@ -137,15 +188,15 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 DisableAgentSkillsProvider = true,
                 DisableToolAutoApproval = true,
                 DisableOpenTelemetry = true,
-                DisableCompaction = !_harness.EnableInLoopCompaction
+                DisableCompaction = !enableInLoopCompaction
             };
-            if (_harness.EnableInLoopCompaction)
+            if (enableInLoopCompaction)
             {
-                harnessOptions.MaxContextWindowTokens = _harness.ContextWindowTokens;
-                harnessOptions.MaxOutputTokens = _harness.MaxOutputTokens;
+                harnessOptions.MaxContextWindowTokens = contextWindowTokens;
+                harnessOptions.MaxOutputTokens = maxOutputTokens;
                 harnessOptions.CompactionStrategy = new NotifyingCompactionStrategy(
-                    _harness.ContextWindowTokens!.Value,
-                    _harness.MaxOutputTokens!.Value,
+                    contextWindowTokens!.Value,
+                    maxOutputTokens!.Value,
                     async summary =>
                     {
                         await writer.WriteAsync(
@@ -167,9 +218,22 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             var agentText = new StringBuilder();
             var agentItemId = request.TurnId + ":agent";
+            var reasoningText = new StringBuilder();
+            var reasoningItemId = request.TurnId + ":reasoning";
 
             await foreach (var update in agent.RunStreamingAsync(messages, session, cancellationToken: cancellationToken).ConfigureAwait(false))
             {
+                foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
+                {
+                    if (!string.IsNullOrEmpty(reasoning.Text))
+                    {
+                        reasoningText.Append(reasoning.Text);
+                        await writer.WriteAsync(
+                            new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, reasoningText.ToString()),
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
                 if (string.IsNullOrEmpty(update.Text))
                 {
                     continue;
@@ -246,6 +310,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             await client.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    private static ReasoningEffort MapReasoningEffort(string level) => level.Trim().ToLowerInvariant() switch
+    {
+        "none" or "off" => ReasoningEffort.None,
+        "minimal" or "low" => ReasoningEffort.Low,
+        "medium" => ReasoningEffort.Medium,
+        "high" => ReasoningEffort.High,
+        "xhigh" or "max" => ReasoningEffort.ExtraHigh,
+        _ => ReasoningEffort.Medium
+    };
 
     private sealed class SteerFlush
     {

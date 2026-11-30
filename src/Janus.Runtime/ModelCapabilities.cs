@@ -1,0 +1,483 @@
+namespace Janus.Runtime;
+
+public enum ThinkingWireKind
+{
+    None,
+    ReasoningEffort,
+    DeepSeekThinking
+}
+
+public enum FastWireKind
+{
+    None,
+    ServiceTierPriority,
+    ModelVariantSwap
+}
+
+public sealed record ContextWindowOption(int Tokens, string Label, string? Hint = null);
+
+public sealed record ModelCapabilities(
+    string[] ThinkingLevels,
+    string? DefaultThinkingLevel,
+    ThinkingWireKind ThinkingWire,
+    bool RequiresReasoningReplay,
+    int DefaultContextWindowTokens,
+    int MaxOutputTokens,
+    ContextWindowOption[] ContextWindows,
+    bool FastSupported,
+    FastWireKind FastWire,
+    string? FastModelId,
+    string? FastHint);
+
+public sealed record ModelCapabilityOverrides(
+    string[]? ThinkingLevels = null,
+    string? DefaultThinkingLevel = null,
+    ThinkingWireKind? ThinkingWire = null,
+    bool? RequiresReasoningReplay = null,
+    int? DefaultContextWindowTokens = null,
+    int? MaxOutputTokens = null,
+    ContextWindowOption[]? ContextWindows = null,
+    bool? FastSupported = null,
+    FastWireKind? FastWire = null,
+    string? FastModelId = null,
+    string? FastHint = null);
+
+public sealed record ModelDescriptor(
+    string Id,
+    string DisplayName,
+    string ProviderId,
+    ModelCapabilities Capabilities);
+
+public sealed record ModelOptions(
+    string? ThinkingLevel = null,
+    int? ContextWindowTokens = null,
+    bool? FastMode = null);
+
+public sealed record EffectiveModelOptions(
+    string? ThinkingLevel,
+    int ContextWindowTokens,
+    int MaxOutputTokens,
+    bool FastMode,
+    string? FastModelId,
+    ThinkingWireKind ThinkingWire,
+    FastWireKind FastWire);
+
+public static class ModelCapabilityRegistry
+{
+    private static readonly Dictionary<string, int> CanonicalThinkingRanks = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["off"] = 0,
+        ["none"] = 0,
+        ["minimal"] = 1,
+        ["low"] = 2,
+        ["medium"] = 3,
+        ["high"] = 4,
+        ["xhigh"] = 5,
+        ["max"] = 6
+    };
+
+    public static bool IsCanonicalThinkingLevel(string? level) =>
+        !string.IsNullOrWhiteSpace(level) && CanonicalThinkingRanks.ContainsKey(level.Trim());
+
+    public static string FormatTokens(int tokens)
+    {
+        if (tokens is 1_000_000 or 1_047_576 or 1_048_576 or 1_050_000)
+        {
+            return "1M";
+        }
+
+        if (tokens == 262_144)
+        {
+            return "256K";
+        }
+
+        if (tokens == 131_072)
+        {
+            return "128K";
+        }
+
+        if (tokens >= 1_000_000 && tokens % 1_000_000 == 0)
+        {
+            return (tokens / 1_000_000) + "M";
+        }
+
+        if (tokens >= 1_000)
+        {
+            return (tokens / 1_000) + "K";
+        }
+
+        return tokens.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public static ModelCapabilities Resolve(string? providerId, string modelId, ModelCapabilityOverrides? overrides = null)
+    {
+        var bare = BareModelId(modelId);
+        var baseline = MatchPreset(bare);
+        return ApplyOverrides(baseline, overrides);
+    }
+
+    public static EffectiveModelOptions ResolveEffective(ModelOptions? requested, ModelCapabilities caps)
+    {
+        var thinking = ResolveThinking(requested?.ThinkingLevel, caps);
+        var contextWindow = ResolveContextWindow(requested?.ContextWindowTokens, caps);
+        var fastMode = caps.FastSupported && (requested?.FastMode ?? false);
+        var fastModelId = fastMode && caps.FastWire == FastWireKind.ModelVariantSwap && !string.IsNullOrWhiteSpace(caps.FastModelId)
+            ? caps.FastModelId
+            : null;
+        return new EffectiveModelOptions(
+            thinking,
+            contextWindow,
+            caps.MaxOutputTokens,
+            fastMode,
+            fastModelId,
+            caps.ThinkingWire,
+            caps.FastWire);
+    }
+
+    private static ModelCapabilities MatchPreset(string bareModelId)
+    {
+        if (bareModelId.StartsWith("gpt-5.4-mini", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["none", "low", "medium", "high"],
+                DefaultThinkingLevel: "none",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 400_000,
+                MaxOutputTokens: 128_000,
+                ContextWindows: [new ContextWindowOption(400_000, "400K")],
+                FastSupported: true,
+                FastWire: FastWireKind.ServiceTierPriority,
+                FastModelId: null,
+                FastHint: "Priority");
+        }
+
+        if (bareModelId.StartsWith("gpt-5.6", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("gpt-6", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["none", "low", "medium", "high", "xhigh", "max"],
+                DefaultThinkingLevel: "medium",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 1_050_000,
+                MaxOutputTokens: 128_000,
+                ContextWindows: [new ContextWindowOption(1_050_000, "1M")],
+                FastSupported: true,
+                FastWire: FastWireKind.ServiceTierPriority,
+                FastModelId: null,
+                FastHint: "Priority");
+        }
+
+        if (bareModelId.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("o3", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("o4", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["low", "medium", "high", "xhigh"],
+                DefaultThinkingLevel: "medium",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 400_000,
+                MaxOutputTokens: 32_768,
+                ContextWindows: [new ContextWindowOption(400_000, "400K")],
+                FastSupported: true,
+                FastWire: FastWireKind.ServiceTierPriority,
+                FastModelId: null,
+                FastHint: "Priority");
+        }
+
+        if (bareModelId.StartsWith("grok-4.7", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("grok-4", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["low", "medium", "high", "xhigh"],
+                DefaultThinkingLevel: "high",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 200_000,
+                MaxOutputTokens: 32_768,
+                ContextWindows:
+                [
+                    new ContextWindowOption(200_000, "200K", "标准"),
+                    new ContextWindowOption(500_000, "500K", "2x 长上下文")
+                ],
+                FastSupported: true,
+                FastWire: FastWireKind.ServiceTierPriority,
+                FastModelId: null,
+                FastHint: "2x");
+        }
+
+        if (bareModelId.StartsWith("claude-", StringComparison.OrdinalIgnoreCase))
+        {
+            var fast = bareModelId.Contains("opus", StringComparison.OrdinalIgnoreCase)
+                || bareModelId.Contains("sonnet", StringComparison.OrdinalIgnoreCase);
+            return new ModelCapabilities(
+                ThinkingLevels: ["off", "low", "medium", "high", "max"],
+                DefaultThinkingLevel: "medium",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 200_000,
+                MaxOutputTokens: 32_768,
+                ContextWindows:
+                [
+                    new ContextWindowOption(200_000, "200K", "标准"),
+                    new ContextWindowOption(1_000_000, "1M", "长上下文")
+                ],
+                FastSupported: fast,
+                FastWire: fast ? FastWireKind.ServiceTierPriority : FastWireKind.None,
+                FastModelId: null,
+                FastHint: fast ? "Fast" : null);
+        }
+
+        if (bareModelId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["off", "low", "medium", "high"],
+                DefaultThinkingLevel: "medium",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 1_000_000,
+                MaxOutputTokens: 65_536,
+                ContextWindows: [new ContextWindowOption(1_000_000, "1M")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
+        if (bareModelId.StartsWith("deepseek-v4", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.Equals("deepseek-flash", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: [],
+                DefaultThinkingLevel: null,
+                ThinkingWire: ThinkingWireKind.DeepSeekThinking,
+                RequiresReasoningReplay: true,
+                DefaultContextWindowTokens: 1_000_000,
+                MaxOutputTokens: 384_000,
+                ContextWindows: [new ContextWindowOption(1_000_000, "1M")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
+        if (bareModelId.StartsWith("deepseek-", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: [],
+                DefaultThinkingLevel: null,
+                ThinkingWire: ThinkingWireKind.DeepSeekThinking,
+                RequiresReasoningReplay: true,
+                DefaultContextWindowTokens: 128_000,
+                MaxOutputTokens: 8_192,
+                ContextWindows: [new ContextWindowOption(128_000, "128K")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
+        if (bareModelId.Equals("hy3", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["none", "low", "high"],
+                DefaultThinkingLevel: "none",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 256_000,
+                MaxOutputTokens: 128_000,
+                ContextWindows: [new ContextWindowOption(256_000, "256K")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
+        if (bareModelId.StartsWith("hy4", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["none", "high"],
+                DefaultThinkingLevel: "none",
+                ThinkingWire: ThinkingWireKind.ReasoningEffort,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 1_048_576,
+                MaxOutputTokens: 65_536,
+                ContextWindows: [new ContextWindowOption(1_048_576, "1M")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
+        if (bareModelId.StartsWith("gpt-4.1", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: [],
+                DefaultThinkingLevel: null,
+                ThinkingWire: ThinkingWireKind.None,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 1_047_576,
+                MaxOutputTokens: 32_768,
+                ContextWindows: [new ContextWindowOption(1_047_576, "1M")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
+        return new ModelCapabilities(
+            ThinkingLevels: [],
+            DefaultThinkingLevel: null,
+            ThinkingWire: ThinkingWireKind.None,
+            RequiresReasoningReplay: false,
+            DefaultContextWindowTokens: 0,
+            MaxOutputTokens: 0,
+            ContextWindows: [],
+            FastSupported: false,
+            FastWire: FastWireKind.None,
+            FastModelId: null,
+            FastHint: null);
+    }
+
+    private static ModelCapabilities ApplyOverrides(ModelCapabilities baseline, ModelCapabilityOverrides? overrides)
+    {
+        if (overrides is null)
+        {
+            return baseline;
+        }
+
+        var thinkingLevels = overrides.ThinkingLevels is { Length: > 0 } customLevels
+            ? customLevels.Where(IsCanonicalThinkingLevel).Select(l => l.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+            : baseline.ThinkingLevels;
+        var thinkingWire = overrides.ThinkingWire
+            ?? (thinkingLevels.Length > 0 && baseline.ThinkingWire == ThinkingWireKind.None
+                ? ThinkingWireKind.ReasoningEffort
+                : baseline.ThinkingWire);
+        var defaultThinking = overrides.DefaultThinkingLevel is not null
+            ? (thinkingLevels.FirstOrDefault(l => string.Equals(l, overrides.DefaultThinkingLevel.Trim(), StringComparison.OrdinalIgnoreCase)) ?? thinkingLevels.FirstOrDefault())
+            : (baseline.DefaultThinkingLevel is not null && thinkingLevels.Contains(baseline.DefaultThinkingLevel, StringComparer.OrdinalIgnoreCase)
+                ? baseline.DefaultThinkingLevel
+                : thinkingLevels.FirstOrDefault());
+        var requiresReplay = overrides.RequiresReasoningReplay ?? baseline.RequiresReasoningReplay;
+
+        var contextWindows = overrides.ContextWindows is { Length: > 0 } customWindows
+            ? customWindows
+            : baseline.ContextWindows;
+        var defaultContext = overrides.DefaultContextWindowTokens is int customDefault && customDefault > 0
+            ? customDefault
+            : (contextWindows.Any(o => o.Tokens == baseline.DefaultContextWindowTokens)
+                ? baseline.DefaultContextWindowTokens
+                : (contextWindows.Length > 0 ? contextWindows[0].Tokens : 0));
+        var maxOutput = overrides.MaxOutputTokens is int customOut && customOut > 0
+            ? customOut
+            : baseline.MaxOutputTokens;
+
+        var fastModelId = overrides.FastModelId ?? baseline.FastModelId;
+        var fastWire = overrides.FastWire
+            ?? (!string.IsNullOrWhiteSpace(fastModelId)
+                ? FastWireKind.ModelVariantSwap
+                : baseline.FastWire);
+        var fastSupported = overrides.FastSupported
+            ?? (!string.IsNullOrWhiteSpace(fastModelId) || fastWire != FastWireKind.None || baseline.FastSupported);
+        if (fastSupported && fastWire == FastWireKind.None)
+        {
+            fastWire = FastWireKind.ServiceTierPriority;
+        }
+        else if (!fastSupported)
+        {
+            fastWire = FastWireKind.None;
+        }
+
+        var fastHint = overrides.FastHint ?? baseline.FastHint;
+
+        return new ModelCapabilities(
+            thinkingLevels,
+            defaultThinking,
+            thinkingWire,
+            requiresReplay,
+            defaultContext,
+            maxOutput,
+            contextWindows,
+            fastSupported,
+            fastWire,
+            fastModelId,
+            fastHint);
+    }
+
+    private static string? ResolveThinking(string? requested, ModelCapabilities caps)
+    {
+        if (caps.RequiresReasoningReplay || caps.ThinkingLevels.Length == 0)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(requested))
+        {
+            return caps.DefaultThinkingLevel ?? caps.ThinkingLevels[0];
+        }
+
+        var trimmed = requested.Trim();
+        foreach (var level in caps.ThinkingLevels)
+        {
+            if (string.Equals(level, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return level;
+            }
+        }
+
+        if (!CanonicalThinkingRanks.TryGetValue(trimmed, out var targetRank))
+        {
+            return caps.DefaultThinkingLevel ?? caps.ThinkingLevels[0];
+        }
+
+        string? bestLower = null;
+        var bestLowerRank = int.MinValue;
+        string? lowestSupported = null;
+        var lowestRank = int.MaxValue;
+
+        foreach (var candidate in caps.ThinkingLevels)
+        {
+            if (!CanonicalThinkingRanks.TryGetValue(candidate, out var rank))
+            {
+                continue;
+            }
+
+            if (rank < lowestRank)
+            {
+                lowestRank = rank;
+                lowestSupported = candidate;
+            }
+
+            if (rank <= targetRank && rank > bestLowerRank)
+            {
+                bestLowerRank = rank;
+                bestLower = candidate;
+            }
+        }
+
+        return bestLower ?? lowestSupported ?? caps.DefaultThinkingLevel ?? caps.ThinkingLevels[0];
+    }
+
+    private static int ResolveContextWindow(int? requested, ModelCapabilities caps)
+    {
+        if (requested is int tokens && caps.ContextWindows.Any(option => option.Tokens == tokens))
+        {
+            return tokens;
+        }
+
+        return caps.DefaultContextWindowTokens;
+    }
+
+    private static string BareModelId(string modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            return string.Empty;
+        }
+
+        var slash = modelId.IndexOf('/');
+        return slash >= 0 && slash + 1 < modelId.Length ? modelId[(slash + 1)..].Trim() : modelId.Trim();
+    }
+}

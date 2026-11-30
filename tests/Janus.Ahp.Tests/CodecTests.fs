@@ -47,3 +47,94 @@ let itemDtoRoundtripsQueueToolCallAndPlan () =
     match Codec.ofDto (Codec.toDto (ThreadPromptQueued("t1", "next please"))) with
     | ThreadPromptQueued("t1", "next please") -> ()
     | other -> failwithf "queue: %A" other
+
+[<Fact>]
+let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
+    match Codec.ofDto (Codec.toDto (ThreadWorkModeSet("t1", Some "ask"))) with
+    | ThreadWorkModeSet("t1", Some "ask") -> ()
+    | other -> failwithf "action: %A" other
+
+    match Codec.ofDto (Codec.toDto (ThreadWorkModeSet("t1", None))) with
+    | ThreadWorkModeSet("t1", None) -> ()
+    | other -> failwithf "clear action: %A" other
+
+    let session =
+        Reducer.replay
+            [ ThreadCreated("t1", "Work", "ws", "coding")
+              ThreadWorkModeSet("t1", Some "plan") ]
+    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
+    Assert.Equal(Some "plan", (Option.get (roundtripped.TryThread "t1")).WorkMode)
+
+    let legacyDto =
+        { Codec.emptySessionDto with
+            Threads =
+                [| { Id = "legacy"
+                     Title = "Old"
+                     Workspace = "ws"
+                     Mode = "coding"
+                     WorkMode = null
+                     ApprovalPolicy = null
+                     Model = null
+                     ThinkingLevel = null
+                     ContextWindowTokens = System.Nullable()
+                     FastMode = System.Nullable()
+                     Pinned = false
+                     Archived = false
+                     ForkedFrom = null
+                     QueuedText = ""
+                     QueuedTexts = [||]
+                     McpName = ""
+                     McpCommand = ""
+                     McpArgs = ""
+                     McpBindings = [||]
+                     ForgottenKinds = [||]
+                     Turns = [||] } |] }
+    let legacySession = Codec.sessionFromDto legacyDto
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).WorkMode)
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ApprovalPolicy)
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ThinkingLevel)
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ContextWindowTokens)
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).FastMode)
+
+[<Fact>]
+let threadApprovalPolicyAndEvaluatedStatusesRoundtripCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadApprovalPolicySet("t1", Some "assist"))) with
+    | ThreadApprovalPolicySet("t1", Some "assist") -> ()
+    | other -> failwithf "action: %A" other
+
+    match Codec.ofDto (Codec.toDto (ThreadApprovalPolicySet("t1", None))) with
+    | ThreadApprovalPolicySet("t1", None) -> ()
+    | other -> failwithf "clear action: %A" other
+
+    for status in [ ApprovalStatus.AutoApproved; ApprovalStatus.AssistApproved ] do
+        let approval = Approval("ap1", "ap1", "WriteFile", "Write a.txt", status)
+        match Codec.itemFromDto (Codec.itemToDto approval) with
+        | Approval("ap1", "ap1", "WriteFile", "Write a.txt", decoded) -> Assert.Equal(status, decoded)
+        | other -> failwithf "approval: %A" other
+
+    let session =
+        Reducer.replay
+            [ ThreadCreated("t1", "Work", "ws", "coding")
+              ThreadApprovalPolicySet("t1", Some "bypass") ]
+    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
+    Assert.Equal(Some "bypass", (Option.get (roundtripped.TryThread "t1")).ApprovalPolicy)
+
+[<Fact>]
+let threadModelOptionsRoundtripCodec () =
+    match Codec.ofDto (Codec.toDto (ThreadModelOptionsSet("t1", Some "high", Some 500_000, Some true))) with
+    | ThreadModelOptionsSet("t1", Some "high", Some 500_000, Some true) -> ()
+    | other -> failwithf "action: %A" other
+
+    match Codec.ofDto (Codec.toDto (ThreadModelOptionsSet("t1", None, None, None))) with
+    | ThreadModelOptionsSet("t1", None, None, None) -> ()
+    | other -> failwithf "clear action: %A" other
+
+    let session =
+        Reducer.replay
+            [ ThreadCreated("t1", "Work", "ws", "coding")
+              ThreadModelOptionsSet("t1", Some "xhigh", Some 500_000, Some true) ]
+    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
+    let thread = Option.get (roundtripped.TryThread "t1")
+    Assert.Equal(Some "xhigh", thread.ThinkingLevel)
+    Assert.Equal(Some 500_000, thread.ContextWindowTokens)
+    Assert.Equal(Some true, thread.FastMode)

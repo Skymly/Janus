@@ -122,7 +122,12 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   Title = title
                   Workspace = workspace
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
+                  WorkMode = None
+                  ApprovalPolicy = None
                   Model = None
+                  ThinkingLevel = None
+                  ContextWindowTokens = None
+                  FastMode = None
                   Pinned = false
                   Archived = false
                   ForkedFrom = None
@@ -242,7 +247,12 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Title = source.Title
                               Workspace = source.Workspace
                               Mode = source.Mode
+                              WorkMode = source.WorkMode
+                              ApprovalPolicy = source.ApprovalPolicy
                               Model = source.Model
+                              ThinkingLevel = source.ThinkingLevel
+                              ContextWindowTokens = source.ContextWindowTokens
+                              FastMode = source.FastMode
                               Pinned = false
                               Archived = false
                               ForkedFrom = Some sourceThreadId
@@ -305,11 +315,38 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             else
                 Ok(replaceThread session { thread with Title = cleaned }))
 
+    | ThreadWorkModeSet(threadId, workMode) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            if thread.WorkMode = workMode then session
+            else replaceThread session { thread with WorkMode = workMode })
+
+    | ThreadApprovalPolicySet(threadId, approvalPolicy) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            if thread.ApprovalPolicy = approvalPolicy then session
+            else replaceThread session { thread with ApprovalPolicy = approvalPolicy })
+
     | ThreadModelSet(threadId, modelId) ->
         requireThread session threadId
         |> Result.map (fun thread ->
             if thread.Model = modelId then session
             else replaceThread session { thread with Model = modelId })
+
+    | ThreadModelOptionsSet(threadId, thinkingLevel, contextWindowTokens, fastMode) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            if thread.ThinkingLevel = thinkingLevel
+               && thread.ContextWindowTokens = contextWindowTokens
+               && thread.FastMode = fastMode then
+                session
+            else
+                replaceThread
+                    session
+                    { thread with
+                        ThinkingLevel = thinkingLevel
+                        ContextWindowTokens = contextWindowTokens
+                        FastMode = fastMode })
 
     | ThreadPinnedSet(threadId, pinned) ->
         requireThread session threadId

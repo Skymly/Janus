@@ -14,7 +14,12 @@ let private thread title mode =
       Title = title
       Workspace = "ws"
       Mode = mode
+      WorkMode = None
+      ApprovalPolicy = None
       Model = None
+      ThinkingLevel = None
+      ContextWindowTokens = None
+      FastMode = None
       Pinned = false
       Archived = false
       ForkedFrom = None
@@ -345,5 +350,36 @@ let renameCommandUsesStartRenameAndDoesNotCallHost () =
         Assert.Equal(Some threadId, model.RenamingId)
         Assert.Equal("Alpha", model.TitleDraft)
         view model ignore |> ignore
+    }
+
+[<Fact>]
+let newThreadDoesNotInheritSelectedThreadTitle () =
+    task {
+        use harness = new Harness("janus-new-title-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let firstId = Option.get model.SelectedThreadId
+        model <- { model with TitleDraft = "写一个单文件html俄罗斯方块" }
+        model <- fst (update SetTitle model)
+        Assert.Equal("写一个单文件html俄罗斯方块", (requireThread firstId model.Client).Title)
+
+        // Re-init as on app startup / thread selection, where TitleDraft holds the selected thread's title.
+        let mutable reopened, _ = init harness.Host harness.Workspace
+        Assert.Equal("写一个单文件html俄罗斯方块", reopened.TitleDraft)
+
+        reopened <- fst (update NewThread reopened)
+        let secondId = Option.get reopened.SelectedThreadId
+        Assert.Equal("Thread", (requireThread secondId reopened.Client).Title)
+
+        reopened <- fst (update (SelectThread firstId) reopened)
+        reopened <- fst (update (NewThreadInWorkspace harness.Workspace) reopened)
+        let thirdId = Option.get reopened.SelectedThreadId
+        Assert.Equal("Thread", (requireThread thirdId reopened.Client).Title)
+
+        reopened <- fst (update (SetWorkMode(thirdId, "ask")) reopened)
+        reopened <- { reopened with Composer = "Explain workspace structure" }
+        reopened <- fst (update Send reopened)
+        do! waitFor (System.TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn thirdId))
+        Assert.Equal("Explain workspace structure", (requireThread thirdId reopened.Client).Title)
     }
 
