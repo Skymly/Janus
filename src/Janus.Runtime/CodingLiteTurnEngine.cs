@@ -1,10 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
-using Microsoft.Agents.AI;
-using Microsoft.Agents.AI.Compaction;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging;
 
 namespace Janus.Runtime;
 
@@ -45,7 +42,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
         var channel = Channel.CreateUnbounded<RuntimeEvent>();
         var mcp = CombineMcp(request);
-        var flush = new SteerFlush();
         var judge = request.ApprovalJudge
             ?? (request.ApprovalPolicy == ApprovalPolicyKind.Assist ? new ChatClientApprovalJudge(_client) : null);
         var ctx = new WorkspaceTools(
@@ -55,12 +51,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             cancellationToken,
             mcp,
             _tools,
-            flush.InvokeAsync,
-            judge);
+            judge: judge);
 
-        var producer = Task.Run(() => ProduceAsync(request, ctx, mailbox, channel.Writer, flush, cancellationToken), cancellationToken);
+        var producer = Task.Run(() => ProduceAsync(request, ctx, mailbox, channel.Writer, cancellationToken));
 
-        await foreach (var ev in channel.Reader.ReadAllAsync(cancellationToken))
+        await foreach (var ev in channel.Reader.ReadAllAsync())
         {
             yield return ev;
         }
@@ -73,11 +68,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         WorkspaceTools ctx,
         SteerMailbox mailbox,
         ChannelWriter<RuntimeEvent> writer,
-        SteerFlush flush,
         CancellationToken cancellationToken)
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var workMode = request.Mode.Name.Equals("coding", StringComparison.OrdinalIgnoreCase)
                 ? (request.WorkMode ?? WorkModes.Default)
                 : null;
@@ -130,7 +125,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         (messages, compaction) = ModelContext.Build(request, summary, _compact);
                     }
                 }
-                catch (Exception)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // Keep full prefix; do not compact.
                 }
@@ -142,7 +137,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             }
 
             var maxIterations = _harness.MaxIterations;
-            var probe = new ProbeChatClient(new NonDisposingChatClient(_client));
             var capabilities = request.ModelCapabilities
                 ?? (request.Model is not null ? ModelCapabilityRegistry.Resolve(request.Model.ProviderId, request.Model.Model) : null);
             var effectiveOptions = capabilities is not null
@@ -166,104 +160,96 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 chatOptions.AdditionalProperties["service_tier"] = "priority";
             }
 
-            var contextWindowTokens = _harness.ContextWindowTokens
-                ?? (request.ModelOptions?.ContextWindowTokens is int && effectiveOptions is not null
-                    ? effectiveOptions.ContextWindowTokens
-                    : null);
-            var maxOutputTokens = _harness.MaxOutputTokens
-                ?? (request.ModelOptions?.ContextWindowTokens is int && effectiveOptions is not null
-                    ? effectiveOptions.MaxOutputTokens
-                    : null);
-            var enableInLoopCompaction = _harness.EnableInLoopCompaction
-                || (contextWindowTokens is int cw && cw > 0 && maxOutputTokens is int mo && mo > 0 && cw > mo);
-
-            var harnessOptions = new HarnessAgentOptions
-            {
-                ChatOptions = chatOptions,
-                MaximumIterationsPerRequest = maxIterations,
-                DisableAgentModeProvider = true,
-                DisableTodoProvider = true,
-                DisableWebSearch = true,
-                DisableFileMemory = true,
-                DisableAgentSkillsProvider = true,
-                DisableToolAutoApproval = true,
-                DisableOpenTelemetry = true,
-                DisableCompaction = !enableInLoopCompaction
-            };
-            if (enableInLoopCompaction)
-            {
-                harnessOptions.MaxContextWindowTokens = contextWindowTokens;
-                harnessOptions.MaxOutputTokens = maxOutputTokens;
-                harnessOptions.CompactionStrategy = new NotifyingCompactionStrategy(
-                    contextWindowTokens!.Value,
-                    maxOutputTokens!.Value,
-                    async summary =>
-                    {
-                        await writer.WriteAsync(
-                            new CompactionEvent(
-                                request.ThreadId,
-                                request.TurnId,
-                                request.TurnId + ":compaction-loop",
-                                summary,
-                                request.TurnId),
-                            cancellationToken).ConfigureAwait(false);
-                    });
-            }
-
-            var agent = probe.AsHarnessAgent(harnessOptions);
-            var session = await agent.CreateSessionAsync(cancellationToken).ConfigureAwait(false);
-            var injector = RequireInjector(agent);
-            flush.Bind(() => EnqueueSteerAsync(mailbox, injector, session, cancellationToken));
-            await EnqueueSteerAsync(mailbox, injector, session, cancellationToken).ConfigureAwait(false);
-
             var agentText = new StringBuilder();
             var agentItemId = request.TurnId + ":agent";
             var reasoningText = new StringBuilder();
             var reasoningItemId = request.TurnId + ":reasoning";
-
-            await foreach (var update in agent.RunStreamingAsync(messages, session, cancellationToken: cancellationToken).ConfigureAwait(false))
+            var functions = tools.OfType<AIFunction>().ToDictionary(tool => tool.Name, StringComparer.Ordinal);
+            var iteration = 0;
+            var contextWindow = _harness.ContextWindowTokens ?? effectiveOptions?.ContextWindowTokens;
+            var maxOutput = _harness.MaxOutputTokens ?? effectiveOptions?.MaxOutputTokens;
+            var inputBudget = contextWindow is > 0 && maxOutput is > 0 && contextWindow > maxOutput ? contextWindow.Value - maxOutput.Value : 0;
+            var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
+            var turnPrompt = messages[^1];
+            while (iteration < maxIterations)
             {
-                foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
+                iteration++;
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var text in mailbox.Drain())
                 {
-                    if (!string.IsNullOrEmpty(reasoning.Text))
+                    messages.Add(new ChatMessage(ChatRole.User, text));
+                }
+
+                if (inputBudget > 0 && LoopCompaction.Trim(messages, turnPrompt, inputBudget - fixedTokens) is { } summary)
+                {
+                    await writer.WriteAsync(
+                        new CompactionEvent(request.ThreadId, request.TurnId, request.TurnId + ":compaction-loop", summary, request.TurnId),
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                var updates = new List<ChatResponseUpdate>();
+                await foreach (var update in _client.GetStreamingResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    updates.Add(update);
+                    foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
                     {
-                        reasoningText.Append(reasoning.Text);
+                        if (!string.IsNullOrEmpty(reasoning.Text))
+                        {
+                            reasoningText.Append(reasoning.Text);
+                            await writer.WriteAsync(
+                                new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, reasoningText.ToString()),
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(update.Text))
+                    {
+                        continue;
+                    }
+
+                    agentText.Append(update.Text);
+                    await writer.WriteAsync(
+                        new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, agentText.ToString()),
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                var response = updates.ToChatResponse();
+                if (!response.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Any())
+                {
+                    if (agentText.Length == 0)
+                    {
                         await writer.WriteAsync(
-                            new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, reasoningText.ToString()),
+                            new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, "Turn finished."),
                             cancellationToken).ConfigureAwait(false);
                     }
+
+                    await writer.WriteAsync(new TurnCompletedEvent(request.ThreadId, request.TurnId), cancellationToken).ConfigureAwait(false);
+                    return;
                 }
 
-                if (string.IsNullOrEmpty(update.Text))
+                if (iteration == maxIterations)
                 {
-                    continue;
+                    break;
                 }
 
-                agentText.Append(update.Text);
-                await writer.WriteAsync(
-                    new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, agentText.ToString()),
-                    cancellationToken).ConfigureAwait(false);
+                foreach (var message in response.Messages)
+                {
+                    messages.Add(message);
+                    foreach (var call in message.Contents.OfType<FunctionCallContent>())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var result = await InvokeToolAsync(functions, call, cancellationToken).ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent(call.CallId, result)]));
+                    }
+                }
             }
 
-            if (probe.SampleCount >= maxIterations && probe.LastHadFunctionCall)
-            {
-                await writer.WriteAsync(
-                    new TurnFailedEvent(
-                        request.ThreadId,
-                        request.TurnId,
-                        "Harness exceeded max iterations (" + maxIterations + ")."),
-                    cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            if (agentText.Length == 0)
-            {
-                await writer.WriteAsync(
-                    new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, "Turn finished."),
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            await writer.WriteAsync(new TurnCompletedEvent(request.ThreadId, request.TurnId), cancellationToken).ConfigureAwait(false);
+            await writer.WriteAsync(
+                new TurnFailedEvent(request.ThreadId, request.TurnId, $"Turn exceeded max iterations ({maxIterations})."),
+                cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -321,142 +307,29 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         _ => ReasoningEffort.Medium
     };
 
-    private sealed class SteerFlush
-    {
-        private Func<Task>? _target;
-
-        public void Bind(Func<Task> target) => _target = target;
-
-        public Task InvokeAsync() => _target is null ? Task.CompletedTask : _target();
-    }
-
-    private static MessageInjectingChatClient RequireInjector(AIAgent agent)
-    {
-        if (agent.GetService<MessageInjectingChatClient>() is { } direct)
-        {
-            return direct;
-        }
-
-        if (agent.GetService<IChatClient>() is { } pipeline
-            && pipeline.GetService(typeof(MessageInjectingChatClient), null) is MessageInjectingChatClient nested)
-        {
-            return nested;
-        }
-
-        throw new InvalidOperationException("HarnessAgent did not expose MessageInjectingChatClient.");
-    }
-
-    private static async Task EnqueueSteerAsync(
-        SteerMailbox mailbox,
-        MessageInjectingChatClient injector,
-        AgentSession session,
+    private static async ValueTask<object?> InvokeToolAsync(
+        IReadOnlyDictionary<string, AIFunction> functions,
+        FunctionCallContent call,
         CancellationToken cancellationToken)
     {
-        var drained = mailbox.Drain();
-        if (drained.Count == 0)
+        try
         {
-            return;
-        }
-
-        await injector.EnqueueMessagesAsync(
-            session,
-            drained.Select(text => new ChatMessage(ChatRole.User, text)).ToList(),
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    private sealed class NonDisposingChatClient : DelegatingChatClient
-    {
-        public NonDisposingChatClient(IChatClient inner) : base(inner)
-        {
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-        }
-    }
-
-    private sealed class ProbeChatClient : DelegatingChatClient
-    {
-        public ProbeChatClient(IChatClient inner) : base(inner)
-        {
-        }
-
-        public int SampleCount;
-        public bool LastHadFunctionCall;
-
-        public override async Task<ChatResponse> GetResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-        {
-            var response = await base.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
-            SampleCount++;
-            LastHadFunctionCall = response.Messages
-                .SelectMany(message => message.Contents)
-                .OfType<FunctionCallContent>()
-                .Any();
-            return response;
-        }
-
-        public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            [EnumeratorCancellation] CancellationToken cancellationToken = default)
-        {
-            SampleCount++;
-            LastHadFunctionCall = false;
-            await foreach (var update in base.GetStreamingResponseAsync(messages, options, cancellationToken).ConfigureAwait(false))
+            if (call.Exception is not null)
             {
-                if (update.Contents.OfType<FunctionCallContent>().Any())
-                {
-                    LastHadFunctionCall = true;
-                }
-
-                yield return update;
-            }
-        }
-    }
-
-#pragma warning disable MAAI001
-    private sealed class NotifyingCompactionStrategy : CompactionStrategy
-    {
-        private readonly CompactionStrategy _inner;
-        private readonly Func<string, Task> _emit;
-        private int _emitted;
-
-        public NotifyingCompactionStrategy(int maxContextWindowTokens, int maxOutputTokens, Func<string, Task> emit)
-            : base(CompactionTriggers.Always)
-        {
-            _inner = new ContextWindowCompactionStrategy(maxContextWindowTokens, maxOutputTokens);
-            _emit = emit;
-        }
-
-        protected override async ValueTask<bool> CompactCoreAsync(
-            CompactionMessageIndex index,
-            ILogger logger,
-            CancellationToken cancellationToken)
-        {
-            var compacted = await _inner.CompactAsync(index, logger, cancellationToken).ConfigureAwait(false);
-            if (!compacted || Interlocked.Exchange(ref _emitted, 1) != 0)
-            {
-                return compacted;
+                throw call.Exception;
             }
 
-            var summary = string.Join(
-                "\n",
-                index.Groups
-                    .Where(group => group.Kind == CompactionGroupKind.Summary && !group.IsExcluded)
-                    .SelectMany(group => group.Messages)
-                    .Select(message => message.Text)
-                    .Where(text => !string.IsNullOrWhiteSpace(text)));
-            if (string.IsNullOrWhiteSpace(summary))
+            if (!functions.TryGetValue(call.Name, out var function))
             {
-                summary = "Compacted in-loop.";
+                return $"Error calling {call.Name}: Unknown function.";
             }
 
-            await _emit(summary).ConfigureAwait(false);
-            return true;
+            var arguments = call.Arguments is null ? new AIFunctionArguments() : new AIFunctionArguments(call.Arguments);
+            return await function.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return $"Error calling {call.Name}: {ex.Message}";
         }
     }
-#pragma warning restore MAAI001
 }
