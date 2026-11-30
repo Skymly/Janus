@@ -1,0 +1,616 @@
+namespace Janus.App.Tests
+
+open System
+open System.IO
+open System.Threading
+open Avalonia.Controls
+open Avalonia.Interactivity
+open Avalonia.FuncUI.Types
+open Avalonia.FuncUI.VirtualDom
+open Avalonia.Threading
+open Xunit
+open Xunit.Abstractions
+open Xunit.Sdk
+open Janus.Ahp
+open Janus.App.Shell
+open Janus.App.Tests.WalkthroughHarness
+open Janus.Host
+open Janus.Runtime
+
+type UiTestFramework(messageSink: IMessageSink) =
+    inherit XunitTestFramework(messageSink)
+    static do
+        let ready = new ManualResetEventSlim(false)
+        let thread =
+            Thread(ThreadStart(fun () ->
+                Dispatcher.UIThread.Post(fun () ->
+                    ignore Janus.App.Theme.darkPalette
+                    ignore Janus.App.Theme.lightPalette
+                    ready.Set())
+                Dispatcher.UIThread.MainLoop(CancellationToken.None)))
+        thread.IsBackground <- true
+        thread.Name <- "Janus.App.Tests.UI"
+        thread.Start()
+        if not (ready.Wait(TimeSpan.FromSeconds 10.0)) then
+            failwith "Timed out waiting for Avalonia UI dispatcher thread."
+
+[<assembly: TestFramework("Janus.App.Tests.UiTestFramework", "Janus.App.Tests")>]
+do ()
+
+module ThreadDeleteInteractionTests =
+
+    let private onUiThread (action: unit -> 'T) : 'T =
+        if Dispatcher.UIThread.CheckAccess() then
+            action ()
+        else
+            Dispatcher.UIThread.Invoke(Func<'T>(action))
+
+    let private childViews (view: IView) : IView list =
+        view.Attrs
+        |> List.collect (fun attr ->
+            match attr.Content with
+            | ValueSome content ->
+                match content.Content with
+                | ViewContent.Single(Some child) -> [ child ]
+                | ViewContent.Multiple children -> children
+                | ViewContent.Single None -> []
+            | ValueNone -> [])
+
+    let private propString (name: string) (view: IView) =
+        view.Attrs
+        |> List.tryPick (fun attr ->
+            if attr.UniqueName = name then
+                match attr.Property with
+                | ValueSome prop ->
+                    match prop.Value with
+                    | :? string as text -> Some text
+                    | _ -> None
+                | ValueNone -> None
+            else
+                None)
+
+    let rec private findAllViews (predicate: IView -> bool) (view: IView) : IView list =
+        let here = if predicate view then [ view ] else []
+        let nested = childViews view |> List.collect (findAllViews predicate)
+        here @ nested
+
+    let private tryFindMenuItem (header: string) (menuItems: seq<obj>) =
+        menuItems
+        |> Seq.tryPick (function
+            | :? MenuItem as item ->
+                match item.Header with
+                | :? string as text when text = header -> Some item
+                | _ -> None
+            | _ -> None)
+
+    let private hasMenuItemView (header: string) (view: IView) =
+        findAllViews
+            (fun node ->
+                node.ViewType = typeof<MenuItem>
+                && propString "Header" node = Some header)
+            view
+        |> List.isEmpty
+        |> not
+
+    let private isRailRowsPanel (view: IView) =
+        if view.ViewType <> typeof<StackPanel> then
+            false
+        else
+            let children = childViews view
+            children
+            |> List.exists (fun child ->
+                (child.ViewType = typeof<Button> && hasMenuItemView "Delete" child)
+                || (child.ViewType = typeof<TextBlock>
+                    && match propString "Text" child with
+                       | Some "No matching threads."
+                       | Some "No archived threads." -> true
+                       | _ -> false))
+
+    let private isHeaderActionsPanel (view: IView) =
+        if view.ViewType <> typeof<StackPanel> then
+            false
+        else
+            let children = childViews view
+            let hasConsole =
+                children
+                |> List.exists (fun child ->
+                    child.ViewType = typeof<Button> && propString "Content" child = Some ">_")
+            let hasMore =
+                children
+                |> List.exists (fun child ->
+                    child.ViewType = typeof<Button> && propString "Content" child = Some "⋯")
+            hasConsole && hasMore
+
+    let private extractRailPanel (model: Model) dispatch =
+        onUiThread (fun () ->
+            let root = view model dispatch
+            match findAllViews isRailRowsPanel root with
+            | [ panel ] -> panel
+            | found -> failwithf "Expected single rail rows StackPanel, found %d" found.Length)
+
+    let private extractHeaderActionsPanel (model: Model) dispatch =
+        onUiThread (fun () ->
+            let root = view model dispatch
+            match findAllViews isHeaderActionsPanel root with
+            | [ panel ] -> panel
+            | found -> failwithf "Expected single header actions StackPanel, found %d" found.Length)
+
+    let private rowButtonTitle (btn: Button) =
+        match btn.Content with
+        | :? Grid as grid ->
+            grid.Children
+            |> Seq.tryPick (function
+                | :? StackPanel as sp ->
+                    sp.Children
+                    |> Seq.tryPick (function
+                        | :? TextBlock as tb -> Option.ofObj tb.Text
+                        | _ -> None)
+                | _ -> None)
+            |> Option.defaultValue ""
+        | _ -> ""
+
+    let private railDeleteEntries (panel: StackPanel) =
+        panel.Children
+        |> Seq.choose (function
+            | :? Button as btn ->
+                match btn.ContextMenu with
+                | null -> None
+                | menu ->
+                    let items = menu.Items |> Seq.cast<obj>
+                    match tryFindMenuItem "Delete" items with
+                    | Some deleteItem -> Some(rowButtonTitle btn, btn, deleteItem)
+                    | None -> None
+            | _ -> None)
+        |> Seq.toList
+
+    let private headerActionsMoreButton (panel: StackPanel) =
+        panel.Children
+        |> Seq.pick (function
+            | :? Button as btn ->
+                match btn.Content with
+                | :? string as text when text = "⋯" -> Some btn
+                | _ -> None
+            | _ -> None)
+
+    let private headerDeleteMenuItem (panel: StackPanel) =
+        let btn = headerActionsMoreButton panel
+        match btn.Flyout with
+        | :? MenuFlyout as flyout ->
+            let items = flyout.Items |> Seq.cast<obj>
+            match tryFindMenuItem "Delete thread" items with
+            | Some item -> item
+            | None -> failwith "Delete thread menu item not found."
+        | _ -> failwith "Expected MenuFlyout on header actions button."
+
+    let private applyDispatched (dispatched: ResizeArray<Msg>) (model: Model) =
+        let mutable current = model
+        for msg in dispatched do
+            current <- fst (update msg current)
+        dispatched.Clear()
+        current
+
+    let private createMounted (viewNode: IView) =
+        onUiThread (fun () -> VirtualDom.create viewNode :?> StackPanel)
+
+    let private updateMounted (panel: StackPanel) (prevView: IView) (nextView: IView) =
+        onUiThread (fun () -> VirtualDom.update (panel, prevView, nextView))
+
+    let private deleteRailRowByTitle (title: string) (panel: StackPanel) =
+        onUiThread (fun () ->
+            let entries = railDeleteEntries panel
+            let visibleTitle, _, deleteItem =
+                entries
+                |> List.find (fun (rowTitle, _, _) -> rowTitle = title)
+            Assert.Equal(title, visibleTitle)
+            Assert.True(deleteItem.IsEnabled, sprintf "Expected Delete menu item enabled for '%s'" title)
+            deleteItem.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
+
+    let private deleteRailRowByIndex (index: int) (expectedTitle: string) (panel: StackPanel) =
+        onUiThread (fun () ->
+            let entries = railDeleteEntries panel
+            let visibleTitle, _, deleteItem = entries[index]
+            Assert.Equal(expectedTitle, visibleTitle)
+            Assert.True(deleteItem.IsEnabled, sprintf "Expected Delete menu item enabled at index %d" index)
+            deleteItem.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
+
+    let private threadIds (host: JanusHost) =
+        host.Snapshot.Threads |> List.map (fun thread -> thread.Id)
+
+    [<Fact>]
+    let railDeleteConsecutiveInSameWorkspaceGroupDeletesEachTarget () =
+        task {
+            use harness = new Harness("janus-app-del-seq-", ScriptedTurnEngine())
+            let host = harness.Host
+            let aId = host.CreateThread("Alpha", harness.Workspace)
+            let bId = host.CreateThread("Beta", harness.Workspace)
+            let cId = host.CreateThread("Keep", harness.Workspace)
+
+            let dispatched = ResizeArray<Msg>()
+            let dispatch msg = dispatched.Add msg
+            let mutable model, _ = init host harness.Workspace
+            Assert.True(model.GroupByWorkspace)
+
+            let mutable currentView = extractRailPanel model dispatch
+            let rootPanel = createMounted currentView
+
+            deleteRailRowByTitle "Alpha" rootPanel
+            Assert.Equal<Msg list>([ Delete aId ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+            Assert.Null(host.FindThread aId)
+            Assert.NotNull(host.FindThread bId)
+            Assert.NotNull(host.FindThread cId)
+
+            let nextView = extractRailPanel model dispatch
+            updateMounted rootPanel currentView nextView
+            currentView <- nextView
+
+            deleteRailRowByTitle "Beta" rootPanel
+            Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+
+            Assert.Equal<string list>([ cId ], threadIds host)
+            Assert.Null(host.FindThread bId)
+            Assert.NotNull(host.FindThread cId)
+        }
+
+    [<Fact>]
+    let railDeleteAfterPinReorderInFlatListDeletesPinnedNotDisplaced () =
+        task {
+            use harness = new Harness("janus-app-del-pin-", ScriptedTurnEngine())
+            let host = harness.Host
+            let aId = host.CreateThread("Alpha", harness.Workspace)
+            let bId = host.CreateThread("Beta", harness.Workspace)
+
+            let dispatched = ResizeArray<Msg>()
+            let dispatch msg = dispatched.Add msg
+            let mutable model, _ = init host harness.Workspace
+            model <- fst (update ToggleGroupByWorkspace model)
+            Assert.False(model.GroupByWorkspace)
+
+            let mutable currentView = extractRailPanel model dispatch
+            let rootPanel = createMounted currentView
+            let initialTitles = onUiThread (fun () -> railDeleteEntries rootPanel |> List.map (fun (t, _, _) -> t))
+            Assert.Equal<string list>([ "Alpha"; "Beta" ], initialTitles)
+
+            model <- fst (update (SetPinned(bId, true)) model)
+            let nextView = extractRailPanel model dispatch
+            updateMounted rootPanel currentView nextView
+            currentView <- nextView
+
+            let reorderedTitles = onUiThread (fun () -> railDeleteEntries rootPanel |> List.map (fun (t, _, _) -> t))
+            Assert.Equal<string list>([ "Beta"; "Alpha" ], reorderedTitles)
+            deleteRailRowByIndex 0 "Beta" rootPanel
+            Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+
+            Assert.Equal<string list>([ aId ], threadIds host)
+            Assert.NotNull(host.FindThread aId)
+            Assert.Null(host.FindThread bId)
+        }
+
+    [<Fact>]
+    let railDeleteAfterFilterAndWithDuplicateTitlesDeletesExactTargets () =
+        task {
+            use harness = new Harness("janus-app-del-filter-dup-", ScriptedTurnEngine())
+            let host = harness.Host
+            let aId = host.CreateThread("Alpha", harness.Workspace)
+            let bId = host.CreateThread("Beta", harness.Workspace)
+
+            let dispatched = ResizeArray<Msg>()
+            let dispatch msg = dispatched.Add msg
+            let mutable model, _ = init host harness.Workspace
+
+            let mutable currentView = extractRailPanel model dispatch
+            let rootPanel = createMounted currentView
+
+            model <- fst (update (RailFilterChanged "Beta") model)
+            let filteredView = extractRailPanel model dispatch
+            updateMounted rootPanel currentView filteredView
+            currentView <- filteredView
+
+            deleteRailRowByIndex 0 "Beta" rootPanel
+            Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+            Assert.Equal<string list>([ aId ], threadIds host)
+            Assert.NotNull(host.FindThread aId)
+
+            model <- fst (update (RailFilterChanged "") model)
+            let same1 = host.CreateThread("Same", harness.Workspace)
+            let same2 = host.CreateThread("Same", harness.Workspace)
+            let keepId = host.CreateThread("Keep", harness.Workspace)
+            model <- fst (update Snapshot model)
+            let dupView = extractRailPanel model dispatch
+            updateMounted rootPanel currentView dupView
+            currentView <- dupView
+
+            let sameIndices =
+                onUiThread (fun () ->
+                    railDeleteEntries rootPanel
+                    |> List.mapi (fun idx (title, _, _) -> idx, title)
+                    |> List.filter (fun (_, title) -> title = "Same")
+                    |> List.map fst)
+            Assert.Equal(2, sameIndices.Length)
+
+            deleteRailRowByIndex sameIndices.Head "Same" rootPanel
+            Assert.Equal<Msg list>([ Delete same1 ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+            Assert.Null(host.FindThread same1)
+            Assert.NotNull(host.FindThread same2)
+
+            let afterFirstDupView = extractRailPanel model dispatch
+            updateMounted rootPanel currentView afterFirstDupView
+            currentView <- afterFirstDupView
+
+            deleteRailRowByTitle "Same" rootPanel
+            Assert.Equal<Msg list>([ Delete same2 ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+
+            Assert.Equal<string list>([ aId; keepId ], threadIds host)
+        }
+
+    [<Fact>]
+    let headerDeleteThreadAfterSwitchingSelectionDeletesCurrentOnly () =
+        task {
+            use harness = new Harness("janus-app-del-header-", ScriptedTurnEngine())
+            let host = harness.Host
+            let aId = host.CreateThread("Alpha", harness.Workspace)
+            let bId = host.CreateThread("Beta", harness.Workspace)
+
+            let dispatched = ResizeArray<Msg>()
+            let dispatch msg = dispatched.Add msg
+            let mutable model, _ = init host harness.Workspace
+            model <- fst (update (SelectThread aId) model)
+
+            let mutable currentView = extractHeaderActionsPanel model dispatch
+            let rootPanel = createMounted currentView
+
+            model <- fst (update (SelectThread bId) model)
+            let switchedView = extractHeaderActionsPanel model dispatch
+            updateMounted rootPanel currentView switchedView
+            currentView <- switchedView
+
+            let btnBeforeSnapshot = onUiThread (fun () -> headerActionsMoreButton rootPanel)
+            model <- fst (update Snapshot model)
+            let sameThreadView = extractHeaderActionsPanel model dispatch
+            updateMounted rootPanel currentView sameThreadView
+            currentView <- sameThreadView
+            onUiThread (fun () ->
+                let btnAfterSnapshot = headerActionsMoreButton rootPanel
+                Assert.True(obj.ReferenceEquals(btnBeforeSnapshot, btnAfterSnapshot))
+
+                let deleteItem = headerDeleteMenuItem rootPanel
+                Assert.True(deleteItem.IsEnabled)
+                deleteItem.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
+
+            Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
+            model <- applyDispatched dispatched model
+
+            Assert.Null(host.FindThread bId)
+            Assert.NotNull(host.FindThread aId)
+            Assert.Equal(Some aId, model.SelectedThreadId)
+        }
+
+    type private StaleSnapshotClient(inner: IAhpClient, staleSnapshot: Session) =
+        interface IAhpClient with
+            member _.Snapshot = staleSnapshot
+            member _.add_SnapshotChanged handler = inner.add_SnapshotChanged handler
+            member _.remove_SnapshotChanged handler = inner.remove_SnapshotChanged handler
+            member _.add_ActionApplied handler = inner.add_ActionApplied handler
+            member _.remove_ActionApplied handler = inner.remove_ActionApplied handler
+            member _.CreateThread(title, workspace, mode) = inner.CreateThread(title, workspace, mode)
+            member _.TryCreateThread(title, workspace, mode, threadId, error) = inner.TryCreateThread(title, workspace, mode, &threadId, &error)
+            member _.TryStartTurn(threadId, text, error) = inner.TryStartTurn(threadId, text, &error)
+            member _.QueueTurn(threadId, text, error) = inner.QueueTurn(threadId, text, &error)
+            member _.Steer(threadId, text, error) = inner.Steer(threadId, text, &error)
+            member _.Interrupt(threadId, error) = inner.Interrupt(threadId, &error)
+            member _.StopTurn(threadId, error) = inner.StopTurn(threadId, &error)
+            member _.ClearQueue(threadId, error) = inner.ClearQueue(threadId, &error)
+            member _.DropQueue(threadId, error) = inner.DropQueue(threadId, &error)
+            member _.ResolveApproval(threadId, approvalId, (accept: bool)) = inner.ResolveApproval(threadId, approvalId, accept)
+            member _.ResolveApproval(threadId, approvalId, (decision: Janus.Runtime.ApprovalDecision)) = inner.ResolveApproval(threadId, approvalId, decision)
+            member _.ForkThread(threadId, turnId, error) = inner.ForkThread(threadId, turnId, &error)
+            member _.RollbackThread(threadId, n, error) = inner.RollbackThread(threadId, n, &error)
+            member _.SetThreadTitle(threadId, title, error) = inner.SetThreadTitle(threadId, title, &error)
+            member _.TryListModels(modelIds, error) = inner.TryListModels(&modelIds, &error)
+            member _.SetThreadModel(threadId, modelId, error) = inner.SetThreadModel(threadId, modelId, &error)
+            member _.SetThreadPinned(threadId, pinned, error) = inner.SetThreadPinned(threadId, pinned, &error)
+            member _.SetThreadArchived(threadId, archived, error) = inner.SetThreadArchived(threadId, archived, &error)
+            member _.SetThreadWorkspace(threadId, workspace, error) = inner.SetThreadWorkspace(threadId, workspace, &error)
+            member _.DeleteThread(threadId, error) = inner.DeleteThread(threadId, &error)
+            member _.CompactThread(threadId, error) = inner.CompactThread(threadId, &error)
+            member _.AttachThreadMcp(threadId, name, command, arguments, error) = inner.AttachThreadMcp(threadId, name, command, arguments, &error)
+            member _.ClearThreadMcp(threadId, error) = inner.ClearThreadMcp(threadId, &error)
+            member _.DetachThreadMcp(threadId, name, error) = inner.DetachThreadMcp(threadId, name, &error)
+            member _.ForgetThreadGrant(threadId, error) = inner.ForgetThreadGrant(threadId, &error)
+            member _.IsTurnActive threadId = inner.IsTurnActive threadId
+            member _.FindThread threadId = inner.FindThread threadId
+            member _.FindActiveTurn threadId = inner.FindActiveTurn threadId
+
+    [<Fact>]
+    let deleteWindowStatePreservesReadingPositionAndHandlesFallbacks () =
+        task {
+            use harness = new Harness("janus-app-del-state-", ScriptedTurnEngine())
+            let host = harness.Host
+            let cId = host.CreateThread("Charlie", harness.Workspace)
+            let bId = host.CreateThread("Beta", harness.Workspace)
+            let aId = host.CreateThread("Alpha", harness.Workspace)
+
+            // With no Host focus, a newly opened window would select the last Thread (A), not C.
+            let mutable model, _ = init host harness.Workspace
+            Assert.Equal(Some aId, model.SelectedThreadId)
+            model <- fst (update (SelectThread cId) model)
+            model <- { model with TitleDraft = "Draft C"; EditingTitle = true; RenamingId = Some cId }
+            model <- fst (update (Delete bId) model)
+            Assert.Equal("Thread deleted.", model.Status)
+            Assert.Equal(Some cId, model.SelectedThreadId)
+            Assert.Equal("Draft C", model.TitleDraft)
+            Assert.True(model.EditingTitle)
+            Assert.Equal(Some cId, model.RenamingId)
+
+            // 2. No selection (None): deleting background thread via rail keeps None.
+            let dId = host.CreateThread("Delta", harness.Workspace)
+            let dispatched = ResizeArray<Msg>()
+            let noneModel = { model with SelectedThreadId = None; TitleDraft = ""; EditingTitle = false; RenamingId = None }
+            let railView = extractRailPanel noneModel dispatched.Add
+            let railPanel = createMounted railView
+            deleteRailRowByTitle "Delta" railPanel
+            Assert.Equal<Msg list>([ Delete dId ], List.ofSeq dispatched)
+            let afterNoneDelete = applyDispatched dispatched noneModel
+            Assert.Equal("Thread deleted.", afterNoneDelete.Status)
+            Assert.Equal<string option>(None, afterNoneDelete.SelectedThreadId)
+            Assert.Equal("", afterNoneDelete.TitleDraft)
+
+            // 3. Failed delete (already deleted by another client): selection & draft unchanged.
+            use otherClient = host.Subscribe()
+            let mutable err = null
+            Assert.True(otherClient.DeleteThread(aId, &err))
+            let beforeFail = { model with SelectedThreadId = Some cId; TitleDraft = "Keep Draft"; EditingTitle = true; RenamingId = Some cId }
+            let afterFail = fst (update (Delete aId) beforeFail)
+            Assert.Equal("Thread not found.", afterFail.Status)
+            Assert.Equal(beforeFail.Revision, afterFail.Revision)
+            Assert.Equal(Some cId, afterFail.SelectedThreadId)
+            Assert.Equal("Keep Draft", afterFail.TitleDraft)
+            Assert.True(afterFail.EditingTitle)
+            Assert.Equal(Some cId, afterFail.RenamingId)
+
+            // 4. Stale-snapshot attach client when deleting currently selected thread:
+            // must explicitly exclude deletedId so deletedId is never re-selected, and fall back to C.
+            let eId = host.CreateThread("Echo", harness.Workspace)
+            let staleSnapshot = { host.Snapshot with FocusedThreadId = Some eId }
+            let staleClient = StaleSnapshotClient(host, staleSnapshot)
+            let staleModel =
+                { fst (init staleClient harness.Workspace) with
+                    SelectedThreadId = Some eId
+                    TitleDraft = "Echo"
+                    EditingTitle = true
+                    RenamingId = Some eId
+                    HeaderMenuOpen = true }
+            let afterStaleDelete = fst (update (Delete eId) staleModel)
+            Assert.Equal("Thread deleted.", afterStaleDelete.Status)
+            Assert.Equal(Some cId, afterStaleDelete.SelectedThreadId)
+            Assert.Equal("Charlie", afterStaleDelete.TitleDraft)
+            Assert.False(afterStaleDelete.EditingTitle)
+            Assert.Equal<string option>(None, afterStaleDelete.RenamingId)
+            Assert.False(afterStaleDelete.HeaderMenuOpen)
+
+            // 5. Deleting the last remaining thread transitions to empty state (None, "").
+            let lastModel =
+                { fst (init host harness.Workspace) with
+                    SelectedThreadId = Some cId
+                    TitleDraft = "Charlie"
+                    EditingTitle = true
+                    RenamingId = Some cId }
+            let emptyModel = fst (update (Delete cId) lastModel)
+            Assert.Equal("Thread deleted.", emptyModel.Status)
+            Assert.Equal<string option>(None, emptyModel.SelectedThreadId)
+            Assert.Equal("", emptyModel.TitleDraft)
+            Assert.False(emptyModel.EditingTitle)
+            Assert.Equal<string option>(None, emptyModel.RenamingId)
+        }
+
+    [<Fact>]
+    let invalidWindowSelectionFallsBackToSurvivingHostFocusBeforeLastThread () =
+        task {
+            use harness = new Harness("janus-app-del-focus-", ScriptedTurnEngine())
+            let host = harness.Host
+            let focused = host.CreateThread("Focused", harness.Workspace)
+            let target = host.CreateThread("Target", harness.Workspace)
+            let last = host.CreateThread("Last", harness.Workspace)
+            let lost = host.CreateThread("Open in this window", harness.Workspace)
+            let model, _ = init host harness.Workspace
+            Assert.Equal(Some lost, model.SelectedThreadId)
+            use other = host.Subscribe()
+            let mutable error = null
+            Assert.True(other.DeleteThread(lost, &error))
+            let snapshot = { host.Snapshot with FocusedThreadId = Some focused }
+            let stale = { model with Client = StaleSnapshotClient(host, snapshot); EditingTitle = true }
+            let after, _ = update (Delete target) stale
+            Assert.Equal(Some focused, after.SelectedThreadId)
+            Assert.Equal("Focused", after.TitleDraft)
+            Assert.False(after.EditingTitle)
+            Assert.Equal<string list>([ focused; last ], threadIds host)
+        }
+
+    [<Fact>]
+    let railDeletePersistedOldThreadAcrossHostRestartsKeepsRemainingAndFiles () =
+        task {
+            let root = Path.Combine(Path.GetTempPath(), "janus-app-del-persist-" + Guid.NewGuid().ToString("N"))
+            let workspace = Path.Combine(root, "ws")
+            Directory.CreateDirectory workspace |> ignore
+            let readmePath = Path.Combine(workspace, "README.md")
+            File.WriteAllText(readmePath, "hello")
+
+            let mutable oldId = ""
+            let mutable keepId = ""
+            do!
+                task {
+                    use host1 = new JanusHost(root, ScriptedTurnEngine())
+                    oldId <- host1.CreateThread("Old", workspace)
+                    keepId <- host1.CreateThread("Keep", workspace)
+                }
+
+            do!
+                task {
+                    use host2 = new JanusHost(root, ScriptedTurnEngine())
+                    let dispatched = ResizeArray<Msg>()
+                    let mutable model, _ = init host2 workspace
+                    model <- fst (update (SelectThread keepId) model)
+
+                    let railView = extractRailPanel model dispatched.Add
+                    let railPanel = createMounted railView
+                    deleteRailRowByTitle "Old" railPanel
+                    Assert.Equal<Msg list>([ Delete oldId ], List.ofSeq dispatched)
+                    model <- applyDispatched dispatched model
+
+                    Assert.Equal("Thread deleted.", model.Status)
+                    Assert.Equal(Some keepId, model.SelectedThreadId)
+                    Assert.Null(host2.FindThread oldId)
+                    Assert.NotNull(host2.FindThread keepId)
+                }
+
+            use host3 = new JanusHost(root, ScriptedTurnEngine())
+            Assert.Null(host3.FindThread oldId)
+            match host3.FindThread keepId with
+            | null -> failwith "Expected kept thread to survive host restart."
+            | kept -> Assert.Equal("Keep", kept.Title)
+            Assert.Equal("hello", File.ReadAllText(readmePath))
+        }
+
+    [<Fact>]
+    let busyThreadDisablesDeleteMenusAndHostRejects () =
+        task {
+            use harness = new Harness("janus-app-del-busy-", ScriptedTurnEngine())
+            let host = harness.Host
+            let readmePath = Path.Combine(harness.Workspace, "README.md")
+            let aId = host.CreateThread("Busy", harness.Workspace)
+
+            let mutable model, _ = init host harness.Workspace
+            model <- fst (update (SelectThread aId) model)
+            model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+            model <- fst (update Send model)
+            Assert.Equal("Turn started.", model.Status)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" aId host)
+
+            let railPanel = createMounted (extractRailPanel model ignore)
+            onUiThread (fun () ->
+                let _, _, railDeleteItem =
+                    railDeleteEntries railPanel
+                    |> List.find (fun (title, _, _) -> title = "Busy")
+                Assert.False(railDeleteItem.IsEnabled))
+
+            let headerPanel = createMounted (extractHeaderActionsPanel model ignore)
+            onUiThread (fun () ->
+                let headerDeleteItem = headerDeleteMenuItem headerPanel
+                Assert.False(headerDeleteItem.IsEnabled))
+
+            let draftBefore = model.TitleDraft
+            let afterBusyDelete = fst (update (Delete aId) model)
+            Assert.Contains("progress", afterBusyDelete.Status, StringComparison.OrdinalIgnoreCase)
+            Assert.NotNull(host.FindThread aId)
+            Assert.Equal(Some aId, afterBusyDelete.SelectedThreadId)
+            Assert.Equal(draftBefore, afterBusyDelete.TitleDraft)
+            Assert.Equal("hello", File.ReadAllText(readmePath))
+
+            model <- fst (update (Cancel aId) afterBusyDelete)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn aId))
+        }

@@ -360,23 +360,26 @@ let rec update (msg: Msg) (model: Model) =
     | Delete threadId ->
         let ok, status = HostCommand.delete model.Client threadId
         if ok then
-            let threads = model.Client.Snapshot.Threads
-            let selected =
-                match model.Client.Snapshot.FocusedThreadId with
-                | Some id when threads |> List.exists (fun thread -> thread.Id = id) -> Some id
-                | _ -> threads |> List.tryLast |> Option.map (fun thread -> thread.Id)
-            let title =
-                match selected with
-                | Some id ->
-                    match model.Client.FindThread id with
-                    | null -> ""
-                    | thread -> thread.Title
-                | None -> ""
-            { model with
-                SelectedThreadId = selected
-                TitleDraft = title
-                Status = status
-                Revision = model.Revision + 1 }, Cmd.none
+            let snapshot = model.Client.Snapshot
+            // An attached client can acknowledge deletion before its snapshot drops the Thread.
+            let remaining = snapshot.Threads |> List.filter (fun thread -> thread.Id <> threadId)
+            let findRemaining id = remaining |> List.tryFind (fun thread -> thread.Id = id)
+            let deleted = { model with Status = status; Revision = model.Revision + 1 }
+            match model.SelectedThreadId with
+            | Some id when findRemaining id |> Option.isNone ->
+                let nextThread =
+                    match snapshot.FocusedThreadId |> Option.bind findRemaining with
+                    | Some thread -> Some thread
+                    | None -> List.tryLast remaining
+                { deleted with
+                    SelectedThreadId = nextThread |> Option.map (fun thread -> thread.Id)
+                    TitleDraft = nextThread |> Option.map (fun thread -> thread.Title) |> Option.defaultValue ""
+                    RenamingId = None
+                    EditingTitle = false
+                    HeaderMenuOpen = false }, Cmd.none
+            | _ ->
+                { deleted with
+                    RenamingId = model.RenamingId |> Option.filter (fun id -> findRemaining id |> Option.isSome) }, Cmd.none
         else
             { model with Status = status }, Cmd.none
     | ModeChanged mode -> { model with Mode = mode }, Cmd.none
@@ -1695,6 +1698,7 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (row: Threa
                     args.Handled <- true
                     dispatch CancelRename)
         ]
+        |> View.withKey row.Id
         |> iview
     else
         let dotColor : IBrush =
@@ -1762,6 +1766,7 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (row: Threa
                 ]
             )
         ]
+        |> View.withKey row.Id
         |> iview
 
 let private railRows (model: Model) (p: Theme.Palette) dispatch =
@@ -2572,6 +2577,11 @@ let view (model: Model) dispatch =
         if changeCount > 0 then sprintf "Workspace · %d" changeCount
         else "Workspace"
 
+    let actionsKey =
+        match selected with
+        | Some thread -> "thread-actions:" + thread.Id
+        | None -> "no-thread-actions"
+
     let headerActions =
         StackPanel.create [
             DockPanel.dock Dock.Right
@@ -2608,6 +2618,7 @@ let view (model: Model) dispatch =
                         Control.tip (if selected.IsSome then "Thread actions" else "Select a thread for actions")
                         Button.flyout headerMenuFlyout
                     ]
+                    |> View.withKey actionsKey
                     |> iview ])
         ]
         |> iview
