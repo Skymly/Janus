@@ -13,6 +13,24 @@ type StatusFilter =
     | AllStatus
     | RunningOnly
     | PendingApprovalOnly
+    | QueuedOnly
+    | FailedOnly
+    | IdleOnly
+
+type TimeRange = AnyTime | LastDay | LastWeek | LastMonth
+
+let timeRanges = [ AnyTime, "不限"; LastDay, "最近 24 小时"; LastWeek, "最近 7 天"; LastMonth, "最近 30 天" ]
+
+type RowProperty = LastUpdated | Status | Mode | Workspace | Turns | ForkOrigin
+
+// The IDs are persisted in ui-rail.json, independently of the display language.
+let properties =
+    [ LastUpdated, "updated", "最近更新"
+      Status, "status", "状态"
+      Mode, "mode", "模式"
+      Workspace, "workspace", "工作区"
+      Turns, "turns", "轮次数"
+      ForkOrigin, "fork", "分支来源" ]
 
 type Row =
     { Id: string
@@ -24,7 +42,7 @@ type Row =
       TurnCount: int
       HasPendingApproval: bool
       LastTurnFailed: bool
-      IsFork: bool
+      ForkSource: string option
       Running: bool
       Queued: bool
       Pinned: bool
@@ -77,6 +95,9 @@ let statusFilterLabel statusFilter =
     | AllStatus -> "全部"
     | RunningOnly -> "运行中"
     | PendingApprovalOnly -> "待审批"
+    | QueuedOnly -> "已排队"
+    | FailedOnly -> "失败"
+    | IdleOnly -> "空闲"
 
 let pinLabel pinned = if pinned then "Unpin" else "Pin"
 
@@ -108,17 +129,36 @@ let workspaceKey (workspace: string) (mode: string) =
     else
         norm.ToLowerInvariant()
 
-let formatRelativeTime (nowMs: int64) (timestampMs: int64 option) : string =
+let workspaceChoices (threads: Thread list) saved =
+    [ for thread in threads -> thread.Workspace, thread.Mode
+      for path in saved -> path, "coding" ]
+    |> List.map (fun (path, mode) -> workspaceKey path mode, workspaceName path mode, path)
+    |> List.distinctBy (fun (key, _, _) -> key)
+    |> List.sortBy (fun (key, name, _) -> name.ToLowerInvariant(), key)
+    |> List.groupBy (fun (_, name, _) -> name.ToLowerInvariant())
+    |> List.collect (fun (_, group) ->
+        let ambiguous = group.Length > 1
+        group |> List.map (fun (key, name, path) ->
+            key, if not ambiguous then name elif path = "" then key else path))
+
+let orderWorkspaces (order: string list) key groups =
+    let ranks = order |> List.indexed |> List.map (fun (i, id) -> id, i) |> Map.ofList
+    groups |> List.sortBy (fun group -> ranks.TryFind(key group) |> Option.defaultValue Int32.MaxValue)
+
+let private relativeTimeLabels (nowMs: int64) (timestampMs: int64 option) =
     match timestampMs with
-    | None -> ""
+    | None -> "", ""
     | Some ts ->
         let diffSec = max 0L (nowMs - ts) / 1000L
-        if diffSec < 60L then "<1m"
-        elif diffSec < 3600L then sprintf "%dm" (diffSec / 60L)
-        elif diffSec < 86400L then sprintf "%dh" (diffSec / 3600L)
-        elif diffSec < 86400L * 30L then sprintf "%dd" (diffSec / 86400L)
-        elif diffSec < 86400L * 365L then sprintf "%dmo" (diffSec / (86400L * 30L))
-        else sprintf "%dy" (diffSec / (86400L * 365L))
+        let labels count shortUnit unit = sprintf "%d%s" count shortUnit, sprintf "%d %s前" count unit
+        if diffSec < 60L then "<1m", "刚刚"
+        elif diffSec < 3600L then labels (diffSec / 60L) "m" "分钟"
+        elif diffSec < 86400L then labels (diffSec / 3600L) "h" "小时"
+        elif diffSec < 86400L * 30L then labels (diffSec / 86400L) "d" "天"
+        elif diffSec < 86400L * 365L then labels (diffSec / (86400L * 30L)) "mo" "个月"
+        else labels (diffSec / (86400L * 365L)) "y" "年"
+
+let formatRelativeTime now timestamp = relativeTimeLabels now timestamp |> fst
 
 let private hasPendingApproval (thread: Thread) =
     match thread.ActiveTurn with
@@ -138,16 +178,17 @@ let private isLastTurnFailed (thread: Thread) =
         | None -> false
 
 let rowWithIndex (orderIndex: int) (session: Session) selectedId (thread: Thread) : Row =
+    let source = ThreadLabel.forkSource session thread
     { Id = thread.Id
       Title = thread.Title
       Mode = thread.Mode
-      Label = ThreadLabel.threadLabel session thread
+      Label = ThreadLabel.labelWithSource thread source
       Workspace = thread.Workspace
       WorkspaceName = workspaceName thread.Workspace thread.Mode
       TurnCount = thread.Turns.Length
       HasPendingApproval = hasPendingApproval thread
       LastTurnFailed = isLastTurnFailed thread
-      IsFork = thread.ForkedFrom.IsSome
+      ForkSource = source
       Running = thread.ActiveTurn.IsSome
       Queued = not thread.QueuedText.IsEmpty
       Pinned = thread.Pinned
@@ -191,6 +232,45 @@ let filterByStatus (statusFilter: StatusFilter) (items: Row list) =
     | AllStatus -> items
     | RunningOnly -> items |> List.filter (fun item -> item.Running)
     | PendingApprovalOnly -> items |> List.filter (fun item -> item.HasPendingApproval)
+    | QueuedOnly -> items |> List.filter (fun item -> item.Queued)
+    | FailedOnly -> items |> List.filter (fun item -> item.LastTurnFailed)
+    | IdleOnly -> items |> List.filter (fun item -> not (item.Running || item.Queued || item.LastTurnFailed))
+
+let updatedTime (row: Row) = Option.orElse row.CreatedAtUtc row.UpdatedAtUtc
+
+let withinTimeRange now range timestamp =
+    match range with
+    | AnyTime -> true
+    | LastDay | LastWeek | LastMonth ->
+        let days = match range with LastDay -> 1L | LastWeek -> 7L | _ -> 30L
+        timestamp |> Option.exists (fun ts -> ts >= now - days * 86_400_000L && ts <= now)
+
+type RowDetail = { Property: RowProperty; Label: string; Value: string }
+
+let private statusText (row: Row) =
+    let states =
+        [ if row.HasPendingApproval then PendingApprovalOnly
+          elif row.Running then RunningOnly
+          elif row.LastTurnFailed then FailedOnly
+          if row.Queued then QueuedOnly ]
+    if states.IsEmpty then statusFilterLabel IdleOnly
+    else states |> List.map statusFilterLabel |> String.concat "、"
+
+let rowDetails now compact (visible: Set<RowProperty>) (row: Row) =
+    [ for prop, _, label in properties do
+          if visible.Contains prop then
+              let value =
+                  match prop with
+                  | LastUpdated ->
+                      let timestamp = updatedTime row
+                      if compact then formatRelativeTime now timestamp else relativeTimeLabels now timestamp |> snd
+                  | Status -> statusText row
+                  | Mode -> modeLabel row.Mode
+                  | Workspace -> row.WorkspaceName
+                  | Turns -> sprintf "%d 轮" row.TurnCount
+                  | ForkOrigin -> row.ForkSource |> Option.map (sprintf "分支自 %s") |> Option.defaultValue ""
+              if not (String.IsNullOrWhiteSpace value) then
+                  { Property = prop; Label = label; Value = value } ]
 
 let private compareTimestampDesc (a: int64 option) (b: int64 option) =
     match a, b with
@@ -202,7 +282,7 @@ let private compareTimestampDesc (a: int64 option) (b: int64 option) =
 let private compareByOrderOnly (sortOrder: SortOrder) (a: Row) (b: Row) =
     match sortOrder with
     | UpdatedDesc ->
-        let c = compareTimestampDesc (Option.orElse a.CreatedAtUtc a.UpdatedAtUtc) (Option.orElse b.CreatedAtUtc b.UpdatedAtUtc)
+        let c = compareTimestampDesc (updatedTime a) (updatedTime b)
         if c <> 0 then c else compare b.OrderIndex a.OrderIndex
     | CreatedDesc ->
         let c = compareTimestampDesc a.CreatedAtUtc b.CreatedAtUtc
@@ -264,13 +344,10 @@ let buildWorkspaceLayout
     (showArchived: bool)
     (hasActiveFilter: bool)
     (recentLimit: int)
+    (collapsedWorkspaces: Set<string>)
     : WorkspaceLayout =
     let visibleItems =
-        if hasActiveFilter || showArchived then
-            items
-        else
-            items
-            |> List.filter (fun item -> not (Set.contains (workspaceKey item.Workspace item.Mode) hiddenWorkspaces))
+        items |> List.filter (fun item -> not (Set.contains (workspaceKey item.Workspace item.Mode) hiddenWorkspaces))
 
     let pinnedRows =
         visibleItems
@@ -320,7 +397,9 @@ let buildWorkspaceLayout
         if recentLimit <= 0 then
             []
         else
-            visibleItems
+            allGroups
+            |> List.filter (fun group -> collapsedWorkspaces.Contains group.Key)
+            |> List.collect (fun group -> group.Rows)
             |> List.sortWith (compareByOrderOnly UpdatedDesc)
             |> List.truncate recentLimit
 

@@ -154,3 +154,15 @@ let ok = accent
 let ui = FontFamily.Parse("Segoe UI Variable Text, Inter, Segoe UI, Microsoft YaHei UI, sans-serif")
 let display = FontFamily.Parse("Segoe UI Variable Display, Inter, Segoe UI, Microsoft YaHei UI, sans-serif")
 let mono = FontFamily.Parse("Cascadia Code, Consolas, Menlo, monospace")
+
+let sortGlyph = PathGeometry.Parse("M4,2 L4,14 M1,5 L4,2 7,5 M12,14 L12,2 M9,11 L12,14 15,11")
+let filtersGlyph = PathGeometry.Parse("M1,3 H15 M3,8 H13 M6,13 H10")
+let groupsGlyph = PathGeometry.Parse("M2,2 H7 V7 H2 Z M10,2 H15 V7 H10 Z M2,10 H7 V15 H2 Z M10,10 H15 V15 H10 Z")
+let propertiesGlyph = PathGeometry.Parse("M1,8 Q8,-2 15,8 Q8,18 1,8 Z M10,8 A2,2 0 1 1 6,8 A2,2 0 1 1 10,8")
+
+let clockGlyph = PathGeometry.Parse("M14,8 A6,6 0 1 1 2,8 A6,6 0 1 1 14,8 Z M8,4 V8 L11,10")
+let statusGlyph = PathGeometry.Parse("M1,8 H4 L6,3 9,13 11,8 H15")
+let modeGlyph = PathGeometry.Parse("M2,5 H14 V13 H2 Z M8,2 V5 M5,8 V10 M11,8 V10")
+let folderGlyph = PathGeometry.Parse("M1,4 H6 L8,6 H15 L13,13 H1 Z")
+let turnsGlyph = PathGeometry.Parse("M2,2 H14 V11 H7 L3,14 V11 H2 Z")
+let forkGlyph = PathGeometry.Parse("M4,3 V14 M4,11 C4,7 12,8 12,3 M10,5 L12,3 14,5")

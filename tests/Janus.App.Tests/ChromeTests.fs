@@ -36,7 +36,7 @@ let chromeDefaultsOpenRailWithWorkspaceAndBottomCollapsed () =
     Assert.True(chrome.RailOpen)
     Assert.False(chrome.WorkspaceOpen)
     Assert.False(chrome.BottomOpen)
-    Assert.Equal(244., chrome.RailWidth)
+    Assert.Equal(280., chrome.RailWidth)
     Assert.Equal(280., chrome.WorkspaceWidth)
 
 [<Fact>]

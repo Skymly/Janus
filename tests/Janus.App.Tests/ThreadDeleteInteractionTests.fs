@@ -12,6 +12,7 @@ open Xunit
 open Xunit.Abstractions
 open Xunit.Sdk
 open Janus.Ahp
+open Janus.App
 open Janus.App.Shell
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Host
@@ -102,8 +103,9 @@ module ThreadDeleteInteractionTests =
                 (child.ViewType = typeof<Button> && hasMenuItemView "Delete" child)
                 || (child.ViewType = typeof<TextBlock>
                     && match propString "Text" child with
-                       | Some "No matching threads."
-                       | Some "No archived threads." -> true
+                       | Some "没有符合筛选条件的对话"
+                       | Some "暂无可见对话"
+                       | Some "暂无已归档对话" -> true
                        | _ -> false))
 
     let private isHeaderActionsPanel (view: IView) =
@@ -140,11 +142,7 @@ module ThreadDeleteInteractionTests =
         | :? Grid as grid ->
             grid.Children
             |> Seq.tryPick (function
-                | :? StackPanel as sp ->
-                    sp.Children
-                    |> Seq.tryPick (function
-                        | :? TextBlock as tb -> Option.ofObj tb.Text
-                        | _ -> None)
+                | :? TextBlock as tb -> Option.ofObj tb.Text
                 | _ -> None)
             |> Option.defaultValue ""
         | _ -> ""
@@ -216,6 +214,42 @@ module ThreadDeleteInteractionTests =
     let private threadIds (host: JanusHost) =
         host.Snapshot.Threads |> List.map (fun thread -> thread.Id)
 
+    [<Theory>]
+    [<InlineData(true)>]
+    [<InlineData(false)>]
+    let railPropertyChangesUpdateVisibleRowText (compact: bool) =
+        task {
+            use harness = new Harness("janus-app-rail-properties-", ScriptedTurnEngine())
+            harness.Host.CreateThread("Review", harness.Workspace) |> ignore
+            let prefs =
+                { RailState.defaults with CompactView = compact; GroupByWorkspace = false; VisibleProperties = Set.empty }
+            let initial, _ = initWithRailState harness.Host harness.Workspace prefs None
+            let mutable current = extractRailPanel initial ignore
+            let panel = createMounted current
+            let rowText () =
+                onUiThread (fun () ->
+                    let _, button, _ = railDeleteEntries panel |> List.exactlyOne
+                    let content = Assert.IsType<Grid>(button.Content)
+                    Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(content)
+                    |> Seq.choose (function :? TextBlock as text when text.IsVisible -> Option.ofObj text.Text | _ -> None)
+                    |> String.concat " ")
+            let show properties =
+                let next = fst (update (SetVisibleProperties (set properties)) initial)
+                let nextView = extractRailPanel next ignore
+                updateMounted panel current nextView
+                current <- nextView
+                rowText ()
+            Assert.DoesNotContain("Coding", rowText ())
+            Assert.Contains("Coding", show [ ThreadRail.Mode ])
+            let workspace = Path.GetFileName(harness.Workspace)
+            let details = show [ ThreadRail.Workspace; ThreadRail.Status; ThreadRail.Turns ]
+            Assert.Contains(workspace, details)
+            Assert.Contains("空闲", details)
+            Assert.Contains("0 轮", details)
+            Assert.DoesNotContain("Coding", details)
+            Assert.DoesNotContain(workspace, show [])
+        }
+
     [<Fact>]
     let railDeleteConsecutiveInSameWorkspaceGroupDeletesEachTarget () =
         task {
@@ -228,7 +262,7 @@ module ThreadDeleteInteractionTests =
             let dispatched = ResizeArray<Msg>()
             let dispatch msg = dispatched.Add msg
             let mutable model, _ = init host harness.Workspace
-            Assert.True(model.GroupByWorkspace)
+            Assert.True(model.Rail.GroupByWorkspace)
 
             let mutable currentView = extractRailPanel model dispatch
             let rootPanel = createMounted currentView
@@ -265,7 +299,7 @@ module ThreadDeleteInteractionTests =
             let dispatch msg = dispatched.Add msg
             let mutable model, _ = init host harness.Workspace
             model <- fst (update ToggleGroupByWorkspace model)
-            Assert.False(model.GroupByWorkspace)
+            Assert.False(model.Rail.GroupByWorkspace)
 
             let mutable currentView = extractRailPanel model dispatch
             let rootPanel = createMounted currentView

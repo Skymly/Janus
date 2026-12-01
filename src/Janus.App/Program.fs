@@ -178,6 +178,15 @@ module UiStyles =
         railRowActionHover.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
         styles.Add(railRowActionHover)
 
+        let accessory = Style(fun x -> x.OfType<Button>().Class("railAccessory"))
+        accessory.Setters.Add(Setter(Button.OpacityProperty, 0.))
+        styles.Add(accessory)
+        for state in [ ":pointerover"; ":focus-within" ] do
+            for container in [ "railRow"; "railRowSelected"; "railWorkspace" ] do
+                let reveal = Style(fun x -> x.Class(container).Class(state).Descendant().OfType<Button>().Class("railAccessory"))
+                reveal.Setters.Add(Setter(Button.OpacityProperty, 1.))
+                styles.Add(reveal)
+
         let railNewBtn = Style(fun x -> x.OfType<Button>().Class("railNewBtn"))
         railNewBtn.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSurfaceAltBrush"))
         railNewBtn.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineBrush"))

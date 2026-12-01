@@ -2,17 +2,20 @@ module Janus.App.ThreadLabel
 
 open Janus.Ahp
 
-let threadLabel (session: Session) (thread: Thread) =
+let forkSource (session: Session) (thread: Thread) =
+    thread.ForkedFrom |> Option.map (fun id ->
+        match session.TryThread id with
+        | Some source -> source.Title
+        | None -> id)
+
+let labelWithSource (thread: Thread) source =
     let baseLabel =
-        match thread.ForkedFrom with
+        match source with
         | None -> thread.Title
-        | Some sourceId ->
-            let source =
-                match session.TryThread sourceId with
-                | Some sourceThread -> sourceThread.Title
-                | None -> sourceId
-            thread.Title + " (fork of " + source + ")"
+        | Some title -> thread.Title + " (fork of " + title + ")"
     let withMode = baseLabel + " — " + thread.Mode
     match thread.QueuedText with
     | [] -> withMode
     | _ -> withMode + " (queued)"
+
+let threadLabel session thread = labelWithSource thread (forkSource session thread)

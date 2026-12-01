@@ -5,6 +5,7 @@ open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.ApplicationLifetimes
 open Avalonia.Controls.Primitives
+open Avalonia.Controls.Shapes
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Input
@@ -45,18 +46,14 @@ type Model =
       ModelDescriptors: Janus.Runtime.ModelDescriptor list
       ShowArchived: bool
       ThemeMode: Theme.Mode
-      GroupByWorkspace: bool
-      SortOrder: ThreadRail.SortOrder
+      Rail: RailState.Persisted
+      WorkspaceFilter: string option
+      CreatedFilter: ThreadRail.TimeRange
+      UpdatedFilter: ThreadRail.TimeRange
       StatusFilter: ThreadRail.StatusFilter
-      CompactRail: bool
-      ShowRecentSection: bool
-      SavedWorkspaces: string list
-      HiddenWorkspaces: Set<string>
-      PinnedWorkspaces: Set<string>
       NowUtcMs: int64
       RailStatePath: string option
       ModeFilter: string option
-      CollapsedWorkspaces: Set<string>
       ExpandedItems: Set<string>
       ExpandedTurnActivities: Set<string>
       CommandSelectedIndex: int
@@ -130,8 +127,17 @@ type Msg =
     | ToggleArchivedView
     | ToggleTheme
     | ToggleGroupByWorkspace
+    | SetWorkspaceGrouping of bool
     | SetSortOrder of ThreadRail.SortOrder
     | SetStatusFilter of ThreadRail.StatusFilter
+    | SetWorkspaceFilter of string option
+    | SetCreatedFilter of ThreadRail.TimeRange
+    | SetUpdatedFilter of ThreadRail.TimeRange
+    | SetVisibleProperties of Set<ThreadRail.RowProperty>
+    | ToggleForks
+    | ToggleWorkspaceVisibility of string
+    | MoveWorkspace of key: string * neighbor: string
+    | ResetRailView
     | ToggleCompactRail
     | ToggleRecentSection
     | SetModeFilter of string option
@@ -258,18 +264,14 @@ let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persi
       ModelDescriptors = readModelDescriptors client []
       ShowArchived = false
       ThemeMode = Theme.Dark
-      GroupByWorkspace = railState.GroupByWorkspace
-      SortOrder = railState.SortOrder
+      Rail = railState
+      WorkspaceFilter = None
+      CreatedFilter = ThreadRail.AnyTime
+      UpdatedFilter = ThreadRail.AnyTime
       StatusFilter = ThreadRail.AllStatus
-      CompactRail = railState.CompactView
-      ShowRecentSection = railState.ShowRecentSection
-      SavedWorkspaces = railState.SavedWorkspaces
-      HiddenWorkspaces = railState.HiddenWorkspaces
-      PinnedWorkspaces = railState.PinnedWorkspaces
       NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
       RailStatePath = railStatePath
       ModeFilter = None
-      CollapsedWorkspaces = railState.CollapsedWorkspaces
       ExpandedItems = Set.empty
       ExpandedTurnActivities = Set.empty
       CommandSelectedIndex = 0
@@ -303,21 +305,19 @@ let private firstUserText (turn: Turn) =
         | _ -> None)
 
 let private persistRail (model: Model) =
-    match model.RailStatePath with
-    | None -> ()
-    | Some path ->
-        RailState.save
-            path
-            { SavedWorkspaces = model.SavedWorkspaces
-              HiddenWorkspaces = model.HiddenWorkspaces
-              PinnedWorkspaces = model.PinnedWorkspaces
-              CollapsedWorkspaces = model.CollapsedWorkspaces
-              GroupByWorkspace = model.GroupByWorkspace
-              SortOrder = model.SortOrder
-              CompactView = model.CompactRail
-              ShowRecentSection = model.ShowRecentSection }
+    model.RailStatePath |> Option.iter (fun path -> RailState.save path model.Rail)
 
-let private visibleRows (model: Model) =
+let private changeRail model rail =
+    let next = { model with Rail = rail }
+    persistRail next
+    next, Cmd.none
+
+let private hasRailFilter model =
+    not (String.IsNullOrWhiteSpace model.RailFilter)
+    || model.StatusFilter <> ThreadRail.AllStatus || model.ModeFilter.IsSome || model.WorkspaceFilter.IsSome
+    || model.CreatedFilter <> ThreadRail.AnyTime || model.UpdatedFilter <> ThreadRail.AnyTime
+
+let private filteredRows (model: Model) =
     ThreadRail.query
         model.Client.Snapshot
         model.SelectedThreadId
@@ -325,9 +325,39 @@ let private visibleRows (model: Model) =
         model.ShowArchived
         model.ModeFilter
         model.StatusFilter
-        model.SortOrder
+        model.Rail.SortOrder
+    |> List.filter (fun row ->
+        (model.Rail.ShowForks || row.ForkSource.IsNone)
+        && (model.WorkspaceFilter |> Option.forall ((=) (ThreadRail.workspaceKey row.Workspace row.Mode)))
+        && ThreadRail.withinTimeRange model.NowUtcMs model.CreatedFilter row.CreatedAtUtc
+        && ThreadRail.withinTimeRange model.NowUtcMs model.UpdatedFilter (ThreadRail.updatedTime row))
 
-let private toggleSetKey key (set: Set<string>) =
+let private workspaceLayout model items =
+    let rail = model.Rail
+    let recentLimit = if rail.ShowRecentSection && not model.ShowArchived then 8 else 0
+    let layout =
+        ThreadRail.buildWorkspaceLayout items rail.SavedWorkspaces rail.PinnedWorkspaces rail.HiddenWorkspaces
+            model.ShowArchived (hasRailFilter model) recentLimit rail.CollapsedWorkspaces
+    let ordered = ThreadRail.orderWorkspaces rail.WorkspaceOrder (fun (g: ThreadRail.WorkspaceGroup) -> g.Key)
+    { layout with PinnedWorkspaces = ordered layout.PinnedWorkspaces; Workspaces = ordered layout.Workspaces }
+
+let private visibleRows model =
+    let items = filteredRows model
+    if not model.Rail.GroupByWorkspace then items
+    else
+        let layout = workspaceLayout model items
+        let expanded (group: ThreadRail.WorkspaceGroup) =
+            if model.Rail.CollapsedWorkspaces.Contains group.Key then [] else group.Rows
+        [ yield! List.collect expanded layout.PinnedWorkspaces
+          yield! layout.PinnedRows
+          yield! List.collect expanded layout.Workspaces
+          yield! layout.RecentRows ]
+
+let private workspaceChoices model =
+    ThreadRail.workspaceChoices model.Client.Snapshot.Threads model.Rail.SavedWorkspaces
+    |> ThreadRail.orderWorkspaces model.Rail.WorkspaceOrder fst
+
+let private toggleSetKey key set =
     if Set.contains key set then Set.remove key set else Set.add key set
 
 let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string option) (workspacePath: string) =
@@ -346,11 +376,10 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
                 RenamingId = None
                 EditingTitle = false
                 HeaderMenuOpen = false
-                HiddenWorkspaces = Set.remove key model.HiddenWorkspaces
-                CollapsedWorkspaces = Set.remove key model.CollapsedWorkspaces
+                Rail = { model.Rail with HiddenWorkspaces = Set.remove key model.Rail.HiddenWorkspaces; CollapsedWorkspaces = Set.remove key model.Rail.CollapsedWorkspaces }
                 Status = "Thread created."
                 Revision = model.Revision + 1 }
-        if next.HiddenWorkspaces <> model.HiddenWorkspaces || next.CollapsedWorkspaces <> model.CollapsedWorkspaces then
+        if next.Rail <> model.Rail then
             persistRail next
         next, Cmd.none
     else
@@ -368,11 +397,10 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
                     RenamingId = None
                     EditingTitle = false
                     HeaderMenuOpen = false
-                    HiddenWorkspaces = Set.remove key model.HiddenWorkspaces
-                    CollapsedWorkspaces = Set.remove key model.CollapsedWorkspaces
+                    Rail = { model.Rail with HiddenWorkspaces = Set.remove key model.Rail.HiddenWorkspaces; CollapsedWorkspaces = Set.remove key model.Rail.CollapsedWorkspaces }
                     Status = "Thread created."
                     Revision = model.Revision + 1 }
-            if next.HiddenWorkspaces <> model.HiddenWorkspaces || next.CollapsedWorkspaces <> model.CollapsedWorkspaces then
+            if next.Rail <> model.Rail then
                 persistRail next
             next, Cmd.none
         else
@@ -382,7 +410,7 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
 let rec update (msg: Msg) (model: Model) =
 
     match msg with
-    | Snapshot -> { model with Revision = model.Revision + 1 }, Cmd.none
+    | Snapshot -> { model with Revision = model.Revision + 1; NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> { model with Composer = text }, Cmd.none
     | SelectThread id ->
@@ -770,30 +798,31 @@ let rec update (msg: Msg) (model: Model) =
             | Theme.Light -> Theme.Dark
         Theme.applyToApplication next
         { model with ThemeMode = next }, Cmd.none
-    | ToggleGroupByWorkspace ->
-        let next = { model with GroupByWorkspace = not model.GroupByWorkspace }
-        persistRail next
-        next, Cmd.none
-    | SetSortOrder order ->
-        let next = { model with SortOrder = order }
-        persistRail next
-        next, Cmd.none
-    | SetStatusFilter filter ->
-        { model with StatusFilter = filter }, Cmd.none
-    | ToggleCompactRail ->
-        let next = { model with CompactRail = not model.CompactRail }
-        persistRail next
-        next, Cmd.none
-    | ToggleRecentSection ->
-        let next = { model with ShowRecentSection = not model.ShowRecentSection }
-        persistRail next
-        next, Cmd.none
-    | SetModeFilter modeOpt ->
-        { model with ModeFilter = modeOpt }, Cmd.none
+    | ToggleGroupByWorkspace -> update (SetWorkspaceGrouping (not model.Rail.GroupByWorkspace)) model
+    | SetWorkspaceGrouping value -> changeRail model { model.Rail with GroupByWorkspace = value }
+    | SetSortOrder order -> changeRail model { model.Rail with SortOrder = order }
+    | SetStatusFilter filter -> { model with StatusFilter = filter }, Cmd.none
+    | SetModeFilter mode -> { model with ModeFilter = mode }, Cmd.none
+    | SetWorkspaceFilter key -> { model with WorkspaceFilter = key }, Cmd.none
+    | SetCreatedFilter range -> { model with CreatedFilter = range }, Cmd.none
+    | SetUpdatedFilter range -> { model with UpdatedFilter = range }, Cmd.none
+    | SetVisibleProperties props -> changeRail model { model.Rail with VisibleProperties = props }
+    | ToggleForks -> changeRail model { model.Rail with ShowForks = not model.Rail.ShowForks }
+    | ToggleCompactRail -> changeRail model { model.Rail with CompactView = not model.Rail.CompactView }
+    | ToggleRecentSection -> changeRail model { model.Rail with ShowRecentSection = not model.Rail.ShowRecentSection }
     | ToggleWorkspaceGroup key ->
-        let next = { model with CollapsedWorkspaces = toggleSetKey key model.CollapsedWorkspaces }
-        persistRail next
-        next, Cmd.none
+        changeRail model { model.Rail with CollapsedWorkspaces = toggleSetKey key model.Rail.CollapsedWorkspaces }
+    | ToggleWorkspaceVisibility key ->
+        changeRail model { model.Rail with HiddenWorkspaces = toggleSetKey key model.Rail.HiddenWorkspaces }
+    | MoveWorkspace(key, neighbor) ->
+        let keys = workspaceChoices model |> List.map fst
+        if List.contains key keys && List.contains neighbor keys then
+            let swapped = keys |> List.map (fun k -> if k = key then neighbor elif k = neighbor then key else k)
+            changeRail model { model.Rail with WorkspaceOrder = swapped }
+        else model, Cmd.none
+    | ResetRailView ->
+        let cleared, _ = update ResetRailFilters model
+        changeRail cleared { RailState.defaults with SavedWorkspaces = model.Rail.SavedWorkspaces; PinnedWorkspaces = model.Rail.PinnedWorkspaces }
     | AddWorkspaceFolder path ->
         let norm = ThreadRail.normalizeWorkspacePath path
         if String.IsNullOrWhiteSpace norm then
@@ -801,39 +830,24 @@ let rec update (msg: Msg) (model: Model) =
         else
             let key = ThreadRail.workspaceKey norm "coding"
             let exists =
-                model.SavedWorkspaces
+                model.Rail.SavedWorkspaces
                 |> List.exists (fun ws -> String.Equals(ThreadRail.normalizeWorkspacePath ws, norm, StringComparison.OrdinalIgnoreCase))
-            let saved = if exists then model.SavedWorkspaces else model.SavedWorkspaces @ [ norm ]
-            let next =
-                { model with
-                    SavedWorkspaces = saved
-                    HiddenWorkspaces = Set.remove key model.HiddenWorkspaces
-                    CollapsedWorkspaces = Set.remove key model.CollapsedWorkspaces
-                    Status = "Workspace added." }
-            persistRail next
-            next, Cmd.none
+            let saved = if exists then model.Rail.SavedWorkspaces else model.Rail.SavedWorkspaces @ [ norm ]
+            changeRail { model with Status = "Workspace added." }
+                { model.Rail with SavedWorkspaces = saved
+                                  HiddenWorkspaces = Set.remove key model.Rail.HiddenWorkspaces
+                                  CollapsedWorkspaces = Set.remove key model.Rail.CollapsedWorkspaces }
     | TogglePinWorkspace key ->
-        let next = { model with PinnedWorkspaces = toggleSetKey key model.PinnedWorkspaces }
-        persistRail next
-        next, Cmd.none
+        changeRail model { model.Rail with PinnedWorkspaces = toggleSetKey key model.Rail.PinnedWorkspaces }
     | RemoveWorkspaceGroup key ->
-        let saved =
-            model.SavedWorkspaces
-            |> List.filter (fun ws ->
-                ThreadRail.workspaceKey ws "coding" <> key
-                && not (String.Equals(ThreadRail.normalizeWorkspacePath ws, key, StringComparison.OrdinalIgnoreCase)))
-        let next =
-            { model with
-                SavedWorkspaces = saved
-                PinnedWorkspaces = Set.remove key model.PinnedWorkspaces
-                HiddenWorkspaces = Set.add key model.HiddenWorkspaces
-                Status = "Workspace removed from sidebar." }
-        persistRail next
-        next, Cmd.none
+        let saved = model.Rail.SavedWorkspaces |> List.filter (fun ws -> ThreadRail.workspaceKey ws "coding" <> key)
+        changeRail { model with Status = "Workspace removed from sidebar." }
+            { model.Rail with SavedWorkspaces = saved
+                              PinnedWorkspaces = Set.remove key model.Rail.PinnedWorkspaces
+                              HiddenWorkspaces = Set.add key model.Rail.HiddenWorkspaces
+                              WorkspaceOrder = List.filter ((<>) key) model.Rail.WorkspaceOrder }
     | RestoreHiddenWorkspaces ->
-        let next = { model with HiddenWorkspaces = Set.empty; Status = "Hidden workspaces restored." }
-        persistRail next
-        next, Cmd.none
+        changeRail model { model.Rail with HiddenWorkspaces = Set.empty }
     | ArchiveWorkspace(workspaceKey, archived) ->
         let targets =
             model.Client.Snapshot.Threads
@@ -857,33 +871,17 @@ let rec update (msg: Msg) (model: Model) =
             Status = status
             Revision = if changed > 0 then model.Revision + 1 else model.Revision }, Cmd.none
     | ExpandAllWorkspaces ->
-        let next = { model with CollapsedWorkspaces = Set.empty }
-        persistRail next
-        next, Cmd.none
+        changeRail model { model.Rail with CollapsedWorkspaces = Set.empty }
     | CollapseAllWorkspaces ->
-        let hasActiveFilter =
-            not (String.IsNullOrWhiteSpace model.RailFilter)
-            || model.ModeFilter.IsSome
-            || model.StatusFilter <> ThreadRail.AllStatus
-        let layout =
-            ThreadRail.buildWorkspaceLayout
-                (visibleRows model)
-                model.SavedWorkspaces
-                model.PinnedWorkspaces
-                model.HiddenWorkspaces
-                model.ShowArchived
-                hasActiveFilter
-                0
-        let allKeys =
-            (layout.PinnedWorkspaces @ layout.Workspaces)
-            |> List.map (fun g -> g.Key)
-            |> Set.ofList
-        let next = { model with CollapsedWorkspaces = allKeys }
-        persistRail next
-        next, Cmd.none
+        let layout = workspaceLayout model (filteredRows model)
+        let keys = (layout.PinnedWorkspaces @ layout.Workspaces) |> List.map (fun g -> g.Key)
+        changeRail model { model.Rail with CollapsedWorkspaces = Set.union model.Rail.CollapsedWorkspaces (Set.ofList keys) }
     | ResetRailFilters ->
         { model with
             RailFilter = ""
+            WorkspaceFilter = None
+            CreatedFilter = ThreadRail.AnyTime
+            UpdatedFilter = ThreadRail.AnyTime
             ModeFilter = None
             StatusFilter = ThreadRail.AllStatus
             ShowArchived = false
@@ -1976,7 +1974,7 @@ let private threadRowMenu (row: ThreadRail.Row) dispatch =
 let private threadRowFlyout (row: ThreadRail.Row) dispatch =
     MenuFlyout.create [ MenuFlyout.viewItems (threadMenuItems row dispatch) ]
 
-let private workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.WorkspaceGroup) =
+let private workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.WorkspaceGroup) previous following =
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
     MenuFlyout.create [
         MenuFlyout.viewItems [
@@ -1990,6 +1988,14 @@ let private workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.Work
                 MenuItem.onClick (fun _ -> dispatch (NewThreadInWorkspace targetWs))
             ]
             |> iview
+            for label, neighbor in [ "上移工作区", previous; "下移工作区", following ] do
+                MenuItem.create [
+                    MenuItem.header label
+                    MenuItem.isEnabled (Option.isSome neighbor)
+                    MenuItem.onClick ((fun _ -> neighbor |> Option.iter (fun key -> dispatch (MoveWorkspace(group.Key, key)))),
+                                      SubPatchOptions.OnChangeOf (group.Key, neighbor))
+                ]
+                |> iview
             if not group.IsEmpty then
                 MenuItem.create [
                     MenuItem.header (if model.ShowArchived then "取消归档全部对话" else "归档全部对话")
@@ -2005,7 +2011,50 @@ let private workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.Work
         ]
     ]
 
-let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string) (showWorkspaceInMeta: bool) (row: ThreadRail.Row) =
+let private railPropertyStrip (p: Theme.Palette) compact (details: ThreadRail.RowDetail list) =
+    let glyph = function
+        | ThreadRail.LastUpdated -> Theme.clockGlyph
+        | ThreadRail.Status -> Theme.statusGlyph
+        | ThreadRail.Mode -> Theme.modeGlyph
+        | ThreadRail.Workspace -> Theme.folderGlyph
+        | ThreadRail.Turns -> Theme.turnsGlyph
+        | ThreadRail.ForkOrigin -> Theme.forkGlyph
+    let size = if compact then 10. else 12.
+    WrapPanel.create [
+        Grid.row 1
+        Grid.column 1
+        Grid.columnSpan 2
+        WrapPanel.margin (Thickness(0., (if compact then 1. else 3.), 0., 0.))
+        WrapPanel.children [
+            for detail in details do
+                Grid.create [
+                    Grid.columnDefinitions "Auto,*"
+                    Grid.margin (Thickness(0., 0., (if compact then 6. else 9.), 1.))
+                    Control.tip (detail.Label + " · " + detail.Value)
+                    Grid.children [
+                        Path.create [
+                            Path.data (glyph detail.Property)
+                            Path.stroke p.Muted
+                            Path.strokeThickness 1.2
+                            Path.stretch Stretch.Uniform
+                            Path.width size
+                            Path.height size
+                            Path.verticalAlignment VerticalAlignment.Center
+                        ]
+                        TextBlock.create [
+                            Grid.column 1
+                            TextBlock.margin (Thickness(3., 0., 0., 0.))
+                            TextBlock.text detail.Value
+                            TextBlock.fontSize (if compact then 10.5 else 11.5)
+                            TextBlock.foreground p.TextSecondary
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        ]
+                    ]
+                ] |> iview
+        ]
+    ]
+
+let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string) (row: ThreadRail.Row) =
     let rowKey = keyPrefix + row.Id
     if model.RenamingId = Some row.Id then
         TextBox.create [
@@ -2023,41 +2072,31 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix:
         |> View.withKey rowKey
         |> iview
     else
+        let properties = model.Rail.VisibleProperties
+        let showStatus = properties.Contains ThreadRail.Status
         let dotBrush : IBrush =
-            if row.HasPendingApproval then p.ApprovalBorder :> IBrush
-            elif row.Running then p.RunningDot :> IBrush
-            elif row.Queued then p.QueuedDot :> IBrush
-            elif row.LastTurnFailed then p.Danger :> IBrush
-            elif row.Selected then p.Accent :> IBrush
-            elif row.Pinned then p.Muted :> IBrush
-            else Brushes.Transparent :> IBrush
-        let statusTag = ThreadRail.badge row
-        let relTime = ThreadRail.formatRelativeTime model.NowUtcMs (Option.orElse row.CreatedAtUtc row.UpdatedAtUtc)
-        let turnMeta =
-            if row.TurnCount > 0 then sprintf "%d turns" row.TurnCount
-            else ""
-        let metaParts =
-            [ if statusTag <> "" then statusTag
-              if relTime <> "" then relTime
-              ThreadRail.modeLabel row.Mode
-              if showWorkspaceInMeta then row.WorkspaceName
-              if turnMeta <> "" then turnMeta
-              if row.Pinned then "pinned" ]
-        let tipText =
-            row.Title
-            + (if String.IsNullOrWhiteSpace row.Workspace then "" else "\n" + row.Workspace)
-            + (if relTime = "" then "" else "\n" + relTime)
+            if showStatus && row.HasPendingApproval then p.ApprovalBorder
+            elif showStatus && row.Running then p.RunningDot
+            elif showStatus && row.Queued then p.QueuedDot
+            elif showStatus && row.LastTurnFailed then p.Danger
+            elif row.Selected then p.Accent
+            else p.LineStrong
+        let compact = model.Rail.CompactView
+        let details = ThreadRail.rowDetails model.NowUtcMs compact properties row
+        let meta = details |> List.map (fun detail -> detail.Value) |> String.concat " · "
+        let tipText = [ row.Title; row.Workspace; meta ] |> List.filter (String.IsNullOrWhiteSpace >> not) |> String.concat "\n"
         Button.create [
             Button.classes [ (if row.Selected then "railRowSelected" else "railRow") ]
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
-            Button.padding (Thickness(8., (if model.CompactRail then 5. else 6.)))
+            Button.padding (Thickness(8., (if compact then 3. else 6.)))
             Control.tip tipText
             Button.onClick (fun _ -> dispatch (SelectThread row.Id))
             Button.contextMenu (threadRowMenu row dispatch)
             Button.content (
                 Grid.create [
-                    Grid.columnDefinitions "12,*,Auto,Auto"
+                    Grid.columnDefinitions "12,*,Auto"
+                    Grid.rowDefinitions "Auto,Auto"
                     Grid.children [
                         Border.create [
                             Grid.column 0
@@ -2068,43 +2107,20 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix:
                             Border.verticalAlignment VerticalAlignment.Center
                             Border.horizontalAlignment HorizontalAlignment.Left
                         ]
-                        StackPanel.create [
+                        TextBlock.create [
                             Grid.column 1
-                            StackPanel.spacing 1.
-                            StackPanel.verticalAlignment VerticalAlignment.Center
-                            StackPanel.children [
-                                TextBlock.create [
-                                    TextBlock.text row.Title
-                                    TextBlock.foreground p.Text
-                                    TextBlock.fontSize 13.
-                                    TextBlock.fontWeight (if row.Selected then FontWeight.SemiBold else FontWeight.Normal)
-                                    TextBlock.textWrapping TextWrapping.NoWrap
-                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                    TextBlock.maxLines 1
-                                ]
-                                if not model.CompactRail then
-                                    TextBlock.create [
-                                        TextBlock.text (String.concat " · " metaParts)
-                                        TextBlock.foreground p.Muted
-                                        TextBlock.fontSize 10.5
-                                        TextBlock.textWrapping TextWrapping.NoWrap
-                                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                        TextBlock.maxLines 1
-                                    ]
-                            ]
+                            TextBlock.text row.Title
+                            TextBlock.foreground p.Text
+                            TextBlock.fontSize 13.
+                            TextBlock.fontWeight (if row.Selected then FontWeight.SemiBold else FontWeight.Normal)
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            TextBlock.maxLines 1
                         ]
-                        if model.CompactRail && relTime <> "" then
-                            TextBlock.create [
-                                Grid.column 2
-                                TextBlock.text relTime
-                                TextBlock.foreground p.Muted
-                                TextBlock.fontSize 11.
-                                TextBlock.margin (Thickness(6., 0., 2., 0.))
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ]
+                        if not details.IsEmpty then railPropertyStrip p compact details
                         Button.create [
-                            Grid.column 3
-                            Button.classes [ "railRowAction" ]
+                            Grid.column 2
+                            Button.classes [ "railRowAction"; "railAccessory" ]
                             Button.content "⋯"
                             Button.fontSize 11.5
                             Button.padding (Thickness(4., 1.))
@@ -2121,12 +2137,13 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix:
         |> View.withKey rowKey
         |> iview
 
-let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: ThreadRail.WorkspaceGroup) =
-    let collapsed = Set.contains group.Key model.CollapsedWorkspaces
+let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: ThreadRail.WorkspaceGroup) previous following =
+    let collapsed = Set.contains group.Key model.Rail.CollapsedWorkspaces
     let chevron = if collapsed then "▸" else "▾"
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
     let groupHeader =
         DockPanel.create [
+            DockPanel.classes [ "railWorkspace" ]
             DockPanel.margin (Thickness(2., 6., 2., 1.))
             DockPanel.children [
                 StackPanel.create [
@@ -2136,16 +2153,16 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                     StackPanel.verticalAlignment VerticalAlignment.Center
                     StackPanel.children [
                         Button.create [
-                            Button.classes [ "railIconBtn" ]
+                            Button.classes [ "railIconBtn"; "railAccessory" ]
                             Button.content "⋯"
                             Button.fontSize 11.5
                             Button.padding (Thickness(5., 1.))
                             Button.foreground p.Muted
                             Control.tip "工作区操作"
-                            Button.flyout (workspaceGroupFlyout model dispatch group)
+                            Button.flyout (workspaceGroupFlyout model dispatch group previous following)
                         ]
                         Button.create [
-                            Button.classes [ "railIconBtn" ]
+                            Button.classes [ "railIconBtn"; "railAccessory" ]
                             Button.content "+"
                             Button.fontSize 12.5
                             Button.padding (Thickness(5., 1.))
@@ -2158,15 +2175,14 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                 Button.create [
                     Button.classes [ "railGroupHeader" ]
                     Button.horizontalAlignment HorizontalAlignment.Stretch
-                    Button.horizontalContentAlignment HorizontalAlignment.Left
+                    Button.horizontalContentAlignment HorizontalAlignment.Stretch
                     Button.padding (Thickness(4., 3.))
                     Control.tip (if String.IsNullOrWhiteSpace group.FullPath then group.Name else group.FullPath)
                     Button.onClick (fun _ -> dispatch (ToggleWorkspaceGroup group.Key))
                     Button.content (
-                        StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing 5.
-                            StackPanel.children [
+                        Grid.create [
+                            Grid.columnDefinitions "12,*,Auto,Auto"
+                            Grid.children [
                                 TextBlock.create [
                                     TextBlock.text chevron
                                     TextBlock.foreground p.Muted
@@ -2174,6 +2190,7 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                 ]
                                 TextBlock.create [
+                                    Grid.column 1
                                     TextBlock.text ("📁 " + group.Name)
                                     TextBlock.foreground p.TextSecondary
                                     TextBlock.fontSize 12.
@@ -2181,24 +2198,20 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                                     TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                 ]
-                                if collapsed && group.HasPendingApproval then
+                                if collapsed && (group.HasRunning || group.HasPendingApproval) then
                                     Border.create [
+                                        Grid.column 2
                                         Border.width 6.
                                         Border.height 6.
                                         Border.cornerRadius 3.
-                                        Border.background p.ApprovalBorder
-                                        Border.verticalAlignment VerticalAlignment.Center
-                                    ]
-                                elif collapsed && group.HasRunning then
-                                    Border.create [
-                                        Border.width 6.
-                                        Border.height 6.
-                                        Border.cornerRadius 3.
-                                        Border.background p.RunningDot
+                                        Border.margin (Thickness(4., 0.))
+                                        Border.background (if group.HasPendingApproval then p.ApprovalBorder else p.RunningDot)
                                         Border.verticalAlignment VerticalAlignment.Center
                                     ]
                                 if not group.IsEmpty then
                                     TextBlock.create [
+                                        Grid.column 3
+                                        TextBlock.margin (Thickness(4., 0., 0., 0.))
                                         TextBlock.text (sprintf "%d" group.Rows.Length)
                                         TextBlock.foreground p.Muted
                                         TextBlock.fontSize 10.5
@@ -2210,6 +2223,7 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                 ]
             ]
         ]
+        |> View.withKey ("workspace:" + group.Key)
         |> iview
     if collapsed then
         [ groupHeader ]
@@ -2223,43 +2237,32 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
           ]
           |> iview ]
     else
-        groupHeader :: (group.Rows |> List.map (renderRailRow model p dispatch "" false))
+        groupHeader :: (group.Rows |> List.map (renderRailRow model p dispatch ""))
 
 let private railRows (model: Model) (p: Theme.Palette) dispatch =
-    let items = visibleRows model
-    let hasActiveFilter =
-        not (String.IsNullOrWhiteSpace model.RailFilter)
-        || model.ModeFilter.IsSome
-        || model.StatusFilter <> ThreadRail.AllStatus
-    if not model.GroupByWorkspace then
-        if items.IsEmpty then
-            [ TextBlock.create [
-                  TextBlock.text (if model.ShowArchived then "No archived threads." else "No matching threads.")
-                  TextBlock.foreground p.Muted
-                  TextBlock.fontSize 12.
-                  TextBlock.margin (Thickness(6., 10., 6., 0.))
-              ]
-              |> iview ]
+    let items = filteredRows model
+    let emptyState () =
+        [ TextBlock.create [
+              TextBlock.text (if hasRailFilter model then "没有符合筛选条件的对话" elif model.ShowArchived then "暂无已归档对话" else "暂无可见对话")
+              TextBlock.foreground p.Muted
+              TextBlock.fontSize 12.
+              TextBlock.margin (Thickness(6., 10., 6., 0.))
+          ] |> iview ]
+    if not model.Rail.GroupByWorkspace then
+        if items.IsEmpty then emptyState ()
         else
-            items |> List.map (renderRailRow model p dispatch "" true)
+            items |> List.map (renderRailRow model p dispatch "")
     else
-        let layout =
-            ThreadRail.buildWorkspaceLayout
-                items
-                model.SavedWorkspaces
-                model.PinnedWorkspaces
-                model.HiddenWorkspaces
-                model.ShowArchived
-                hasActiveFilter
-                8
-        if items.IsEmpty && layout.PinnedWorkspaces.IsEmpty && layout.Workspaces.IsEmpty then
-            [ TextBlock.create [
-                  TextBlock.text (if model.ShowArchived then "No archived threads." else "No matching threads.")
-                  TextBlock.foreground p.Muted
-                  TextBlock.fontSize 12.
-                  TextBlock.margin (Thickness(6., 10., 6., 0.))
-              ]
-              |> iview ]
+        let layout = workspaceLayout model items
+        let renderGroups (groups: ThreadRail.WorkspaceGroup list) =
+            let keys = groups |> List.map (fun g -> g.Key) |> List.toArray
+            groups |> List.mapi (fun i group ->
+                let previous = if i = 0 then None else Some keys[i - 1]
+                let following = if i + 1 = keys.Length then None else Some keys[i + 1]
+                renderWorkspaceGroup model p dispatch group previous following)
+            |> List.concat
+        if layout.PinnedRows.IsEmpty && layout.PinnedWorkspaces.IsEmpty && layout.Workspaces.IsEmpty then
+            emptyState ()
         else
             let pinnedSection =
                 if layout.PinnedWorkspaces.IsEmpty && layout.PinnedRows.IsEmpty then
@@ -2273,52 +2276,11 @@ let private railRows (model: Model) (p: Theme.Palette) dispatch =
                           TextBlock.margin (Thickness(6., 4., 6., 2.))
                       ]
                       |> iview ]
-                    @ (layout.PinnedWorkspaces |> List.collect (renderWorkspaceGroup model p dispatch))
-                    @ (layout.PinnedRows |> List.map (renderRailRow model p dispatch "" true))
-
-            let workspaceHeader =
-                DockPanel.create [
-                    DockPanel.margin (Thickness(6., 8., 2., 2.))
-                    DockPanel.children [
-                        Button.create [
-                            DockPanel.dock Dock.Right
-                            Button.classes [ "railIconBtn" ]
-                            Button.content "+"
-                            Button.fontSize 13.
-                            Button.padding (Thickness(5., 1.))
-                            Button.foreground p.Muted
-                            Control.tip "添加工作区文件夹…"
-                            Button.onClick (fun _ -> pickWorkspaceFolder (AddWorkspaceFolder >> dispatch))
-                        ]
-                        TextBlock.create [
-                            TextBlock.text "工作区"
-                            TextBlock.foreground p.Muted
-                            TextBlock.fontSize 11.
-                            TextBlock.fontWeight FontWeight.SemiBold
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                        ]
-                    ]
-                ]
-                |> iview
-
-            let workspaceSection =
-                if layout.Workspaces.IsEmpty && not pinnedSection.IsEmpty then
-                    []
-                else
-                    workspaceHeader
-                    :: (if layout.Workspaces.IsEmpty then
-                            [ TextBlock.create [
-                                  TextBlock.text "点击右上角 + 添加工作区文件夹"
-                                  TextBlock.foreground p.Muted
-                                  TextBlock.fontSize 11.5
-                                  TextBlock.margin (Thickness(8., 4., 6., 6.))
-                              ]
-                              |> iview ]
-                        else
-                            layout.Workspaces |> List.collect (renderWorkspaceGroup model p dispatch))
+                    @ (renderGroups layout.PinnedWorkspaces)
+                    @ (layout.PinnedRows |> List.map (renderRailRow model p dispatch ""))
 
             let recentSection =
-                if not model.ShowRecentSection || model.ShowArchived || layout.RecentRows.IsEmpty then
+                if layout.RecentRows.IsEmpty then
                     []
                 else
                     [ TextBlock.create [
@@ -2329,9 +2291,127 @@ let private railRows (model: Model) (p: Theme.Palette) dispatch =
                           TextBlock.margin (Thickness(6., 10., 6., 2.))
                       ]
                       |> iview ]
-                    @ (layout.RecentRows |> List.map (renderRailRow model p dispatch "recent:" true))
+                    @ (layout.RecentRows |> List.map (renderRailRow model p dispatch "recent:"))
 
-            pinnedSection @ workspaceSection @ recentSection
+            pinnedSection @ renderGroups layout.Workspaces @ recentSection
+
+let private railOptions model (p: Theme.Palette) dispatch workspaces rangeLabel filterCount =
+    let rail = model.Rail
+    let separator () = Separator.create [] |> iview
+    let action (label: string) enabled msg =
+        MenuItem.create [
+            MenuItem.header label
+            MenuItem.isEnabled enabled
+            MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf msg)
+        ] |> iview
+    let check kind (label: string) selected msg =
+        MenuItem.create [
+            MenuItem.header label
+            MenuItem.toggleType kind
+            MenuItem.isChecked selected
+            MenuItem.staysOpenOnClick (MenuItemToggleType.CheckBox = kind)
+            MenuItem.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf msg)
+        ] |> iview
+    let toggle = check MenuItemToggleType.CheckBox
+    let choice = check MenuItemToggleType.Radio
+    let submenuWithIcon icon (label: string) (summary: string) items =
+        MenuItem.create [
+            Avalonia.FuncUI.Builder.AttrBuilder<MenuItem>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, label, ValueNone)
+            match icon with
+            | Some (geometry: Geometry) ->
+                MenuItem.icon (
+                    Path.create [
+                        Path.data geometry
+                        Path.stroke p.TextSecondary
+                        Path.strokeThickness 1.45
+                        Path.width 16.
+                        Path.height 16.
+                    ] |> iview)
+            | None -> ()
+            MenuItem.header (
+                Grid.create [
+                    Grid.columnDefinitions "Auto,*"
+                    Grid.width 152.
+                    Grid.children [
+                        TextBlock.create [ TextBlock.text label; TextBlock.verticalAlignment VerticalAlignment.Center ]
+                        TextBlock.create [
+                            Grid.column 1
+                            TextBlock.text summary
+                            TextBlock.foreground p.Muted
+                            TextBlock.fontSize 12.
+                            TextBlock.margin (Thickness(12., 0., 0., 0.))
+                            TextBlock.horizontalAlignment HorizontalAlignment.Right
+                            TextBlock.verticalAlignment VerticalAlignment.Center
+                            TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        ]
+                    ]
+                ] |> iview)
+            MenuItem.viewItems items
+        ] |> iview
+    let submenu label summary items = submenuWithIcon None label summary items
+    let timeMenu label range message =
+        submenu label (rangeLabel range) [
+            for value, text in ThreadRail.timeRanges -> choice text (value = range) (message value)
+        ]
+    let workspaceLabel =
+        workspaces |> List.tryPick (fun (key, label) -> if Some key = model.WorkspaceFilter then Some label else None)
+    let allProperties = ThreadRail.properties |> List.map (fun (prop, _, _) -> prop) |> Set.ofList
+    MenuFlyout.create [
+        MenuFlyout.placement PlacementMode.BottomEdgeAlignedLeft
+        MenuFlyout.viewItems [
+            submenuWithIcon (Some Theme.sortGlyph) "排序" (ThreadRail.sortOrderLabel rail.SortOrder) [
+                for order in [ ThreadRail.UpdatedDesc; ThreadRail.CreatedDesc; ThreadRail.TitleAsc ] ->
+                    choice (ThreadRail.sortOrderLabel order) (rail.SortOrder = order) (SetSortOrder order)
+            ]
+            submenuWithIcon (Some Theme.filtersGlyph) "筛选" (if filterCount = 0 then "全部" else string filterCount) [
+                submenu "模式" (model.ModeFilter |> Option.map ThreadRail.modeLabel |> Option.defaultValue "全部") [
+                    choice "全部" model.ModeFilter.IsNone (SetModeFilter None)
+                    for mode in ThreadRail.modes do choice mode.Label (model.ModeFilter = Some mode.Id) (SetModeFilter (Some mode.Id))
+                ]
+                submenu "状态" (ThreadRail.statusFilterLabel model.StatusFilter) [
+                    for status in [ ThreadRail.AllStatus; ThreadRail.RunningOnly; ThreadRail.PendingApprovalOnly
+                                    ThreadRail.QueuedOnly; ThreadRail.FailedOnly; ThreadRail.IdleOnly ] ->
+                        choice (ThreadRail.statusFilterLabel status) (model.StatusFilter = status) (SetStatusFilter status)
+                ]
+                submenu "工作区" (defaultArg workspaceLabel "全部") [
+                    choice "全部" model.WorkspaceFilter.IsNone (SetWorkspaceFilter None)
+                    for key, label in workspaces do
+                        if not rail.GroupByWorkspace || not (rail.HiddenWorkspaces.Contains key) then
+                            choice label (model.WorkspaceFilter = Some key) (SetWorkspaceFilter (Some key))
+                ]
+                timeMenu "创建时间" model.CreatedFilter SetCreatedFilter
+                timeMenu "更新时间" model.UpdatedFilter SetUpdatedFilter
+                separator ()
+                toggle "仅看已归档对话" model.ShowArchived ToggleArchivedView
+                action "清除筛选" (filterCount > 0) ResetRailFilters
+            ]
+            submenuWithIcon (Some Theme.groupsGlyph) "分组" (if rail.GroupByWorkspace then "工作区" else "不分组") [
+                choice "按工作区分组" rail.GroupByWorkspace (SetWorkspaceGrouping true)
+                choice "不分组" (not rail.GroupByWorkspace) (SetWorkspaceGrouping false)
+                if rail.GroupByWorkspace then
+                    separator ()
+                    for key, label in workspaces do toggle label (not (rail.HiddenWorkspaces.Contains key)) (ToggleWorkspaceVisibility key)
+                    if not rail.HiddenWorkspaces.IsEmpty then action "显示所有工作区" true RestoreHiddenWorkspaces
+                    separator ()
+                    toggle "显示折叠工作区的最近对话" rail.ShowRecentSection ToggleRecentSection
+                    action "全部展开" (not rail.CollapsedWorkspaces.IsEmpty) ExpandAllWorkspaces
+                    action "全部折叠" (not workspaces.IsEmpty) CollapseAllWorkspaces
+            ]
+            submenuWithIcon (Some Theme.propertiesGlyph) "显示属性" (string rail.VisibleProperties.Count) [
+                for prop, _, label in ThreadRail.properties do
+                    toggle label (rail.VisibleProperties.Contains prop) (SetVisibleProperties (toggleSetKey prop rail.VisibleProperties))
+                separator ()
+                if rail.VisibleProperties.IsEmpty then action "全部显示" true (SetVisibleProperties allProperties)
+                else action "全部隐藏" true (SetVisibleProperties Set.empty)
+            ]
+            separator ()
+            toggle "紧凑视图" rail.CompactView ToggleCompactRail
+            toggle "显示分支对话" rail.ShowForks ToggleForks
+            separator ()
+            action "添加工作区文件夹…" true (RunCommand "add-workspace")
+            action "重置列表视图" true ResetRailView
+        ]
+    ]
 
 let view (model: Model) dispatch =
     let p = Theme.palette model.ThemeMode
@@ -2880,93 +2960,23 @@ let view (model: Model) dispatch =
                     |> iview ])
         ]
 
-    let hasFilterOrArchive =
-        model.ShowArchived
-        || model.ModeFilter.IsSome
-        || model.StatusFilter <> ThreadRail.AllStatus
-        || not (String.IsNullOrWhiteSpace model.RailFilter)
-
-    let railOptionsFlyout =
-        MenuFlyout.create [
-            MenuFlyout.viewItems [
-                for order in [ ThreadRail.UpdatedDesc; ThreadRail.CreatedDesc; ThreadRail.TitleAsc ] do
-                    MenuItem.create [
-                        MenuItem.header ((if model.SortOrder = order then "✓ " else "") + "排序 · " + ThreadRail.sortOrderLabel order)
-                        MenuItem.onClick (fun _ -> dispatch (SetSortOrder order))
-                    ]
-                    |> iview
-                Separator.create [] |> iview
-                MenuItem.create [
-                    MenuItem.header (if model.GroupByWorkspace then "✓ 按工作区分组" else "按工作区分组")
-                    MenuItem.onClick (fun _ -> dispatch ToggleGroupByWorkspace)
-                ]
-                |> iview
-                Separator.create [] |> iview
-                for st in [ ThreadRail.AllStatus; ThreadRail.RunningOnly; ThreadRail.PendingApprovalOnly ] do
-                    MenuItem.create [
-                        MenuItem.header ((if model.StatusFilter = st then "✓ " else "") + "状态 · " + ThreadRail.statusFilterLabel st)
-                        MenuItem.onClick (fun _ -> dispatch (SetStatusFilter st))
-                    ]
-                    |> iview
-                Separator.create [] |> iview
-                MenuItem.create [
-                    MenuItem.header (if model.ModeFilter.IsNone then "✓ 模式 · 全部" else "模式 · 全部")
-                    MenuItem.onClick (fun _ -> dispatch (SetModeFilter None))
-                ]
-                |> iview
-                for m in ThreadRail.modes do
-                    MenuItem.create [
-                        MenuItem.header ((if model.ModeFilter = Some m.Id then "✓ " else "") + "模式 · " + m.Label)
-                        MenuItem.onClick (fun _ -> dispatch (SetModeFilter (Some m.Id)))
-                    ]
-                    |> iview
-                Separator.create [] |> iview
-                MenuItem.create [
-                    MenuItem.header (if model.CompactRail then "✓ 紧凑视图" else "紧凑视图")
-                    MenuItem.onClick (fun _ -> dispatch ToggleCompactRail)
-                ]
-                |> iview
-                MenuItem.create [
-                    MenuItem.header (if model.ShowRecentSection then "✓ 显示「最近」分区" else "显示「最近」分区")
-                    MenuItem.onClick (fun _ -> dispatch ToggleRecentSection)
-                ]
-                |> iview
-                MenuItem.create [
-                    MenuItem.header (if model.ShowArchived then "✓ 显示已归档对话" else "显示已归档对话")
-                    MenuItem.onClick (fun _ -> dispatch ToggleArchivedView)
-                ]
-                |> iview
-                Separator.create [] |> iview
-                MenuItem.create [
-                    MenuItem.header "添加工作区文件夹…"
-                    MenuItem.onClick (fun _ -> pickWorkspaceFolder (AddWorkspaceFolder >> dispatch))
-                ]
-                |> iview
-                MenuItem.create [
-                    MenuItem.header "全部展开"
-                    MenuItem.isEnabled (not model.CollapsedWorkspaces.IsEmpty)
-                    MenuItem.onClick (fun _ -> dispatch ExpandAllWorkspaces)
-                ]
-                |> iview
-                MenuItem.create [
-                    MenuItem.header "全部折叠"
-                    MenuItem.onClick (fun _ -> dispatch CollapseAllWorkspaces)
-                ]
-                |> iview
-                if not model.HiddenWorkspaces.IsEmpty then
-                    MenuItem.create [
-                        MenuItem.header (sprintf "恢复隐藏的工作区 (%d)" model.HiddenWorkspaces.Count)
-                        MenuItem.onClick (fun _ -> dispatch RestoreHiddenWorkspaces)
-                    ]
-                    |> iview
-                if hasFilterOrArchive then
-                    MenuItem.create [
-                        MenuItem.header "重置筛选"
-                        MenuItem.onClick (fun _ -> dispatch ResetRailFilters)
-                    ]
-                    |> iview
-            ]
-        ]
+    let hasFilterOrArchive = hasRailFilter model || model.ShowArchived
+    let workspaces = workspaceChoices model
+    let workspaceLabel key = workspaces |> List.tryFind (fst >> (=) key) |> Option.map snd |> Option.defaultValue key
+    let rangeLabel range = ThreadRail.timeRanges |> List.find (fst >> (=) range) |> snd
+    let activeFilters =
+        [ if model.RailFilter.Trim() <> "" then "搜索 · " + model.RailFilter.Trim(), RailFilterChanged ""
+          if model.ShowArchived then "已归档", ToggleArchivedView
+          match model.ModeFilter with
+          | Some mode -> ThreadRail.modeLabel mode, SetModeFilter None
+          | None -> ()
+          match model.WorkspaceFilter with
+          | Some key -> workspaceLabel key, SetWorkspaceFilter None
+          | None -> ()
+          if model.StatusFilter <> ThreadRail.AllStatus then ThreadRail.statusFilterLabel model.StatusFilter, SetStatusFilter ThreadRail.AllStatus
+          if model.CreatedFilter <> ThreadRail.AnyTime then "创建 · " + rangeLabel model.CreatedFilter, SetCreatedFilter ThreadRail.AnyTime
+          if model.UpdatedFilter <> ThreadRail.AnyTime then "更新 · " + rangeLabel model.UpdatedFilter, SetUpdatedFilter ThreadRail.AnyTime ]
+    let railOptionsFlyout = railOptions model p dispatch workspaces rangeLabel activeFilters.Length
 
     let railModeFlyout =
         MenuFlyout.create [
@@ -2982,36 +2992,16 @@ let view (model: Model) dispatch =
         ]
 
     let activeFilterChips =
-        [ if model.ShowArchived then
+        [ for label, clear in activeFilters do
               Button.create [
-                  Button.content "已归档 ×"
+                  Button.content (label + " ×")
                   Button.classes [ "subtle" ]
+                  Button.maxWidth (model.Chrome.RailWidth - 24.)
                   Button.fontSize 10.5
                   Button.padding (Thickness(6., 2.))
                   Button.margin (Thickness(0., 0., 4., 4.))
-                  Button.onClick (fun _ -> dispatch ToggleArchivedView)
-              ]
-              |> iview
-          match model.ModeFilter with
-          | Some m ->
-              Button.create [
-                  Button.content (ThreadRail.modeLabel m + " ×")
-                  Button.classes [ "subtle" ]
-                  Button.fontSize 10.5
-                  Button.padding (Thickness(6., 2.))
-                  Button.margin (Thickness(0., 0., 4., 4.))
-                  Button.onClick (fun _ -> dispatch (SetModeFilter None))
-              ]
-              |> iview
-          | None -> ()
-          if model.StatusFilter <> ThreadRail.AllStatus then
-              Button.create [
-                  Button.content (ThreadRail.statusFilterLabel model.StatusFilter + " ×")
-                  Button.classes [ "subtle" ]
-                  Button.fontSize 10.5
-                  Button.padding (Thickness(6., 2.))
-                  Button.margin (Thickness(0., 0., 4., 4.))
-                  Button.onClick (fun _ -> dispatch (SetStatusFilter ThreadRail.AllStatus))
+                  Control.tip ("移除筛选 · " + label)
+                  Button.onClick ((fun _ -> dispatch clear), SubPatchOptions.OnChangeOf clear)
               ]
               |> iview
           if hasFilterOrArchive then
@@ -3055,6 +3045,7 @@ let view (model: Model) dispatch =
                                                 Button.create [
                                                     Button.classes [ "railIconBtn" ]
                                                     Button.padding (Thickness(6., 3.))
+                                                    Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, "对话视图选项", ValueNone)
                                                     Control.tip "视图与筛选选项"
                                                     Button.flyout railOptionsFlyout
                                                     Button.content (
@@ -3063,7 +3054,7 @@ let view (model: Model) dispatch =
                                                             StackPanel.spacing 3.
                                                             StackPanel.children [
                                                                 TextBlock.create [
-                                                                    TextBlock.text "▽"
+                                                                    TextBlock.text "⋯"
                                                                     TextBlock.foreground p.TextSecondary
                                                                     TextBlock.fontSize 12.
                                                                     TextBlock.verticalAlignment VerticalAlignment.Center
@@ -3094,7 +3085,7 @@ let view (model: Model) dispatch =
                                                     Border.verticalAlignment VerticalAlignment.Center
                                                 ]
                                                 TextBlock.create [
-                                                    TextBlock.text "Janus"
+                                                    TextBlock.text "对话"
                                                     TextBlock.foreground p.Text
                                                     TextBlock.fontFamily Theme.display
                                                     TextBlock.fontSize 18.

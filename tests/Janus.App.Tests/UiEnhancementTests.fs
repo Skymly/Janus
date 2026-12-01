@@ -155,7 +155,7 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
         use harness = new Harness("janus-ui-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
         Assert.Equal(Theme.Dark, model.ThemeMode)
-        Assert.True(model.GroupByWorkspace)
+        Assert.True(model.Rail.GroupByWorkspace)
 
         model <- fst (update ToggleTheme model)
         Assert.Equal(Theme.Light, model.ThemeMode)
@@ -397,6 +397,7 @@ let threadRailRelativeTimeQuerySortAndLayoutWork () =
             false
             false
             2
+            (Set.singleton alphaKey)
     Assert.Single(layout.PinnedWorkspaces) |> ignore
     Assert.Equal("Alpha", layout.PinnedWorkspaces.Head.Name)
     Assert.Equal<string list>([ "t3"; "t1" ], layout.PinnedWorkspaces.Head.Rows |> List.map (fun r -> r.Id))
@@ -413,18 +414,33 @@ let railStatePersistsAndHandlesCorruptFiles () =
     try
         Assert.Equal(RailState.defaults, RailState.load filePath)
 
+        System.IO.Directory.CreateDirectory(dir) |> ignore
+        System.IO.File.WriteAllText(filePath, """{"compactView":true,"groupByWorkspace":false}""")
+        let legacy = RailState.load filePath
+        Assert.True(legacy.CompactView)
+        Assert.False(legacy.GroupByWorkspace)
+        Assert.Equal<Set<ThreadRail.RowProperty>>(RailState.defaults.VisibleProperties, legacy.VisibleProperties)
+        Assert.True(legacy.ShowForks)
+
         let custom : RailState.Persisted =
-            { SavedWorkspaces = [ @"C:\Code\One"; @"C:\Code\Two" ]
-              HiddenWorkspaces = Set.ofList [ @"c:\code\hidden" ]
-              PinnedWorkspaces = Set.ofList [ @"c:\code\one" ]
-              CollapsedWorkspaces = Set.ofList [ @"c:\code\two" ]
-              GroupByWorkspace = false
-              SortOrder = ThreadRail.TitleAsc
-              CompactView = false
-              ShowRecentSection = true }
+            { RailState.defaults with
+                SavedWorkspaces = [ @"C:\Code\One"; @"C:\Code\Two" ]
+                HiddenWorkspaces = Set.ofList [ @"c:\code\hidden" ]
+                PinnedWorkspaces = Set.ofList [ @"c:\code\one" ]
+                CollapsedWorkspaces = Set.ofList [ @"c:\code\two" ]
+                GroupByWorkspace = false
+                SortOrder = ThreadRail.TitleAsc
+                CompactView = false
+                WorkspaceOrder = [ @"c:\code\two"; @"c:\code\one" ]
+                VisibleProperties = Set.empty
+                ShowForks = false
+                ShowRecentSection = true }
         RailState.save filePath custom
         let loaded = RailState.load filePath
         Assert.Equal(custom, loaded)
+
+        System.IO.File.WriteAllText(filePath, """{"visibleProperties":["mode","future-property"]}""")
+        Assert.Equal<Set<ThreadRail.RowProperty>>(Set.singleton ThreadRail.Mode, (RailState.load filePath).VisibleProperties)
 
         System.IO.File.WriteAllText(filePath, "{ not valid json")
         Assert.Equal(RailState.defaults, RailState.load filePath)
@@ -444,11 +460,11 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             System.IO.Directory.CreateDirectory extraWs |> ignore
 
             model <- fst (update (AddWorkspaceFolder extraWs) model)
-            Assert.Contains(extraWs, model.SavedWorkspaces)
+            Assert.Contains(extraWs, model.Rail.SavedWorkspaces)
             let extraKey = ThreadRail.workspaceKey extraWs "coding"
 
             model <- fst (update (TogglePinWorkspace extraKey) model)
-            Assert.True(Set.contains extraKey model.PinnedWorkspaces)
+            Assert.True(Set.contains extraKey model.Rail.PinnedWorkspaces)
 
             model <- fst (update (NewThreadInWorkspace extraWs) model)
             let extraThreadId = Option.get model.SelectedThreadId
@@ -467,11 +483,11 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             Assert.True((requireThread extraThreadId harness.Host).Archived)
 
             model <- fst (update (RemoveWorkspaceGroup extraKey) model)
-            Assert.True(Set.contains extraKey model.HiddenWorkspaces)
-            Assert.False(Set.contains extraKey model.PinnedWorkspaces)
+            Assert.True(Set.contains extraKey model.Rail.HiddenWorkspaces)
+            Assert.False(Set.contains extraKey model.Rail.PinnedWorkspaces)
 
             model <- fst (update RestoreHiddenWorkspaces model)
-            Assert.Empty(model.HiddenWorkspaces)
+            Assert.Empty(model.Rail.HiddenWorkspaces)
 
             // Render in Compact/Detailed, Grouped/Flat, Recent On/Off, Dark/Light
             model <- fst (update (SetSortOrder ThreadRail.CreatedDesc) model)
@@ -493,9 +509,64 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             let persisted = RailState.load railPath
             Assert.Equal(ThreadRail.CreatedDesc, persisted.SortOrder)
             Assert.True(persisted.ShowRecentSection)
-            Assert.False(persisted.CompactView)
+            Assert.Equal(not RailState.defaults.CompactView, persisted.CompactView)
             Assert.False(persisted.GroupByWorkspace)
         finally
             if System.IO.Directory.Exists dir then
                 System.IO.Directory.Delete(dir, true)
+    }
+
+[<Fact>]
+let railPropertiesAndTimeRangesHandleForksAndMissingTimestamps () =
+    let parent = makeThread "p" "原始对话" "ws" "coding" [] false
+    let child = { parent with Id = "c"; ForkedFrom = Some "p"; CreatedAtUtc = Some 100L; QueuedText = [ "next" ] }
+    let session = { Session.empty with Threads = [ parent; child ] }
+    let row = ThreadRail.row session None child
+    Assert.Equal<string list>(
+        [ "1 分钟前"; "已排队"; "分支自 原始对话" ],
+        ThreadRail.rowDetails 60_100L false (set [ ThreadRail.LastUpdated; ThreadRail.ForkOrigin; ThreadRail.Status ]) row
+        |> List.map (fun detail -> detail.Value))
+    Assert.Empty(ThreadRail.rowDetails 60_100L true Set.empty row)
+    Assert.Empty(ThreadRail.rowDetails 60_100L true (set [ ThreadRail.LastUpdated; ThreadRail.ForkOrigin ]) (ThreadRail.row session None parent))
+    Assert.Equal<string list>([ "c" ], ThreadRail.filterByStatus ThreadRail.QueuedOnly [row] |> List.map (fun item -> item.Id))
+    Assert.True(ThreadRail.withinTimeRange 86_400_100L ThreadRail.LastDay (ThreadRail.updatedTime row))
+    Assert.False(ThreadRail.withinTimeRange 86_400_101L ThreadRail.LastDay (ThreadRail.updatedTime row))
+    Assert.False(ThreadRail.withinTimeRange 100L ThreadRail.LastWeek None)
+    Assert.True(ThreadRail.withinTimeRange 100L ThreadRail.AnyTime None)
+
+[<Fact>]
+let railShortcutsFollowWorkspaceOrderVisibilityAndRecentWithoutDuplicates () =
+    task {
+        use harness = new Harness("janus-rail-order-", ScriptedTurnEngine())
+        let other = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(harness.Root, "Zoo")).FullName
+        let first = harness.Host.CreateThread("Review", harness.Workspace)
+        let second = harness.Host.CreateThread("Review", other)
+        let alphaKey = ThreadRail.workspaceKey harness.Workspace "coding"
+        let zooKey = ThreadRail.workspaceKey other "coding"
+        let model, _ = init harness.Host harness.Workspace
+        let apply msg model = fst (update msg model)
+        let at i model = (apply (JumpThread i) { model with SelectedThreadId = None }).SelectedThreadId
+        let reordered = model |> apply (MoveWorkspace(zooKey, alphaKey)) |> apply ToggleRecentSection
+        Assert.Equal(Some second, at 0 reordered)
+        Assert.Equal(Some first, at 1 reordered)
+        Assert.Equal(None, at 2 reordered)
+
+        let collapsed = reordered |> apply (ToggleWorkspaceGroup zooKey)
+        Assert.Equal(Some first, at 0 collapsed)
+        Assert.Equal(Some second, at 1 collapsed)
+        let hidden = collapsed |> apply (ToggleWorkspaceVisibility zooKey)
+        Assert.Equal(None, at 1 hidden)
+        let filtered =
+            reordered |> apply (SetWorkspaceFilter (Some zooKey)) |> apply (SetStatusFilter ThreadRail.IdleOnly)
+            |> apply (SetUpdatedFilter ThreadRail.LastDay) |> apply (RailFilterChanged "review")
+        Assert.Equal(Some second, at 0 filtered)
+        Assert.Equal(None, at 1 filtered)
+        Assert.Equal(None, at 0 (apply (SetModeFilter (Some "cowork")) filtered))
+
+        let reset = filtered |> apply (AddWorkspaceFolder other) |> apply (TogglePinWorkspace zooKey) |> apply ResetRailView
+        Assert.Equal([other], reset.Rail.SavedWorkspaces)
+        Assert.Equal<Set<string>>(Set.singleton zooKey, reset.Rail.PinnedWorkspaces)
+        Assert.Empty(reset.Rail.WorkspaceOrder)
+        Assert.Equal(None, reset.WorkspaceFilter)
+        Assert.False((requireThread second harness.Host).Archived)
     }

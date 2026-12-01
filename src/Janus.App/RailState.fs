@@ -13,7 +13,10 @@ type Persisted =
       GroupByWorkspace: bool
       SortOrder: ThreadRail.SortOrder
       CompactView: bool
-      ShowRecentSection: bool }
+      ShowRecentSection: bool
+      ShowForks: bool
+      VisibleProperties: Set<ThreadRail.RowProperty>
+      WorkspaceOrder: string list }
 
 let defaults =
     { SavedWorkspaces = []
@@ -22,8 +25,11 @@ let defaults =
       CollapsedWorkspaces = Set.empty
       GroupByWorkspace = true
       SortOrder = ThreadRail.UpdatedDesc
-      CompactView = true
-      ShowRecentSection = false }
+      CompactView = false
+      ShowRecentSection = false
+      ShowForks = true
+      VisibleProperties = Set.ofList [ ThreadRail.LastUpdated; ThreadRail.Status; ThreadRail.Mode; ThreadRail.ForkOrigin ]
+      WorkspaceOrder = [] }
 
 [<CLIMutable>]
 type PersistedDto =
@@ -34,7 +40,10 @@ type PersistedDto =
       GroupByWorkspace: Nullable<bool>
       SortOrder: string | null
       CompactView: Nullable<bool>
-      ShowRecentSection: Nullable<bool> }
+      ShowRecentSection: Nullable<bool>
+      ShowForks: Nullable<bool>
+      VisibleProperties: string[] | null
+      WorkspaceOrder: string[] | null }
 
 let private jsonOptions =
     JsonSerializerOptions(PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true)
@@ -87,7 +96,15 @@ let load (path: string) : Persisted =
                       GroupByWorkspace = if dto.GroupByWorkspace.HasValue then dto.GroupByWorkspace.Value else defaults.GroupByWorkspace
                       SortOrder = sortFromString dto.SortOrder
                       CompactView = if dto.CompactView.HasValue then dto.CompactView.Value else defaults.CompactView
-                      ShowRecentSection = if dto.ShowRecentSection.HasValue then dto.ShowRecentSection.Value else defaults.ShowRecentSection }
+                      ShowRecentSection = dto.ShowRecentSection.GetValueOrDefault(defaults.ShowRecentSection)
+                      ShowForks = dto.ShowForks.GetValueOrDefault(defaults.ShowForks)
+                      VisibleProperties =
+                        match dto.VisibleProperties with
+                        | null -> defaults.VisibleProperties
+                        | ids ->
+                            let known = Set.ofArray ids
+                            ThreadRail.properties |> List.choose (fun (prop, id, _) -> if known.Contains id then Some prop else None) |> Set.ofList
+                      WorkspaceOrder = cleanList dto.WorkspaceOrder }
     with _ ->
         defaults
 
@@ -105,7 +122,11 @@ let save (path: string) (state: Persisted) : unit =
                   GroupByWorkspace = Nullable state.GroupByWorkspace
                   SortOrder = sortToString state.SortOrder
                   CompactView = Nullable state.CompactView
-                  ShowRecentSection = Nullable state.ShowRecentSection }
+                  ShowRecentSection = Nullable state.ShowRecentSection
+                  ShowForks = Nullable state.ShowForks
+                  VisibleProperties =
+                    ThreadRail.properties |> List.choose (fun (prop, id, _) -> if state.VisibleProperties.Contains prop then Some id else None) |> List.toArray
+                  WorkspaceOrder = List.toArray state.WorkspaceOrder }
             let json = JsonSerializer.Serialize(dto, jsonOptions)
             let tempPath = path + ".tmp"
             File.WriteAllText(tempPath, json)
