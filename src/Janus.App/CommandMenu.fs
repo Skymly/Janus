@@ -19,6 +19,7 @@ let catalog =
       { Id = "rollback-last"; Title = "Rollback last"; Keys = "" }
       { Id = "compact"; Title = "Compact"; Keys = "" }
       { Id = "focus-composer"; Title = "Focus composer"; Keys = "" }
+      { Id = "open-settings"; Title = "Open settings"; Keys = "Ctrl+," }
       { Id = "toggle-theme"; Title = "Toggle dark / light theme"; Keys = "" }
       { Id = "toggle-group-workspace"; Title = "Group threads by workspace"; Keys = "" }
       { Id = "toggle-compact-rail"; Title = "Toggle compact thread list"; Keys = "" }
@@ -41,6 +42,7 @@ let clampSelection (index: int) (count: int) =
 
 let commandGesture = KeyGesture(Key.K, KeyModifiers.Control)
 let paletteGesture = KeyGesture(Key.P, KeyModifiers.Control ||| KeyModifiers.Shift)
+let settingsGesture = KeyGesture(Key.OemComma, KeyModifiers.Control)
 let newThreadGesture = KeyGesture(Key.N, KeyModifiers.Control)
 let bottomGesture = KeyGesture(Key.J, KeyModifiers.Control)
 let searchThreadsGesture = KeyGesture(Key.F, KeyModifiers.Control ||| KeyModifiers.Shift)
@@ -48,6 +50,9 @@ let searchThreadsGesture = KeyGesture(Key.F, KeyModifiers.Control ||| KeyModifie
 let isCommandMenu (key: Key) (modifiers: KeyModifiers) =
     (key = Key.K && modifiers = KeyModifiers.Control)
     || (key = Key.P && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift))
+
+let isSettings (key: Key) (modifiers: KeyModifiers) =
+    key = Key.OemComma && modifiers = KeyModifiers.Control
 
 let isNewThread (key: Key) (modifiers: KeyModifiers) =
     key = Key.N && modifiers = KeyModifiers.Control

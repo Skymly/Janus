@@ -1,6 +1,7 @@
 module Janus.App.Tests.UiEnhancementTests
 
 open System
+open Avalonia.Input
 open Xunit
 open Janus.Ahp
 open Janus.App
@@ -447,6 +448,101 @@ let railStatePersistsAndHandlesCorruptFiles () =
     finally
         if System.IO.Directory.Exists dir then
             System.IO.Directory.Delete(dir, true)
+
+[<Fact>]
+let userPreferencesPersistAndRejectUnknownValues () =
+    let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "janus-ui-settings-" + Guid.NewGuid().ToString("N"))
+    let path = System.IO.Path.Combine(dir, "ui-settings.json")
+    try
+        Assert.Equal(UserPreferences.defaults, UserPreferences.load path)
+        Assert.False(UserPreferences.save "" UserPreferences.defaults)
+
+        let saved : UserPreferences.Persisted =
+            { Theme = Theme.Light
+              DefaultMode = "cowork"
+              EnterToSend = false }
+        Assert.True(UserPreferences.save path saved)
+        Assert.Equal(saved, UserPreferences.load path)
+
+        System.IO.File.WriteAllText(path, """{"theme":"light"}""")
+        let partial = UserPreferences.load path
+        Assert.Equal(Theme.Light, partial.Theme)
+        Assert.Equal("coding", partial.DefaultMode)
+        Assert.True(partial.EnterToSend)
+
+        System.IO.File.WriteAllText(path, """{"theme":"unknown","defaultMode":"unrecognized","enterToSend":false}""")
+        let unknown = UserPreferences.load path
+        Assert.Equal(Theme.Dark, unknown.Theme)
+        Assert.Equal("coding", unknown.DefaultMode)
+        Assert.False(unknown.EnterToSend)
+
+        System.IO.File.WriteAllText(path, "{ not valid json")
+        Assert.Equal(UserPreferences.defaults, UserPreferences.load path)
+    finally
+        if System.IO.Directory.Exists dir then
+            System.IO.Directory.Delete(dir, true)
+
+[<Fact>]
+let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
+    task {
+        let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "janus-settings-shell-" + Guid.NewGuid().ToString("N"))
+        let path = System.IO.Path.Combine(dir, "ui-settings.json")
+        try
+            use harness = new Harness("janus-settings-ui-", ScriptedTurnEngine())
+            let mutable model, _ =
+                initWithSettings harness.Host harness.Workspace RailState.defaults None UserPreferences.defaults (Some path)
+            model <- fst (update NewThread model)
+            let existingThreadId = Option.get model.SelectedThreadId
+
+            model <- fst (update OpenSettings model)
+            Assert.True(model.SettingsOpen)
+            for section in [ SettingsPage.General; SettingsPage.Sidebar; SettingsPage.Providers; SettingsPage.Shortcuts ] do
+                model <- fst (update (SelectSettingsSection section) model)
+                view model ignore |> ignore
+            model <- fst (update (SetTheme Theme.Light) model)
+            model <- fst (update (ModeChanged "cowork") model)
+            model <- fst (update (SetEnterToSend false) model)
+            Assert.Equal(Theme.Light, model.ThemeMode)
+            Assert.False(model.EnterToSend)
+            Assert.Equal("cowork", model.Mode)
+            Assert.Equal("coding", (requireThread existingThreadId harness.Host).Mode)
+            Assert.Equal(
+                { UserPreferences.defaults with Theme = Theme.Light; DefaultMode = "cowork"; EnterToSend = false },
+                UserPreferences.load path)
+
+            model <- fst (update CloseSettings model)
+            Assert.False(model.SettingsOpen)
+            let mutable restored, _ =
+                initWithSettings harness.Host harness.Workspace RailState.defaults None (UserPreferences.load path) (Some path)
+            Assert.Equal(Theme.Light, restored.ThemeMode)
+            Assert.False(restored.EnterToSend)
+            Assert.Equal("cowork", restored.Mode)
+
+            restored <- fst (update NewThread restored)
+            let threadId = Option.get restored.SelectedThreadId
+            Assert.Equal("cowork", (requireThread threadId harness.Host).Mode)
+            restored <- fst (update OpenSettings restored)
+            restored <- fst (update (SelectThread threadId) restored)
+            Assert.False(restored.SettingsOpen)
+            view restored ignore |> ignore
+        finally
+            Theme.applyToApplication Theme.Dark
+            if System.IO.Directory.Exists dir then
+                System.IO.Directory.Delete(dir, true)
+    }
+
+[<Fact>]
+let composerKeyboardUsesSelectedSendPreferenceWithoutLosingQueue () =
+    Assert.Equal(Some ComposerBar.Submit, ComposerBar.keyAction true false Key.Enter KeyModifiers.None)
+    Assert.Equal(None, ComposerBar.keyAction true false Key.Enter KeyModifiers.Shift)
+    Assert.Equal(Some ComposerBar.Submit, ComposerBar.keyAction true false Key.Enter KeyModifiers.Control)
+    Assert.Equal(Some ComposerBar.QueueNext, ComposerBar.keyAction true true Key.Enter KeyModifiers.Control)
+    Assert.Equal(None, ComposerBar.keyAction false false Key.Enter KeyModifiers.None)
+    Assert.Equal(None, ComposerBar.keyAction false false Key.Enter KeyModifiers.Shift)
+    Assert.Equal(Some ComposerBar.Submit, ComposerBar.keyAction false true Key.Enter KeyModifiers.Control)
+    Assert.Equal(
+        Some ComposerBar.QueueNext,
+        ComposerBar.keyAction false true Key.Enter (KeyModifiers.Control ||| KeyModifiers.Shift))
 
 [<Fact>]
 let shellRailWorkspaceActionsFiltersAndViewModesWork () =

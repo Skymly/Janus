@@ -192,7 +192,10 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
 [<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(16, CommandMenu.catalog.Length)
+        Assert.Equal(17, CommandMenu.catalog.Length)
+        Assert.True(CommandMenu.isSettings Key.OemComma KeyModifiers.Control)
+        Assert.False(CommandMenu.isSettings Key.OemComma KeyModifiers.None)
+        Assert.Equal("Ctrl+,", (CommandMenu.filtered "settings").Head.Keys)
         Assert.True(CommandMenu.isSearchThreads Key.F (KeyModifiers.Control ||| KeyModifiers.Shift))
         Assert.False(CommandMenu.isSearchThreads Key.F KeyModifiers.Control)
         Assert.Equal("Rename thread", (CommandMenu.filtered "rename").Head.Title)
@@ -215,6 +218,12 @@ let commandMenuFiltersAndNewThreadHitsExistingMsg () =
         model <- fst (update ToggleCommandMenu model)
         model <- fst (update CloseCommandMenu model)
         Assert.False(model.CommandMenuOpen)
+        model <- fst (update ToggleCommandMenu model)
+        model <- fst (update (RunCommand "open-settings") model)
+        Assert.True(model.SettingsOpen)
+        Assert.False(model.CommandMenuOpen)
+        model <- fst (update CloseSettings model)
+        Assert.False(model.SettingsOpen)
         view model ignore |> ignore
     }
 
@@ -386,4 +395,3 @@ let newThreadDoesNotInheritSelectedThreadTitle () =
         do! waitFor (System.TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn thirdId))
         Assert.Equal("Explain workspace structure", (requireThread thirdId reopened.Client).Title)
     }
-

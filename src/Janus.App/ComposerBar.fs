@@ -1,6 +1,7 @@
 module Janus.App.ComposerBar
 
 open System
+open Avalonia.Input
 open Janus.Ahp
 open Janus.Runtime
 
@@ -162,6 +163,20 @@ let canQueue (thread: Thread option) composer =
     | Some t -> t.ActiveTurn.IsSome && not (String.IsNullOrWhiteSpace composer)
     | None -> false
 
+type ComposerKeyAction = Submit | QueueNext
+
+let keyAction enterToSend canQueue (key: Key) (modifiers: KeyModifiers) =
+    if key <> Key.Enter then None
+    elif enterToSend then
+        if modifiers = KeyModifiers.None then Some Submit
+        elif modifiers = KeyModifiers.Control then
+            if canQueue then Some QueueNext else Some Submit
+        else None
+    else
+        if modifiers = KeyModifiers.Control then Some Submit
+        elif modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift) && canQueue then Some QueueNext
+        else None
+
 let canStop (thread: Thread option) =
     match thread with
     | Some t -> t.ActiveTurn.IsSome
@@ -208,4 +223,3 @@ let canImplementPlan (thread: Thread option) =
                     | Plan _ -> true
                     | _ -> false))
     | _ -> false
-

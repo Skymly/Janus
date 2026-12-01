@@ -15,6 +15,8 @@ $env:JANUS_FAKE = "1"
 dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
+Open **设置** at the bottom of the rail (or press `Ctrl+,`) for General, Sidebar, Models & Providers, and Shortcuts. Theme, default mode for new Threads, and Enter-to-send behavior are saved in `%AppData%\Janus\ui-settings.json`; rail layout remains in `ui-rail.json`. With Enter-to-send off, Enter inserts a line, Ctrl+Enter sends or steers, and Ctrl+Shift+Enter queues the next Turn. Provider credentials are never written to the UI settings file.
+
 Custom OpenAI-compatible provider (OpenCode / CC Switch style). `%AppData%\Janus\providers.json`, or `JANUS_PROVIDERS_PATH`. A plaintext `apiKey` there is local configuration, not an encrypted store. See [docs/testing-local.md](docs/testing-local.md).
 
 ```json
@@ -74,6 +76,4 @@ dotnet test Janus.slnx --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!
 ## Local live model
 
 Real-model checks use MiniMax (`MiniMax` env) or a local LM Studio server on `http://127.0.0.1:1234`. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
-
-
 

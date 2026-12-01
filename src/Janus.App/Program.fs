@@ -218,7 +218,12 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
         base.FontFamily <- Theme.ui
         let railStatePath = RailState.defaultPath ()
         let initialRail = RailState.load railStatePath
-        Program.mkProgram (fun () -> Shell.initWithRailState client workspace initialRail (Some railStatePath)) Shell.update Shell.view
+        let settingsPath = UserPreferences.defaultPath ()
+        let preferences = UserPreferences.load settingsPath
+        Theme.applyToApplication preferences.Theme
+        Program.mkProgram
+            (fun () -> Shell.initWithSettings client workspace initialRail (Some railStatePath) preferences (Some settingsPath))
+            Shell.update Shell.view
         |> Program.withHost this
         |> Program.withSubscription (fun model -> ([ "model-catalog" ], refreshCatalog) :: Shell.subscriptions model)
         |> Program.runWithAvaloniaSyncDispatch ()

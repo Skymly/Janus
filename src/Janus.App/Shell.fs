@@ -46,6 +46,10 @@ type Model =
       ModelDescriptors: Janus.Runtime.ModelDescriptor list
       ShowArchived: bool
       ThemeMode: Theme.Mode
+      EnterToSend: bool
+      SettingsOpen: bool
+      SettingsSection: SettingsPage.Section
+      SettingsPath: string option
       Rail: RailState.Persisted
       WorkspaceFilter: string option
       CreatedFilter: ThreadRail.TimeRange
@@ -126,6 +130,11 @@ type Msg =
     | SetArchived of threadId: string * archived: bool
     | ToggleArchivedView
     | ToggleTheme
+    | SetTheme of Theme.Mode
+    | SetEnterToSend of bool
+    | OpenSettings
+    | CloseSettings
+    | SelectSettingsSection of SettingsPage.Section
     | ToggleGroupByWorkspace
     | SetWorkspaceGrouping of bool
     | SetSortOrder of ThreadRail.SortOrder
@@ -223,7 +232,8 @@ let private pickWorkspaceFolder (onPicked: string -> unit) =
                     |> ignore
         with _ -> ()
 
-let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option) =
+let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option)
+    (preferences: UserPreferences.Persisted) (settingsPath: string option) =
     let threads = client.Snapshot.Threads
     let selected =
         match client.Snapshot.FocusedThreadId with
@@ -236,7 +246,7 @@ let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persi
     { Client = client
       Workspace = workspace
       Composer = ""
-      Mode = "coding"
+      Mode = preferences.DefaultMode
       SelectedThreadId = selected
       TitleDraft =
         match selected with
@@ -263,7 +273,11 @@ let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persi
       ModelCatalog = readModelCatalog client []
       ModelDescriptors = readModelDescriptors client []
       ShowArchived = false
-      ThemeMode = Theme.Dark
+      ThemeMode = preferences.Theme
+      EnterToSend = preferences.EnterToSend
+      SettingsOpen = false
+      SettingsSection = SettingsPage.General
+      SettingsPath = settingsPath
       Rail = railState
       WorkspaceFilter = None
       CreatedFilter = ThreadRail.AnyTime
@@ -278,6 +292,9 @@ let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persi
       SearchOpen = false
       CopiedNotice = None },
     Cmd.none
+
+let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option) =
+    initWithSettings client workspace railState railStatePath UserPreferences.defaults None
 
 let init (client: IAhpClient) workspace =
     initWithRailState client workspace RailState.defaults None
@@ -311,6 +328,18 @@ let private changeRail model rail =
     let next = { model with Rail = rail }
     persistRail next
     next, Cmd.none
+
+let private changeSettings (model: Model) =
+    let preferences : UserPreferences.Persisted =
+        { Theme = model.ThemeMode
+          DefaultMode = model.Mode
+          EnterToSend = model.EnterToSend }
+    match model.SettingsPath with
+    | Some path when not (UserPreferences.save path preferences) ->
+        { model with Status = "设置已应用，但保存失败；重新启动后可能还原。" }, Cmd.none
+    | _ when model.Status.StartsWith("设置已应用") ->
+        { model with Status = "Ready" }, Cmd.none
+    | _ -> model, Cmd.none
 
 let private hasRailFilter model =
     not (String.IsNullOrWhiteSpace model.RailFilter)
@@ -418,7 +447,7 @@ let rec update (msg: Msg) (model: Model) =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-        { model with SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false }, Cmd.none
+        { model with SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false }, Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
     | McpNameChanged text -> { model with McpName = text }, Cmd.none
     | McpCommandChanged text -> { model with McpCommand = text }, Cmd.none
@@ -567,7 +596,9 @@ let rec update (msg: Msg) (model: Model) =
                     RenamingId = model.RenamingId |> Option.filter (fun id -> findRemaining id |> Option.isSome) }, Cmd.none
         else
             { model with Status = status }, Cmd.none
-    | ModeChanged mode -> { model with Mode = mode }, Cmd.none
+    | ModeChanged mode when List.contains mode ThreadRail.modeIds ->
+        changeSettings { model with Mode = mode }
+    | ModeChanged _ -> model, Cmd.none
     | NewThread -> createThreadInWorkspaceWithMode model None model.Workspace
     | NewThreadInWorkspace ws ->
         if String.Equals(ws, "mode:cowork", StringComparison.OrdinalIgnoreCase) then
@@ -796,8 +827,22 @@ let rec update (msg: Msg) (model: Model) =
             match model.ThemeMode with
             | Theme.Dark -> Theme.Light
             | Theme.Light -> Theme.Dark
+        update (SetTheme next) model
+    | SetTheme next ->
         Theme.applyToApplication next
-        { model with ThemeMode = next }, Cmd.none
+        changeSettings { model with ThemeMode = next }
+    | SetEnterToSend value ->
+        changeSettings { model with EnterToSend = value }
+    | OpenSettings ->
+        { model with
+            SettingsOpen = true
+            SettingsSection = SettingsPage.General
+            CommandMenuOpen = false
+            CommandQuery = ""
+            HeaderMenuOpen = false
+            ComposerMenuOpen = false }, Cmd.none
+    | CloseSettings -> { model with SettingsOpen = false }, Cmd.none
+    | SelectSettingsSection section -> { model with SettingsSection = section }, Cmd.none
     | ToggleGroupByWorkspace -> update (SetWorkspaceGrouping (not model.Rail.GroupByWorkspace)) model
     | SetWorkspaceGrouping value -> changeRail model { model.Rail with GroupByWorkspace = value }
     | SetSortOrder order -> changeRail model { model.Rail with SortOrder = order }
@@ -919,6 +964,7 @@ let rec update (msg: Msg) (model: Model) =
         | "toggle-rail" -> update ToggleRail closed
         | "toggle-workspace" -> update ToggleWorkspace closed
         | "toggle-bottom" -> update ToggleBottom closed
+        | "open-settings" -> update OpenSettings closed
         | "toggle-theme" -> update ToggleTheme closed
         | "toggle-group-workspace" -> update ToggleGroupByWorkspace closed
         | "toggle-compact-rail" -> update ToggleCompactRail closed
@@ -1066,7 +1112,8 @@ let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Threa
     let hintText =
         match thread with
         | None -> "Choose a workspace folder and mode, or create a new thread to begin."
-        | Some _ -> "Describe a task below. Enter sends, Shift+Enter adds a line, and Ctrl+K opens commands."
+        | Some _ when model.EnterToSend -> "Describe a task below. Enter sends, Shift+Enter adds a line, and Ctrl+K opens commands."
+        | Some _ -> "Describe a task below. Ctrl+Enter sends, Enter adds a line, and Ctrl+K opens commands."
     let starterPrompts =
         [ "Summarize this workspace and recent changes"
           "Find potential bugs or edge cases in the code"
@@ -2779,7 +2826,10 @@ let view (model: Model) dispatch =
         let input =
             TextBox.create [
                 TextBox.classes [ "composerInput" ]
-                TextBox.placeHolderText (ComposerBar.placeholder selected)
+                TextBox.placeHolderText (
+                    if not model.EnterToSend && ComposerBar.canStop selected then
+                        "追加到当前处理，Ctrl+Shift+Enter 排队下一条…"
+                    else ComposerBar.placeholder selected)
                 TextBox.text model.Composer
                 TextBox.foreground p.Text
                 TextBox.fontSize 14.
@@ -2796,23 +2846,29 @@ let view (model: Model) dispatch =
                     if args.Key = Input.Key.Tab && args.KeyModifiers = Input.KeyModifiers.Shift then
                         args.Handled <- true
                         dispatch CycleWorkMode
-                    elif args.Key = Input.Key.Enter && args.KeyModifiers = Input.KeyModifiers.Control then
-                        if ComposerBar.canQueue selected model.Composer then
+                    else
+                        match ComposerBar.keyAction model.EnterToSend (ComposerBar.canQueue selected model.Composer)
+                            args.Key args.KeyModifiers with
+                        | Some ComposerBar.Submit ->
+                            args.Handled <- true
+                            dispatch Send
+                        | Some ComposerBar.QueueNext ->
                             args.Handled <- true
                             dispatch Queue
-                    elif args.Key = Input.Key.Enter && args.KeyModifiers &&& Input.KeyModifiers.Shift = Input.KeyModifiers.None then
-                        args.Handled <- true
-                        dispatch Send
-                    elif args.Key = Input.Key.Up && args.KeyModifiers = Input.KeyModifiers.None && String.IsNullOrWhiteSpace model.Composer then
-                        args.Handled <- true
-                        dispatch RestorePrompt)
+                        | None when args.Key = Input.Key.Up && args.KeyModifiers = Input.KeyModifiers.None
+                                    && String.IsNullOrWhiteSpace model.Composer ->
+                            args.Handled <- true
+                            dispatch RestorePrompt
+                        | None -> ())
             ]
             |> iview
         let composerFlyout =
             MenuFlyout.create [
                 MenuFlyout.viewItems [
                     MenuItem.create [
-                        MenuItem.header "Queue next turn (Ctrl+Enter)"
+                        MenuItem.header (
+                            if model.EnterToSend then "Queue next turn (Ctrl+Enter)"
+                            else "Queue next turn (Ctrl+Shift+Enter)")
                         MenuItem.isEnabled (ComposerBar.canQueue selected model.Composer)
                         MenuItem.onClick (fun _ -> dispatch Queue)
                     ]
@@ -2860,7 +2916,9 @@ let view (model: Model) dispatch =
                                       Button.classes [ "subtle" ]
                                       Button.fontSize 12.
                                       Button.padding (Thickness(10., 6.))
-                                      Control.tip "Queue for after this turn (Ctrl+Enter)"
+                                      Control.tip (
+                                          if model.EnterToSend then "Queue for after this turn (Ctrl+Enter)"
+                                          else "Queue for after this turn (Ctrl+Shift+Enter)")
                                       Button.onClick (fun _ -> dispatch Queue)
                                   ]
                                   |> iview
@@ -3169,6 +3227,16 @@ let view (model: Model) dispatch =
                                     StackPanel.spacing 4.
                                     StackPanel.children [
                                         Button.create [
+                                            Button.classes [ "railNewBtn" ]
+                                            Button.content "⚙  设置"
+                                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                                            Button.horizontalContentAlignment HorizontalAlignment.Left
+                                            Button.fontSize 12.
+                                            Button.padding (Thickness(9., 6.))
+                                            Control.tip "打开设置 (Ctrl+,)"
+                                            Button.onClick (fun _ -> dispatch OpenSettings)
+                                        ]
+                                        Button.create [
                                             Button.content "模型提供商…"
                                             Button.horizontalAlignment HorizontalAlignment.Stretch
                                             Button.horizontalContentAlignment HorizontalAlignment.Left
@@ -3250,6 +3318,16 @@ let view (model: Model) dispatch =
 
     let hiddenHotkeys =
         [ Button.create [
+              Button.width 0.
+              Button.height 0.
+              Button.opacity 0.
+              Button.isHitTestVisible false
+              Button.focusable false
+              Button.hotKey CommandMenu.settingsGesture
+              Button.onClick (fun _ -> dispatch OpenSettings)
+          ]
+          |> iview
+          Button.create [
               Button.width 0.
               Button.height 0.
               Button.opacity 0.
@@ -3736,13 +3814,47 @@ let view (model: Model) dispatch =
             Grid.children kids
         ]
 
+    let settingsState : SettingsPage.State =
+        { Section = model.SettingsSection
+          Theme = model.ThemeMode
+          DefaultMode = model.Mode
+          EnterToSend = model.EnterToSend
+          Rail = model.Rail
+          ShowArchived = model.ShowArchived
+          ModelCount = model.ModelCatalog.Length
+          Status = model.Status }
+    let onSettingsAction (action: SettingsPage.Action) =
+        match action with
+        | SettingsPage.SelectSection section -> dispatch (SelectSettingsSection section)
+        | SettingsPage.Close -> dispatch CloseSettings
+        | SettingsPage.SetTheme theme -> dispatch (SetTheme theme)
+        | SettingsPage.SetDefaultMode mode -> dispatch (ModeChanged mode)
+        | SettingsPage.SetEnterToSend value -> dispatch (SetEnterToSend value)
+        | SettingsPage.SetWorkspaceGrouping value -> dispatch (SetWorkspaceGrouping value)
+        | SettingsPage.SetSortOrder order -> dispatch (SetSortOrder order)
+        | SettingsPage.ToggleCompactRail -> dispatch ToggleCompactRail
+        | SettingsPage.ToggleRecentSection -> dispatch ToggleRecentSection
+        | SettingsPage.ToggleForks -> dispatch ToggleForks
+        | SettingsPage.SetVisibleProperties properties -> dispatch (SetVisibleProperties properties)
+        | SettingsPage.ToggleArchivedView -> dispatch ToggleArchivedView
+        | SettingsPage.ResetRailView -> dispatch ResetRailView
+        | SettingsPage.OpenProviderSetup -> openProviderSetup ()
+        | SettingsPage.RefreshModels -> dispatch RefreshModelCatalog
+
     let shell =
         DockPanel.create [
             DockPanel.background p.Background
             DockPanel.fontFamily Theme.ui
             DockPanel.focusable true
             DockPanel.onKeyDown (fun args ->
-                if model.CommandMenuOpen && CommandMenu.isEscape args.Key then
+                if model.SettingsOpen then
+                    if CommandMenu.isEscape args.Key || CommandMenu.isSettings args.Key args.KeyModifiers then
+                        args.Handled <- true
+                        dispatch CloseSettings
+                elif CommandMenu.isSettings args.Key args.KeyModifiers then
+                    args.Handled <- true
+                    dispatch OpenSettings
+                elif model.CommandMenuOpen && CommandMenu.isEscape args.Key then
                     args.Handled <- true
                     dispatch CloseCommandMenu
                 elif CommandMenu.isCommandMenu args.Key args.KeyModifiers then
@@ -3779,10 +3891,9 @@ let view (model: Model) dispatch =
                         args.Handled <- true
                         dispatch (JumpThread index)
                     | None -> ())
-            DockPanel.children [
-                bottomSlot
-                chromeGrid
-            ]
+            DockPanel.children (
+                if model.SettingsOpen then [ SettingsPage.view settingsState p onSettingsAction ]
+                else [ bottomSlot |> iview; chromeGrid |> iview ])
         ]
 
     let filteredCommands = CommandMenu.filtered model.CommandQuery
