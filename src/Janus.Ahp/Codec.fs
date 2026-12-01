@@ -43,7 +43,9 @@ type ActionDto =
       Count: int
       Mode: string
       Steps: string
-      CompactedThroughTurnId: string }
+      CompactedThroughTurnId: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      TimestampUtc: Nullable<int64> }
 
 let emptyDto =
     { Type = ""
@@ -76,7 +78,8 @@ let emptyDto =
       Count = 0
       Mode = ""
       Steps = ""
-      CompactedThroughTurnId = "" }
+      CompactedThroughTurnId = ""
+      TimestampUtc = Nullable() }
 
 
 [<CLIMutable>]
@@ -369,6 +372,9 @@ let toDto action =
     | ThreadGrantRevoked(threadId, kind) ->
         { emptyDto with Type = "ThreadGrantRevoked"; ThreadId = threadId; Kind = kind }
 
+let toDtoAt (timestampUtc: Nullable<int64>) (action: Janus.Ahp.Action) : ActionDto =
+    { toDto action with TimestampUtc = timestampUtc }
+
 let private textOrEmpty (value: string | null) =
     match value with
     | null -> ""
@@ -450,6 +456,10 @@ type ThreadDto =
       Pinned: bool
       Archived: bool
       ForkedFrom: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      CreatedAtUtc: Nullable<int64>
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      UpdatedAtUtc: Nullable<int64>
       QueuedText: string
       QueuedTexts: string[]
       McpName: string
@@ -525,6 +535,8 @@ let private threadToDto (thread: Thread) : ThreadDto =
       Pinned = thread.Pinned
       Archived = thread.Archived
       ForkedFrom = Option.toObj thread.ForkedFrom
+      CreatedAtUtc = thread.CreatedAtUtcOrNull
+      UpdatedAtUtc = thread.UpdatedAtUtcOrNull
       QueuedText = match ThreadQueue.head thread.QueuedText with null -> "" | text -> text
       QueuedTexts = ThreadQueue.encode thread.QueuedText
       McpName = mcpName
@@ -554,6 +566,8 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         match dto.ForkedFrom with
         | null | "" -> None
         | forkedFrom -> Some forkedFrom
+      CreatedAtUtc = Option.ofNullable dto.CreatedAtUtc
+      UpdatedAtUtc = Option.ofNullable dto.UpdatedAtUtc
       Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList
       QueuedText = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
       McpBindings =

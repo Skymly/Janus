@@ -121,6 +121,76 @@ module UiStyles =
         dangerHover.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusDangerBrush"))
         styles.Add(dangerHover)
 
+        let railRow = Style(fun x -> x.OfType<Button>().Class("railRow"))
+        railRow.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
+        railRow.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
+        railRow.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
+        railRow.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        styles.Add(railRow)
+
+        let railRowHover = Style(fun x -> x.OfType<Button>().Class("railRow").Class(":pointerover"))
+        railRowHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
+        styles.Add(railRowHover)
+
+        let railRowSelected = Style(fun x -> x.OfType<Button>().Class("railRowSelected"))
+        railRowSelected.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSelectedBrush"))
+        railRowSelected.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
+        railRowSelected.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
+        railRowSelected.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        styles.Add(railRowSelected)
+
+        let railRowSelectedHover = Style(fun x -> x.OfType<Button>().Class("railRowSelected").Class(":pointerover"))
+        railRowSelectedHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSelectedBrush"))
+        styles.Add(railRowSelectedHover)
+
+        let railGroupHeader = Style(fun x -> x.OfType<Button>().Class("railGroupHeader"))
+        railGroupHeader.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
+        railGroupHeader.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
+        railGroupHeader.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
+        railGroupHeader.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 6.))
+        styles.Add(railGroupHeader)
+
+        let railGroupHeaderHover = Style(fun x -> x.OfType<Button>().Class("railGroupHeader").Class(":pointerover"))
+        railGroupHeaderHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
+        styles.Add(railGroupHeaderHover)
+
+        let railIconBtn = Style(fun x -> x.OfType<Button>().Class("railIconBtn"))
+        railIconBtn.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
+        railIconBtn.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
+        railIconBtn.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
+        railIconBtn.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 6.))
+        styles.Add(railIconBtn)
+
+        let railIconBtnHover = Style(fun x -> x.OfType<Button>().Class("railIconBtn").Class(":pointerover"))
+        railIconBtnHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
+        styles.Add(railIconBtnHover)
+
+        let railRowAction = Style(fun x -> x.OfType<Button>().Class("railRowAction"))
+        railRowAction.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
+        railRowAction.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusMutedBrush"))
+        railRowAction.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
+        railRowAction.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
+        railRowAction.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 5.))
+        styles.Add(railRowAction)
+
+        let railRowActionHover = Style(fun x -> x.OfType<Button>().Class("railRowAction").Class(":pointerover"))
+        railRowActionHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
+        railRowActionHover.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
+        styles.Add(railRowActionHover)
+
+        let railNewBtn = Style(fun x -> x.OfType<Button>().Class("railNewBtn"))
+        railNewBtn.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSurfaceAltBrush"))
+        railNewBtn.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineBrush"))
+        railNewBtn.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
+        railNewBtn.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
+        railNewBtn.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 8.))
+        styles.Add(railNewBtn)
+
+        let railNewBtnHover = Style(fun x -> x.OfType<Button>().Class("railNewBtn").Class(":pointerover"))
+        railNewBtnHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
+        railNewBtnHover.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineStrongBrush"))
+        styles.Add(railNewBtnHover)
+
 type MainWindow(client: IAhpClient, workspace: string) as this =
     inherit HostWindow()
 
@@ -137,7 +207,9 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
         base.MinWidth <- 880.
         base.MinHeight <- 560.
         base.FontFamily <- Theme.ui
-        Program.mkProgram (fun () -> Shell.init client workspace) Shell.update Shell.view
+        let railStatePath = RailState.defaultPath ()
+        let initialRail = RailState.load railStatePath
+        Program.mkProgram (fun () -> Shell.initWithRailState client workspace initialRail (Some railStatePath)) Shell.update Shell.view
         |> Program.withHost this
         |> Program.withSubscription (fun model -> ([ "model-catalog" ], refreshCatalog) :: Shell.subscriptions model)
         |> Program.runWithAvaloniaSyncDispatch ()

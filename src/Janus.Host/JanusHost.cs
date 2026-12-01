@@ -23,7 +23,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
         _models = new HostModelCatalog(providers);
-        _session = HostResume.Replay(_rollout.ReadAll());
+        _session = HostResume.ReplayStamped(_rollout.ReadAllStamped());
         _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
@@ -38,6 +38,8 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     public event EventHandler? SnapshotChanged;
 
     public event EventHandler<AhpAction>? ActionApplied;
+
+    internal event EventHandler<(AhpAction Action, long TimestampUtc)>? ActionAppliedStamped;
 
     public IReadOnlyList<string> DiscardedApprovals { get; private set; } = [];
 
@@ -436,7 +438,8 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             return false;
         }
 
-        var reduced = Reducer.reduce(_session, action);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var reduced = Reducer.reduceAt(FSharpOption<long>.Some(now), _session, action);
         if (reduced.IsError)
         {
             error = Describe(reduced.ErrorValue);
@@ -445,7 +448,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
         if (!ReferenceEquals(_session, reduced.ResultValue))
         {
-            Commit(action, reduced.ResultValue);
+            Commit(action, reduced.ResultValue, now);
         }
 
         error = null;
@@ -806,24 +809,26 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     private void Apply(AhpAction action)
     {
-        var result = Reducer.reduce(_session, action);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var result = Reducer.reduceAt(FSharpOption<long>.Some(now), _session, action);
         if (result.IsError)
         {
             throw new InvalidOperationException(result.ErrorValue.ToString());
         }
 
-        Commit(action, result.ResultValue);
+        Commit(action, result.ResultValue, now);
     }
 
-    private void Commit(AhpAction action, Session session)
+    private void Commit(AhpAction action, Session session, long timestampUtc)
     {
-        _rollout.Append(action);
+        _rollout.Append(action, timestampUtc);
         _session = session;
         foreach (var subscriber in _subscribers.ToArray())
         {
             subscriber.Receive(action, _session);
         }
 
+        ActionAppliedStamped?.Invoke(this, (action, timestampUtc));
         ActionApplied?.Invoke(this, action);
         SnapshotChanged?.Invoke(this, EventArgs.Empty);
     }

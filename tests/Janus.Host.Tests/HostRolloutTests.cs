@@ -28,6 +28,9 @@ public class HostRolloutTests
         await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
         var thread = resumed.FindThread(threadId);
         Assert.NotNull(thread);
+        Assert.NotNull(thread.CreatedAtUtcOrNull);
+        Assert.NotNull(thread.UpdatedAtUtcOrNull);
+        Assert.True(thread.UpdatedAtUtcOrNull >= thread.CreatedAtUtcOrNull);
         Assert.True(thread.Turns.Length >= 1);
         Assert.Equal(TurnStatus.Completed, thread.Turns[0].Status);
         Assert.True(thread.Turns[0].Items.Length >= 3);

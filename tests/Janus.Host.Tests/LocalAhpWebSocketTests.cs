@@ -181,6 +181,45 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
+    public async Task ThreadTimestampsSyncAcrossWebSocketAttachAndSurviveRestart()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-timestamps");
+        string threadId;
+
+        await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
+        {
+            await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            threadId = clientSide.Client.CreateThread("Initial", workspace);
+            var onHost = await WaitFor(() => hostSide.Client.FindThread(threadId));
+            var onAttach = await WaitFor(() => clientSide.Client.FindThread(threadId));
+            Assert.NotNull(onHost.CreatedAtUtcOrNull);
+            Assert.Equal(onHost.CreatedAtUtcOrNull, onAttach.CreatedAtUtcOrNull);
+            Assert.Equal(onHost.UpdatedAtUtcOrNull, onAttach.UpdatedAtUtcOrNull);
+
+            await Task.Delay(25);
+            Assert.True(clientSide.Client.SetThreadTitle(threadId, "Updated Title", out var titleErr), titleErr);
+            var updatedAttach = await WaitFor(() =>
+            {
+                var t = clientSide.Client.FindThread(threadId);
+                return t is not null && t.Title == "Updated Title" ? t : null;
+            });
+            var updatedHost = hostSide.Client.FindThread(threadId)!;
+            Assert.Equal(updatedHost.UpdatedAtUtcOrNull, updatedAttach.UpdatedAtUtcOrNull);
+            Assert.True(updatedHost.UpdatedAtUtcOrNull > updatedHost.CreatedAtUtcOrNull);
+        }
+
+        await using (var restarted = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), FreePort()))
+        {
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), restarted.Port);
+            var restored = await WaitFor(() => attached.Client.FindThread(threadId));
+            var hostRestored = restarted.Client.FindThread(threadId)!;
+            Assert.Equal(hostRestored.CreatedAtUtcOrNull, restored.CreatedAtUtcOrNull);
+            Assert.Equal(hostRestored.UpdatedAtUtcOrNull, restored.UpdatedAtUtcOrNull);
+            Assert.True(restored.UpdatedAtUtcOrNull > restored.CreatedAtUtcOrNull);
+        }
+    }
+
+    [Fact]
     public async Task ArchivingKeepsTheTurnActiveAndDoesNotMarkItsFork()
     {
         var (data, workspace, port) = NewEndpoint("ws-archive-active");

@@ -81,6 +81,8 @@ let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
                      Pinned = false
                      Archived = false
                      ForkedFrom = null
+                     CreatedAtUtc = System.Nullable()
+                     UpdatedAtUtc = System.Nullable()
                      QueuedText = ""
                      QueuedTexts = [||]
                      McpName = ""
@@ -95,6 +97,8 @@ let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
     Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ThinkingLevel)
     Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ContextWindowTokens)
     Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).FastMode)
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).CreatedAtUtc)
+    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).UpdatedAtUtc)
 
 [<Fact>]
 let threadApprovalPolicyAndEvaluatedStatusesRoundtripCodec () =
@@ -138,3 +142,18 @@ let threadModelOptionsRoundtripCodec () =
     Assert.Equal(Some "xhigh", thread.ThinkingLevel)
     Assert.Equal(Some 500_000, thread.ContextWindowTokens)
     Assert.Equal(Some true, thread.FastMode)
+
+[<Fact>]
+let timestampedActionsAndThreadDtoRoundtripCodec () =
+    let dto = Codec.toDtoAt (System.Nullable 1700000000123L) (ThreadCreated("t1", "Work", "ws", "coding"))
+    Assert.Equal(System.Nullable 1700000000123L, dto.TimestampUtc)
+    Assert.Equal(System.Nullable(), (Codec.toDto (ThreadCreated("t1", "Work", "ws", "coding"))).TimestampUtc)
+
+    let session =
+        Reducer.replayStamped
+            [ ThreadCreated("t1", "Work", "ws", "coding"), Some 1000L
+              TurnStarted("t1", "turn1", "hello"), Some 2500L ]
+    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
+    let thread = Option.get (roundtripped.TryThread "t1")
+    Assert.Equal(Some 1000L, thread.CreatedAtUtc)
+    Assert.Equal(Some 2500L, thread.UpdatedAtUtc)

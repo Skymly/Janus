@@ -34,7 +34,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         _listener = listener;
         _token = token;
         _snapshot = host.Snapshot;
-        host.ActionApplied += OnActionApplied;
+        host.ActionAppliedStamped += OnActionApplied;
     }
 
     public void Start()
@@ -42,7 +42,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         _accept = Task.Run(() => AcceptLoopAsync(_cts.Token));
     }
 
-    private void OnActionApplied(object? sender, AhpAction action)
+    private void OnActionApplied(object? sender, (AhpAction Action, long TimestampUtc) entry)
     {
         ActionNotice notice;
         Connection[] connections;
@@ -50,7 +50,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         {
             _snapshot = _host.Snapshot;
             _seq++;
-            notice = new ActionNotice { Seq = _seq, Action = Codec.toDto(action) };
+            notice = new ActionNotice { Seq = _seq, Action = Codec.toDtoAt(entry.TimestampUtc, entry.Action) };
         }
 
         lock (_connections)
@@ -336,7 +336,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         }
 
         _disposed = true;
-        _host.ActionApplied -= OnActionApplied;
+        _host.ActionAppliedStamped -= OnActionApplied;
         _cts.Cancel();
         _listener.Stop();
         if (_accept is not null)

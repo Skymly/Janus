@@ -22,6 +22,8 @@ let private makeThread id title workspace mode turns pinned =
       Pinned = pinned
       Archived = false
       ForkedFrom = None
+      CreatedAtUtc = None
+      UpdatedAtUtc = None
       Turns = turns
       QueuedText = []
       McpBindings = []
@@ -330,4 +332,170 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
         model <- fst (update (ToggleFastMode threadId) model)
         Assert.Equal(Some true, (requireThread threadId harness.Host).FastMode)
         view model ignore |> ignore
+    }
+
+[<Fact>]
+let threadRailRelativeTimeQuerySortAndLayoutWork () =
+    let nowMs = 1_700_000_000_000L
+    Assert.Equal("", ThreadRail.formatRelativeTime nowMs None)
+    Assert.Equal("<1m", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 15_000L)))
+    Assert.Equal("5m", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 5L * 60_000L)))
+    Assert.Equal("3h", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 3L * 3_600_000L)))
+    Assert.Equal("4d", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 4L * 86_400_000L)))
+    Assert.Equal("2mo", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 65L * 86_400_000L)))
+    Assert.Equal("2y", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 750L * 86_400_000L)))
+
+    let runningTurn =
+        { Id = "turn-run"
+          Status = InProgress
+          Items =
+            [ UserMessage("u1", "Investigate database lock")
+              Approval("ap1", "ap1", "WriteFile", "Write schema.sql", ApprovalStatus.Pending) ]
+          Error = None }
+    let t1 =
+        { makeThread "t1" "Zebra task" @"C:\Code\Alpha" "coding" [ runningTurn ] false with
+            CreatedAtUtc = Some 100L
+            UpdatedAtUtc = Some 500L }
+    let t2 =
+        { makeThread "t2" "Beta task" @"C:\Code\Beta" "cowork" [] false with
+            CreatedAtUtc = Some 300L
+            UpdatedAtUtc = Some 300L }
+    let t3 =
+        { makeThread "t3" "Middle pinned" @"C:\Code\Alpha" "coding" [] true with
+            CreatedAtUtc = Some 200L
+            UpdatedAtUtc = Some 200L }
+    let session = { Session.empty with Threads = [ t1; t2; t3 ] }
+
+    let byUpdated = ThreadRail.query session (Some "t1") "" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc
+    Assert.Equal<string list>([ "t3"; "t1"; "t2" ], byUpdated |> List.map (fun r -> r.Id))
+
+    let byCreated = ThreadRail.query session None "" false None ThreadRail.AllStatus ThreadRail.CreatedDesc
+    Assert.Equal<string list>([ "t3"; "t2"; "t1" ], byCreated |> List.map (fun r -> r.Id))
+
+    let byTitle = ThreadRail.query session None "" false None ThreadRail.AllStatus ThreadRail.TitleAsc
+    Assert.Equal<string list>([ "t3"; "t2"; "t1" ], byTitle |> List.map (fun r -> r.Id))
+
+    let runningOnly = ThreadRail.query session None "" false None ThreadRail.RunningOnly ThreadRail.UpdatedDesc
+    Assert.Equal<string list>([ "t1" ], runningOnly |> List.map (fun r -> r.Id))
+
+    let approvalOnly = ThreadRail.query session None "" false None ThreadRail.PendingApprovalOnly ThreadRail.UpdatedDesc
+    Assert.Equal<string list>([ "t1" ], approvalOnly |> List.map (fun r -> r.Id))
+
+    // Search matches title, leaf workspace name, and user prompt text, without matching parent path "Code".
+    Assert.Single(ThreadRail.query session None "database lock" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc) |> ignore
+    Assert.Equal(2, (ThreadRail.query session None "Alpha" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc).Length)
+    Assert.Empty(ThreadRail.query session None "C:\\Code" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc)
+
+    let alphaKey = ThreadRail.workspaceKey @"C:\Code\Alpha" "coding"
+    let betaKey = ThreadRail.workspaceKey @"C:\Code\Beta" "cowork"
+    let layout =
+        ThreadRail.buildWorkspaceLayout
+            byUpdated
+            [ @"C:\Code\EmptyRepo" ]
+            (Set.singleton alphaKey)
+            (Set.singleton betaKey)
+            false
+            false
+            2
+    Assert.Single(layout.PinnedWorkspaces) |> ignore
+    Assert.Equal("Alpha", layout.PinnedWorkspaces.Head.Name)
+    Assert.Equal<string list>([ "t3"; "t1" ], layout.PinnedWorkspaces.Head.Rows |> List.map (fun r -> r.Id))
+    Assert.Empty(layout.PinnedRows)
+    Assert.Single(layout.Workspaces) |> ignore
+    Assert.True(layout.Workspaces.Head.IsEmpty)
+    Assert.Equal("EmptyRepo", layout.Workspaces.Head.Name)
+    Assert.Equal<string list>([ "t1"; "t3" ], layout.RecentRows |> List.map (fun r -> r.Id))
+
+[<Fact>]
+let railStatePersistsAndHandlesCorruptFiles () =
+    let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "janus-rail-state-" + Guid.NewGuid().ToString("N"))
+    let filePath = System.IO.Path.Combine(dir, "ui-rail.json")
+    try
+        Assert.Equal(RailState.defaults, RailState.load filePath)
+
+        let custom : RailState.Persisted =
+            { SavedWorkspaces = [ @"C:\Code\One"; @"C:\Code\Two" ]
+              HiddenWorkspaces = Set.ofList [ @"c:\code\hidden" ]
+              PinnedWorkspaces = Set.ofList [ @"c:\code\one" ]
+              CollapsedWorkspaces = Set.ofList [ @"c:\code\two" ]
+              GroupByWorkspace = false
+              SortOrder = ThreadRail.TitleAsc
+              CompactView = false
+              ShowRecentSection = true }
+        RailState.save filePath custom
+        let loaded = RailState.load filePath
+        Assert.Equal(custom, loaded)
+
+        System.IO.File.WriteAllText(filePath, "{ not valid json")
+        Assert.Equal(RailState.defaults, RailState.load filePath)
+    finally
+        if System.IO.Directory.Exists dir then
+            System.IO.Directory.Delete(dir, true)
+
+[<Fact>]
+let shellRailWorkspaceActionsFiltersAndViewModesWork () =
+    task {
+        let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "janus-shell-rail-" + Guid.NewGuid().ToString("N"))
+        let railPath = System.IO.Path.Combine(dir, "ui-rail.json")
+        try
+            use harness = new Harness("janus-rail-e2e-", ScriptedTurnEngine())
+            let mutable model, _ = initWithRailState harness.Host harness.Workspace RailState.defaults (Some railPath)
+            let extraWs = System.IO.Path.Combine(harness.Root, "ExtraRepo")
+            System.IO.Directory.CreateDirectory extraWs |> ignore
+
+            model <- fst (update (AddWorkspaceFolder extraWs) model)
+            Assert.Contains(extraWs, model.SavedWorkspaces)
+            let extraKey = ThreadRail.workspaceKey extraWs "coding"
+
+            model <- fst (update (TogglePinWorkspace extraKey) model)
+            Assert.True(Set.contains extraKey model.PinnedWorkspaces)
+
+            model <- fst (update (NewThreadInWorkspace extraWs) model)
+            let extraThreadId = Option.get model.SelectedThreadId
+
+            model <- fst (update (NewThreadInWorkspace harness.Workspace) model)
+            let busyId = Option.get model.SelectedThreadId
+            model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+            model <- fst (update Send model)
+            do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" busyId harness.Host)
+
+            let mainKey = ThreadRail.workspaceKey harness.Workspace "coding"
+            model <- fst (update (ArchiveWorkspace(mainKey, true)) model)
+            Assert.False((requireThread busyId harness.Host).Archived)
+
+            model <- fst (update (ArchiveWorkspace(extraKey, true)) model)
+            Assert.True((requireThread extraThreadId harness.Host).Archived)
+
+            model <- fst (update (RemoveWorkspaceGroup extraKey) model)
+            Assert.True(Set.contains extraKey model.HiddenWorkspaces)
+            Assert.False(Set.contains extraKey model.PinnedWorkspaces)
+
+            model <- fst (update RestoreHiddenWorkspaces model)
+            Assert.Empty(model.HiddenWorkspaces)
+
+            // Render in Compact/Detailed, Grouped/Flat, Recent On/Off, Dark/Light
+            model <- fst (update (SetSortOrder ThreadRail.CreatedDesc) model)
+            model <- fst (update (SetStatusFilter ThreadRail.PendingApprovalOnly) model)
+            view model ignore |> ignore
+            model <- fst (update ResetRailFilters model)
+            Assert.Equal(ThreadRail.AllStatus, model.StatusFilter)
+            Assert.False(model.ShowArchived)
+
+            model <- fst (update ToggleRecentSection model)
+            view model ignore |> ignore
+            model <- fst (update ToggleCompactRail model)
+            view model ignore |> ignore
+            model <- fst (update ToggleGroupByWorkspace model)
+            view model ignore |> ignore
+            model <- fst (update ToggleTheme model)
+            view model ignore |> ignore
+
+            let persisted = RailState.load railPath
+            Assert.Equal(ThreadRail.CreatedDesc, persisted.SortOrder)
+            Assert.True(persisted.ShowRecentSection)
+            Assert.False(persisted.CompactView)
+            Assert.False(persisted.GroupByWorkspace)
+        finally
+            if System.IO.Directory.Exists dir then
+                System.IO.Directory.Delete(dir, true)
     }

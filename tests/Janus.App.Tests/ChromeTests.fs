@@ -23,6 +23,8 @@ let private thread title mode =
       Pinned = false
       Archived = false
       ForkedFrom = None
+      CreatedAtUtc = None
+      UpdatedAtUtc = None
       Turns = []
       QueuedText = []
       McpBindings = []
@@ -190,7 +192,9 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
 [<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(12, CommandMenu.catalog.Length)
+        Assert.Equal(16, CommandMenu.catalog.Length)
+        Assert.True(CommandMenu.isSearchThreads Key.F (KeyModifiers.Control ||| KeyModifiers.Shift))
+        Assert.False(CommandMenu.isSearchThreads Key.F KeyModifiers.Control)
         Assert.Equal("Rename thread", (CommandMenu.filtered "rename").Head.Title)
         Assert.Equal("Ctrl+Alt+R", (CommandMenu.filtered "rename").Head.Keys)
         Assert.True(CommandMenu.isRename Key.R (KeyModifiers.Control ||| KeyModifiers.Alt))
@@ -305,7 +309,7 @@ let nextAndPrevThreadFollowVisibleSidebarRows () =
         model <- fst (update (TogglePin second) model)
         model <- fst (update (SelectThread first) model)
         model <- fst (update NextThread model)
-        Assert.Equal(Some third, model.SelectedThreadId)
+        Assert.Equal(Some second, model.SelectedThreadId)
         model <- fst (update (TogglePin second) model)
         model <- fst (update (RailFilterChanged "r") model)
         model <- fst (update (SelectThread first) model)

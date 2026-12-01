@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Janus.Ahp;
 using Janus.Runtime;
+using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
 using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
@@ -367,8 +368,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
             {
                 try
                 {
-                    var action = AhpSnapshot.ReadAction(@params["action"]);
-                    var reduced = Reducer.reduce(_snapshot, action);
+                    var (action, ts) = AhpSnapshot.ReadActionStamped(@params["action"]);
+                    var optTs = ts is { } stamp ? FSharpOption<long>.Some(stamp) : FSharpOption<long>.None;
+                    var reduced = Reducer.reduceAt(optTs, _snapshot, action);
                     if (reduced.IsError)
                     {
                         resubscribe = true;

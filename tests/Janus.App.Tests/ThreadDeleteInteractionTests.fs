@@ -270,22 +270,22 @@ module ThreadDeleteInteractionTests =
             let mutable currentView = extractRailPanel model dispatch
             let rootPanel = createMounted currentView
             let initialTitles = onUiThread (fun () -> railDeleteEntries rootPanel |> List.map (fun (t, _, _) -> t))
-            Assert.Equal<string list>([ "Alpha"; "Beta" ], initialTitles)
+            Assert.Equal<string list>([ "Beta"; "Alpha" ], initialTitles)
 
-            model <- fst (update (SetPinned(bId, true)) model)
+            model <- fst (update (SetPinned(aId, true)) model)
             let nextView = extractRailPanel model dispatch
             updateMounted rootPanel currentView nextView
             currentView <- nextView
 
             let reorderedTitles = onUiThread (fun () -> railDeleteEntries rootPanel |> List.map (fun (t, _, _) -> t))
-            Assert.Equal<string list>([ "Beta"; "Alpha" ], reorderedTitles)
-            deleteRailRowByIndex 0 "Beta" rootPanel
-            Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
+            Assert.Equal<string list>([ "Alpha"; "Beta" ], reorderedTitles)
+            deleteRailRowByIndex 0 "Alpha" rootPanel
+            Assert.Equal<Msg list>([ Delete aId ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
 
-            Assert.Equal<string list>([ aId ], threadIds host)
-            Assert.NotNull(host.FindThread aId)
-            Assert.Null(host.FindThread bId)
+            Assert.Equal<string list>([ bId ], threadIds host)
+            Assert.NotNull(host.FindThread bId)
+            Assert.Null(host.FindThread aId)
         }
 
     [<Fact>]
@@ -332,17 +332,17 @@ module ThreadDeleteInteractionTests =
             Assert.Equal(2, sameIndices.Length)
 
             deleteRailRowByIndex sameIndices.Head "Same" rootPanel
-            Assert.Equal<Msg list>([ Delete same1 ], List.ofSeq dispatched)
+            Assert.Equal<Msg list>([ Delete same2 ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
-            Assert.Null(host.FindThread same1)
-            Assert.NotNull(host.FindThread same2)
+            Assert.Null(host.FindThread same2)
+            Assert.NotNull(host.FindThread same1)
 
             let afterFirstDupView = extractRailPanel model dispatch
             updateMounted rootPanel currentView afterFirstDupView
             currentView <- afterFirstDupView
 
             deleteRailRowByTitle "Same" rootPanel
-            Assert.Equal<Msg list>([ Delete same2 ], List.ofSeq dispatched)
+            Assert.Equal<Msg list>([ Delete same1 ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
 
             Assert.Equal<string list>([ aId; keepId ], threadIds host)

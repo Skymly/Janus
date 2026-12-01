@@ -44,6 +44,8 @@ internal static class SessionBuilder
             false,
             false,
             FSharpOption<string>.None,
+            FSharpOption<long>.None,
+            FSharpOption<long>.None,
             ListModule.OfSeq([turn]),
             queued,
             ListModule.Empty<ThreadMcpBinding>(),

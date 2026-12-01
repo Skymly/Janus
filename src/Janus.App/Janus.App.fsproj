@@ -16,6 +16,7 @@
     <Compile Include="Conversation.fs" />
     <Compile Include="ComposerBar.fs" />
     <Compile Include="ThreadRail.fs" />
+    <Compile Include="RailState.fs" />
     <Compile Include="Inspector.fs" />
     <Compile Include="Chrome.fs" />
     <Compile Include="CommandMenu.fs" />

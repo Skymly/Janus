@@ -11,6 +11,7 @@ type Item =
 let catalog =
     [ { Id = "new-thread"; Title = "New thread"; Keys = "Ctrl+N" }
       { Id = "rename-thread"; Title = "Rename thread"; Keys = "Ctrl+Alt+R" }
+      { Id = "filter-threads"; Title = "Filter threads"; Keys = "Ctrl+Shift+F" }
       { Id = "toggle-rail"; Title = "Toggle rail"; Keys = "Ctrl+B" }
       { Id = "toggle-workspace"; Title = "Toggle workspace"; Keys = "Ctrl+Alt+B" }
       { Id = "toggle-bottom"; Title = "Toggle bottom slot"; Keys = "Ctrl+J" }
@@ -20,6 +21,9 @@ let catalog =
       { Id = "focus-composer"; Title = "Focus composer"; Keys = "" }
       { Id = "toggle-theme"; Title = "Toggle dark / light theme"; Keys = "" }
       { Id = "toggle-group-workspace"; Title = "Group threads by workspace"; Keys = "" }
+      { Id = "toggle-compact-rail"; Title = "Toggle compact thread list"; Keys = "" }
+      { Id = "toggle-recent-section"; Title = "Toggle recent threads section"; Keys = "" }
+      { Id = "add-workspace"; Title = "Add workspace folder"; Keys = "" }
       { Id = "toggle-archived"; Title = "Toggle archived threads"; Keys = "" } ]
 
 let matches (filter: string) (item: Item) =
@@ -39,6 +43,7 @@ let commandGesture = KeyGesture(Key.K, KeyModifiers.Control)
 let paletteGesture = KeyGesture(Key.P, KeyModifiers.Control ||| KeyModifiers.Shift)
 let newThreadGesture = KeyGesture(Key.N, KeyModifiers.Control)
 let bottomGesture = KeyGesture(Key.J, KeyModifiers.Control)
+let searchThreadsGesture = KeyGesture(Key.F, KeyModifiers.Control ||| KeyModifiers.Shift)
 
 let isCommandMenu (key: Key) (modifiers: KeyModifiers) =
     (key = Key.K && modifiers = KeyModifiers.Control)
@@ -46,6 +51,9 @@ let isCommandMenu (key: Key) (modifiers: KeyModifiers) =
 
 let isNewThread (key: Key) (modifiers: KeyModifiers) =
     key = Key.N && modifiers = KeyModifiers.Control
+
+let isSearchThreads (key: Key) (modifiers: KeyModifiers) =
+    key = Key.F && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift)
 
 let isNextThread (key: Key) (modifiers: KeyModifiers) =
     key = Key.Tab && modifiers = KeyModifiers.Control

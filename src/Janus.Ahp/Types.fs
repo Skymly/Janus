@@ -165,6 +165,8 @@ type Thread =
       Pinned: bool
       Archived: bool
       ForkedFrom: string option
+      CreatedAtUtc: int64 option
+      UpdatedAtUtc: int64 option
       Turns: Turn list
       QueuedText: string list
       McpBindings: ThreadMcpBinding list
@@ -172,6 +174,10 @@ type Thread =
 
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj
+
+    member this.CreatedAtUtcOrNull = Option.toNullable this.CreatedAtUtc
+
+    member this.UpdatedAtUtcOrNull = Option.toNullable this.UpdatedAtUtc
 
     member this.QueuedTextOrNull = ThreadQueue.head this.QueuedText
 

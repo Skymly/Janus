@@ -865,3 +865,34 @@ let threadModelOptionsSetUpdatesIsIdempotentAndForkPreserves () =
     Assert.Equal(Some "xhigh", forkedThread.ThinkingLevel)
     Assert.Equal(Some 500_000, forkedThread.ContextWindowTokens)
     Assert.Equal(Some true, forkedThread.FastMode)
+
+[<Fact>]
+let reduceAtAndReplayStampedTrackCreatedAndUpdatedTimestamps () =
+    let session =
+        Session.empty
+        |> fun s -> unwrap (Reducer.reduceAt (Some 1000L) s (ThreadCreated("t1", "First", "ws", "coding")))
+        |> fun s -> unwrap (Reducer.reduceAt (Some 2000L) s (TurnStarted("t1", "turn1", "hi")))
+        |> fun s -> unwrap (Reducer.reduceAt (Some 3000L) s (TurnCompleted("t1", "turn1")))
+        |> fun s -> unwrap (Reducer.reduceAt (Some 4000L) s (ThreadPinnedSet("t1", true)))
+        |> fun s -> unwrap (Reducer.reduceAt (Some 4500L) s (ThreadArchivedSet("t1", true)))
+    let t1 = Option.get (session.TryThread "t1")
+    Assert.Equal(Some 1000L, t1.CreatedAtUtc)
+    Assert.Equal(Some 3000L, t1.UpdatedAtUtc)
+
+    let titled = unwrap (Reducer.reduceAt (Some 5000L) session (ThreadTitleSet("t1", "Renamed")))
+    Assert.Equal(Some 1000L, (Option.get (titled.TryThread "t1")).CreatedAtUtc)
+    Assert.Equal(Some 5000L, (Option.get (titled.TryThread "t1")).UpdatedAtUtc)
+
+    let forked = unwrap (Reducer.reduceAt (Some 6000L) titled (ThreadForked("t2", "t1", "turn1")))
+    let t2 = Option.get (forked.TryThread "t2")
+    Assert.Equal(Some 6000L, t2.CreatedAtUtc)
+    Assert.Equal(Some 6000L, t2.UpdatedAtUtc)
+
+    let replayed =
+        Reducer.replayStamped
+            [ ThreadCreated("t1", "First", "ws", "coding"), Some 100L
+              TurnStarted("t1", "turn1", "hi"), Some 200L
+              ThreadPinnedSet("t1", true), Some 999L ]
+    let rt1 = Option.get (replayed.TryThread "t1")
+    Assert.Equal(Some 100L, rt1.CreatedAtUtc)
+    Assert.Equal(Some 200L, rt1.UpdatedAtUtc)

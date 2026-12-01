@@ -27,23 +27,26 @@ internal sealed class RolloutStore
         }
     }
 
-    public void Append(AhpAction action)
+    public void Append(AhpAction action, long? timestampUtc = null)
     {
-        var line = JsonSerializer.Serialize(Codec.toDto(action), JsonOptions);
+        var line = JsonSerializer.Serialize(Codec.toDtoAt(timestampUtc, action), JsonOptions);
         lock (_gate)
         {
             File.AppendAllText(_path, line + Environment.NewLine);
         }
     }
 
-    public IReadOnlyList<AhpAction> ReadAll()
+    public IReadOnlyList<AhpAction> ReadAll() =>
+        ReadAllStamped().Select(entry => entry.Action).ToList();
+
+    public IReadOnlyList<(AhpAction Action, long? TimestampUtc)> ReadAllStamped()
     {
         if (!File.Exists(_path))
         {
             return [];
         }
 
-        var actions = new List<AhpAction>();
+        var entries = new List<(AhpAction, long?)>();
         foreach (var line in File.ReadAllLines(_path))
         {
             if (string.IsNullOrWhiteSpace(line))
@@ -56,7 +59,7 @@ internal sealed class RolloutStore
                 var dto = JsonSerializer.Deserialize<Codec.ActionDto>(line, JsonOptions);
                 if (dto is not null)
                 {
-                    actions.Add(Codec.ofDto(dto));
+                    entries.Add((Codec.ofDto(dto), dto.TimestampUtc));
                 }
             }
             catch
@@ -65,6 +68,6 @@ internal sealed class RolloutStore
             }
         }
 
-        return actions;
+        return entries;
     }
 }

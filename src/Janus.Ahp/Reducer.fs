@@ -111,7 +111,12 @@ let private titleFromUserText (userText: string) =
     if oneLine.Length <= 60 then oneLine
     else oneLine.Substring(0, 60)
 
-let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
+let private touch (ts: int64 option) (thread: Thread) =
+    match ts with
+    | Some now -> { thread with UpdatedAtUtc = Some now }
+    | None -> thread
+
+let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : Result<Session, ReduceError> =
     match action with
     | ThreadCreated(threadId, title, workspace, mode) ->
         match session.TryThread threadId with
@@ -131,6 +136,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                   Pinned = false
                   Archived = false
                   ForkedFrom = None
+                  CreatedAtUtc = timestampUtc
+                  UpdatedAtUtc = timestampUtc
                   Turns = []
                   QueuedText = []
                   McpBindings = []
@@ -155,7 +162,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                     else
                         thread.Title
                 Ok
-                    { replaceThread session { thread with Title = titled; Turns = thread.Turns @ [ turn ] } with
+                    { replaceThread session (touch timestampUtc { thread with Title = titled; Turns = thread.Turns @ [ turn ] }) with
                         FocusedThreadId = Some threadId })
 
     | ItemUpserted(threadId, turnId, item) ->
@@ -165,7 +172,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             if turn.Status <> TurnStatus.InProgress then
                 Error(TurnNotActive(threadId, turnId))
             else
-                let next = replaceThread session (replaceTurn thread { turn with Items = Item.upsert turn.Items item })
+                let updatedThread = touch timestampUtc (replaceTurn thread { turn with Items = Item.upsert turn.Items item })
+                let next = replaceThread session updatedThread
                 match item with
                 | FileChange(_, path, patch, status) -> Ok(applyFileChange next threadId turnId path patch status)
                 | _ -> Ok next)
@@ -199,26 +207,26 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                                 { next with ForgottenKinds = ThreadGrants.remember next.ForgottenKinds granted }
                             | None -> next
                         | _ -> next
-                    replaceThread session next))
+                    replaceThread session (touch timestampUtc next)))
 
     | ApprovalDiscarded(threadId, turnId, approvalId) ->
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.bind (fun (thread, turn) ->
             applyApproval turn approvalId ApprovalStatus.Declined
-            |> Result.map (fun updated -> replaceThread session (replaceTurn thread updated)))
+            |> Result.map (fun updated -> replaceThread session (touch timestampUtc (replaceTurn thread updated))))
 
     | TurnCompleted(threadId, turnId) ->
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.map (fun (thread, turn) ->
-            replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Completed; Error = None }))
+            replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Completed; Error = None })))
 
     | TurnFailed(threadId, turnId, error) ->
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.map (fun (thread, turn) ->
-            replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Failed; Error = Some error }))
+            replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Failed; Error = Some error })))
 
     | TurnAborted(threadId, turnId, error) ->
         requireThread session threadId
@@ -228,7 +236,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                 Error(TurnNotActive(threadId, turnId))
             else
                 let reason = if System.String.IsNullOrEmpty error then None else Some error
-                Ok(replaceThread session (replaceTurn thread { turn with Status = TurnStatus.Aborted; Error = reason })))
+                Ok(replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Aborted; Error = reason }))))
 
     | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
         match session.TryThread threadId with
@@ -256,6 +264,8 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
                               Pinned = false
                               Archived = false
                               ForkedFrom = Some sourceThreadId
+                              CreatedAtUtc = timestampUtc
+                              UpdatedAtUtc = timestampUtc
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
                               McpBindings = source.McpBindings
@@ -282,7 +292,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             | None ->
                 let kept = List.take (thread.Turns.Length - count) thread.Turns
                 let keptIds = kept |> List.map (fun turn -> turn.Id) |> Set.ofList
-                let next = replaceThread session { thread with Turns = kept }
+                let next = replaceThread session (touch timestampUtc { thread with Turns = kept })
                 Ok
                     { next with
                         Changesets =
@@ -292,7 +302,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
 
     | ThreadPromptQueued(threadId, text) ->
         requireThread session threadId
-        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = ThreadQueue.enqueue thread.QueuedText text })
+        |> Result.map (fun thread -> replaceThread session (touch timestampUtc { thread with QueuedText = ThreadQueue.enqueue thread.QueuedText text }))
 
     | ThreadPromptCleared(threadId) ->
         requireThread session threadId
@@ -313,7 +323,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             if System.String.IsNullOrWhiteSpace cleaned then
                 Error(EmptyTitle threadId)
             else
-                Ok(replaceThread session { thread with Title = cleaned }))
+                Ok(replaceThread session (touch timestampUtc { thread with Title = cleaned })))
 
     | ThreadWorkModeSet(threadId, workMode) ->
         requireThread session threadId
@@ -366,7 +376,7 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
             match thread.ActiveTurn with
             | Some _ -> Error(TurnAlreadyActive threadId)
             | None ->
-                Ok(replaceThread session { thread with Workspace = workspace.Trim() }))
+                Ok(replaceThread session (touch timestampUtc { thread with Workspace = workspace.Trim() })))
 
     | ThreadDeleted threadId ->
         requireThread session threadId
@@ -409,10 +419,17 @@ let reduce (session: Session) (action: Action) : Result<Session, ReduceError> =
         |> Result.map (fun thread ->
             replaceThread session { thread with ForgottenKinds = ThreadGrants.forget thread.ForgottenKinds kind })
 
-let apply session action =
-    match reduce session action with
+let reduce session action = reduceAt None session action
+
+let applyAt timestampUtc session action =
+    match reduceAt timestampUtc session action with
     | Ok next -> next
     | Error _ -> session
+
+let apply session action = applyAt None session action
+
+let replayStamped (entries: (Action * int64 option) list) =
+    (Session.empty, entries) ||> List.fold (fun s (a, ts) -> applyAt ts s a)
 
 let replay actions =
     (Session.empty, actions) ||> List.fold apply

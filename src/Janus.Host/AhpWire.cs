@@ -125,4 +125,10 @@ internal static class AhpSnapshot
         var dto = node.Deserialize<Codec.ActionDto>(AhpJson.Options) ?? throw new InvalidOperationException("Missing action.");
         return Codec.ofDto(dto);
     }
+
+    public static (AhpAction Action, long? TimestampUtc) ReadActionStamped(JsonNode? node)
+    {
+        var dto = node.Deserialize<Codec.ActionDto>(AhpJson.Options) ?? throw new InvalidOperationException("Missing action.");
+        return (Codec.ofDto(dto), dto.TimestampUtc);
+    }
 }
