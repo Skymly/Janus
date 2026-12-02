@@ -133,9 +133,8 @@ type Msg =
     | ToggleTheme
     | SetTheme of Theme.Mode
     | SetEnterToSend of bool
-    | OpenSettings
+    | OpenSettings of SettingsPage.Section
     | CloseSettings
-    | SelectSettingsSection of SettingsPage.Section
     | ToggleGroupByWorkspace
     | SetWorkspaceGrouping of bool
     | SetSortOrder of ThreadRail.SortOrder
@@ -839,16 +838,15 @@ let rec update (msg: Msg) (model: Model) =
         changeSettings { model with ThemeMode = next }
     | SetEnterToSend value ->
         changeSettings { model with EnterToSend = value }
-    | OpenSettings ->
+    | OpenSettings section ->
         { model with
             SettingsOpen = true
-            SettingsSection = SettingsPage.General
+            SettingsSection = section
             CommandMenuOpen = false
             CommandQuery = ""
             HeaderMenuOpen = false
             ComposerMenuOpen = false }, Cmd.none
     | CloseSettings -> { model with SettingsOpen = false }, Cmd.none
-    | SelectSettingsSection section -> { model with SettingsSection = section }, Cmd.none
     | ToggleGroupByWorkspace -> update (SetWorkspaceGrouping (not model.Rail.GroupByWorkspace)) model
     | SetWorkspaceGrouping value -> changeRail model { model.Rail with GroupByWorkspace = value }
     | SetSortOrder order -> changeRail model { model.Rail with SortOrder = order }
@@ -970,7 +968,7 @@ let rec update (msg: Msg) (model: Model) =
         | "toggle-rail" -> update ToggleRail closed
         | "toggle-workspace" -> update ToggleWorkspace closed
         | "toggle-bottom" -> update ToggleBottom closed
-        | "open-settings" -> update OpenSettings closed
+        | "open-settings" -> update (OpenSettings SettingsPage.General) closed
         | "toggle-theme" -> update ToggleTheme closed
         | "toggle-group-workspace" -> update ToggleGroupByWorkspace closed
         | "toggle-compact-rail" -> update ToggleCompactRail closed
@@ -2478,15 +2476,14 @@ let view (model: Model) dispatch =
         match selected with
         | Some t -> Conversation.pending t
         | None -> []
-    let openProviderSetup () =
-        ProviderSetup.tryShow (fun qualifiedId ->
-            dispatch RefreshModelCatalog
-            match qualifiedId with
-            | None -> true
-            | Some id ->
-                let mutable ids: string[] = [||]
-                let mutable listError = null
-                model.Client.TryListModels(&ids, &listError) && (ids |> Array.exists ((=) id)))
+    let refreshAndCheckProviderModel qualifiedId =
+        dispatch RefreshModelCatalog
+        match qualifiedId with
+        | None -> true
+        | Some id ->
+            let mutable ids: string[] = [||]
+            let mutable listError = null
+            model.Client.TryListModels(&ids, &listError) && (ids |> Array.contains id)
 
     let workModePicker =
         match selected with
@@ -2598,8 +2595,8 @@ let view (model: Model) dispatch =
                                 MenuFlyout.viewItems (
                                     menuItems
                                     @ [ MenuItem.create [
-                                            MenuItem.header "管理提供商…"
-                                            MenuItem.onClick (fun _ -> openProviderSetup ())
+                                            MenuItem.header "管理提供商"
+                                            MenuItem.onClick (fun _ -> dispatch (OpenSettings SettingsPage.Providers))
                                         ] |> iview ]
                                 )
                             ])
@@ -3251,16 +3248,16 @@ let view (model: Model) dispatch =
                                             Button.fontSize 12.
                                             Button.padding (Thickness(9., 6.))
                                             Control.tip "打开设置 (Ctrl+,)"
-                                            Button.onClick (fun _ -> dispatch OpenSettings)
+                                            Button.onClick (fun _ -> dispatch (OpenSettings SettingsPage.General))
                                         ]
                                         Button.create [
-                                            Button.content "模型提供商…"
+                                            Button.content "模型提供商"
                                             Button.horizontalAlignment HorizontalAlignment.Stretch
                                             Button.horizontalContentAlignment HorizontalAlignment.Left
                                             Button.fontSize 12.
                                             Button.padding (Thickness(6., 5.))
                                             Control.tip "管理模型提供商和连接凭证"
-                                            Button.onClick (fun _ -> openProviderSetup ())
+                                            Button.onClick (fun _ -> dispatch (OpenSettings SettingsPage.Providers))
                                         ]
                                         Grid.create [
                                             Grid.columnDefinitions "*,Auto"
@@ -3341,7 +3338,7 @@ let view (model: Model) dispatch =
               Button.isHitTestVisible false
               Button.focusable false
               Button.hotKey CommandMenu.settingsGesture
-              Button.onClick (fun _ -> dispatch OpenSettings)
+              Button.onClick (fun _ -> dispatch (OpenSettings SettingsPage.General))
           ]
           |> iview
           Button.create [
@@ -3842,7 +3839,7 @@ let view (model: Model) dispatch =
           Status = model.Status }
     let onSettingsAction (action: SettingsPage.Action) =
         match action with
-        | SettingsPage.SelectSection section -> dispatch (SelectSettingsSection section)
+        | SettingsPage.SelectSection section -> dispatch (OpenSettings section)
         | SettingsPage.Close -> dispatch CloseSettings
         | SettingsPage.SetTheme theme -> dispatch (SetTheme theme)
         | SettingsPage.SetDefaultMode mode -> dispatch (ModeChanged mode)
@@ -3855,7 +3852,6 @@ let view (model: Model) dispatch =
         | SettingsPage.SetVisibleProperties properties -> dispatch (SetVisibleProperties properties)
         | SettingsPage.ToggleArchivedView -> dispatch ToggleArchivedView
         | SettingsPage.ResetRailView -> dispatch ResetRailView
-        | SettingsPage.OpenProviderSetup -> openProviderSetup ()
         | SettingsPage.RefreshModels -> dispatch RefreshModelCatalog
 
     let shell =
@@ -3863,14 +3859,14 @@ let view (model: Model) dispatch =
             DockPanel.background p.Background
             DockPanel.fontFamily Theme.ui
             DockPanel.focusable true
-            DockPanel.onKeyDown (fun args ->
+            DockPanel.onKeyDown ((fun args ->
                 if model.SettingsOpen then
                     if CommandMenu.isEscape args.Key || CommandMenu.isSettings args.Key args.KeyModifiers then
                         args.Handled <- true
                         dispatch CloseSettings
                 elif CommandMenu.isSettings args.Key args.KeyModifiers then
                     args.Handled <- true
-                    dispatch OpenSettings
+                    dispatch (OpenSettings SettingsPage.General)
                 elif model.CommandMenuOpen && CommandMenu.isEscape args.Key then
                     args.Handled <- true
                     dispatch CloseCommandMenu
@@ -3907,9 +3903,9 @@ let view (model: Model) dispatch =
                     | Some index ->
                         args.Handled <- true
                         dispatch (JumpThread index)
-                    | None -> ())
+                    | None -> ()), SubPatchOptions.OnChangeOf (model.SettingsOpen, model.CommandMenuOpen, model.SelectedThreadId))
             DockPanel.children (
-                if model.SettingsOpen then [ SettingsPage.view settingsState p onSettingsAction ]
+                if model.SettingsOpen then [ SettingsPage.view settingsState p onSettingsAction refreshAndCheckProviderModel ]
                 else [ bottomSlot |> iview; chromeGrid |> iview ])
         ]
 

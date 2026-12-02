@@ -1058,8 +1058,7 @@ let buildFormView
             draft.BaseUrl, key
 
     let originalUsage = match originalOpt with Some provider -> provider.Usage | None -> null
-    let usageName () = if clean nameBox.Text = "" then clean idBox.Text else clean nameBox.Text
-    let usageEditor = ProviderUsageView.editor owner usageName (fun () -> optional (clean urlBox.Text)) connection originalUsage
+    let usageEditor = ProviderUsageView.editorWithLayout token (fun () -> optional (clean urlBox.Text)) connection originalUsage true
 
     let mutable fetchedModels: ProviderModel array = [||]
     let fetchBtn = Button(Content = "获取模型列表", Padding = Thickness(12., 7.))
@@ -1593,7 +1592,7 @@ let buildFormView
     addColumn footer 2 footerButtons
     status.VerticalAlignment <- VerticalAlignment.Center
 
-    let root = DockPanel(Margin = Thickness(22.))
+    let root = DockPanel()
     DockPanel.SetDock(topBar, Dock.Top)
     DockPanel.SetDock(footer, Dock.Bottom)
     root.Children.Add topBar

@@ -55,7 +55,7 @@ Three built-in pilots need no `providers.json`:
 | `deepseek` | `deepseek-flash` | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | `/user/balance` |
 | `opencode-go` | `deepseek-v4.1-flash` | `https://opencode.ai/inference/go/openai/v1` | `OPENCODE_API_KEY` | `/inference/go/v1/usage` |
 
-Desktop setup: rail bottom **模型提供商…** or the composer model menu entry **管理提供商…**. `验证并保存` runs one fixed permission probe against the registered probe URL and only writes the key after the probe passes. An empty input verifies the already-configured credential without writing anything. On Windows, keys are DPAPI-encrypted (CurrentUser scope, per-provider entropy) into `%LOCALAPPDATA%\Janus\credentials\<id>.bin` with atomic writes; elsewhere saving is refused and the env var is the only credential path. `移除本机密钥` deletes only the local slot and never touches the environment.
+Desktop setup: rail bottom **模型提供商** or the composer model menu entry **管理提供商**. `验证并保存` runs one fixed permission probe against the registered probe URL and only writes the key after the probe passes. An empty input verifies the already-configured credential without writing anything. On Windows, keys are DPAPI-encrypted (CurrentUser scope, per-provider entropy) into `%LOCALAPPDATA%\Janus\credentials\<id>.bin` with atomic writes; elsewhere saving is refused and the env var is the only credential path. `移除本机密钥` deletes only the local slot and never touches the environment.
 
 Notes:
 

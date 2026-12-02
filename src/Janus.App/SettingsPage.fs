@@ -9,7 +9,7 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 
-type Section = General | Sidebar | Providers | Shortcuts
+type Section = General | Sidebar | Models | Providers | Shortcuts
 
 type Action =
     | SelectSection of Section
@@ -25,7 +25,6 @@ type Action =
     | SetVisibleProperties of Set<ThreadRail.RowProperty>
     | ToggleArchivedView
     | ResetRailView
-    | OpenProviderSetup
     | RefreshModels
 
 type State =
@@ -44,15 +43,9 @@ let private title section =
     match section with
     | General -> "常规"
     | Sidebar -> "侧栏"
-    | Providers -> "模型与提供商"
+    | Models -> "模型"
+    | Providers -> "提供商"
     | Shortcuts -> "快捷键"
-
-let private description section =
-    match section with
-    | General -> "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。"
-    | Sidebar -> "调整对话列表的排列和显示内容。"
-    | Providers -> "管理本机模型连接，以及当前 Host 提供的模型。"
-    | Shortcuts -> "当前可用的键盘操作。快捷键暂不支持自定义。"
 
 let private settingRow (p: Theme.Palette) label help (control: IView) =
     Border.create [
@@ -218,7 +211,7 @@ let private sidebar (state: State) p dispatch =
           Button.onClick (fun _ -> dispatch ResetRailView)
       ] |> iview ]
 
-let private providers (state: State) p dispatch =
+let private models (state: State) p dispatch =
     [ group p "模型来源" "模型目录来自当前连接的 Host，凭证仅在本机配置。" [
           settingRow p "已发现的模型" "在对话输入区的模型菜单中切换模型。" (
               TextBlock.create [
@@ -233,38 +226,7 @@ let private providers (state: State) p dispatch =
                   Button.fontSize 12.
                   Button.onClick (fun _ -> dispatch RefreshModels)
               ] |> iview)
-      ]
-      Border.create [
-          Border.background p.Surface
-          Border.borderBrush p.Line
-          Border.borderThickness (Thickness 1.)
-          Border.cornerRadius 10.
-          Border.padding (Thickness 18.)
-          Border.child (
-              StackPanel.create [
-                  StackPanel.spacing 10.
-                  StackPanel.children [
-                      TextBlock.create [
-                          TextBlock.text "提供商配置"
-                          TextBlock.fontSize 14.
-                          TextBlock.fontWeight FontWeight.SemiBold
-                          TextBlock.foreground p.Text
-                      ]
-                      TextBlock.create [
-                          TextBlock.text "从预设或自定义 API 拉取模型，设置默认思考等级，并查询提供商用量。"
-                          TextBlock.fontSize 12.
-                          TextBlock.foreground p.Muted
-                          TextBlock.textWrapping TextWrapping.Wrap
-                      ]
-                      Button.create [
-                          Button.classes [ "evergreen" ]
-                          Button.content "管理提供商…"
-                          Button.horizontalAlignment HorizontalAlignment.Left
-                          Button.onClick (fun _ -> dispatch OpenProviderSetup)
-                      ]
-                  ]
-              ])
-      ] |> iview ]
+      ] ]
 
 let private shortcuts (state: State) p =
     let send = if state.EnterToSend then "Enter" else "Ctrl+Enter"
@@ -303,14 +265,65 @@ let private shortcuts (state: State) p =
                   ] |> iview)
       ] ]
 
-let view (state: State) (p: Theme.Palette) dispatch : IView =
-    let sections = [ General, "常规", "◈"; Sidebar, "侧栏", "▤"; Providers, "模型", "◇"; Shortcuts, "快捷键", "⌘" ]
+let private settingsContent (state: State) (p: Theme.Palette) description content =
+    ScrollViewer.create [
+        ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+        ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+        ScrollViewer.content (
+            StackPanel.create [
+                StackPanel.horizontalAlignment HorizontalAlignment.Stretch
+                StackPanel.maxWidth 800.
+                StackPanel.margin (Thickness(34., 32., 34., 40.))
+                StackPanel.spacing 8.
+                StackPanel.children (
+                    [ TextBlock.create [
+                          TextBlock.text (title state.Section)
+                          TextBlock.foreground p.Text
+                          TextBlock.fontFamily Theme.display
+                          TextBlock.fontSize 25.
+                          TextBlock.fontWeight FontWeight.SemiBold
+                      ] |> iview
+                      TextBlock.create [
+                          TextBlock.text description
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 12.
+                          TextBlock.textWrapping TextWrapping.Wrap
+                          TextBlock.margin (Thickness(0., 0., 0., 24.))
+                      ] |> iview ]
+                    @ (if state.Status.StartsWith("设置已应用") then
+                           [ Border.create [
+                                 Border.background p.DangerSoft
+                                 Border.cornerRadius 6.
+                                 Border.padding (Thickness(10., 8.))
+                                 Border.child (
+                                     TextBlock.create [
+                                         TextBlock.text state.Status
+                                         TextBlock.foreground p.Danger
+                                         TextBlock.fontSize 12.
+                                         TextBlock.textWrapping TextWrapping.Wrap
+                                     ])
+                             ] |> iview ]
+                       else [])
+                    @ content)
+            ])
+    ] |> iview
+
+let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
+    let sections = [ General, "◈"; Sidebar, "▤"; Models, "◇"; Providers, "⊞"; Shortcuts, "⌘" ]
+    let sectionContent = settingsContent state p
     let content =
         match state.Section with
-        | General -> general state p dispatch
-        | Sidebar -> sidebar state p dispatch
-        | Providers -> providers state p dispatch
-        | Shortcuts -> shortcuts state p
+        | General -> sectionContent "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。" (general state p dispatch)
+        | Sidebar -> sectionContent "调整对话列表的排列和显示内容。" (sidebar state p dispatch)
+        | Models -> sectionContent "查看当前 Host 提供的模型。" (models state p dispatch)
+        | Providers ->
+            Border.create [
+                Border.maxWidth 1000.
+                Border.margin (Thickness(34., 32., 34., 32.))
+            ]
+            |> View.withOutlet (ProviderSetup.attach refreshAndCheck)
+            |> iview
+        | Shortcuts -> sectionContent "当前可用的键盘操作。快捷键暂不支持自定义。" (shortcuts state p)
 
     Grid.create [
         Grid.columnDefinitions "206,*"
@@ -359,7 +372,7 @@ let view (state: State) (p: Theme.Palette) dispatch : IView =
                                     StackPanel.create [
                                         StackPanel.spacing 4.
                                         StackPanel.children [
-                                            for section, label, glyph in sections do
+                                            for section, glyph in sections do
                                                 let active = state.Section = section
                                                 Button.create [
                                                     Button.classes [ if active then "railRowSelected" else "railRow" ]
@@ -367,7 +380,7 @@ let view (state: State) (p: Theme.Palette) dispatch : IView =
                                                     Button.horizontalContentAlignment HorizontalAlignment.Left
                                                     Button.padding (Thickness(10., 9.))
                                                     Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                                                    Button.content (glyph + "    " + label)
+                                                    Button.content (glyph + "    " + title section)
                                                     Button.onClick ((fun _ -> dispatch (SelectSection section)),
                                                         SubPatchOptions.OnChangeOf section)
                                                 ] |> iview
@@ -408,47 +421,7 @@ let view (state: State) (p: Theme.Palette) dispatch : IView =
                                         ]
                                     ])
                             ]
-                            ScrollViewer.create [
-                                ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
-                                ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
-                                ScrollViewer.content (
-                                    StackPanel.create [
-                                        StackPanel.horizontalAlignment HorizontalAlignment.Stretch
-                                        StackPanel.maxWidth 800.
-                                        StackPanel.margin (Thickness(34., 32., 34., 40.))
-                                        StackPanel.spacing 8.
-                                        StackPanel.children (
-                                            [ TextBlock.create [
-                                                  TextBlock.text (title state.Section)
-                                                  TextBlock.foreground p.Text
-                                                  TextBlock.fontFamily Theme.display
-                                                  TextBlock.fontSize 25.
-                                                  TextBlock.fontWeight FontWeight.SemiBold
-                                              ] |> iview
-                                              TextBlock.create [
-                                                  TextBlock.text (description state.Section)
-                                                  TextBlock.foreground p.Muted
-                                                  TextBlock.fontSize 12.
-                                                  TextBlock.textWrapping TextWrapping.Wrap
-                                                  TextBlock.margin (Thickness(0., 0., 0., 24.))
-                                              ] |> iview ]
-                                            @ (if state.Status.StartsWith("设置已应用") then
-                                                   [ Border.create [
-                                                         Border.background p.DangerSoft
-                                                         Border.cornerRadius 6.
-                                                         Border.padding (Thickness(10., 8.))
-                                                         Border.child (
-                                                             TextBlock.create [
-                                                                 TextBlock.text state.Status
-                                                                 TextBlock.foreground p.Danger
-                                                                 TextBlock.fontSize 12.
-                                                                 TextBlock.textWrapping TextWrapping.Wrap
-                                                             ])
-                                                     ] |> iview ]
-                                               else [])
-                                            @ content)
-                                    ])
-                            ]
+                            content
                         ]
                     ])
             ]

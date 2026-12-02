@@ -330,14 +330,12 @@ type Editor =
       Read: unit -> Result<Draft, string>
       Refresh: unit -> unit }
 
-let editorWithLayout (owner: Window) (_name: unit -> string)
+let editorWithLayout (token: CancellationToken)
                      (getBaseUrl: unit -> string | null)
                      (connection: unit -> (string | null) * (string | null))
                      (configured: ProviderUsageOptions | null)
                      (wrapInExpander: bool) =
     let p = Theme.current ()
-    let cancellation = new CancellationTokenSource()
-    let token = cancellation.Token
     let mode = ComboBox(ItemsSource = [ "自动识别"; "自定义 GET 接口"; "关闭用量查询" ], SelectedIndex = 0)
     AutomationProperties.SetName(mode, "用量查询方式")
     let hint = label p ""
@@ -527,10 +525,7 @@ let editorWithLayout (owner: Window) (_name: unit -> string)
         testPreview.IsVisible <- false
         sync ())
     testButton.Click.Add(fun _ -> runInlineTest ())
-    owner.Closed.Add(fun _ ->
-        key.Text <- ""
-        cancellation.Cancel()
-        cancellation.Dispose())
+    token.Register(fun () -> key.Text <- "") |> ignore
     let layout = StackPanel(Spacing = 8., Margin = Thickness(0., (if wrapInExpander then 8. else 0.), 0., 0.))
     [ mode :> Control; hint; custom; auth; testButton; testPreview; error ] |> List.iter layout.Children.Add
     sync ()
@@ -542,11 +537,6 @@ let editorWithLayout (owner: Window) (_name: unit -> string)
     { Control = rootControl
       Read = read
       Refresh = sync }
-
-let editor (owner: Window) (name: unit -> string)
-           (getBaseUrl: unit -> string | null)
-           (connection: unit -> (string | null) * (string | null)) (configured: ProviderUsageOptions | null) =
-    editorWithLayout owner name getBaseUrl connection configured true
 
 let showConfigDialog
     (owner: Window)
@@ -574,8 +564,11 @@ let showConfigDialog
     header.Children.Add titleLbl
     header.Children.Add subLbl
 
-    let usageEditor =
-        editorWithLayout window (fun () -> providerName) (fun () -> baseUrl) connection configured false
+    let cancellation = new CancellationTokenSource()
+    window.Closed.Add(fun _ ->
+        cancellation.Cancel()
+        cancellation.Dispose())
+    let usageEditor = editorWithLayout cancellation.Token (fun () -> baseUrl) connection configured false
 
     let statusLbl = label p ""
     statusLbl.Foreground <- p.Danger

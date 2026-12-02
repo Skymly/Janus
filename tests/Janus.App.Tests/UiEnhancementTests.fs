@@ -499,10 +499,11 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             model <- fst (update NewThread model)
             let existingThreadId = Option.get model.SelectedThreadId
 
-            model <- fst (update OpenSettings model)
+            model <- fst (update (OpenSettings SettingsPage.Providers) model)
             Assert.True(model.SettingsOpen)
-            for section in [ SettingsPage.General; SettingsPage.Sidebar; SettingsPage.Providers; SettingsPage.Shortcuts ] do
-                model <- fst (update (SelectSettingsSection section) model)
+            Assert.Equal(SettingsPage.Providers, model.SettingsSection)
+            for section in [ SettingsPage.General; SettingsPage.Sidebar; SettingsPage.Models; SettingsPage.Providers; SettingsPage.Shortcuts ] do
+                model <- fst (update (OpenSettings section) model)
                 view model ignore |> ignore
             model <- fst (update (SetTheme Theme.Light) model)
             model <- fst (update (ModeChanged "cowork") model)
@@ -526,7 +527,7 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             restored <- fst (update NewThread restored)
             let threadId = Option.get restored.SelectedThreadId
             Assert.Equal("cowork", (requireThread threadId harness.Host).Mode)
-            restored <- fst (update OpenSettings restored)
+            restored <- fst (update (OpenSettings SettingsPage.General) restored)
             restored <- fst (update (SelectThread threadId) restored)
             Assert.False(restored.SettingsOpen)
             view restored ignore |> ignore

@@ -10,7 +10,6 @@ open System.Threading.Tasks
 open Avalonia
 open Avalonia.Automation
 open Avalonia.Controls
-open Avalonia.Controls.ApplicationLifetimes
 open Avalonia.Controls.Primitives
 open Avalonia.Layout
 open Avalonia.Media
@@ -96,20 +95,9 @@ type private CardConfig =
 
 /// refreshAndCheck: called with the qualified model id after a save; refreshes the
 /// model catalog and returns whether the Host currently lists that model.
-let private show (owner: Window) (refreshAndCheck: string option -> bool) =
+let private mount (host: Border) (owner: Window) (refreshAndCheck: string option -> bool) =
     let p = Theme.current ()
     let path = ProviderCatalog.ResolvePath()
-    let window =
-        Window(
-            Title = "模型提供商",
-            Width = 1140.,
-            Height = 740.,
-            MinWidth = 920.,
-            MinHeight = 580.,
-            Background = p.Background,
-            FontFamily = Theme.ui,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner
-        )
 
     let mutable mode = ListView
     let mutable resolution = tryLoadResolution ()
@@ -126,8 +114,6 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
             cleanup ()
         | None -> ()
 
-    window.Closed.Add(fun _ -> clearCleanup ())
-
     let nextProviderId (suggested: string) =
         let occupied = HashSet<string>(StringComparer.OrdinalIgnoreCase)
         resolution |> Option.iter (fun loaded -> occupied.UnionWith loaded.Catalog.Providers.Keys)
@@ -138,7 +124,7 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
     let rec setMode next =
         clearCleanup ()
         mode <- next
-        renderWindow ()
+        render ()
 
     and renderListView () =
         let listCts = new CancellationTokenSource()
@@ -149,9 +135,10 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
                 listCts.Dispose())
 
         let usageRefreshers = ResizeArray<unit -> unit>()
-        let title = ProviderEditor.text p 23. "模型提供商"
+        let title = ProviderEditor.text p 25. "提供商"
+        title.FontFamily <- Theme.display
         title.FontWeight <- FontWeight.SemiBold
-        let summary = ProviderEditor.hint p "管理内置与自定义供应商连接、可用模型目录、额度余额与连通状态。"
+        let summary = ProviderEditor.hint p "配置模型连接、查询用量并检测连通性。"
         let refreshAllBtn =
             ProviderEditor.button "刷新余额" (fun () ->
                 for refresh in usageRefreshers do refresh ())
@@ -189,7 +176,7 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
             statusLbl.Text <- msg
 
         let renderCard (card: CardConfig) =
-            let row = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 14.)
+            let row = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto,Auto"), RowDefinitions = RowDefinitions("Auto,Auto"), ColumnSpacing = 12.)
             let icon = ProviderEditor.badge p card.BadgeText card.BadgeHex
             icon.VerticalAlignment <- VerticalAlignment.Center
             row.Children.Add icon
@@ -207,13 +194,13 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
             row.Children.Add info
 
             let openUsageConfig () =
-                ProviderUsageView.showConfigDialog window card.Name card.UsageBaseUrl card.ConfiguredUsage card.Connection (fun nextUsage ->
+                ProviderUsageView.showConfigDialog owner card.Name card.UsageBaseUrl card.ConfiguredUsage card.Connection (fun nextUsage ->
                     match card.OnSaveUsage nextUsage with
                     | Ok msg ->
                         reportList false msg
                         Dispatcher.UIThread.Post(fun () ->
                             match mode with
-                            | ListView -> setMode ListView
+                            | ListView when not listToken.IsCancellationRequested -> setMode ListView
                             | _ -> ())
                         Ok msg
                     | Error err -> Error err)
@@ -311,6 +298,13 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
 
             Grid.SetColumn(actions, 3)
             row.Children.Add actions
+            row.SizeChanged.Add(fun args ->
+                let compact = args.NewSize.Width < 800.
+                Grid.SetRow(actions, if compact then 1 else 0)
+                Grid.SetColumn(actions, if compact then 1 else 3)
+                Grid.SetColumnSpan(actions, if compact then 3 else 1)
+                Grid.SetColumnSpan(quotaBtn, if compact then 2 else 1)
+                row.RowSpacing <- if compact then 6. else 0.)
 
             rows.Children.Add(ProviderEditor.panel p 14. row)
 
@@ -435,20 +429,14 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
                           | :? JsonException
                           | :? InvalidOperationException as ex -> Error ex.Message }
 
-        let closeBtn = ProviderEditor.button "关闭" (fun () -> window.Close())
-        let footer = DockPanel(Margin = Thickness(0., 12., 0., 0.))
-        DockPanel.SetDock(closeBtn, Dock.Right)
-        footer.Children.Add closeBtn
-        footer.Children.Add statusLbl
-
-        let root = DockPanel(Margin = Thickness(24.))
+        let root = DockPanel()
         header.Margin <- Thickness(0., 0., 0., 14.)
         DockPanel.SetDock(header, Dock.Top)
-        DockPanel.SetDock(footer, Dock.Bottom)
+        DockPanel.SetDock(statusLbl, Dock.Bottom)
         root.Children.Add header
-        root.Children.Add footer
+        root.Children.Add statusLbl
         root.Children.Add(ScrollViewer(Content = rows, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled))
-        window.Content <- root
+        host.Child <- root
 
     and renderPresetPickerView () =
         let backBtn = ProviderEditor.button "← 返回列表" (fun () -> setMode ListView)
@@ -597,6 +585,7 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
                 for catName, items in grouped do
                     rightContent.Children.Add(ProviderEditor.section p catName)
                     let grid = UniformGrid(Columns = 2)
+                    grid.SizeChanged.Add(fun args -> grid.Columns <- if args.NewSize.Width < 520. then 1 else 2)
                     for item in items do
                         let card = buildPresetCard item
                         card.Margin <- Thickness(0., 0., 10., 10.)
@@ -617,11 +606,11 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
         topBar.Children.Add topHeader
         topBar.Children.Add searchBox
 
-        let root = DockPanel(Margin = Thickness(24.))
+        let root = DockPanel()
         DockPanel.SetDock(topBar, Dock.Top)
         root.Children.Add topBar
         root.Children.Add bodySplit
-        window.Content <- root
+        host.Child <- root
         renderGallery ()
         Dispatcher.UIThread.Post(fun () -> searchBox.Focus() |> ignore)
 
@@ -643,26 +632,26 @@ let private show (owner: Window) (refreshAndCheck: string option -> bool) =
                   OnSwitchPreset = fun () -> setMode PresetPickerView
                   OnSelectTarget = fun nextTarget -> setMode (FormView(nextTarget, openedFromGallery)) }
             let form =
-                ProviderEditor.buildFormView window path loaded target openedFromGallery callbacks (fun cleanup ->
+                ProviderEditor.buildFormView owner path loaded target openedFromGallery callbacks (fun cleanup ->
                     activeCleanup <- Some cleanup)
-            window.Content <- form
+            host.Child <- form
 
-    and renderWindow () =
+    and render () =
         match mode with
         | ListView -> renderListView ()
         | PresetPickerView -> renderPresetPickerView ()
         | FormView(target, openedFromGallery) -> renderFormView target openedFromGallery
 
-    renderWindow ()
-    window.ShowDialog(owner) |> ignore
+    render ()
+    clearCleanup
 
-let tryShow (refreshAndCheck: string option -> bool) =
-    match Application.Current with
-    | null -> ()
-    | app ->
-        match app.ApplicationLifetime with
-        | :? IClassicDesktopStyleApplicationLifetime as desktop ->
-            match desktop.MainWindow with
-            | null -> ()
-            | owner -> show owner refreshAndCheck
-        | _ -> ()
+let attach refreshAndCheck (host: Border) =
+    let mutable cleanup = ignore
+    host.AttachedToVisualTree.Add(fun _ ->
+        match TopLevel.GetTopLevel host with
+        | :? Window as owner -> cleanup <- mount host owner refreshAndCheck
+        | _ -> ())
+    host.DetachedFromVisualTree.Add(fun _ ->
+        cleanup ()
+        cleanup <- ignore
+        host.Child <- null)
