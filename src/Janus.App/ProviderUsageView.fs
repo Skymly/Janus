@@ -286,7 +286,7 @@ let renderInlineControl (p: Theme.Palette) (summary: InlineSummary) : Control =
     let brushFor tone =
         match tone with
         | Healthy -> p.DiffAddText
-        | Warning -> p.QueuedDot
+        | Warning -> p.Warning
         | Danger -> p.Danger
         | Muted -> p.Muted
 
@@ -363,8 +363,10 @@ let editorWithLayout (token: CancellationToken)
         Border(
             Child = previewContent,
             Padding = Thickness(10.),
-            Background = p.Surface,
-            CornerRadius = CornerRadius(6.),
+            Background = p.Card,
+            BorderBrush = p.Line,
+            BorderThickness = Thickness(1.),
+            CornerRadius = CornerRadius Theme.cardRadius,
             IsVisible = false
         )
 

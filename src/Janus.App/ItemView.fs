@@ -59,21 +59,21 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
         WrapPanel.isVisible (surface.ApprovalId <> "")
         WrapPanel.children [
             Button.create [
-                Button.content "Accept"
+                Button.content "允许一次"
                 Button.classes [ "evergreen" ]
                 Button.padding (Thickness(14., 7.))
                 Button.margin (Thickness(0., 0., 8., 4.))
                 Button.onClick ((fun _ -> onAccept surface.ApprovalId), approvalSubscription)
             ]
             Button.create [
-                Button.content "Accept for thread"
+                Button.content "在此对话中允许"
                 Button.classes [ "subtle" ]
                 Button.padding (Thickness(11., 7.))
                 Button.margin (Thickness(0., 0., 8., 4.))
                 Button.onClick ((fun _ -> onAcceptForThread surface.ApprovalId), approvalSubscription)
             ]
             Button.create [
-                Button.content "Decline"
+                Button.content "拒绝"
                 Button.classes [ "danger" ]
                 Button.foreground p.Danger
                 Button.padding (Thickness(11., 7.))
@@ -85,8 +85,8 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
 
 let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForThread =
     let badge =
-        if String.IsNullOrWhiteSpace surface.Kind then "Action required"
-        else surface.Kind + " · Action required"
+        if String.IsNullOrWhiteSpace surface.Kind then "待审批"
+        else surface.Kind
     let detailVisible =
         not (String.IsNullOrWhiteSpace surface.Detail)
         && surface.Detail <> surface.Title
@@ -103,21 +103,21 @@ let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept o
                     DockPanel.children [
                         Border.create [
                             DockPanel.dock Dock.Right
-                            Border.background p.SurfaceAlt
-                            Border.cornerRadius 99.
+                            Border.background p.WarningSoft
+                            Border.cornerRadius 6.
                             Border.padding (Thickness(8., 2.))
                             Border.child (
                                 TextBlock.create [
                                     TextBlock.text badge
-                                    TextBlock.foreground p.ApprovalBorder
+                                    TextBlock.foreground p.Warning
                                     TextBlock.fontSize 11.
                                     TextBlock.fontWeight FontWeight.SemiBold
                                 ]
                             )
                         ]
                         TextBlock.create [
-                            TextBlock.text (roleLabel surface)
-                            TextBlock.foreground p.ApprovalBorder
+                            TextBlock.text "需要你的批准"
+                            TextBlock.foreground p.Warning
                             TextBlock.fontSize 11.5
                             TextBlock.fontWeight FontWeight.SemiBold
                             TextBlock.verticalAlignment VerticalAlignment.Center
@@ -145,15 +145,15 @@ let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept o
 
 let private stepStatusText status =
     match status with
-    | PlanStepStatus.InProgress -> "In progress"
-    | PlanStepStatus.Completed -> "Done"
-    | PlanStepStatus.Pending -> "Pending"
+    | PlanStepStatus.InProgress -> "进行中"
+    | PlanStepStatus.Completed -> "已完成"
+    | PlanStepStatus.Pending -> "待开始"
 
 let private stepMarker (p: Theme.Palette) status =
     match status with
-    | PlanStepStatus.InProgress -> "●", (p.RunningDot :> IBrush)
-    | PlanStepStatus.Completed -> "✓", (p.Accent :> IBrush)
-    | PlanStepStatus.Pending -> "○", (p.Muted :> IBrush)
+    | PlanStepStatus.InProgress -> Theme.statusGlyph, (p.RunningDot :> IBrush)
+    | PlanStepStatus.Completed -> Icons.check, (p.Accent :> IBrush)
+    | PlanStepStatus.Pending -> Icons.ring, (p.Muted :> IBrush)
 
 let private planStepRow (p: Theme.Palette) (step: PlanStep) =
     let marker, markerBrush = stepMarker p step.Status
@@ -164,13 +164,7 @@ let private planStepRow (p: Theme.Palette) (step: PlanStep) =
     Grid.create [
         Grid.columnDefinitions "18,*,Auto"
         Grid.children [
-            TextBlock.create [
-                Grid.column 0
-                TextBlock.text marker
-                TextBlock.foreground markerBrush
-                TextBlock.fontSize 12.
-                TextBlock.verticalAlignment VerticalAlignment.Center
-            ]
+            Icons.view marker markerBrush |> View.withAttrs [ Grid.column 0 ]
             SelectableTextBlock.create [
                 Grid.column 1
                 SelectableTextBlock.text step.Label
@@ -196,7 +190,7 @@ let private planView (p: Theme.Palette) (surface: ItemSurface) (steps: PlanStep 
     let completed = steps |> List.filter (fun step -> step.Status = PlanStepStatus.Completed) |> List.length
     let progress =
         if steps.IsEmpty then ""
-        else sprintf "%d / %d done" completed steps.Length
+        else sprintf "%d / %d 已完成" completed steps.Length
     let ratio =
         if steps.IsEmpty then 0.
         else float completed / float steps.Length
@@ -231,7 +225,7 @@ let private planView (p: Theme.Palette) (surface: ItemSurface) (steps: PlanStep 
                               StackPanel.spacing 6.
                               StackPanel.children [
                                   TextBlock.create [
-                                      TextBlock.text "Plan"
+                                      TextBlock.text "计划"
                                       TextBlock.foreground p.Accent
                                       TextBlock.fontSize 11.5
                                       TextBlock.fontWeight FontWeight.SemiBold
@@ -274,20 +268,34 @@ let private planView (p: Theme.Palette) (surface: ItemSurface) (steps: PlanStep 
 
 let private activityVerb (surface: ItemSurface) =
     match surface.Role with
-    | Thought -> "Thought"
-    | CommandLine -> "Ran"
-    | FileEdit -> "Edited"
-    | ToolUse -> "Tool"
-    | Compact -> "Compacted"
-    | ApprovalView -> "Approval"
+    | Thought -> "推理"
+    | CommandLine -> "执行"
+    | FileEdit -> "编辑"
+    | ToolUse -> "工具"
+    | Compact -> "压缩"
+    | ApprovalView -> "审批"
     | _ -> roleLabel surface
 
-let private activityGlyph (p: Theme.Palette) (surface: ItemSurface) : string * IBrush =
+let statusText = function
+    | "Running" | "InProgress" -> "执行中"
+    | "Pending" -> "待处理"
+    | "Queued" -> "已排队"
+    | "Completed" -> "已完成"
+    | "Failed" -> "失败"
+    | "Applied" -> "已应用"
+    | "Accepted" -> "已允许"
+    | "AcceptedForSession" -> "已在此对话中允许"
+    | "AutoApproved" | "AssistApproved" -> "已自动批准"
+    | "Declined" -> "已拒绝"
+    | "Not active" -> "已失效"
+    | value -> value
+
+let private activityGlyph (p: Theme.Palette) (surface: ItemSurface) : Geometry * IBrush =
     match surface.Status with
-    | "Running" | "InProgress" | "Pending" -> "●", (p.RunningDot :> IBrush)
-    | "Failed" | "Declined" | "Not active" -> "✕", (p.Danger :> IBrush)
-    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> "✓", (p.Accent :> IBrush)
-    | _ -> "◇", (p.Muted :> IBrush)
+    | "Running" | "InProgress" | "Pending" -> Theme.statusGlyph, (p.RunningDot :> IBrush)
+    | "Failed" | "Declined" | "Not active" -> Icons.close, (p.Danger :> IBrush)
+    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> Icons.check, (p.Accent :> IBrush)
+    | _ -> Icons.ring, (p.Muted :> IBrush)
 
 let private activityHeaderTitle (surface: ItemSurface) =
     match surface.Role with
@@ -330,10 +338,10 @@ let private activityBody (p: Theme.Palette) (surface: ItemSurface) (onCopy: stri
                             DockPanel.children [
                                 Button.create [
                                     DockPanel.dock Dock.Right
-                                    Button.content "Copy"
+                                    Button.content "复制"
                                     Button.fontSize 10.5
                                     Button.padding (Thickness(6., 2.))
-                                    Button.onClick (fun _ -> onCopy copyPayload)
+                                    Button.onClick ((fun _ -> onCopy copyPayload), SubPatchOptions.OnChangeOf copyPayload)
                                 ]
                                 SelectableTextBlock.create [
                                     SelectableTextBlock.text (if hasArgs then surface.Title + " " + surface.Kind else surface.Title)
@@ -388,13 +396,10 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
     let glyph, glyphBrush = activityGlyph p surfaceWithStatus
     let isRunning = effectiveStatus = "Running" || effectiveStatus = "InProgress"
     let showBody = expanded || isRunning
-    let diffStats =
-        if surface.Role = FileEdit then DiffView.formatStats (DiffView.stats surface.Detail)
-        else ""
     let hasBody =
         not (String.IsNullOrWhiteSpace surface.Detail)
         || (surface.Role = ToolUse && not (String.IsNullOrWhiteSpace surface.Kind))
-    let chevron = if not hasBody then "" elif showBody then "▾" else "▸"
+    let chevron = if showBody then Icons.chevronDown else Icons.forward
     StackPanel.create [
         StackPanel.spacing 4.
         StackPanel.children [
@@ -410,13 +415,7 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
                     Grid.create [
                         Grid.columnDefinitions "16,Auto,*,Auto,Auto,14"
                         Grid.children [
-                            TextBlock.create [
-                                Grid.column 0
-                                TextBlock.text glyph
-                                TextBlock.foreground glyphBrush
-                                TextBlock.fontSize 11.
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ]
+                            Icons.view glyph glyphBrush |> View.withAttrs [ Grid.column 0 ]
                             TextBlock.create [
                                 Grid.column 1
                                 TextBlock.text (activityVerb surfaceWithStatus)
@@ -437,39 +436,27 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
                                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                 TextBlock.verticalAlignment VerticalAlignment.Center
                             ]
-                            TextBlock.create [
-                                Grid.column 3
-                                TextBlock.text diffStats
-                                TextBlock.foreground p.Accent
-                                TextBlock.fontFamily Theme.mono
-                                TextBlock.fontSize 11.
-                                TextBlock.margin (Thickness(8., 0., 0., 0.))
-                                TextBlock.isVisible (diffStats <> "")
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ]
+                            if surface.Role = FileEdit then
+                                DiffView.badge p (DiffView.stats surface.Detail) |> View.withAttrs [ Grid.column 3 ]
                             TextBlock.create [
                                 Grid.column 4
-                                TextBlock.text effectiveStatus
+                                TextBlock.text (statusText effectiveStatus)
                                 TextBlock.foreground p.Muted
                                 TextBlock.fontSize 11.
                                 TextBlock.margin (Thickness(8., 0., 0., 0.))
                                 TextBlock.isVisible (effectiveStatus <> "" && effectiveStatus <> "Completed" && effectiveStatus <> "Applied")
                                 TextBlock.verticalAlignment VerticalAlignment.Center
                             ]
-                            TextBlock.create [
-                                Grid.column 5
-                                TextBlock.text chevron
-                                TextBlock.foreground p.Muted
-                                TextBlock.fontSize 11.
-                                TextBlock.horizontalAlignment HorizontalAlignment.Right
-                                TextBlock.verticalAlignment VerticalAlignment.Center
-                            ]
+                            if hasBody then Icons.view chevron p.Muted |> View.withAttrs [ Grid.column 5 ]
                         ]
                     ]
                 )
             ]
             Border.create [
-                Border.margin (Thickness(18., 0., 0., 4.))
+                Border.margin (Thickness(8., 0., 0., 4.))
+                Border.borderBrush p.LineStrong
+                Border.borderThickness (Thickness(1., 0., 0., 0.))
+                Border.padding (Thickness(12., 1., 0., 3.))
                 Border.isVisible (showBody && hasBody)
                 Border.child (activityBody p surfaceWithStatus onCopy)
             ]
@@ -519,15 +506,6 @@ let viewStyled
                     StackPanel.children [
                         DockPanel.create [
                             DockPanel.children [
-                                Button.create [
-                                    DockPanel.dock Dock.Right
-                                    Button.content "Copy"
-                                    Button.fontSize 11.
-                                    Button.padding (Thickness(7., 2.))
-                                    Button.foreground p.Muted
-                                    Control.tip "Copy response"
-                                    Button.onClick (fun _ -> onCopy surface.Detail)
-                                ]
                                 StackPanel.create [
                                     StackPanel.orientation Orientation.Horizontal
                                     StackPanel.spacing 6.

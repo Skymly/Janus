@@ -62,11 +62,29 @@ let formatStats (s: DiffStats) =
     | 0, r -> sprintf "-%d" r
     | a, r -> sprintf "+%d -%d" a r
 
+let badge (p: Theme.Palette) stats =
+    StackPanel.create [
+        StackPanel.orientation Layout.Orientation.Horizontal
+        StackPanel.verticalAlignment Layout.VerticalAlignment.Center
+        StackPanel.spacing 5.
+        StackPanel.margin (Thickness(5., 0.))
+        StackPanel.children [
+            for count, sign, color in [ stats.Added, "+", p.DiffAddText; stats.Removed, "−", p.DiffDelText ] do
+                if count > 0 then
+                    TextBlock.create [
+                        TextBlock.text (sign + string count)
+                        TextBlock.foreground color
+                        TextBlock.fontFamily Theme.mono
+                        TextBlock.fontSize 11.5
+                    ]
+        ]
+    ]
+
 let render (p: Theme.Palette) (patch: string) : IView =
     let lines = parse patch
     if lines.IsEmpty then
         TextBlock.create [
-            TextBlock.text "No diff content."
+            TextBlock.text "暂无差异内容。"
             TextBlock.foreground p.Muted
             TextBlock.fontSize 11.5
         ]
@@ -93,16 +111,17 @@ let render (p: Theme.Palette) (patch: string) : IView =
                                         match line.Kind with
                                         | Added -> (p.DiffAddBg :> IBrush), (p.DiffAddText :> IBrush)
                                         | Removed -> (p.DiffDelBg :> IBrush), (p.DiffDelText :> IBrush)
-                                        | Hunk -> (p.SurfaceAlt :> IBrush), (p.Accent :> IBrush)
+                                        | Hunk -> (p.InfoSoft :> IBrush), (p.Info :> IBrush)
                                         | Context -> (Brushes.Transparent :> IBrush), (p.Muted :> IBrush)
                                     Border.create [
                                         Border.background bg
-                                        Border.padding (Thickness(10., 1.))
+                                        Border.padding (Thickness(10., (if line.Kind = Hunk then 5. else 1.)))
                                         Border.child (
                                             SelectableTextBlock.create [
                                                 SelectableTextBlock.text line.Text
                                                 SelectableTextBlock.fontFamily Theme.mono
-                                                SelectableTextBlock.fontSize 11.5
+                                                SelectableTextBlock.fontSize 12.
+                                                SelectableTextBlock.lineHeight 18.
                                                 SelectableTextBlock.foreground fg
                                             ]
                                         )

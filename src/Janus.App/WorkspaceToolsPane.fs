@@ -15,7 +15,8 @@ open Avalonia.Threading
 open Iciclecreek.Terminal
 
 let private toolbarButton glyph label =
-    let button = Button(Content = glyph, Padding = Thickness(7., 4.))
+    let button = Button(Content = Icons.native glyph, Padding = Thickness(7., 4.))
+    button.Classes.Add "railIconBtn"
     AutomationProperties.SetName(button, label)
     ToolTip.SetTip(button, label)
     button
@@ -39,10 +40,10 @@ type BrowserPane() as this =
     inherit Grid(RowDefinitions = RowDefinitions("Auto,Auto,*"))
 
     let address = TextBox(PlaceholderText = "输入网址或 localhost 地址", MinWidth = 0.)
-    let back = toolbarButton "←" "后退"
-    let forward = toolbarButton "→" "前进"
-    let reload = toolbarButton "↻" "重新加载"
-    let go = toolbarButton "打开" "打开网址"
+    let back = toolbarButton Icons.back "后退"
+    let forward = toolbarButton Icons.forward "前进"
+    let reload = toolbarButton Icons.refresh "重新加载"
+    let go = toolbarButton Icons.forward "打开网址"
     let message = TextBlock(TextWrapping = TextWrapping.Wrap, Margin = Thickness(8.), IsVisible = false)
     let web = NativeWebView()
     let report (text: string) =
@@ -64,7 +65,11 @@ type BrowserPane() as this =
                 web.Source <- uri
                 reload.IsEnabled <- true
     do
-        let bar = DockPanel(Margin = Thickness(4.))
+        let bar = DockPanel(Margin = Thickness(8., 6.))
+        address.CornerRadius <- CornerRadius Theme.controlRadius
+        message.Background <- (Theme.current ()).WarningSoft
+        message.Foreground <- (Theme.current ()).Warning
+        message.Padding <- Thickness(8., 5.)
         for button in [back; forward; reload] do
             DockPanel.SetDock(button, Dock.Left)
             button.IsEnabled <- false
@@ -121,9 +126,18 @@ type TerminalPane(root: string) as this =
     let terminal = new TerminalControl(StartingDirectory = root, Process = shell, FontSize = 13.)
     let label = TextBlock(Text = Path.GetFileNameWithoutExtension(shell) + " · " + root,
                           TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center)
-    let restart = toolbarButton "重新启动" "重新启动终端"
+    let restart = toolbarButton Icons.refresh "重新启动终端"
     do
         let bar = DockPanel(Margin = Thickness(8., 5.))
+        terminal.Bind(TerminalControl.BackgroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusCodeBgBrush")) |> ignore
+        terminal.Bind(TerminalControl.ForegroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusTextBrush")) |> ignore
+        terminal.SelectionBrush <- (Theme.current ()).Selected
+        let updateCursor () = terminal.CursorColor <- (Theme.palette Theme.activeMode).Text.Color
+        terminal.ActualThemeVariantChanged.Add(fun _ -> updateCursor ())
+        updateCursor ()
+        label.FontFamily <- Theme.mono
+        label.FontSize <- Theme.captionSize
+        label.Foreground <- (Theme.current ()).TextSecondary
         ToolTip.SetTip(label, root)
         restart.IsVisible <- false
         terminal.ProcessExited.Add(fun e -> Dispatcher.UIThread.Post(fun () ->
@@ -197,7 +211,7 @@ type Host() as this =
 
 let view context =
     ViewBuilder.Create<Host> [
-        Grid.row 1
+        Grid.row 2
         Grid.isVisible context.Tool.IsSome
         AttrBuilder<Host>.CreateProperty(Host.ContextProperty, Some context, ValueNone)
     ]

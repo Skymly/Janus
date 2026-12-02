@@ -15,9 +15,14 @@ let private iview (value: IView) = value
 type InlineSpan =
     | Text of string
     | Bold of string
+    | Strike of string
     | Italic of string
     | Code of string
     | Link of label: string * url: string
+
+type ListMarker = Bullet | Number of int | Task of bool
+
+type ListEntry = { Indent: int; Marker: ListMarker; Content: InlineSpan list }
 
 type Block =
     | Heading of level: int * inlines: InlineSpan list
@@ -26,6 +31,8 @@ type Block =
     | BulletList of items: InlineSpan list list
     | OrderedList of items: (int * InlineSpan list) list
     | BlockQuote of inlines: InlineSpan list
+    | Table of headers: InlineSpan list list * rows: InlineSpan list list list
+    | ListItems of ListEntry list
     | Rule
 
 let parseInlines (input: string) : InlineSpan list =
@@ -71,6 +78,15 @@ let parseInlines (input: string) : InlineSpan list =
                 else
                     buf.Append(ch) |> ignore
                     i <- i + 1
+            elif ch = '~' && i + 1 < len && input[i + 1] = '~' then
+                let closing = input.IndexOf("~~", i + 2, StringComparison.Ordinal)
+                if closing > i + 2 then
+                    flushText ()
+                    spans.Add(Strike(input.Substring(i + 2, closing - i - 2)))
+                    i <- closing + 2
+                else
+                    buf.Append("~~") |> ignore
+                    i <- i + 2
             elif ch = '[' then
                 let midIdx = input.IndexOf("](", i + 1, StringComparison.Ordinal)
                 let endIdx = if midIdx > i then input.IndexOf(')', midIdx + 2) else -1
@@ -124,6 +140,35 @@ let private isRule (line: string) =
     t.Length >= 3
     && (t |> Seq.forall ((=) '-') || t |> Seq.forall ((=) '*') || t |> Seq.forall ((=) '_'))
 
+let private listEntry (line: string) =
+    let entry marker content =
+        { Indent = min 12 (line.Length - line.TrimStart().Length)
+          Marker = marker
+          Content = parseInlines content }
+    match tryParseBullet line with
+    | Some text when text.StartsWith("[ ] ") -> Some(entry (Task false) (text.Substring 4))
+    | Some text when text.StartsWith("[x] ", StringComparison.OrdinalIgnoreCase) -> Some(entry (Task true) (text.Substring 4))
+    | Some text -> Some(entry Bullet text)
+    | None -> tryParseOrdered line |> Option.map (fun (n, text) -> entry (Number n) text)
+
+let private cells (line: string) =
+    let body = line.Trim().Trim('|')
+    System.Text.RegularExpressions.Regex.Split(body, @"(?<!\\)\|")
+    |> Array.map (fun cell -> cell.Trim().Replace(@"\|", "|"))
+    |> Array.toList
+
+let private tableHeader (header: string) (separator: string) =
+    if not (header.Contains('|') && separator.Contains('|')) then false
+    else
+        let dividers = cells separator
+        (cells header).Length = dividers.Length
+        && dividers |> List.forall (fun cell -> System.Text.RegularExpressions.Regex.IsMatch(cell, "^:?-{3,}:?$"))
+
+let safeLink (url: string) =
+    match Uri.TryCreate(url, UriKind.Absolute) with
+    | true, NonNull uri when (uri.Scheme = "http" || uri.Scheme = "https") && uri.Host <> "" -> Some uri
+    | _ -> None
+
 let parseBlocks (markdown: string) : Block list =
     if String.IsNullOrWhiteSpace markdown then
         []
@@ -160,6 +205,15 @@ let parseBlocks (markdown: string) : Block list =
             elif String.IsNullOrWhiteSpace line then
                 flushPara ()
                 i <- i + 1
+            elif i + 1 < lines.Length && tableHeader line lines[i + 1] then
+                flushPara ()
+                let headers = cells line |> List.map parseInlines
+                i <- i + 2
+                let rows = ResizeArray<_>()
+                while i < lines.Length && lines[i].Contains('|') do
+                    rows.Add(cells lines[i] |> List.truncate headers.Length |> List.map parseInlines)
+                    i <- i + 1
+                blocks.Add(Table(headers, List.ofSeq rows))
             elif isRule line then
                 flushPara ()
                 blocks.Add(Rule)
@@ -178,38 +232,24 @@ let parseBlocks (markdown: string) : Block list =
                         i <- i + 1
                     blocks.Add(BlockQuote(parseInlines (String.Join("\n", quoteLines))))
                 | None ->
-                    match tryParseBullet line with
-                    | Some firstItem ->
-                        flushPara ()
-                        let items = ResizeArray<InlineSpan list>()
-                        items.Add(parseInlines firstItem)
-                        i <- i + 1
-                        let mutable cont = true
-                        while i < lines.Length && cont do
-                            match tryParseBullet lines[i] with
-                            | Some item ->
-                                items.Add(parseInlines item)
-                                i <- i + 1
-                            | None -> cont <- false
-                        blocks.Add(BulletList(List.ofSeq items))
+                    match listEntry line with
                     | None ->
-                        match tryParseOrdered line with
-                        | Some(num, firstItem) ->
-                            flushPara ()
-                            let items = ResizeArray<int * InlineSpan list>()
-                            items.Add(num, parseInlines firstItem)
+                        paraBuf.Add line
+                        i <- i + 1
+                    | Some first ->
+                        flushPara ()
+                        let items = ResizeArray<ListEntry>()
+                        let mutable next = Some first
+                        while next.IsSome do
+                            items.Add next.Value
                             i <- i + 1
-                            let mutable cont = true
-                            while i < lines.Length && cont do
-                                match tryParseOrdered lines[i] with
-                                | Some(n, item) ->
-                                    items.Add(n, parseInlines item)
-                                    i <- i + 1
-                                | None -> cont <- false
-                            blocks.Add(OrderedList(List.ofSeq items))
-                        | None ->
-                            paraBuf.Add(line)
-                            i <- i + 1
+                            next <- if i < lines.Length then listEntry lines[i] else None
+                        let entries = List.ofSeq items
+                        if entries |> List.forall (fun e -> e.Indent = 0 && e.Marker = Bullet) then
+                            blocks.Add(BulletList(entries |> List.map _.Content))
+                        elif entries |> List.forall (fun e -> e.Indent = 0 && (match e.Marker with Number _ -> true | _ -> false)) then
+                            blocks.Add(OrderedList(entries |> List.choose (fun e -> match e.Marker with Number n -> Some(n, e.Content) | _ -> None)))
+                        else blocks.Add(ListItems entries)
 
         flushPara ()
         List.ofSeq blocks
@@ -233,21 +273,37 @@ let private renderInline (p: Theme.Palette) (span: InlineSpan) : IView =
             TextElement.fontStyle FontStyle.Italic
         ]
         |> iview
+    | Strike t ->
+        Run.create [ Run.text t; Inline.textDecorations TextDecorations.Strikethrough ] |> iview
     | Code t ->
-        Run.create [
-            Run.text (" " + t + " ")
-            TextElement.fontFamily Theme.mono
-            TextElement.background p.InlineCodeBg
-            TextElement.foreground p.Text
-        ]
-        |> iview
-    | Link(label, _url) ->
-        Run.create [
-            Run.text label
-            TextElement.foreground p.Accent
-            Inline.textDecorations TextDecorations.Underline
-        ]
-        |> iview
+        InlineUIContainer.create [
+            InlineUIContainer.child (Border.create [
+                Border.background p.InlineCodeBg
+                Border.padding (Thickness(4., 0.))
+                Border.cornerRadius 3.
+                Border.child (TextBlock.create [
+                    TextBlock.text t
+                    TextBlock.fontSize 13.
+                    TextBlock.fontFamily Theme.mono
+                    TextBlock.foreground p.Text
+                    TextBlock.textWrapping TextWrapping.Wrap
+                ])
+            ])
+        ] |> iview
+    | Link(label, url) ->
+        match safeLink url with
+        | None -> Run.create [ Run.text label ] |> iview
+        | Some uri ->
+            InlineUIContainer.create [
+                InlineUIContainer.child (HyperlinkButton.create [
+                    HyperlinkButton.content label
+                    HyperlinkButton.navigateUri uri
+                    HyperlinkButton.padding 0.
+                    HyperlinkButton.minHeight 0.
+                    HyperlinkButton.foreground p.Info
+                    Control.tip uri.AbsoluteUri
+                ])
+            ] |> iview
 
 let private inlineTextBlock (p: Theme.Palette) (size: float) (weight: FontWeight) (fg: IBrush) (spans: InlineSpan list) =
     SelectableTextBlock.create [
@@ -255,7 +311,7 @@ let private inlineTextBlock (p: Theme.Palette) (size: float) (weight: FontWeight
         SelectableTextBlock.fontWeight weight
         SelectableTextBlock.foreground fg
         SelectableTextBlock.textWrapping TextWrapping.Wrap
-        SelectableTextBlock.lineHeight (size * 1.48)
+        SelectableTextBlock.lineHeight (size * 1.56)
         TextBlock.inlines (spans |> List.map (renderInline p))
     ]
     |> iview
@@ -277,7 +333,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
     | Paragraph spans ->
         inlineTextBlock p 14.5 FontWeight.Normal p.Text spans
     | CodeBlock(lang, code) ->
-        let langLabel = if String.IsNullOrWhiteSpace lang then "code" else lang
+        let langLabel = if String.IsNullOrWhiteSpace lang then "代码" else lang
         Border.create [
             Border.background p.CodeBg
             Border.borderBrush p.Line
@@ -298,10 +354,10 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
                                     DockPanel.children [
                                         Button.create [
                                             DockPanel.dock Dock.Right
-                                            Button.content "Copy"
+                                            Button.content "复制代码"
                                             Button.fontSize 11.
                                             Button.padding (Thickness(7., 2.))
-                                            Button.onClick (fun _ -> onCopy code)
+                                            Button.onClick ((fun _ -> onCopy code), SubPatchOptions.OnChangeOf code)
                                         ]
                                         TextBlock.create [
                                             TextBlock.text langLabel
@@ -388,10 +444,62 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
             )
         ]
         |> iview
+    | ListItems entries ->
+        StackPanel.create [
+            StackPanel.spacing 4.
+            StackPanel.children [
+                for entry in entries do
+                    Grid.create [
+                        Grid.margin (Thickness(4. + float entry.Indent * 7., 0., 0., 0.))
+                        Grid.columnDefinitions "Auto,*"
+                        Grid.children [
+                            match entry.Marker with
+                            | Task value ->
+                                CheckBox.create [
+                                    CheckBox.isChecked value
+                                    CheckBox.isHitTestVisible false
+                                    CheckBox.focusable false
+                                    CheckBox.minHeight 0.
+                                    CheckBox.margin (Thickness(0., 0., 6., 0.))
+                                ] |> iview
+                            | marker ->
+                                TextBlock.create [
+                                    TextBlock.text (match marker with Number n -> string n + "." | _ -> "•")
+                                    TextBlock.foreground p.Muted
+                                    TextBlock.margin (Thickness(0., 0., 7., 0.))
+                                ] |> iview
+                            Border.create [ Grid.column 1; Border.child (inlineTextBlock p 14.5 FontWeight.Normal p.Text entry.Content) ] |> iview
+                        ]
+                    ] |> iview
+            ]
+        ] |> iview
+    | Table(headers, rows) ->
+        ScrollViewer.create [
+            ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
+            ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
+            ScrollViewer.content (Grid.create [
+                Grid.columnDefinitions (List.replicate headers.Length "Auto" |> String.concat ",")
+                Grid.rowDefinitions (List.replicate (1 + rows.Length) "Auto" |> String.concat ",")
+                Grid.children [
+                    for row, values in List.indexed (headers :: rows) do
+                        for col, value in List.indexed values do
+                            Border.create [
+                                Grid.row row
+                                Grid.column col
+                                Border.background (if row = 0 then p.SurfaceAlt else p.Card)
+                                Border.borderBrush p.Line
+                                Border.borderThickness (Thickness(0., 0., 1., 1.))
+                                Border.maxWidth 320.
+                                Border.padding (Thickness(10., 6.))
+                                Border.child (inlineTextBlock p 13. (if row = 0 then FontWeight.SemiBold else FontWeight.Normal) p.Text value)
+                            ] |> iview
+                ]
+            ])
+        ] |> iview
     | BlockQuote spans ->
         Border.create [
-            Border.borderBrush p.Accent
-            Border.borderThickness (Thickness(3., 0., 0., 0.))
+            Border.borderBrush p.Info
+            Border.borderThickness (Thickness(2., 0., 0., 0.))
             Border.background p.SurfaceAlt
             Border.cornerRadius (CornerRadius(0., 6., 6., 0.))
             Border.padding (Thickness(10., 6.))

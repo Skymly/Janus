@@ -13,6 +13,16 @@ type Mode =
 type Palette =
     { Background: SolidColorBrush
       Surface: SolidColorBrush
+      SurfaceElevated: SolidColorBrush
+      Pressed: SolidColorBrush
+      RunningSoft: SolidColorBrush
+      QueuedSoft: SolidColorBrush
+      InfoSoft: SolidColorBrush
+      Info: SolidColorBrush
+      Warning: SolidColorBrush
+      WarningSoft: SolidColorBrush
+      Elevation: BoxShadow
+      Shadow: SolidColorBrush
       SurfaceAlt: SolidColorBrush
       Card: SolidColorBrush
       CardHover: SolidColorBrush
@@ -41,9 +51,19 @@ type Palette =
       RunningDot: SolidColorBrush
       QueuedDot: SolidColorBrush }
 
-let darkPalette =
+let private makeDark () =
     { Background = brush "#0E1114"
       Surface = brush "#14181D"
+      SurfaceElevated = brush "#20272F"
+      Pressed = brush "#304138"
+      RunningSoft = brush "#183529"
+      QueuedSoft = brush "#332C1D"
+      InfoSoft = brush "#1B2C3A"
+      Info = brush "#9BC6EA"
+      Warning = brush "#EFBB64"
+      WarningSoft = brush "#34291C"
+      Elevation = BoxShadow(OffsetY = 8., Blur = 24., Color = Color.Parse "#66000000")
+      Shadow = brush "#66000000"
       SurfaceAlt = brush "#1A2027"
       Card = brush "#171C22"
       CardHover = brush "#1F262F"
@@ -72,9 +92,21 @@ let darkPalette =
       RunningDot = brush "#3FB984"
       QueuedDot = brush "#E3B341" }
 
+let darkPalette = makeDark ()
+
 let lightPalette =
     { Background = brush "#FAF9F5"
       Surface = brush "#F2F2EC"
+      SurfaceElevated = brush "#FFFFFF"
+      Pressed = brush "#C9DBCF"
+      RunningSoft = brush "#E0F2E7"
+      QueuedSoft = brush "#F7EDCE"
+      InfoSoft = brush "#E5EEF6"
+      Info = brush "#335F85"
+      Warning = brush "#855514"
+      WarningSoft = brush "#FFF1D2"
+      Elevation = BoxShadow(OffsetY = 8., Blur = 24., Color = Color.Parse "#280F251A")
+      Shadow = brush "#280F251A"
       SurfaceAlt = brush "#EAEAE2"
       Card = brush "#FFFFFF"
       CardHover = brush "#F4F5F0"
@@ -110,7 +142,58 @@ let palette mode =
 
 let mutable activeMode = Dark
 
-let current () = palette activeMode
+// Native panes and open dialogs keep these brush instances for their entire lifetime.
+let private livePalette = makeDark ()
+
+let current () = if isNull Application.Current then palette activeMode else livePalette
+
+let private tokens p =
+    [ "Background", p.Background
+      "Surface", p.Surface
+      "SurfaceElevated", p.SurfaceElevated
+      "Pressed", p.Pressed
+      "RunningSoft", p.RunningSoft
+      "QueuedSoft", p.QueuedSoft
+      "InfoSoft", p.InfoSoft
+      "Info", p.Info
+      "Warning", p.Warning
+      "WarningSoft", p.WarningSoft
+      "Shadow", p.Shadow
+      "SurfaceAlt", p.SurfaceAlt
+      "Card", p.Card
+      "CardHover", p.CardHover
+      "Selected", p.Selected
+      "Line", p.Line
+      "LineStrong", p.LineStrong
+      "Text", p.Text
+      "TextSecondary", p.TextSecondary
+      "Muted", p.Muted
+      "Accent", p.Accent
+      "AccentStrong", p.AccentStrong
+      "AccentSoft", p.AccentSoft
+      "UserBubble", p.UserBubble
+      "UserBubbleBorder", p.UserBubbleBorder
+      "ApprovalBg", p.ApprovalBg
+      "ApprovalBorder", p.ApprovalBorder
+      "Danger", p.Danger
+      "DangerSoft", p.DangerSoft
+      "DiffAddBg", p.DiffAddBg
+      "DiffAddText", p.DiffAddText
+      "DiffDelBg", p.DiffDelBg
+      "DiffDelText", p.DiffDelText
+      "CodeBg", p.CodeBg
+      "InlineCodeBg", p.InlineCodeBg
+      "Scrim", p.Scrim
+      "RunningDot", p.RunningDot
+      "QueuedDot", p.QueuedDot ]
+
+let headerHeight = 48.
+let cardRadius = 10.
+let controlRadius = 7.
+let gap = 8.
+let captionSize = 12.
+let bodySize = 14.
+
 
 let applyToApplication (mode: Mode) =
     activeMode <- mode
@@ -122,19 +205,13 @@ let applyToApplication (mode: Mode) =
             match mode with
             | Dark -> ThemeVariant.Dark
             | Light -> ThemeVariant.Light
-        app.Resources["JanusTextBrush"] <- p.Text
-        app.Resources["JanusMutedBrush"] <- p.Muted
-        app.Resources["JanusSelectedBrush"] <- p.Selected
-        app.Resources["JanusHoverBrush"] <- p.CardHover
-        app.Resources["JanusAccentBrush"] <- p.Accent
-        app.Resources["JanusAccentStrongBrush"] <- p.AccentStrong
-        app.Resources["JanusLineBrush"] <- p.Line
-        app.Resources["JanusLineStrongBrush"] <- p.LineStrong
-        app.Resources["JanusCardBrush"] <- p.Card
-        app.Resources["JanusSurfaceBrush"] <- p.Surface
-        app.Resources["JanusSurfaceAltBrush"] <- p.SurfaceAlt
-        app.Resources["JanusDangerBrush"] <- p.Danger
-        app.Resources["JanusDangerSoftBrush"] <- p.DangerSoft
+        for (key, source), (_, live) in List.zip (tokens p) (tokens livePalette) do
+            live.Color <- source.Color
+            app.Resources["Janus" + key + "Brush"] <- live
+        let accent = p.Accent.Color
+        let halo = BoxShadow(Spread = 2., Color = Color.FromArgb(42uy, accent.R, accent.G, accent.B))
+        app.Resources["JanusFocusShadow"] <- BoxShadows(halo)
+        app.Resources["JanusHoverBrush"] <- livePalette.CardHover
 
 let background = lightPalette.Background
 let panel = lightPalette.Surface

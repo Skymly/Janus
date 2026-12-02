@@ -4,6 +4,7 @@ open System.IO
 open Avalonia
 open Avalonia.Automation
 open Avalonia.Controls
+open Avalonia.Controls.Primitives
 open Avalonia.Controls.Shapes
 open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
@@ -11,34 +12,22 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 
-let private paneGlyph = PathGeometry.Parse("M1,2 H15 V14 H1 Z M10,2 V14")
-let private changesGlyph = PathGeometry.Parse("M3,1 H13 V15 H3 Z M5,6 H11 M8,3 V9 M5,12 H11")
-let private terminalGlyph = PathGeometry.Parse("M1,2 H15 V14 H1 Z M4,6 L7,8 4,10 M9,11 H12")
-let private globeGlyph = PathGeometry.Parse("M15,8 A7,7 0 1 1 1,8 A7,7 0 1 1 15,8 Z M1,8 H15 M8,1 C4,4 4,12 8,15 C12,12 12,4 8,1")
+let toggleIcon (p: Theme.Palette) = Icons.view Icons.pane p.TextSecondary
 
-let private icon (geometry: Geometry) (brush: IBrush) =
-    Path.create [
-        Path.data geometry
-        Path.stroke brush
-        Path.strokeThickness 1.35
-        Path.width 16.
-        Path.height 16.
-        Path.verticalAlignment VerticalAlignment.Center
-    ]
-
-let toggleIcon (p: Theme.Palette) = icon paneGlyph p.TextSecondary
+let private glyph = function
+    | Chrome.Home -> Icons.pane
+    | Chrome.Changes -> Icons.changes
+    | Chrome.Terminal -> Icons.terminal
+    | Chrome.Files -> Theme.folderGlyph
+    | Chrome.Browser -> Icons.globe
+    | Chrome.Plan -> Icons.plan
+    | Chrome.Thread -> Icons.settings
 
 let private title = function Chrome.Thread -> "对话设置" | tab -> Chrome.tabLabel tab
 
 let private home (p: Theme.Palette) (root: string) changeCount select =
     let tile index tab =
         let label = title tab
-        let glyph =
-            match tab with
-            | Chrome.Changes -> changesGlyph
-            | Chrome.Terminal -> terminalGlyph
-            | Chrome.Files -> Theme.folderGlyph
-            | _ -> globeGlyph
         Button.create [
             Grid.row (index / 2)
             Grid.column (index % 2)
@@ -64,7 +53,7 @@ let private home (p: Theme.Palette) (root: string) changeCount select =
                                     TextBlock.foreground p.Accent
                                     TextBlock.fontSize 11.
                                 ]
-                            icon glyph p.TextSecondary
+                            Icons.view (glyph tab) p.TextSecondary
                             |> View.withAttrs [ Path.horizontalAlignment HorizontalAlignment.Left ]
                         ]
                     ]
@@ -73,7 +62,7 @@ let private home (p: Theme.Palette) (root: string) changeCount select =
             ])
         ] :> IView
     StackPanel.create [
-        Grid.row 1
+        Grid.row 2
         StackPanel.margin 16.
         StackPanel.maxWidth 420.
         StackPanel.verticalAlignment VerticalAlignment.Center
@@ -111,9 +100,10 @@ let private home (p: Theme.Palette) (root: string) changeCount select =
 let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active changeCount select collapse (details: unit -> IView list) =
     Grid.create [
         Grid.background p.Surface
-        Grid.rowDefinitions "Auto,*"
+        Grid.rowDefinitions "Auto,Auto,*"
         Grid.children [
             Border.create [
+                Border.height Theme.headerHeight
                 Border.borderBrush p.Line
                 Border.borderThickness (Thickness(0., 0., 0., 1.))
                 Border.padding (Thickness(8., 5.))
@@ -130,7 +120,7 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                         if tab <> Chrome.Home then
                             Button.create [
                                 DockPanel.dock Dock.Left
-                                Button.content "‹"
+                                Button.content (Icons.view Icons.back p.TextSecondary)
                                 Button.fontSize 18.
                                 Button.padding (Thickness(6., 0.))
                                 Control.tip "返回工作面板"
@@ -147,12 +137,31 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                     ]
                 ])
             ]
+            UniformGrid.create [
+                Grid.row 1
+                UniformGrid.rows 1
+                UniformGrid.margin (Thickness(6., 4.))
+                UniformGrid.children [
+                    for target in Chrome.tools @ [ Chrome.Plan; Chrome.Thread ] do
+                        Button.create [
+                            Button.classes [ "tabButton" ]
+                            Button.horizontalAlignment HorizontalAlignment.Stretch
+                            Button.horizontalContentAlignment HorizontalAlignment.Center
+                            Button.padding (Thickness(4., 6.))
+                            Button.background (if tab = target then p.Selected :> IBrush else Brushes.Transparent)
+                            Button.content (Icons.view (glyph target) (if tab = target then p.RunningDot else p.Muted))
+                            Control.tip (title target)
+                            AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "切换到" + title target, ValueNone)
+                            Button.onClick (fun _ -> select target)
+                        ]
+                ]
+            ]
             WorkspaceToolsPane.view context
             if active && tab = Chrome.Home then
                 home p (Map.find context.CurrentId context.Workspaces) changeCount select
             elif active && context.Tool.IsNone then
                 ScrollViewer.create [
-                    Grid.row 1
+                    Grid.row 2
                     ScrollViewer.content (StackPanel.create [
                         StackPanel.margin 12.
                         StackPanel.spacing 10.

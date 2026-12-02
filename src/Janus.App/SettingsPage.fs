@@ -113,7 +113,8 @@ let private picker (p: Theme.Palette) label selected options dispatch =
         Button.classes [ "subtle" ]
         Button.minWidth 112.
         Button.horizontalContentAlignment HorizontalAlignment.Right
-        Button.content (selected + "  ▾")
+        Button.content (
+            Icons.trailing Icons.chevronDown p.Text selected)
         Button.fontSize 12.
         Button.padding (Thickness(10., 5.))
         Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(
@@ -123,7 +124,9 @@ let private picker (p: Theme.Palette) label selected options dispatch =
                 MenuFlyout.viewItems [
                     for text, active, action in options do
                         MenuItem.create [
-                            MenuItem.header ((if active then "✓  " else "    ") + text)
+                            MenuItem.header (text: string)
+                            MenuItem.toggleType MenuItemToggleType.Radio
+                            MenuItem.isChecked active
                             MenuItem.isEnabled (not active)
                             MenuItem.onClick ((fun _ -> dispatch action), SubPatchOptions.OnChangeOf action)
                         ] |> iview
@@ -132,24 +135,33 @@ let private picker (p: Theme.Palette) label selected options dispatch =
     ] |> iview
 
 let private group (p: Theme.Palette) heading detail rows =
-    StackPanel.create [
-        StackPanel.spacing 6.
-        StackPanel.margin (Thickness(0., 0., 0., 23.))
-        StackPanel.children (
-            [ TextBlock.create [
-                  TextBlock.text heading
-                  TextBlock.foreground p.TextSecondary
-                  TextBlock.fontSize 12.
-                  TextBlock.fontWeight FontWeight.SemiBold
-              ] |> iview
-              TextBlock.create [
-                  TextBlock.text detail
-                  TextBlock.foreground p.Muted
-                  TextBlock.fontSize 11.5
-                  TextBlock.textWrapping TextWrapping.Wrap
-                  TextBlock.margin (Thickness(0., 0., 0., 4.))
-              ] |> iview ]
-            @ rows)
+    Border.create [
+        Border.background p.Card
+        Border.borderBrush p.Line
+        Border.borderThickness 1.
+        Border.cornerRadius Theme.cardRadius
+        Border.padding (Thickness(16., 12., 16., 3.))
+        Border.margin (Thickness(0., 0., 0., 12.))
+        Border.child (
+            StackPanel.create [
+                StackPanel.spacing 6.
+                StackPanel.children (
+                    [ TextBlock.create [
+                          TextBlock.text heading
+                          TextBlock.foreground p.TextSecondary
+                          TextBlock.fontSize 12.
+                          TextBlock.fontWeight FontWeight.SemiBold
+                      ]
+                      TextBlock.create [
+                          TextBlock.text detail
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize 11.5
+                          TextBlock.textWrapping TextWrapping.Wrap
+                          TextBlock.margin (Thickness(0., 0., 0., 4.))
+                      ] ]
+                    @ rows)
+            ]
+        )
     ] |> iview
 
 let private general (state: State) p dispatch =
@@ -265,6 +277,15 @@ let private shortcuts (state: State) p =
                   ] |> iview)
       ] ]
 
+type NoticeTone = Success | Information | Warning | Error
+
+let noticeTone (status: string) =
+    if status.StartsWith("设置已应用") && status.Contains("失败") then Some Warning
+    elif status.StartsWith("设置已应用") then Some Success
+    elif status.StartsWith("设置失败") then Some Error
+    elif status.StartsWith("设置提示") then Some Information
+    else None
+
 let private settingsContent (state: State) (p: Theme.Palette) description content =
     ScrollViewer.create [
         ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
@@ -290,26 +311,33 @@ let private settingsContent (state: State) (p: Theme.Palette) description conten
                           TextBlock.textWrapping TextWrapping.Wrap
                           TextBlock.margin (Thickness(0., 0., 0., 24.))
                       ] |> iview ]
-                    @ (if state.Status.StartsWith("设置已应用") then
+                    @ (match noticeTone state.Status with
+                       | Some tone ->
+                           let background, foreground =
+                               match tone with
+                               | Success -> p.RunningSoft, p.DiffAddText
+                               | Warning -> p.WarningSoft, p.Warning
+                               | Error -> p.DangerSoft, p.Danger
+                               | Information -> p.InfoSoft, p.Info
                            [ Border.create [
-                                 Border.background p.DangerSoft
+                                 Border.background background
                                  Border.cornerRadius 6.
                                  Border.padding (Thickness(10., 8.))
                                  Border.child (
                                      TextBlock.create [
                                          TextBlock.text state.Status
-                                         TextBlock.foreground p.Danger
+                                         TextBlock.foreground foreground
                                          TextBlock.fontSize 12.
                                          TextBlock.textWrapping TextWrapping.Wrap
                                      ])
                              ] |> iview ]
-                       else [])
+                       | None -> [])
                     @ content)
             ])
     ] |> iview
 
 let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
-    let sections = [ General, "◈"; Sidebar, "▤"; Models, "◇"; Providers, "⊞"; Shortcuts, "⌘" ]
+    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Theme.modeGlyph; Providers, Theme.groupsGlyph; Shortcuts, Icons.keyboard ]
     let sectionContent = settingsContent state p
     let content =
         match state.Section with
@@ -342,7 +370,7 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                                 Button.classes [ "subtle" ]
                                 Button.horizontalAlignment HorizontalAlignment.Stretch
                                 Button.horizontalContentAlignment HorizontalAlignment.Left
-                                Button.content "←  返回对话"
+                                Button.content (Icons.label Icons.back p.Muted "返回对话")
                                 Button.margin (Thickness(0., 10., 0., 0.))
                                 Button.onClick (fun _ -> dispatch Close)
                             ]
@@ -352,7 +380,7 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                                 StackPanel.margin (Thickness(8., 2., 0., 24.))
                                 StackPanel.children [
                                     TextBlock.create [
-                                        TextBlock.text "JANUS  /  PREFERENCES"
+                                        TextBlock.text "JANUS"
                                         TextBlock.fontSize 9.5
                                         TextBlock.fontWeight FontWeight.SemiBold
                                         TextBlock.foreground p.Accent
@@ -380,7 +408,7 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                                                     Button.horizontalContentAlignment HorizontalAlignment.Left
                                                     Button.padding (Thickness(10., 9.))
                                                     Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                                                    Button.content (glyph + "    " + title section)
+                                                    Button.content (Icons.label glyph p.TextSecondary (title section))
                                                     Button.onClick ((fun _ -> dispatch (SelectSection section)),
                                                         SubPatchOptions.OnChangeOf section)
                                                 ] |> iview
@@ -407,7 +435,9 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                                             Button.create [
                                                 DockPanel.dock Dock.Right
                                                 Button.classes [ "subtle" ]
-                                                Button.content "返回对话  ×"
+                                                Button.content (Icons.view Icons.close p.Muted)
+                                                Control.tip "返回对话"
+                                                Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "返回对话", ValueNone)
                                                 Button.fontSize 11.5
                                                 Button.padding (Thickness(8., 4.))
                                                 Button.onClick (fun _ -> dispatch Close)

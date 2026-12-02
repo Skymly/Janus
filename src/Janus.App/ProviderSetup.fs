@@ -144,7 +144,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                 for refresh in usageRefreshers do refresh ())
         refreshAllBtn.VerticalAlignment <- VerticalAlignment.Center
         refreshAllBtn.IsVisible <- false
-        let addBtn = Button(Content = "+ 添加提供商", Padding = Thickness(14., 8.))
+        let addBtn = Button(Content = "添加提供商", Padding = Thickness(14., 8.))
         addBtn.Classes.Add "evergreen"
         addBtn.VerticalAlignment <- VerticalAlignment.Center
         addBtn.IsEnabled <- resolution.IsSome
@@ -164,7 +164,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
         Grid.SetColumn(headerActions, 1)
         header.Children.Add headerActions
 
-        let rows = StackPanel(Spacing = 10.)
+        let rows = StackPanel(Spacing = Theme.gap)
         let statusLbl = ProviderEditor.hint p listStatusText
         if listStatusError then statusLbl.Foreground <- p.Danger
         statusLbl.VerticalAlignment <- VerticalAlignment.Center
@@ -353,7 +353,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                               let sw = Stopwatch.StartNew()
                               let! res = ProviderPilots.CheckAsync(item.Pilot.Id, null, token)
                               sw.Stop()
-                              if res.Ok then return true, sprintf "✓ 连通 · %dms" sw.ElapsedMilliseconds
+                              if res.Ok then return true, sprintf "已连通 · %dms" sw.ElapsedMilliseconds
                               else return false, "✗ " + res.Message
                           }
                       OnSaveUsage = fun nextUsage ->
@@ -415,7 +415,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                               let _, key = providerConn ()
                               let! res = ProviderModelDiscovery.ListAsync(provider.BaseUrl, key, token)
                               sw.Stop()
-                              if res.Ok then return true, sprintf "✓ 连通 · %d 个模型 · %dms" res.Models.Count sw.ElapsedMilliseconds
+                              if res.Ok then return true, sprintf "已连通 · %d 个模型 · %dms" res.Models.Count sw.ElapsedMilliseconds
                               else return false, "✗ " + res.Message
                           }
                       OnSaveUsage = fun nextUsage ->
@@ -439,7 +439,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
         host.Child <- root
 
     and renderPresetPickerView () =
-        let backBtn = ProviderEditor.button "← 返回列表" (fun () -> setMode ListView)
+        let backBtn = ProviderEditor.button "返回列表" (fun () -> setMode ListView)
         let title = ProviderEditor.text p 21. "添加供应商"
         title.FontWeight <- FontWeight.SemiBold
         title.VerticalAlignment <- VerticalAlignment.Center
@@ -515,7 +515,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
             customInfo.Children.Add(ProviderEditor.hint p "手动填写 OpenAI 兼容 API 请求地址、密钥与模型列表")
             Grid.SetColumn(customInfo, 1)
             customGrid.Children.Add customInfo
-            let customChevron = ProviderEditor.hint p "进入配置 →"
+            let customChevron = ProviderEditor.hint p "进入配置"
             customChevron.VerticalAlignment <- VerticalAlignment.Center
             Grid.SetColumn(customChevron, 2)
             customGrid.Children.Add customChevron
@@ -548,7 +548,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                         Background = p.AccentSoft,
                         CornerRadius = CornerRadius(4.),
                         Padding = Thickness(5., 1.),
-                        Child = TextBlock(Text = "内置直连", FontSize = 10.5, Foreground = p.Accent)
+                        Child = TextBlock(Text = "内置直连", FontSize = 10.5, Foreground = p.RunningDot)
                     )
                     titleRow.Children.Add tagBorder
                 info.Children.Add titleRow

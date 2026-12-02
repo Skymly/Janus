@@ -63,8 +63,8 @@ let read root relative =
 type Pane(root: string) as this =
     inherit Grid(RowDefinitions = RowDefinitions("Auto,*,Auto"))
 
-    let up = Button(Content = "↑")
-    let refresh = Button(Content = "↻")
+    let up = Button(Content = Icons.native Icons.up)
+    let refresh = Button(Content = Icons.native Icons.refresh)
     let pathLabel = TextBlock(VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis)
     let rows = ListBox()
     let previewBox = TextBox(IsReadOnly = true, AcceptsReturn = true, FontFamily = Theme.mono,
@@ -106,8 +106,18 @@ type Pane(root: string) as this =
         } |> ignore
 
     do
-        let bar = DockPanel(Margin = Thickness(4.))
+        let p = Theme.current ()
+        pathLabel.FontFamily <- Theme.mono
+        pathLabel.FontSize <- Theme.captionSize
+        pathLabel.Foreground <- p.TextSecondary
+        previewBox.Background <- p.CodeBg
+        previewBox.Foreground <- p.Text
+        previewBox.Padding <- Thickness(10.)
+        rows.Background <- p.Card
+        status.Foreground <- p.Muted
+        let bar = DockPanel(Margin = Thickness(8., 6.))
         for button, hint, dock in [up, "上一级", Dock.Left; refresh, "刷新", Dock.Right] do
+            button.Classes.Add "railIconBtn"
             ToolTip.SetTip(button, hint)
             Automation.AutomationProperties.SetName(button, hint)
             DockPanel.SetDock(button, dock)
@@ -118,9 +128,13 @@ type Pane(root: string) as this =
         rows.ItemTemplate <- FuncDataTemplate<obj>(fun data _ ->
             match data with
             | :? Entry as entry ->
-                let button = Button(Content = entry.Name + (if entry.IsDirectory then "/" else ""),
+                let content = StackPanel(Orientation = Orientation.Horizontal, Spacing = Theme.gap)
+                content.Children.Add(Icons.native (if entry.IsDirectory then Theme.folderGlyph else Icons.file))
+                content.Children.Add(TextBlock(Text = entry.Name, Foreground = p.Text))
+                let button = Button(Content = content,
                                     HorizontalAlignment = HorizontalAlignment.Stretch,
                                     HorizontalContentAlignment = HorizontalAlignment.Left)
+                Automation.AutomationProperties.SetName(button, entry.Name)
                 button.Click.Add(fun _ -> load entry.RelativePath)
                 button :> (Control | null)
             | _ -> null)

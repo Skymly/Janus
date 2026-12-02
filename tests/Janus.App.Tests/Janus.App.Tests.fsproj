@@ -7,6 +7,7 @@
     <Compile Include="ProgramArgsTests.fs" />
     <Compile Include="ThreadLabelTests.fs" />
     <Compile Include="TurnRowTests.fs" />
+    <Compile Include="WorkbenchTests.fs" />
     <Compile Include="DesktopSurfaceTests.fs" />
     <Compile Include="ChromeTests.fs" />
     <Compile Include="UiEnhancementTests.fs" />

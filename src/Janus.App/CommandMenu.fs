@@ -31,12 +31,40 @@ let catalog =
       { Id = "add-workspace"; Title = "Add workspace folder"; Keys = "" }
       { Id = "toggle-archived"; Title = "Toggle archived threads"; Keys = "" } ]
 
+let display item =
+    match item.Id with
+    | "new-thread" -> "对话", "新建对话"
+    | "rename-thread" -> "对话", "重命名对话"
+    | "filter-threads" -> "侧栏", "搜索对话"
+    | "toggle-rail" -> "工作区", "切换侧栏"
+    | "toggle-workspace" -> "工作区", "切换工作面板"
+    | "open-changes" -> "工作区", "查看变更"
+    | "open-terminal" -> "工作区", "打开终端"
+    | "open-files" -> "工作区", "浏览文件"
+    | "open-browser" -> "工作区", "打开浏览器"
+    | "toggle-bottom" -> "工作区", "切换控制台"
+    | "fork-last" -> "对话", "从最近一轮 Fork"
+    | "rollback-last" -> "对话", "回退最近一轮"
+    | "compact" -> "对话", "压缩上下文"
+    | "focus-composer" -> "对话", "聚焦输入框"
+    | "open-settings" -> "偏好设置", "打开设置"
+    | "toggle-theme" -> "偏好设置", "切换主题"
+    | "toggle-group-workspace" -> "侧栏", "按工作区分组"
+    | "toggle-compact-rail" -> "侧栏", "切换紧凑视图"
+    | "toggle-recent-section" -> "侧栏", "显示最近对话"
+    | "add-workspace" -> "侧栏", "添加工作区文件夹"
+    | "toggle-archived" -> "侧栏", "查看归档对话"
+    | _ -> "对话", item.Title
+
 let matches (filter: string) (item: Item) =
     let needle = filter.Trim()
     needle = ""
+    || (snd (display item)).Contains(needle, StringComparison.OrdinalIgnoreCase)
+    || item.Keys.Contains(needle, StringComparison.OrdinalIgnoreCase)
     || item.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
 
-let filtered filter = catalog |> List.filter (matches filter)
+let filtered filter =
+    catalog |> List.filter (matches filter) |> List.groupBy (display >> fst) |> List.collect snd
 
 let clampSelection (index: int) (count: int) =
     if count <= 0 then 0

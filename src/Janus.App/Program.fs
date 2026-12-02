@@ -25,7 +25,7 @@ module UiStyles =
         baseButton.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
         baseButton.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
         baseButton.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
-        baseButton.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        baseButton.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.controlRadius))
         baseButton.Setters.Add(Setter(Button.PaddingProperty, Thickness(10., 6.)))
         baseButton.Setters.Add(Setter(Button.FontSizeProperty, 13.))
         baseButton.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.Hand)))
@@ -35,7 +35,7 @@ module UiStyles =
         hover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
         styles.Add(hover)
 
-        let focused = Style(fun x -> x.OfType<Button>().Class(":focus"))
+        let focused = Style(fun x -> x.OfType<Button>().Class(":focus-visible"))
         focused.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusAccentBrush"))
         styles.Add(focused)
 
@@ -59,6 +59,9 @@ module UiStyles =
         textBase.Setters.Add(Setter(TextBox.BorderBrushProperty, dyn "JanusLineBrush"))
         styles.Add(textBase)
 
+        let fieldBorder = Style(fun x -> x.OfType<TextBox>().Class(":focus").Template().OfType<Border>().Name("PART_BorderElement"))
+        fieldBorder.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
+        styles.Add fieldBorder
         let textFocused = Style(fun x -> x.OfType<TextBox>().Class(":focus"))
         textFocused.Setters.Add(Setter(TextBox.BorderBrushProperty, dyn "JanusAccentBrush"))
         styles.Add(textFocused)
@@ -86,6 +89,7 @@ module UiStyles =
 
         let composerFrameFocused = Style(fun x -> x.OfType<Border>().Class("composerFrame").Class(":focus-within"))
         composerFrameFocused.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
+        composerFrameFocused.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusFocusShadow"))
         styles.Add(composerFrameFocused)
 
         let splitter = Style(fun x -> x.OfType<Border>().Class("paneSplitter"))
@@ -125,7 +129,7 @@ module UiStyles =
         railRow.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
         railRow.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
         railRow.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
-        railRow.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        railRow.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.controlRadius))
         styles.Add(railRow)
 
         let railRowHover = Style(fun x -> x.OfType<Button>().Class("railRow").Class(":pointerover"))
@@ -134,9 +138,9 @@ module UiStyles =
 
         let railRowSelected = Style(fun x -> x.OfType<Button>().Class("railRowSelected"))
         railRowSelected.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSelectedBrush"))
-        railRowSelected.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
-        railRowSelected.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
-        railRowSelected.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        railRowSelected.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusAccentBrush"))
+        railRowSelected.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness(2., 0., 0., 0.)))
+        railRowSelected.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.controlRadius))
         styles.Add(railRowSelected)
 
         let railRowSelectedHover = Style(fun x -> x.OfType<Button>().Class("railRowSelected").Class(":pointerover"))
@@ -200,6 +204,56 @@ module UiStyles =
         railNewBtnHover.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineStrongBrush"))
         styles.Add(railNewBtnHover)
 
+        // Fluent renders state backgrounds on the presenter inside each button template.
+        let presenterState buttonClass state background (foreground: obj) =
+            let style = Style(fun x ->
+                let selector = x.OfType<Button>()
+                let selector = if buttonClass = "" then selector else selector.Class(buttonClass)
+                selector.Class(state).Template().OfType<Presenters.ContentPresenter>().Name("PART_ContentPresenter"))
+            style.Setters.Add(Setter(Presenters.ContentPresenter.BackgroundProperty, dyn background))
+            style.Setters.Add(Setter(Presenters.ContentPresenter.ForegroundProperty, foreground))
+            styles.Add style
+        for name in [ ""; "subtle"; "ghost"; "railIconBtn"; "tabButton" ] do
+            presenterState name ":pointerover" "JanusHoverBrush" (dyn "JanusTextBrush")
+            presenterState name ":pressed" "JanusPressedBrush" (dyn "JanusTextBrush")
+        for state in [ ":pointerover"; ":pressed" ] do
+            presenterState "evergreen" state "JanusAccentStrongBrush" Brushes.White
+            presenterState "danger" state "JanusDangerSoftBrush" (dyn "JanusDangerBrush")
+        presenterState "railRowSelected" ":pointerover" "JanusSelectedBrush" (dyn "JanusTextBrush")
+        presenterState "" ":disabled" "JanusSurfaceAltBrush" (dyn "JanusMutedBrush")
+
+        let transition = Animation.BrushTransition(Property = Button.BackgroundProperty, Duration = TimeSpan.FromMilliseconds(100.))
+        let transitions = Animation.Transitions()
+        transitions.Add transition
+        baseButton.Setters.Add(Setter(Button.TransitionsProperty, transitions))
+        let surface (style: Style) backgroundProperty foregroundProperty =
+            style.Setters.Add(Setter(backgroundProperty, dyn "JanusSurfaceElevatedBrush"))
+            style.Setters.Add(Setter(foregroundProperty, dyn "JanusTextBrush"))
+            styles.Add style
+        surface (Style(fun x -> x.OfType<ContextMenu>())) ContextMenu.BackgroundProperty ContextMenu.ForegroundProperty
+        surface (Style(fun x -> x.OfType<MenuFlyoutPresenter>())) MenuFlyoutPresenter.BackgroundProperty MenuFlyoutPresenter.ForegroundProperty
+        surface (Style(fun x -> x.OfType<ToolTip>())) ToolTip.BackgroundProperty ToolTip.ForegroundProperty
+        surface (Style(fun x -> x.OfType<ComboBox>())) ComboBox.BackgroundProperty ComboBox.ForegroundProperty
+        surface (Style(fun x -> x.OfType<ListBox>())) ListBox.BackgroundProperty ListBox.ForegroundProperty
+        surface (Style(fun x -> x.OfType<TextBox>())) TextBox.BackgroundProperty TextBox.ForegroundProperty
+        let menuRow = Style(fun x -> x.OfType<MenuItem>())
+        menuRow.Setters.Add(Setter(MenuItem.PaddingProperty, Thickness(9., 5.)))
+        styles.Add menuRow
+        let consoleSplitter = Style(fun x -> x.OfType<Primitives.Thumb>().Class("consoleSplitter"))
+        consoleSplitter.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.SizeNorthSouth)))
+        styles.Add consoleSplitter
+        for state, dimension in [ ":vertical", Primitives.ScrollBar.WidthProperty; ":horizontal", Primitives.ScrollBar.HeightProperty ] do
+            let bar = Style(fun x -> x.OfType<Primitives.ScrollBar>().Class(state))
+            bar.Setters.Add(Setter(dimension, 9.))
+            styles.Add bar
+        let scrollThumb = Style(fun x -> x.OfType<Primitives.ScrollBar>().Template().OfType<Primitives.Thumb>())
+        scrollThumb.Setters.Add(Setter(Primitives.Thumb.BackgroundProperty, dyn "JanusLineStrongBrush"))
+        styles.Add scrollThumb
+        let keyboardFocus = Style(fun x -> x.OfType<Button>().Class(":focus-visible").Template().OfType<Presenters.ContentPresenter>())
+        keyboardFocus.Setters.Add(Setter(Presenters.ContentPresenter.BorderBrushProperty, dyn "JanusAccentBrush"))
+        keyboardFocus.Setters.Add(Setter(Presenters.ContentPresenter.BorderThicknessProperty, Thickness 1.))
+        styles.Add keyboardFocus
+
 type MainWindow(client: IAhpClient, workspace: string) as this =
     inherit HostWindow()
 
@@ -213,7 +267,7 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
         base.Title <- Shell.windowTitle
         base.Width <- 1280.
         base.Height <- 800.
-        base.MinWidth <- 880.
+        base.MinWidth <- Chrome.minConversationWidth
         base.MinHeight <- 560.
         base.FontFamily <- Theme.ui
         let railStatePath = RailState.defaultPath ()

@@ -25,6 +25,7 @@ let hint (p: Theme.Palette) value =
 
 let button label action =
     let control = Button(Content = label, Padding = Thickness(12., 7.))
+    control.Classes.Add "subtle"
     control.Click.Add(fun _ -> action ())
     control
 
@@ -38,10 +39,10 @@ let panel (p: Theme.Palette) padding (child: Control) =
     Border(
         Child = child,
         Padding = Thickness(padding),
-        Background = p.Surface,
+        Background = p.Card,
         BorderBrush = p.Line,
         BorderThickness = Thickness(1.),
-        CornerRadius = CornerRadius(10.)
+        CornerRadius = CornerRadius Theme.cardRadius
     )
 
 let horizontal () =
@@ -626,7 +627,7 @@ let showModelPicker
 
     let listFrame =
         Border(
-            Background = p.Surface,
+            Background = p.Card,
             BorderBrush = p.Line,
             BorderThickness = Thickness(1.),
             CornerRadius = CornerRadius(8.),
@@ -880,11 +881,14 @@ let buildFormView
         let ctxInput = entry "上下文窗口" "自动" (configuredContext capabilities)
         let thinkingBtn = Button(HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, MinHeight = 32., Padding = Thickness(10., 5.))
         AutomationProperties.SetName(thinkingBtn, "思考等级")
-        let upBtn = Button(Content = "↑", Padding = Thickness(6., 5.), MinWidth = 28.)
+        let upBtn = Button(Content = Icons.native Icons.up, Padding = Thickness(6., 5.), MinWidth = 28.)
         AutomationProperties.SetName(upBtn, "上移")
-        let downBtn = Button(Content = "↓", Padding = Thickness(6., 5.), MinWidth = 28.)
+        let downBtn = Button(Content = Icons.native Icons.down, Padding = Thickness(6., 5.), MinWidth = 28.)
         AutomationProperties.SetName(downBtn, "下移")
-        let removeBtn = Button(Content = "✕", Padding = Thickness(7., 5.), MinWidth = 28.)
+        let removeBtn = Button(Content = Icons.native Icons.close, Padding = Thickness(7., 5.), MinWidth = 28.)
+        for button, name in [ upBtn, "上移"; downBtn, "下移"; removeBtn, "移除" ] do
+            AutomationProperties.SetName(button, name)
+            ToolTip.SetTip(button, name)
         AutomationProperties.SetName(removeBtn, "移除模型")
 
         let row =
@@ -1062,7 +1066,7 @@ let buildFormView
 
     let mutable fetchedModels: ProviderModel array = [||]
     let fetchBtn = Button(Content = "获取模型列表", Padding = Thickness(12., 7.))
-    let refreshModelsBtn = Button(Content = "↻ 刷新", Padding = Thickness(10., 7.), IsVisible = false)
+    let refreshModelsBtn = Button(Content = "刷新", Padding = Thickness(10., 7.), IsVisible = false)
     let addManualBtn = button "+ 手动添加" (fun () -> (addRow None).Id.Focus() |> ignore)
     let loadPresetModelsBtn = Button(Content = "恢复预设模型", Padding = Thickness(10., 7.))
     loadPresetModelsBtn.IsVisible <-
@@ -1570,7 +1574,7 @@ let buildFormView
     |> List.iter body.Children.Add
 
     let topBar = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12., Margin = Thickness(0., 0., 0., 12.))
-    let backBtn = button "← 返回" callbacks.OnBack
+    let backBtn = button "返回" callbacks.OnBack
     let headingText =
         if isBuiltIn then sprintf "配置 %s" initialName
         elif originalOpt.IsSome then sprintf "编辑 %s" initialName

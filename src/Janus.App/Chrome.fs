@@ -51,6 +51,9 @@ let defaults =
 let toggleRail (state: State) =
     { state with RailOpen = not state.RailOpen }
 
+let compactRail width = width < minRailWidth + minConversationWidth + 6.
+let compactWorkspace width = width < minWorkspaceWidth + minConversationWidth + 3.
+
 let visibleWidths windowWidth (state: State) =
     let panel =
         if state.WorkspaceOpen then
@@ -107,3 +110,7 @@ let isToggleWorkspace (key: Key) (modifiers: KeyModifiers) =
     && has KeyModifiers.Control modifiers
     && has KeyModifiers.Alt modifiers
     && not (has KeyModifiers.Shift modifiers)
+
+let consoleHeight windowHeight requested =
+    let maximum = max 100. (min 400. (windowHeight * 0.45))
+    System.Math.Clamp(requested, 100., maximum)
