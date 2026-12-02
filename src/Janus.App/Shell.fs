@@ -32,6 +32,7 @@ type Model =
       McpArgs: string
       Status: string
       Revision: int
+      WindowWidth: float
       Chrome: Chrome.State
       RailFilter: string
       RenamingId: string option
@@ -107,6 +108,7 @@ type Msg =
     | Compact of threadId: string
     | ToggleRail
     | ToggleWorkspace
+    | WindowWidthChanged of float
     | SetRailWidth of float
     | SetWorkspaceWidth of float
     | RailFilterChanged of string
@@ -260,6 +262,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       McpArgs = ""
       Status = "Ready"
       Revision = 0
+      WindowWidth = 1280.
       Chrome = Chrome.defaults
       RailFilter = ""
       RenamingId = None
@@ -735,9 +738,16 @@ let rec update (msg: Msg) (model: Model) =
         let ok, status = HostCommand.compact model.Client threadId
         { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
     | ToggleRail ->
-        { model with Chrome = Chrome.toggleRail model.Chrome }, Cmd.none
+        let requested = Chrome.toggleRail model.Chrome
+        let shownRail, _ = Chrome.visibleWidths model.WindowWidth { model.Chrome with RailOpen = true }
+        let next =
+            if model.Chrome.WorkspaceOpen && shownRail = 0. then
+                { model.Chrome with WorkspaceOpen = false; RailOpen = true }
+            else requested
+        { model with Chrome = next }, Cmd.none
     | ToggleWorkspace ->
         { model with Chrome = Chrome.toggleWorkspace model.Chrome }, Cmd.none
+    | WindowWidthChanged width -> { model with WindowWidth = width }, Cmd.none
     | SetRailWidth width ->
         { model with Chrome = Chrome.setRailWidth width model.Chrome }, Cmd.none
     | SetWorkspaceWidth width ->
@@ -776,7 +786,7 @@ let rec update (msg: Msg) (model: Model) =
         | Some text -> { model with Composer = text }, Cmd.none
         | None -> model, Cmd.none
     | SelectWorkspaceTab tab ->
-        { model with Chrome = { model.Chrome with WorkspaceTab = tab } }, Cmd.none
+        { model with Chrome = { model.Chrome with WorkspaceTab = tab; WorkspaceOpen = true } }, Cmd.none
     | TogglePatch key ->
         let expanded =
             if List.contains key model.ExpandedPatches then
@@ -967,6 +977,10 @@ let rec update (msg: Msg) (model: Model) =
             { closed with SearchOpen = true }, Cmd.none
         | "toggle-rail" -> update ToggleRail closed
         | "toggle-workspace" -> update ToggleWorkspace closed
+        | "open-changes" -> update (SelectWorkspaceTab Chrome.Changes) closed
+        | "open-terminal" -> update (SelectWorkspaceTab Chrome.Terminal) closed
+        | "open-files" -> update (SelectWorkspaceTab Chrome.Files) closed
+        | "open-browser" -> update (SelectWorkspaceTab Chrome.Browser) closed
         | "toggle-bottom" -> update ToggleBottom closed
         | "open-settings" -> update (OpenSettings SettingsPage.General) closed
         | "toggle-theme" -> update ToggleTheme closed
@@ -1007,7 +1021,10 @@ let private gridOf (control: Control) =
 let private paneSplitter (p: Theme.Palette) column readColumn minimum onWidth =
     let applyWidth (grid: Grid) width =
         if readColumn >= 0 && readColumn < grid.ColumnDefinitions.Count && width > 0. then
-            let clamped = if width < minimum then minimum else width
+            let otherColumn = if readColumn = 0 then 4 else 0
+            let otherWidth = grid.ColumnDefinitions[otherColumn].ActualWidth
+            let maximum = grid.Bounds.Width - Chrome.minConversationWidth - otherWidth - 6.
+            let clamped = max minimum (min width maximum)
             grid.ColumnDefinitions[readColumn].Width <- GridLength(clamped)
             clamped
         else
@@ -1485,46 +1502,6 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
     let totals = Inspector.diffTotals files
     let totalsText = DiffView.formatStats totals
 
-    let tabBar =
-        Border.create [
-            Border.background p.SurfaceAlt
-            Border.borderBrush p.Line
-            Border.borderThickness (Thickness 1.)
-            Border.cornerRadius 8.
-            Border.padding 3.
-            Border.child (
-                Grid.create [
-                    Grid.columnDefinitions "*,*,*"
-                    Grid.children (
-                        Chrome.tabs
-                        |> List.mapi (fun idx tab ->
-                            let active = model.Chrome.WorkspaceTab = tab
-                            let countSuffix =
-                                match tab with
-                                | Chrome.Changes when not files.IsEmpty -> sprintf " (%d)" files.Length
-                                | Chrome.Plan when not planDetails.IsEmpty -> sprintf " (%d)" planDetails.Length
-                                | _ -> ""
-                            Button.create [
-                                Grid.column idx
-                                Button.content (Chrome.tabLabel tab + countSuffix)
-                                Button.fontSize 12.
-                                Button.fontWeight (if active then FontWeight.SemiBold else FontWeight.Normal)
-                                Button.horizontalAlignment HorizontalAlignment.Stretch
-                                Button.horizontalContentAlignment HorizontalAlignment.Center
-                                Button.padding (Thickness(6., 5.))
-                                Button.cornerRadius 6.
-                                Button.borderThickness 0.
-                                Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                                Button.foreground (if active then (p.Text :> IBrush) else (p.Muted :> IBrush))
-                                Button.onClick (fun _ -> dispatch (SelectWorkspaceTab tab))
-                            ]
-                            |> iview)
-                    )
-                ]
-            )
-        ]
-        |> iview
-
     let fileViews =
         if files.IsEmpty then
             [ Border.create [
@@ -1535,7 +1512,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                   Border.padding 12.
                   Border.child (
                       TextBlock.create [
-                          TextBlock.text "No file changes yet."
+                          TextBlock.text "当前对话还没有文件变更。"
                           TextBlock.foreground p.Muted
                           TextBlock.fontSize 12.5
                       ]
@@ -1565,7 +1542,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                                     Button.borderThickness 0.
                                     Button.padding (Thickness(4., 3.))
                                     Control.tip file.Path
-                                    Button.onClick (fun _ -> dispatch (TogglePatch key))
+                                    Button.onClick ((fun _ -> dispatch (TogglePatch key)), SubPatchOptions.OnChangeOf key)
                                     Button.content (
                                         Grid.create [
                                             Grid.columnDefinitions "*,Auto,Auto"
@@ -1602,10 +1579,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                                         ]
                                     )
                                 ]
-                                Border.create [
-                                    Border.isVisible expanded
-                                    Border.child (DiffView.render p file.Patch)
-                                ]
+                                if expanded then DiffView.render p file.Patch
                             ]
                         ]
                     )
@@ -1622,13 +1596,14 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                         StackPanel.spacing 4.
                         StackPanel.children [
                             Button.create [
-                                Button.content "Expand all"
+                                Button.content "全部展开"
                                 Button.fontSize 11.
                                 Button.padding (Thickness(6., 2.))
-                                Button.onClick (fun _ -> dispatch (ExpandAllPatches (files |> List.map Inspector.fileKey)))
+                                let keys = files |> List.map Inspector.fileKey
+                                Button.onClick ((fun _ -> dispatch (ExpandAllPatches keys)), SubPatchOptions.OnChangeOf keys)
                             ]
                             Button.create [
-                                Button.content "Collapse"
+                                Button.content "收起"
                                 Button.fontSize 11.
                                 Button.padding (Thickness(6., 2.))
                                 Button.onClick (fun _ -> dispatch CollapseAllPatches)
@@ -1640,7 +1615,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                     StackPanel.spacing 6.
                     StackPanel.children [
                         TextBlock.create [
-                            TextBlock.text "Changes"
+                            TextBlock.text "文件变更"
                             TextBlock.fontWeight FontWeight.SemiBold
                             TextBlock.foreground p.Text
                             TextBlock.verticalAlignment VerticalAlignment.Center
@@ -1669,7 +1644,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                   Border.padding 12.
                   Border.child (
                       TextBlock.create [
-                          TextBlock.text "No plan yet."
+                          TextBlock.text "当前对话还没有计划。"
                           TextBlock.foreground p.Muted
                           TextBlock.fontSize 12.5
                       ]
@@ -1979,22 +1954,11 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
           ]
           |> iview ]
 
-    let changes = [ changesHeader ] @ fileViews
-    let planTab =
-        [ TextBlock.create [
-              TextBlock.text "Plan"
-              TextBlock.fontWeight FontWeight.SemiBold
-              TextBlock.foreground p.Text
-          ]
-          |> iview ]
-        @ planViews
-
-    let body =
-        match model.Chrome.WorkspaceTab with
-        | Chrome.Changes -> changes
-        | Chrome.Plan -> planTab
-        | Chrome.Thread -> threadTab
-    tabBar :: body
+    match model.Chrome.WorkspaceTab with
+    | Chrome.Changes -> changesHeader :: fileViews
+    | Chrome.Plan -> planViews
+    | Chrome.Thread -> threadTab
+    | _ -> []
 
 let private threadMenuItems (row: ThreadRail.Row) dispatch : IView list =
     [ MenuItem.create [
@@ -3302,31 +3266,28 @@ let view (model: Model) dispatch =
             )
         ]
 
+    let changeCount =
+        selected |> Option.map (fun thread -> (Inspector.files session thread.Id).Length) |> Option.defaultValue 0
+
     let inspector =
-        Border.create [
-            Border.background p.Surface
-            Border.child (
-                ScrollViewer.create [
-                    ScrollViewer.content (
-                        StackPanel.create [
-                            StackPanel.margin 12.
-                            StackPanel.spacing 10.
-                            StackPanel.children (
-                                match selected with
-                                | None ->
-                                    [ TextBlock.create [
-                                          TextBlock.text "Select or create a thread to inspect changes, plans, and workspace settings."
-                                          TextBlock.foreground p.Muted
-                                          TextBlock.fontSize 12.5
-                                          TextBlock.textWrapping TextWrapping.Wrap
-                                      ]
-                                      |> iview ]
-                                | Some thread -> inspectorChildren model p dispatch thread)
-                        ]
-                    )
-                ]
-            )
-        ]
+        let active = model.Chrome.WorkspaceOpen && not model.SettingsOpen
+        let tab = model.Chrome.WorkspaceTab
+        let tool =
+            match tab with
+            | Chrome.Files | Chrome.Terminal | Chrome.Browser when active && not model.CommandMenuOpen -> Some tab
+            | _ -> None
+        let context : WorkspaceToolsPane.Context =
+            { Workspaces =
+                session.Threads
+                |> Seq.map (fun t -> t.Id, t.Workspace)
+                |> Map.ofSeq
+                |> Map.add "" model.Workspace
+              CurrentId = selected |> Option.map (fun t -> t.Id) |> Option.defaultValue ""
+              Tool = tool }
+        WorkspacePanel.view p tab context active changeCount (SelectWorkspaceTab >> dispatch) (fun () -> dispatch ToggleWorkspace) (fun () ->
+            match selected with
+            | Some thread -> inspectorChildren model p dispatch thread
+            | None -> [ TextBlock.create [ TextBlock.text "选择或创建对话以查看详情。"; TextBlock.foreground p.Muted ] |> iview ])
 
     let headerInfo = Chrome.header selected
 
@@ -3455,15 +3416,6 @@ let view (model: Model) dispatch =
             )
         ]
 
-    let changeCount =
-        match selected with
-        | Some t -> (Inspector.files session t.Id).Length
-        | None -> 0
-
-    let workspaceButtonLabel =
-        if changeCount > 0 then sprintf "Workspace · %d" changeCount
-        else "Workspace"
-
     let actionsKey =
         match selected with
         | Some thread -> "thread-actions:" + thread.Id
@@ -3488,11 +3440,26 @@ let view (model: Model) dispatch =
                     ]
                     |> iview
                     Button.create [
-                        Button.content workspaceButtonLabel
+                        Button.content (StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 5.
+                            StackPanel.children [
+                                WorkspacePanel.toggleIcon p
+                                if changeCount > 0 then
+                                    TextBlock.create [
+                                        TextBlock.text (string changeCount)
+                                        TextBlock.foreground p.Accent
+                                        TextBlock.fontSize 11.
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                            ]
+                        ])
+                        Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(
+                            Avalonia.Automation.AutomationProperties.NameProperty, "工作面板", ValueNone)
                         Button.fontSize 12.
                         Button.padding (Thickness(9., 4.))
                         Button.background (if model.Chrome.WorkspaceOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                        Control.tip "Workspace inspector (Ctrl+Alt+B)"
+                        Control.tip "工作面板 (Ctrl+Alt+B)"
                         Button.hotKey Chrome.workspaceGesture
                         Button.onClick (fun _ -> dispatch ToggleWorkspace)
                     ]
@@ -3773,59 +3740,23 @@ let view (model: Model) dispatch =
         ]
 
     let chromeGrid =
-        let railOpen = model.Chrome.RailOpen
-        let workspaceOpen = model.Chrome.WorkspaceOpen
-        let railCols = string (int (System.Math.Round model.Chrome.RailWidth)) + ", 3"
-        let workspaceCols = "3, " + string (int (System.Math.Round model.Chrome.WorkspaceWidth))
-        let railChild column =
-            Border.create [
-                Grid.column column
-                Border.child rail
-            ]
-            |> iview
-        let workspaceChild column =
-            Border.create [
-                Grid.column column
-                Border.child inspector
-            ]
-            |> iview
-        let centerChild column =
-            Border.create [
-                Grid.column column
-                Border.child center
-            ]
-            |> iview
-        let defs, kids =
-            match railOpen, workspaceOpen with
-            | true, true ->
-                railCols + ", *, " + workspaceCols,
-                [
-                    railChild 0
-                    paneSplitter p 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
-                    centerChild 2
-                    paneSplitter p 3 4 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
-                    workspaceChild 4
-                ]
-            | true, false ->
-                railCols + ", *",
-                [
-                    railChild 0
-                    paneSplitter p 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch) |> iview
-                    centerChild 2
-                ]
-            | false, true ->
-                "*, " + workspaceCols,
-                [
-                    centerChild 0
-                    paneSplitter p 1 2 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch) |> iview
-                    workspaceChild 2
-                ]
-            | false, false ->
-                "*",
-                [ centerChild 0 ]
+        // Retain all three columns' controls so collapsing a pane doesn't recreate a PTY or WebView.
+        let railWidth, panelWidth = Chrome.visibleWidths model.WindowWidth model.Chrome
+        let railVisible = railWidth > 0.
+        let divider visible = if visible then 3 else 0
+        let defs = sprintf "%d,%d,*,%d,%d" (int railWidth) (divider railVisible) (divider model.Chrome.WorkspaceOpen) (int panelWidth)
         Grid.create [
             Grid.columnDefinitions defs
-            Grid.children kids
+            Grid.onSizeChanged (fun e -> if e.NewSize.Width > 0. then dispatch (WindowWidthChanged e.NewSize.Width))
+            Grid.children [
+                Border.create [ Grid.column 0; Border.isVisible railVisible; Border.child rail ]
+                paneSplitter p 1 0 Chrome.minRailWidth (SetRailWidth >> dispatch)
+                |> View.withAttrs [ Border.isVisible railVisible ]
+                Border.create [ Grid.column 2; Border.child center ]
+                paneSplitter p 3 4 Chrome.minWorkspaceWidth (SetWorkspaceWidth >> dispatch)
+                |> View.withAttrs [ Border.isVisible model.Chrome.WorkspaceOpen ]
+                Border.create [ Grid.column 4; Border.isVisible model.Chrome.WorkspaceOpen; Border.child inspector ]
+            ]
         ]
 
     let settingsState : SettingsPage.State =
@@ -3904,9 +3835,18 @@ let view (model: Model) dispatch =
                         args.Handled <- true
                         dispatch (JumpThread index)
                     | None -> ()), SubPatchOptions.OnChangeOf (model.SettingsOpen, model.CommandMenuOpen, model.SelectedThreadId))
-            DockPanel.children (
-                if model.SettingsOpen then [ SettingsPage.view settingsState p onSettingsAction refreshAndCheckProviderModel ]
-                else [ bottomSlot |> iview; chromeGrid |> iview ])
+            DockPanel.children [
+                Grid.create [
+                    Grid.children [
+                        DockPanel.create [
+                            DockPanel.isVisible (not model.SettingsOpen)
+                            DockPanel.children [ bottomSlot |> iview; chromeGrid |> iview ]
+                        ]
+                        if model.SettingsOpen then
+                            SettingsPage.view settingsState p onSettingsAction refreshAndCheckProviderModel
+                    ]
+                ]
+            ]
         ]
 
     let filteredCommands = CommandMenu.filtered model.CommandQuery

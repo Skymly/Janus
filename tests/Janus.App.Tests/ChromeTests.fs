@@ -37,7 +37,7 @@ let chromeDefaultsOpenRailWithWorkspaceAndBottomCollapsed () =
     Assert.False(chrome.WorkspaceOpen)
     Assert.False(chrome.BottomOpen)
     Assert.Equal(280., chrome.RailWidth)
-    Assert.Equal(280., chrome.WorkspaceWidth)
+    Assert.Equal(360., chrome.WorkspaceWidth)
 
 [<Fact>]
 let chromeToggleAndClampStayOnThisWindow () =
@@ -176,10 +176,10 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
         use other = harness.Host.Subscribe()
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
-        Assert.Equal(Chrome.Changes, a.Chrome.WorkspaceTab)
+        Assert.Equal(Chrome.Home, a.Chrome.WorkspaceTab)
         a <- fst (update (SelectWorkspaceTab Chrome.Plan) a)
         Assert.Equal(Chrome.Plan, a.Chrome.WorkspaceTab)
-        Assert.Equal(Chrome.Changes, b.Chrome.WorkspaceTab)
+        Assert.Equal(Chrome.Home, b.Chrome.WorkspaceTab)
         a <- fst (update (TogglePatch "n1:README.md") a)
         Assert.Equal<string list>([ "n1:README.md" ], a.ExpandedPatches)
         Assert.Equal<string list>([], b.ExpandedPatches)
@@ -190,9 +190,56 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
     }
 
 [<Fact>]
+let workspaceCommandsOpenTheirToolAndCollapseKeepsItSelected () =
+    task {
+        use harness = new Harness("janus-workspace-panel-", ScriptedTurnEngine())
+        let model, _ = init harness.Host harness.Workspace
+        for id, tool in [ "open-changes", Chrome.Changes; "open-terminal", Chrome.Terminal
+                          "open-files", Chrome.Files; "open-browser", Chrome.Browser ] do
+            let opened, _ = update (RunCommand id) model
+            Assert.True(opened.Chrome.WorkspaceOpen)
+            Assert.Equal(tool, opened.Chrome.WorkspaceTab)
+            let collapsed, _ = update ToggleWorkspace opened
+            Assert.False(collapsed.Chrome.WorkspaceOpen)
+            Assert.Equal(tool, (fst (update ToggleWorkspace collapsed)).Chrome.WorkspaceTab)
+    }
+
+[<Theory>]
+[<InlineData("localhost:5173/docs", "http://localhost:5173/docs")>]
+[<InlineData("example.org:8443", "https://example.org:8443/")>]
+[<InlineData("https://localhost:443/", "https://localhost/")>]
+[<InlineData("file:///C:/test.txt", "")>]
+[<InlineData("javascript:alert(1)", "")>]
+[<InlineData("", "")>]
+let workspaceBrowserResolvesWebAddresses input expected =
+    let result = WorkspaceToolsPane.parseAddress input |> Option.map (fun uri -> uri.AbsoluteUri)
+    Assert.Equal(expected, defaultArg result "")
+
+[<Fact>]
+let workspaceFilesListDirectoriesFirstAndBoundTextPreviews () =
+    task {
+        use harness = new Harness("janus-workspace-files-", ScriptedTurnEngine())
+        let root = harness.Workspace
+        Directory.CreateDirectory(Path.Combine(root, "docs")) |> ignore
+        match WorkspaceFiles.read root "." with
+        | Ok (WorkspaceFiles.Directory entries) ->
+            Assert.Equal<string[]>([|"docs"; "README.md"|], entries |> Array.map (fun entry -> entry.Name))
+            Assert.True(entries[0].IsDirectory)
+        | value -> failwithf "Unexpected listing %A" value
+        let text = String.replicate (WorkspaceFiles.previewLimit - 1) "a"
+        File.WriteAllText(Path.Combine(root, "split.txt"), text + "测")
+        Assert.Equal(Ok (WorkspaceFiles.Text(text, true)), WorkspaceFiles.read root "split.txt")
+        File.WriteAllText(Path.Combine(root, "wide.txt"), "预览", System.Text.Encoding.Unicode)
+        Assert.Equal(Ok (WorkspaceFiles.Text("预览", false)), WorkspaceFiles.read root "wide.txt")
+        File.WriteAllBytes(Path.Combine(root, "blob"), [|0uy; 1uy; 2uy|])
+        Assert.Equal(Ok WorkspaceFiles.Binary, WorkspaceFiles.read root "blob")
+        Assert.True(WorkspaceFiles.read root ".." |> Result.isError)
+    }
+
+[<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(17, CommandMenu.catalog.Length)
+        Assert.Equal(21, CommandMenu.catalog.Length)
         Assert.True(CommandMenu.isSettings Key.OemComma KeyModifiers.Control)
         Assert.False(CommandMenu.isSettings Key.OemComma KeyModifiers.None)
         Assert.Equal("Ctrl+,", (CommandMenu.filtered "settings").Head.Keys)
@@ -203,7 +250,7 @@ let commandMenuFiltersAndNewThreadHitsExistingMsg () =
         Assert.True(CommandMenu.isRename Key.R (KeyModifiers.Control ||| KeyModifiers.Alt))
         Assert.False(CommandMenu.isRename Key.R KeyModifiers.Control)
         Assert.Equal("New thread", (CommandMenu.filtered "new").Head.Title)
-        Assert.True(CommandMenu.filtered "browser" |> List.isEmpty)
+        Assert.Equal("open-browser", (CommandMenu.filtered "browser").Head.Id)
         use harness = new Harness("janus-cmd-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
         let before = harness.Host.Snapshot.Threads.Length

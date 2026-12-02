@@ -14,6 +14,10 @@ let catalog =
       { Id = "filter-threads"; Title = "Filter threads"; Keys = "Ctrl+Shift+F" }
       { Id = "toggle-rail"; Title = "Toggle rail"; Keys = "Ctrl+B" }
       { Id = "toggle-workspace"; Title = "Toggle workspace"; Keys = "Ctrl+Alt+B" }
+      { Id = "open-changes"; Title = "Open changes · 变更"; Keys = "" }
+      { Id = "open-terminal"; Title = "Open terminal · 终端"; Keys = "" }
+      { Id = "open-files"; Title = "Open files · 文件"; Keys = "" }
+      { Id = "open-browser"; Title = "Open browser · 浏览器"; Keys = "" }
       { Id = "toggle-bottom"; Title = "Toggle bottom slot"; Keys = "Ctrl+J" }
       { Id = "fork-last"; Title = "Fork last completed"; Keys = "" }
       { Id = "rollback-last"; Title = "Rollback last"; Keys = "" }

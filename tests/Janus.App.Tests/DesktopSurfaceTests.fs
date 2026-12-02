@@ -229,8 +229,8 @@ let sidebarNeighborFollowsFilterPinAndArchive () =
 [<Fact>]
 let chineseShellsKeepCodingNamesInEnglish () =
     Assert.Equal("对话", Chrome.tabLabel Chrome.Thread)
-    Assert.Equal("Changes", Chrome.tabLabel Chrome.Changes)
-    Assert.Equal("Plan", Chrome.tabLabel Chrome.Plan)
+    Assert.Equal("变更", Chrome.tabLabel Chrome.Changes)
+    Assert.Equal("计划", Chrome.tabLabel Chrome.Plan)
     Assert.Equal("模式", Chrome.modeShell)
     Assert.Equal("Coding", ThreadRail.modeLabel "coding")
     Assert.Equal("CoWork", ThreadRail.modeLabel "cowork")

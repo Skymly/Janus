@@ -4,23 +4,32 @@ open Avalonia.Input
 open Janus.Ahp
 
 let minRailWidth = 180.
-let minWorkspaceWidth = 200.
+let minWorkspaceWidth = 260.
 let defaultRailWidth = 280.
-let defaultWorkspaceWidth = 280.
+let defaultWorkspaceWidth = 360.
+let minConversationWidth = 540.
 
 type WorkspaceTab =
+    | Home
     | Changes
+    | Terminal
+    | Files
+    | Browser
     | Plan
     | Thread
 
-let tabs = [ Changes; Plan; Thread ]
+let tools = [ Changes; Terminal; Files; Browser ]
 
 let modeShell = "模式"
 
 let tabLabel tab =
     match tab with
-    | Changes -> "Changes"
-    | Plan -> "Plan"
+    | Home -> "工作面板"
+    | Changes -> "变更"
+    | Terminal -> "终端"
+    | Files -> "文件"
+    | Browser -> "浏览器"
+    | Plan -> "计划"
     | Thread -> "对话"
 
 type State =
@@ -37,10 +46,19 @@ let defaults =
       BottomOpen = false
       RailWidth = defaultRailWidth
       WorkspaceWidth = defaultWorkspaceWidth
-      WorkspaceTab = Changes }
+      WorkspaceTab = Home }
 
 let toggleRail (state: State) =
     { state with RailOpen = not state.RailOpen }
+
+let visibleWidths windowWidth (state: State) =
+    let panel =
+        if state.WorkspaceOpen then
+            min state.WorkspaceWidth (max minWorkspaceWidth (windowWidth - minConversationWidth - 3.))
+        else 0.
+    let available = windowWidth - panel - minConversationWidth - 6.
+    let rail = if state.RailOpen && available >= minRailWidth then min state.RailWidth available else 0.
+    rail, panel
 
 let toggleWorkspace (state: State) =
     { state with WorkspaceOpen = not state.WorkspaceOpen }

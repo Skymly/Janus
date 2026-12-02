@@ -20,6 +20,9 @@
     <Compile Include="UserPreferences.fs" />
     <Compile Include="Inspector.fs" />
     <Compile Include="Chrome.fs" />
+    <Compile Include="WorkspaceFiles.fs" />
+    <Compile Include="WorkspaceToolsPane.fs" />
+    <Compile Include="WorkspacePanel.fs" />
     <Compile Include="CommandMenu.fs" />
     <Compile Include="ProviderPresets.fs" />
     <Compile Include="ProviderUsageView.fs" />
@@ -38,6 +41,8 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.6" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Controls.WebView" Version="12.1.2" />
+    <PackageReference Include="Iciclecreek.Avalonia.Terminal" Version="4.1.4" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.6" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
     <PackageReference Include="Avalonia.FuncUI" Version="2.0.0" />

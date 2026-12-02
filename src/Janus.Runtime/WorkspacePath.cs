@@ -25,14 +25,15 @@ internal static class WorkspacePath
     internal static bool IsInside(string root, string full)
     {
         var trimmed = Path.TrimEndingDirectorySeparator(root);
-        if (full.Equals(trimmed, StringComparison.OrdinalIgnoreCase))
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (full.Equals(trimmed, comparison))
         {
             return true;
         }
 
         var separator = Path.DirectorySeparatorChar;
         var prefix = trimmed.EndsWith(separator) ? trimmed : trimmed + separator;
-        return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return full.StartsWith(prefix, comparison);
     }
 
     private static string Canonicalize(string fullPath)
