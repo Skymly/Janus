@@ -96,7 +96,7 @@ let modelControlState (thread: Thread) (descriptors: ModelDescriptor list) =
             |> List.tryFind (fun d -> String.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
             |> Option.orElseWith (fun () ->
                 Some (ModelDescriptor(id, id, "", ModelCapabilityRegistry.Resolve(null, id))))
-        | None -> List.tryHead descriptors
+        | None -> descriptors |> List.tryFind (fun descriptor -> descriptor.IsDefault)
     match activeDescriptor with
     | None -> emptyModelControlState
     | Some desc ->
@@ -112,7 +112,9 @@ let modelControlState (thread: Thread) (descriptors: ModelDescriptor list) =
             contextOptions
             |> List.tryFind (fun o -> o.Tokens = effective.ContextWindowTokens)
             |> Option.orElse (List.tryHead contextOptions)
-        { ThinkingLevels = Array.toList caps.ThinkingLevels
+        { ThinkingLevels =
+              if caps.RequiresReasoningReplay || caps.ThinkingWire = ThinkingWireKind.None then []
+              else Array.toList caps.ThinkingLevels
           EffectiveThinking = Option.ofObj effective.ThinkingLevel
           ContextOptions = contextOptions
           EffectiveContext = effectiveContext
@@ -141,6 +143,16 @@ let modelChoices current catalog =
         | None ->
             let unavailable = { Id = Some id; Available = false }
             unavailable, defaultChoice :: unavailable :: available
+
+let modelChoiceLabel (descriptors: ModelDescriptor list) (choice: ModelChoice) =
+    match choice.Id, choice.Available with
+    | Some id, true ->
+        descriptors
+        |> List.tryFind (fun descriptor -> descriptor.Id = id)
+        |> Option.filter (fun descriptor -> not (String.IsNullOrWhiteSpace descriptor.DisplayName) && descriptor.DisplayName <> id)
+        |> Option.map (fun descriptor -> descriptor.DisplayName + "  ·  " + descriptor.ProviderId)
+        |> Option.defaultValue id
+    | _ -> string choice
 
 let primary (thread: Thread option) =
     match thread with

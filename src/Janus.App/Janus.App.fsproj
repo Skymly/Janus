@@ -21,6 +21,9 @@
     <Compile Include="Inspector.fs" />
     <Compile Include="Chrome.fs" />
     <Compile Include="CommandMenu.fs" />
+    <Compile Include="ProviderPresets.fs" />
+    <Compile Include="ProviderUsageView.fs" />
+    <Compile Include="ProviderEditor.fs" />
     <Compile Include="ProviderSetup.fs" />
     <Compile Include="SettingsPage.fs" />
     <Compile Include="Shell.fs" />

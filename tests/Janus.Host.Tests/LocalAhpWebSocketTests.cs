@@ -882,6 +882,7 @@ public class LocalAhpWebSocketTests
             Assert.True(attached.Client.TryListModelDescriptors(out var descriptors, out var descError), descError);
             var grokDesc = Assert.Single(descriptors);
             Assert.Equal("xai/grok-4.7", grokDesc.Id);
+            Assert.True(grokDesc.IsDefault);
             Assert.Equal([200_000, 500_000], grokDesc.Capabilities.ContextWindows.Select(w => w.Tokens).ToArray());
 
             Assert.False(attached.Client.SetThreadModelOptions(externalId, "high", 200_000, true, out var extError));

@@ -51,7 +51,7 @@ let private description section =
     match section with
     | General -> "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。"
     | Sidebar -> "调整对话列表的排列和显示内容。"
-    | Providers -> "管理本机模型连接；密钥不保存在界面设置中。"
+    | Providers -> "管理本机模型连接，以及当前 Host 提供的模型。"
     | Shortcuts -> "当前可用的键盘操作。快捷键暂不支持自定义。"
 
 let private settingRow (p: Theme.Palette) label help (control: IView) =
@@ -220,7 +220,7 @@ let private sidebar (state: State) p dispatch =
 
 let private providers (state: State) p dispatch =
     [ group p "模型来源" "模型目录来自当前连接的 Host，凭证仅在本机配置。" [
-          settingRow p "已发现的模型" "在对话顶部的模型选择器中切换模型。" (
+          settingRow p "已发现的模型" "在对话输入区的模型菜单中切换模型。" (
               TextBlock.create [
                   TextBlock.text (string state.ModelCount)
                   TextBlock.foreground p.TextSecondary
@@ -245,13 +245,13 @@ let private providers (state: State) p dispatch =
                   StackPanel.spacing 10.
                   StackPanel.children [
                       TextBlock.create [
-                          TextBlock.text "连接模型提供商"
+                          TextBlock.text "提供商配置"
                           TextBlock.fontSize 14.
                           TextBlock.fontWeight FontWeight.SemiBold
                           TextBlock.foreground p.Text
                       ]
                       TextBlock.create [
-                          TextBlock.text "验证和保存 OpenAI、DeepSeek 或 OpenCode Go 的密钥。保存密钥不会改变已有对话的模型。"
+                          TextBlock.text "从预设或自定义 API 拉取模型，设置默认思考等级，并查询提供商用量。"
                           TextBlock.fontSize 12.
                           TextBlock.foreground p.Muted
                           TextBlock.textWrapping TextWrapping.Wrap

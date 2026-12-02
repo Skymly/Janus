@@ -8,6 +8,7 @@ namespace Janus.Runtime;
 public sealed record ModelSettings(string ApiKey, string Model, string? BaseUrl, string? ProviderId = null)
 {
     internal bool IsPilot { get; init; }
+    internal bool IsCatalog { get; init; }
 
     public override string ToString() =>
         (ProviderId ?? "custom") + "/" + Model;
@@ -117,23 +118,52 @@ public static class ChatClientFactory
                     PipelinePosition.BeforeTransport);
             }
         }
-
-        var wireThinking = effectiveOptions is { ThinkingWire: ThinkingWireKind.ReasoningEffort, ThinkingLevel: { Length: > 0 } level }
-            ? level
-            : null;
-        var wireTier = effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority }
-            ? "priority"
-            : null;
-        if (wireThinking is not null || wireTier is not null)
+        else
         {
-            options.AddPolicy(
-                new ModelRequestOptionsPolicy(wireThinking, wireTier),
-                PipelinePosition.BeforeTransport);
+            if (pilotHttp is not null)
+            {
+                options.Transport = new HttpClientPipelineTransport(pilotHttp);
+            }
+
+            if (Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out var customUri)
+                && customUri.Scheme == Uri.UriSchemeHttps
+                && customUri.Host.Equals("opencode.ai", StringComparison.OrdinalIgnoreCase))
+            {
+                var stableThread = threadId ?? "standalone-" + Guid.NewGuid().ToString("N");
+                options.AddPolicy(
+                    new OpenCodeGoHeadersPolicy(OpenCodeSession.ForThread(stableThread)),
+                    PipelinePosition.BeforeTransport);
+            }
+            else
+            {
+                options.AddPolicy(new DefaultUserAgentPolicy("Janus/1.0"), PipelinePosition.BeforeTransport);
+            }
         }
 
         var wireModel = effectiveOptions is { FastMode: true, FastModelId: { Length: > 0 } fastModel }
             ? fastModel
             : settings.Model;
+        var wireThinking = effectiveOptions is { ThinkingWire: ThinkingWireKind.ReasoningEffort, ThinkingLevel: { Length: > 0 } level }
+            ? level
+            : null;
+        var miniMaxThinking = effectiveOptions is { ThinkingWire: ThinkingWireKind.MiniMaxThinking }
+            && ModelCapabilityRegistry.IsDirectMiniMaxM3(wireModel, settings.BaseUrl)
+                ? effectiveOptions.ThinkingLevel switch
+                {
+                    "none" or "off" => "disabled",
+                    "high" => "adaptive",
+                    _ => null
+                }
+                : null;
+        var wireTier = effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority }
+            ? "priority"
+            : null;
+        if (wireThinking is not null || wireTier is not null || miniMaxThinking is not null)
+        {
+            options.AddPolicy(
+                new ModelRequestOptionsPolicy(wireThinking, wireTier, miniMaxThinking),
+                PipelinePosition.BeforeTransport);
+        }
 
         return new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
             .GetChatClient(wireModel)
@@ -151,7 +181,7 @@ public static class ChatClientFactory
             && string.Equals(providerId, pilot.Id, StringComparison.Ordinal)
             && !ProviderPilots.IsShadowed(resolution, pilot))
         {
-            if (model is null || !ProviderPilots.IsSupportedModel(pilot, model))
+            if (model is null || !ProviderPilots.IsConfiguredModel(resolution, pilot, model, out var configuredModel) || configuredModel is null)
             {
                 error = $"Model '{modelId}' is unavailable in the Host catalog.";
                 return false;
@@ -159,7 +189,7 @@ public static class ChatClientFactory
 
             if (ProviderPilots.TryResolve(resolution, pilot.Id, out settings, out var credentialError))
             {
-                settings = settings! with { Model = model };
+                settings = settings! with { Model = configuredModel.Id };
                 error = null;
                 return true;
             }
@@ -229,21 +259,45 @@ public static class ChatClientFactory
             {
                 var qualified = provider.Id + "/" + model.Id;
                 var display = string.IsNullOrWhiteSpace(model.Name) ? qualified : model.Name;
-                var caps = ModelCapabilityRegistry.Resolve(provider.Id, model.Id, model.Capabilities);
+                var caps = ModelCapabilityRegistry.Resolve(provider.Id, model.Id, model.Capabilities, provider.BaseUrl);
                 seen[qualified] = new ModelDescriptor(qualified, display, provider.Id, caps);
             }
         }
 
-        foreach (var qualified in ProviderPilots.AvailableModelIds(resolution))
+        foreach (var pilot in ProviderPilots.All)
         {
-            if (seen.ContainsKey(qualified))
+            if (ProviderPilots.IsShadowed(resolution, pilot) || ProviderPilots.ResolveKey(resolution, pilot) is null)
             {
                 continue;
             }
 
-            var (providerId, bareId) = SplitModel(qualified);
-            var caps = ModelCapabilityRegistry.Resolve(providerId, bareId ?? qualified);
-            seen[qualified] = new ModelDescriptor(qualified, qualified, providerId ?? "", caps);
+            foreach (var model in ProviderPilots.ConfiguredModels(resolution, pilot))
+            {
+                var qualified = pilot.Id + "/" + model.Id;
+                if (seen.ContainsKey(qualified))
+                {
+                    continue;
+                }
+
+                var display = string.IsNullOrWhiteSpace(model.Name) ? qualified : model.Name;
+                var caps = ResolvePilotCapabilities(resolution, pilot, model);
+                seen[qualified] = new ModelDescriptor(qualified, display, pilot.Id, caps);
+            }
+        }
+
+        var fallback = Resolve(resolution with { DiscoverModel = null });
+        if (fallback is { ProviderId: { } defaultProvider } && (fallback.IsCatalog || fallback.IsPilot))
+        {
+            if (fallback.IsCatalog && resolution.Catalog.Providers.TryGetValue(defaultProvider, out var provider))
+            {
+                defaultProvider = provider.Id;
+            }
+
+            var qualified = defaultProvider + "/" + fallback.Model;
+            if (seen.TryGetValue(qualified, out var descriptor) && descriptor.Id == qualified)
+            {
+                seen[qualified] = descriptor with { IsDefault = true };
+            }
         }
 
         return seen.Values.OrderBy(d => d.Id, StringComparer.Ordinal).ToArray();
@@ -253,20 +307,73 @@ public static class ChatClientFactory
     {
         if (string.IsNullOrWhiteSpace(modelId))
         {
-            var fallback = Resolve(resolution);
-            return fallback is null ? null : ModelCapabilityRegistry.Resolve(fallback.ProviderId, fallback.Model);
+            return Resolve(resolution) switch
+            {
+                null => null,
+                { IsCatalog: true } fallback => ResolveCapabilities(resolution, fallback.ProviderId, fallback.Model, fallback.BaseUrl),
+                { IsPilot: true } fallback => ResolvePilotCapabilities(resolution, fallback.ProviderId, fallback.Model),
+                var fallback => ModelCapabilityRegistry.Resolve(fallback.ProviderId, fallback.Model, null, fallback.BaseUrl)
+            };
         }
 
         var (providerId, model) = SplitModel(modelId);
-        if (providerId is not null
-            && resolution.Catalog.Providers.TryGetValue(providerId, out var provider)
-            && model is not null
-            && provider.Models.TryGetValue(model, out var registered))
+        if (providerId is null
+            && Resolve(resolution with { DiscoverModel = null }) is { IsPilot: true } pilot
+            && string.Equals(pilot.Model, modelId, StringComparison.Ordinal))
         {
-            return ModelCapabilityRegistry.Resolve(provider.Id, registered.Id, registered.Capabilities);
+            return ResolvePilotCapabilities(resolution, pilot.ProviderId, pilot.Model);
         }
 
-        return ModelCapabilityRegistry.Resolve(providerId, model ?? modelId);
+        return ResolveCapabilities(resolution, providerId, model ?? modelId);
+    }
+
+    private static ModelCapabilities ResolveCapabilities(
+        ProviderResolution resolution, string? providerId, string model, string? resolvedBaseUrl = null)
+    {
+        if (providerId is not null && resolution.Catalog.Providers.TryGetValue(providerId, out var provider))
+        {
+            provider.Models.TryGetValue(model, out var registered);
+            return ModelCapabilityRegistry.Resolve(provider.Id, registered?.Id ?? model, registered?.Capabilities, resolvedBaseUrl ?? provider.BaseUrl);
+        }
+
+        return providerId is not null
+            && ProviderPilots.TryGet(providerId, out var pilot)
+            && pilot is not null
+            && ProviderPilots.IsConfiguredModel(resolution, pilot, model, out var configuredModel)
+            ? ResolvePilotCapabilities(resolution, pilot, configuredModel!)
+            : ModelCapabilityRegistry.Resolve(providerId, model);
+    }
+
+    private static ModelCapabilities ResolvePilotCapabilities(ProviderResolution resolution, string? providerId, string model)
+    {
+        if (providerId is not null
+            && ProviderPilots.TryGet(providerId, out var pilot)
+            && pilot is not null
+            && ProviderPilots.IsConfiguredModel(resolution, pilot, model, out var configuredModel)
+            && configuredModel is not null)
+        {
+            return ResolvePilotCapabilities(resolution, pilot, configuredModel);
+        }
+
+        return ResolvePilotCapabilities(resolution, providerId, new ProviderModel(model, null), baseUrl: null);
+    }
+
+    private static ModelCapabilities ResolvePilotCapabilities(ProviderResolution resolution, ProviderPilot pilot, ProviderModel registered) =>
+        ResolvePilotCapabilities(resolution, pilot.Id, registered, pilot.BaseUrl);
+
+    private static ModelCapabilities ResolvePilotCapabilities(
+        ProviderResolution resolution, string? providerId, ProviderModel registered, string? baseUrl)
+    {
+        var overrides = registered.Capabilities;
+        if (overrides?.DefaultThinkingLevel is null
+            && resolution.Catalog.PilotThinkingDefaults.TryGetValue(providerId + "/" + registered.Id, out var defaultLevel))
+        {
+            overrides = overrides is null
+                ? new ModelCapabilityOverrides(DefaultThinkingLevel: defaultLevel)
+                : overrides with { DefaultThinkingLevel = defaultLevel };
+        }
+
+        return ModelCapabilityRegistry.Resolve(providerId, registered.Id, overrides, baseUrl);
     }
 
     public static ITurnEngine CreateModelTurnEngine(CompactSettings? compact = null) =>
@@ -406,16 +513,20 @@ public static class ChatClientFactory
             ?? definition.DefaultModel
             ?? definition.Models.Keys.FirstOrDefault()
             ?? Discover(resolution, baseUrl);
-        var key = ProviderCatalog.Expand(definition.ApiKey, resolution.Env)
-            ?? First(resolution, definition.EnvNames.ToArray())
+        var key = ResolveProviderCredential(resolution, definition, baseUrl)
             ?? (ProviderCatalog.IsLoopback(baseUrl) ? LocalApiKey : null);
         if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(model))
         {
             return null;
         }
 
-        return new ModelSettings(key, model, baseUrl, providerId);
+        return new ModelSettings(key, model, baseUrl, providerId) { IsCatalog = true };
     }
+
+    public static string? ResolveProviderCredential(ProviderResolution resolution, ProviderDefinition definition, string? baseUrl) =>
+        (definition.LocalCredentialId is { } id ? resolution.SavedProviderKey?.Invoke(id, baseUrl) : null)
+        ?? ProviderCatalog.Expand(definition.ApiKey, resolution.Env)
+        ?? First(resolution, definition.EnvNames.ToArray());
 
     private static string? Discover(ProviderResolution resolution, string? baseUrl) =>
         string.IsNullOrWhiteSpace(baseUrl) ? null : resolution.DiscoverModel?.Invoke(baseUrl);

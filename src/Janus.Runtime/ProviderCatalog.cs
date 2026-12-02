@@ -1,10 +1,18 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Janus.Runtime;
 
 public sealed record ProviderModel(string Id, string? Name, ModelCapabilityOverrides? Capabilities = null);
+
+public sealed record PilotModelCatalog(string? DefaultModel, IReadOnlyDictionary<string, ProviderModel> Models)
+{
+    public ProviderUsageOptions? Usage { get; init; }
+}
 
 public sealed record ProviderDefinition(
     string Id,
@@ -13,7 +21,13 @@ public sealed record ProviderDefinition(
     string? ApiKey,
     IReadOnlyList<string> EnvNames,
     string? DefaultModel,
-    IReadOnlyDictionary<string, ProviderModel> Models);
+    IReadOnlyDictionary<string, ProviderModel> Models)
+{
+    public string? Website { get; init; }
+    public string? Notes { get; init; }
+    public string? LocalCredentialId { get; init; }
+    public ProviderUsageOptions? Usage { get; init; }
+}
 
 public sealed record ProviderCatalog(
     string? Model,
@@ -21,6 +35,24 @@ public sealed record ProviderCatalog(
     IReadOnlyDictionary<string, ProviderDefinition> Providers)
 {
     public const string DefaultFileName = "providers.json";
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions UsageJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter<ProviderUsageKind>(JsonNamingPolicy.CamelCase) },
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+    private static readonly string[] ActiveProviderKeys = ["activeProvider", "active_provider", "model_provider"];
+
+    public IReadOnlyDictionary<string, string> PilotThinkingDefaults { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, PilotModelCatalog> PilotCatalogs { get; init; } =
+        new Dictionary<string, PilotModelCatalog>(StringComparer.OrdinalIgnoreCase);
 
     public IEnumerable<string> ModelIds =>
         Providers.Values.SelectMany(provider => provider.Models.Values.Select(model => provider.Id + "/" + model.Id));
@@ -46,16 +78,21 @@ public sealed record ProviderCatalog(
     public static ProviderCatalog Load(string? path = null, Func<string, string?>? env = null)
     {
         path ??= ResolvePath(env);
-        return File.Exists(path) ? Parse(File.ReadAllText(path)) : Empty;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return Parse(reader.ReadToEnd());
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return Empty;
+        }
     }
 
     public static ProviderCatalog Parse(string json)
     {
-        var node = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions
-        {
-            CommentHandling = JsonCommentHandling.Skip,
-            AllowTrailingCommas = true
-        });
+        var node = JsonNode.Parse(json, documentOptions: DocumentOptions);
         if (node is not JsonObject root)
         {
             return Empty;
@@ -67,7 +104,11 @@ public sealed record ProviderCatalog(
             ?? Text(root["model_provider"]);
         var providers = new Dictionary<string, ProviderDefinition>(StringComparer.OrdinalIgnoreCase);
         ReadProviders(root["providers"] ?? root["provider"], providers);
-        return new ProviderCatalog(model, active, providers);
+        return new ProviderCatalog(model, active, providers)
+        {
+            PilotThinkingDefaults = ReadPilotThinkingDefaults(root["pilotThinkingDefaults"]),
+            PilotCatalogs = ReadPilotCatalogs(root["pilotModels"])
+        };
     }
 
     public static string? DiscoverModel(string baseUrl)
@@ -113,6 +154,648 @@ public sealed record ProviderCatalog(
         }
 
         return null;
+    }
+
+    /// <summary>Creates a provider, or replaces the known fields of a previously loaded provider.</summary>
+    public static void SaveProvider(ProviderDefinition provider, ProviderDefinition? original, string? path = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider.Id);
+        if (original is null && provider.Id.Contains('/'))
+        {
+            throw new ArgumentException("A provider ID cannot contain a slash.", nameof(provider));
+        }
+
+        if (original is not null && !string.Equals(provider.Id, original.Id, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The provider ID cannot be changed.", nameof(provider));
+        }
+
+        var modelIds = ValidateModels(provider.Models);
+
+        EditCatalog(path, root =>
+        {
+            var providers = root["providers"] ?? root["provider"];
+            var entries = FindProviderEntries(providers, provider.Id);
+            var current = EnsureUnchanged(entries, original);
+            if (SameContent(provider, original))
+            {
+                return false;
+            }
+
+            if (current is null)
+            {
+                current = new JsonObject();
+                switch (providers)
+                {
+                    case JsonArray array:
+                        current["id"] = provider.Id;
+                        array.Add(current);
+                        break;
+                    case JsonObject map:
+                        map[provider.Id] = current;
+                        break;
+                    default:
+                        root["providers"] = new JsonObject { [provider.Id] = current };
+                        break;
+                }
+            }
+            else if (providers is JsonArray && Text(current["id"]) is null && provider.Name != original?.Name)
+            {
+                current["id"] = provider.Id;
+            }
+
+            if (original is { DefaultModel: { } oldDefault }
+                && provider.DefaultModel == oldDefault && original.Models.ContainsKey(oldDefault))
+            {
+                provider = provider with { DefaultModel = modelIds.GetValueOrDefault(oldDefault) ?? provider.Models.Keys.FirstOrDefault() };
+            }
+
+            var selectedModel = SelectedModel(root, provider.Id);
+            if (selectedModel is not null && original?.Models.ContainsKey(selectedModel) == true)
+            {
+                var replacement = modelIds.GetValueOrDefault(selectedModel) ?? provider.DefaultModel ?? provider.Models.Keys.FirstOrDefault();
+                if (replacement != selectedModel)
+                {
+                    Replace(root, "model", replacement is null ? null : JsonValue.Create(provider.Id + "/" + replacement));
+                }
+            }
+
+            WriteProvider(current, provider, original);
+            return true;
+        });
+    }
+
+    /// <summary>Removes the provider if its known fields have not changed since it was loaded.</summary>
+    public static void RemoveProvider(ProviderDefinition original, string? path = null)
+    {
+        EditCatalog(path, root =>
+        {
+            var providers = root["providers"] ?? root["provider"];
+            var entries = FindProviderEntries(providers, original.Id);
+            EnsureUnchanged(entries, original);
+
+            if (providers is JsonObject map)
+            {
+                foreach (var (id, _) in entries)
+                {
+                    map.Remove(id);
+                }
+            }
+            else if (providers is JsonArray array)
+            {
+                foreach (var (_, entry) in entries)
+                {
+                    array.Remove(entry);
+                }
+            }
+
+            if (SelectedModel(root, original.Id) is not null)
+            {
+                root.Remove("model");
+            }
+
+            foreach (var key in ActiveProviderKeys)
+            {
+                if (SameId(Text(root[key]), original.Id))
+                {
+                    root.Remove(key);
+                }
+            }
+
+            return true;
+        });
+    }
+
+    public static void SavePilotThinkingDefault(string modelId, string? level, string? path = null)
+    {
+        var pilot = ProviderPilots.All.FirstOrDefault(item =>
+            ProviderPilots.SupportedModels(item).Any(model => item.Id + "/" + model == modelId));
+        if (pilot is null)
+        {
+            throw new ArgumentException("Unknown built-in model.", nameof(modelId));
+        }
+
+        level = NonEmpty(level)?.ToLowerInvariant();
+        var capabilities = ModelCapabilityRegistry.Resolve(pilot.Id, modelId[(pilot.Id.Length + 1)..]);
+        if (level is not null && (capabilities.RequiresReasoningReplay || !capabilities.ThinkingLevels.Contains(level)))
+        {
+            throw new ArgumentException("The built-in model does not support this thinking level.", nameof(level));
+        }
+
+        EditCatalog(path, root =>
+        {
+            if (root["pilotThinkingDefaults"] is not (JsonObject or null))
+            {
+                throw new JsonException("Built-in model defaults must be a JSON object.");
+            }
+            var defaults = root["pilotThinkingDefaults"] as JsonObject ?? new JsonObject();
+            if (Text(defaults[modelId]) == level)
+            {
+                return false;
+            }
+
+            Replace(defaults, modelId, JsonValue.Create(level));
+            if (defaults.Count == 0)
+            {
+                root.Remove("pilotThinkingDefaults");
+            }
+            else if (defaults.Parent is null)
+            {
+                root["pilotThinkingDefaults"] = defaults;
+            }
+            return true;
+        });
+    }
+
+    private static IReadOnlyDictionary<string, string> ReadPilotThinkingDefaults(JsonNode? node)
+    {
+        var defaults = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (node is JsonObject values)
+        {
+            foreach (var (id, value) in values)
+            {
+                if (Text(value) is { } level && ModelCapabilityRegistry.IsCanonicalThinkingLevel(level))
+                {
+                    defaults[id] = level;
+                }
+            }
+        }
+        return defaults;
+    }
+
+    public static void SavePilotCatalog(
+        string pilotId,
+        string? defaultModel,
+        IReadOnlyDictionary<string, ProviderModel>? models,
+        string? path = null)
+    {
+        if (!ProviderPilots.TryGet(pilotId, out var pilot) || pilot is null)
+        {
+            throw new ArgumentException("Unknown built-in provider.", nameof(pilotId));
+        }
+
+        Dictionary<string, string>? modelIds = null;
+        string? normalizedDefault = null;
+        if (models is { Count: > 0 })
+        {
+            modelIds = ValidateModels(models);
+            normalizedDefault = NonEmpty(defaultModel) is { } trimmed && modelIds.TryGetValue(trimmed, out var exact)
+                ? exact
+                : null;
+        }
+
+        EditCatalog(path, root =>
+        {
+            if (root["pilotModels"] is not (JsonObject or null))
+            {
+                throw new JsonException("Built-in model catalogs must be a JSON object.");
+            }
+
+            var catalogs = root["pilotModels"] as JsonObject ?? new JsonObject();
+            var existingKeys = catalogs
+                .Where(pair => SameId(pair.Key, pilot.Id))
+                .Select(pair => pair.Key)
+                .ToArray();
+            var existingEntry = existingKeys.Length > 0 ? catalogs[existingKeys[^1]] as JsonObject : null;
+            var existingUsage = ReadUsage(existingEntry?["usage"]);
+
+            if (models is null || models.Count == 0)
+            {
+                if (existingKeys.Length == 0)
+                {
+                    return false;
+                }
+
+                if (existingEntry is null || existingUsage is null)
+                {
+                    foreach (var key in existingKeys)
+                    {
+                        catalogs.Remove(key);
+                    }
+
+                    if (catalogs.Count == 0)
+                    {
+                        root.Remove("pilotModels");
+                    }
+
+                    return true;
+                }
+
+                var hasModelOrModels = existingEntry.ContainsKey("model") || existingEntry.ContainsKey("models");
+                if (!hasModelOrModels && existingKeys.Length == 1 && existingKeys[0] == pilot.Id)
+                {
+                    return false;
+                }
+
+                var trimmedEntry = existingEntry.DeepClone() as JsonObject ?? new JsonObject();
+                trimmedEntry.Remove("model");
+                trimmedEntry.Remove("models");
+                foreach (var key in existingKeys)
+                {
+                    if (key != pilot.Id)
+                    {
+                        catalogs.Remove(key);
+                    }
+                }
+
+                catalogs[pilot.Id] = trimmedEntry;
+                return true;
+            }
+
+            var existingCatalog = existingEntry is null
+                ? null
+                : new PilotModelCatalog(Text(existingEntry["model"]), ReadModels(existingEntry["models"])) { Usage = existingUsage };
+            var nextCatalog = new PilotModelCatalog(normalizedDefault, models) { Usage = existingUsage };
+            if (existingKeys.Length == 1 && existingKeys[0] == pilot.Id && SameContent(existingCatalog, nextCatalog))
+            {
+                return false;
+            }
+
+            foreach (var key in existingKeys)
+            {
+                if (key != pilot.Id)
+                {
+                    catalogs.Remove(key);
+                }
+            }
+
+            var entry = existingEntry?.DeepClone() as JsonObject ?? new JsonObject();
+            Update(entry, "model", normalizedDefault, existingCatalog?.DefaultModel);
+            entry["models"] = WriteModelsMap(models, existingCatalog?.Models, existingEntry?["models"] as JsonObject);
+            catalogs[pilot.Id] = entry;
+            if (catalogs.Parent is null)
+            {
+                root["pilotModels"] = catalogs;
+            }
+
+            return true;
+        });
+    }
+
+    public static void SavePilotUsage(
+        string pilotId,
+        ProviderUsageOptions? usage,
+        string? path = null)
+    {
+        if (!ProviderPilots.TryGet(pilotId, out var pilot) || pilot is null)
+        {
+            throw new ArgumentException("Unknown built-in provider.", nameof(pilotId));
+        }
+
+        EditCatalog(path, root =>
+        {
+            if (root["pilotModels"] is not (JsonObject or null))
+            {
+                throw new JsonException("Built-in model catalogs must be a JSON object.");
+            }
+
+            var catalogs = root["pilotModels"] as JsonObject ?? new JsonObject();
+            var existingKeys = catalogs
+                .Where(pair => SameId(pair.Key, pilot.Id))
+                .Select(pair => pair.Key)
+                .ToArray();
+            var existingEntry = existingKeys.Length > 0 ? catalogs[existingKeys[^1]] as JsonObject : null;
+            var existingUsage = ReadUsage(existingEntry?["usage"]);
+            var nextNode = JsonSerializer.SerializeToNode(usage, UsageJsonOptions);
+            var existingNode = JsonSerializer.SerializeToNode(existingUsage, UsageJsonOptions);
+
+            if (JsonNode.DeepEquals(nextNode, existingNode)
+                && ((usage is null && existingKeys.Length == 0)
+                    || (existingKeys.Length == 1 && existingKeys[0] == pilot.Id)))
+            {
+                return false;
+            }
+
+            foreach (var key in existingKeys)
+            {
+                if (key != pilot.Id)
+                {
+                    catalogs.Remove(key);
+                }
+            }
+
+            var entry = existingEntry?.DeepClone() as JsonObject ?? new JsonObject();
+            Update(entry, "usage", nextNode, existingNode);
+            if (entry.Count == 0)
+            {
+                catalogs.Remove(pilot.Id);
+                if (catalogs.Count == 0)
+                {
+                    root.Remove("pilotModels");
+                }
+            }
+            else
+            {
+                catalogs[pilot.Id] = entry;
+                if (catalogs.Parent is null)
+                {
+                    root["pilotModels"] = catalogs;
+                }
+            }
+
+            return true;
+        });
+    }
+
+    private static Dictionary<string, string> ValidateModels(IReadOnlyDictionary<string, ProviderModel> models)
+    {
+        var modelIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, model) in models)
+        {
+            if (string.IsNullOrWhiteSpace(id) || id != model.Id || !modelIds.TryAdd(id, id))
+            {
+                throw new ArgumentException("The provider contains an invalid or duplicate model ID.", nameof(models));
+            }
+        }
+
+        return modelIds;
+    }
+
+    private static IReadOnlyDictionary<string, PilotModelCatalog> ReadPilotCatalogs(JsonNode? node)
+    {
+        var catalogs = new Dictionary<string, PilotModelCatalog>(StringComparer.OrdinalIgnoreCase);
+        if (node is not JsonObject values)
+        {
+            return catalogs;
+        }
+
+        foreach (var (id, value) in values)
+        {
+            if (ProviderPilots.TryGet(id, out var pilot) && pilot is not null && value is JsonObject obj)
+            {
+                catalogs[pilot.Id] = new PilotModelCatalog(Text(obj["model"]), ReadModels(obj["models"]))
+                {
+                    Usage = ReadUsage(obj["usage"])
+                };
+            }
+        }
+
+        return catalogs;
+    }
+
+    private static List<(string Id, JsonObject Entry)> FindProviderEntries(JsonNode? providers, string providerId)
+    {
+        var entries = new List<(string, JsonObject)>();
+        if (providers is JsonObject map)
+        {
+            foreach (var (id, value) in map)
+            {
+                if (SameId(id, providerId))
+                {
+                    if (value is not JsonObject entry)
+                    {
+                        throw new JsonException("The provider entry must be a JSON object.");
+                    }
+
+                    entries.Add((id, entry));
+                }
+            }
+        }
+        else if (providers is JsonArray array)
+        {
+            foreach (var entry in array.OfType<JsonObject>())
+            {
+                var id = Text(entry["id"]) ?? Text(entry["name"]);
+                if (id is not null && SameId(id, providerId))
+                {
+                    entries.Add((id, entry));
+                }
+            }
+        }
+        else if (providers is not null)
+        {
+            throw new JsonException("The provider list must be a JSON object or array.");
+        }
+
+        return entries;
+    }
+
+    private static JsonObject? EnsureUnchanged(List<(string Id, JsonObject Entry)> entries, ProviderDefinition? original)
+    {
+        var (id, entry) = entries.LastOrDefault();
+        var current = entry is null ? null : ParseDefinition(id, entry);
+        if (!SameContent(current, original))
+        {
+            throw new InvalidOperationException("The provider settings changed. Reload the provider and try again.");
+        }
+
+        return entry;
+    }
+
+    private static void EditCatalog(string? path, Func<JsonObject, bool> edit)
+    {
+        var fullPath = Path.GetFullPath(path ?? ResolvePath());
+        var lockPath = OperatingSystem.IsWindows() ? fullPath.ToUpperInvariant() : fullPath;
+        var lockHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lockPath)));
+        using var catalogLock = new Mutex(false, "Janus.ProviderCatalog." + lockHash);
+        try
+        {
+            if (!catalogLock.WaitOne(TimeSpan.FromSeconds(5)))
+            {
+                throw new IOException("The provider settings are in use.");
+            }
+        }
+        catch (AbandonedMutexException)
+        {
+            // The previous owner stopped before releasing the lock. Read the current file again.
+        }
+
+        try
+        {
+            var exists = File.Exists(fullPath);
+            var root = exists
+                ? JsonNode.Parse(File.ReadAllText(fullPath), documentOptions: DocumentOptions) as JsonObject
+                    ?? throw new JsonException("The provider settings must be a JSON object.")
+                : new JsonObject();
+            if (!edit(root))
+            {
+                return;
+            }
+
+            var directory = Path.GetDirectoryName(fullPath)!;
+            Directory.CreateDirectory(directory);
+            var tempPath = Path.Combine(directory, "." + Path.GetFileName(fullPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.WriteAllText(tempPath, root.ToJsonString(WriteOptions) + Environment.NewLine);
+                if (exists)
+                {
+                    File.Replace(tempPath, fullPath, destinationBackupFileName: null);
+                }
+                else
+                {
+                    File.Move(tempPath, fullPath);
+                }
+            }
+            finally
+            {
+                try { File.Delete(tempPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        finally
+        {
+            catalogLock.ReleaseMutex();
+        }
+    }
+
+    private static bool SameId(string? first, string? second) =>
+        string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
+
+    private static bool SameContent<T>(T first, T second) =>
+        JsonSerializer.Serialize(first) == JsonSerializer.Serialize(second);
+
+    private static string? SelectedModel(JsonObject root, string providerId)
+    {
+        var selected = Text(root["model"]);
+        var slash = selected?.IndexOf('/') ?? -1;
+        return slash > 0 && SameId(selected![..slash], providerId) ? selected[(slash + 1)..] : null;
+    }
+
+    private static void WriteProvider(JsonObject obj, ProviderDefinition provider, ProviderDefinition? original)
+    {
+        Update(obj, "name", provider.Name, original?.Name);
+        Update(obj, "website", provider.Website, original?.Website, "websiteUrl");
+        Update(obj, "notes", provider.Notes, original?.Notes);
+        Update(obj, "localCredentialId", provider.LocalCredentialId, original?.LocalCredentialId);
+        Update(obj, "usage",
+            JsonSerializer.SerializeToNode(provider.Usage, UsageJsonOptions),
+            JsonSerializer.SerializeToNode(original?.Usage, UsageJsonOptions));
+        Update(obj, "model", provider.DefaultModel, original?.DefaultModel);
+
+        if (Update(obj, "baseUrl", provider.BaseUrl, original?.BaseUrl, "baseURL", "base_url"))
+        {
+            RemoveNestedAliases(obj, "baseURL", "baseUrl");
+        }
+
+        if (Update(obj, "apiKey", provider.ApiKey, original?.ApiKey, "api_key"))
+        {
+            RemoveNestedAliases(obj, "apiKey");
+        }
+
+        if (!provider.EnvNames.SequenceEqual(original?.EnvNames ?? []))
+        {
+            Replace(obj, "env", provider.EnvNames.Count == 0 ? null : JsonSerializer.SerializeToNode(provider.EnvNames), "env_key", "envKey");
+        }
+
+        if (SameContent(provider.Models, original?.Models))
+        {
+            return;
+        }
+
+        obj["models"] = WriteModelsMap(provider.Models, original?.Models, obj["models"] as JsonObject);
+    }
+
+    private static JsonObject WriteModelsMap(
+        IReadOnlyDictionary<string, ProviderModel> nextModels,
+        IReadOnlyDictionary<string, ProviderModel>? priorModels,
+        JsonObject? existingJson)
+    {
+        var models = new JsonObject();
+        foreach (var (id, model) in nextModels)
+        {
+            ProviderModel? existing = null;
+            priorModels?.TryGetValue(id, out existing);
+            var rawModel = existing is null ? null : existingJson?[existing.Id];
+            if (existing is not null && SameContent(model, existing))
+            {
+                models[id] = rawModel?.DeepClone();
+                continue;
+            }
+
+            var modelEntry = rawModel?.DeepClone() as JsonObject ?? new JsonObject();
+            Update(modelEntry, "name", model.Name, rawModel is JsonObject ? existing?.Name : null);
+            WriteCapabilities(modelEntry, model.Capabilities, existing?.Capabilities);
+            models[id] = modelEntry;
+        }
+
+        return models;
+    }
+
+    private static void WriteCapabilities(JsonObject entry, ModelCapabilityOverrides? capabilities, ModelCapabilityOverrides? original)
+    {
+        var prior = original ?? new ModelCapabilityOverrides();
+        var next = capabilities ?? new ModelCapabilityOverrides();
+        Update(entry, "thinkingLevels", JsonSerializer.SerializeToNode(next.ThinkingLevels), JsonSerializer.SerializeToNode(prior.ThinkingLevels),
+            "reasoningLevels", "reasoning_levels");
+        Update(entry, "defaultThinkingLevel", next.DefaultThinkingLevel, prior.DefaultThinkingLevel, "defaultReasoningLevel");
+        Update(entry, "thinkingWire", next.ThinkingWire?.ToString(), prior.ThinkingWire?.ToString());
+        Update(entry, "requiresReasoningReplay", JsonValue.Create(next.RequiresReasoningReplay), JsonValue.Create(prior.RequiresReasoningReplay));
+        Update(entry, "maxOutputTokens", JsonValue.Create(next.MaxOutputTokens), JsonValue.Create(prior.MaxOutputTokens), "max_output_tokens");
+        Update(entry, "defaultContextWindow", JsonValue.Create(next.DefaultContextWindowTokens), JsonValue.Create(prior.DefaultContextWindowTokens),
+            "default_context_window");
+        Update(entry, "contextWindows", ContextWindowNodes(next.ContextWindows), ContextWindowNodes(prior.ContextWindows),
+            "context_windows", "contextWindow", "context_window");
+
+        if (next.FastSupported == prior.FastSupported && next.FastWire == prior.FastWire
+            && next.FastModelId == prior.FastModelId && next.FastHint == prior.FastHint)
+        {
+            return;
+        }
+
+        var fast = entry["fast"] as JsonObject ?? new JsonObject();
+        Replace(fast, "supported", JsonValue.Create(next.FastSupported));
+        Replace(fast, "wire", next.FastWire?.ToString(), "serviceTier", "service_tier");
+        Replace(fast, "fastModel", next.FastModelId, "fast_model");
+        Replace(fast, "hint", next.FastHint);
+        if (fast.Count == 0)
+        {
+            entry.Remove("fast");
+        }
+        else if (fast.Parent is null)
+        {
+            entry["fast"] = fast;
+        }
+    }
+
+    private static JsonNode? ContextWindowNodes(ContextWindowOption[]? windows) =>
+        windows is null ? null : JsonSerializer.SerializeToNode(windows.Select(option => new
+        {
+            tokens = option.Tokens,
+            label = option.Label,
+            hint = option.Hint
+        }));
+
+    private static void RemoveNestedAliases(JsonObject obj, params string[] keys)
+    {
+        foreach (var container in new[] { "options", "settings" })
+        {
+            if (obj[container] is JsonObject nested)
+            {
+                foreach (var key in keys)
+                {
+                    nested.Remove(key);
+                }
+            }
+        }
+    }
+
+    private static bool Update(JsonObject obj, string key, JsonNode? value, JsonNode? original, params string[] aliases)
+    {
+        if (JsonNode.DeepEquals(value, original))
+        {
+            return false;
+        }
+
+        Replace(obj, key, value, aliases);
+        return true;
+    }
+
+    private static void Replace(JsonObject obj, string key, JsonNode? value, params string[] aliases)
+    {
+        foreach (var alias in aliases)
+        {
+            obj.Remove(alias);
+        }
+
+        if (value is null)
+        {
+            obj.Remove(key);
+        }
+        else
+        {
+            obj[key] = value;
+        }
     }
 
     public static bool IsLoopback(string? baseUrl) =>
@@ -248,7 +931,37 @@ public sealed record ProviderCatalog(
                 ?? Text(settings?["apiKey"]),
             ReadEnv(obj["env"] ?? obj["env_key"] ?? obj["envKey"]),
             Text(obj["model"]),
-            models);
+            models)
+        {
+            Website = Text(obj["website"]) ?? Text(obj["websiteUrl"]),
+            Notes = Text(obj["notes"]),
+            LocalCredentialId = Text(obj["localCredentialId"]),
+            Usage = ReadUsage(obj["usage"])
+        };
+    }
+
+    private static ProviderUsageOptions? ReadUsage(JsonNode? node)
+    {
+        if (node is not JsonObject obj)
+        {
+            return null;
+        }
+
+        try
+        {
+            var options = obj.Deserialize<ProviderUsageOptions>(UsageJsonOptions);
+            if (options is null || !Enum.IsDefined(options.Kind)
+                || options.Fields?.Any(field =>
+                    field is null || string.IsNullOrWhiteSpace(field.Label) || !ProviderUsageQuery.IsValidPath(field.Path)) == true)
+            {
+                return null;
+            }
+            return options;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static IReadOnlyList<string> ReadEnv(JsonNode? node)
@@ -293,6 +1006,8 @@ public sealed record ProviderCatalog(
     {
         var thinkingLevels = ReadStringArray(model["thinkingLevels"] ?? model["reasoningLevels"] ?? model["reasoning_levels"]);
         var defaultThinkingLevel = Text(model["defaultThinkingLevel"] ?? model["defaultReasoningLevel"]);
+        var thinkingWire = ReadEnum<ThinkingWireKind>(model["thinkingWire"]);
+        var requiresReasoningReplay = ReadBool(model["requiresReasoningReplay"]);
         var maxOutputTokens = PositiveInt(model["maxOutputTokens"] ?? model["max_output_tokens"]);
         var defaultContextWindow = PositiveInt(model["defaultContextWindow"] ?? model["default_context_window"]);
         var contextWindows = ReadContextWindows(model["contextWindows"] ?? model["context_windows"], model["contextWindow"] ?? model["context_window"]);
@@ -327,10 +1042,14 @@ public sealed record ProviderCatalog(
                 fastSupported ??= true;
                 fastWire = FastWireKind.ServiceTierPriority;
             }
+
+            fastWire = ReadEnum<FastWireKind>(fastObj["wire"]) ?? fastWire;
         }
 
         if (thinkingLevels is null
             && defaultThinkingLevel is null
+            && thinkingWire is null
+            && requiresReasoningReplay is null
             && maxOutputTokens is null
             && defaultContextWindow is null
             && contextWindows is null
@@ -345,6 +1064,8 @@ public sealed record ProviderCatalog(
         return new ModelCapabilityOverrides(
             ThinkingLevels: thinkingLevels,
             DefaultThinkingLevel: defaultThinkingLevel,
+            ThinkingWire: thinkingWire,
+            RequiresReasoningReplay: requiresReasoningReplay,
             DefaultContextWindowTokens: defaultContextWindow,
             MaxOutputTokens: maxOutputTokens,
             ContextWindows: contextWindows,
@@ -398,6 +1119,12 @@ public sealed record ProviderCatalog(
     private static int? PositiveInt(JsonNode? node) =>
         node is JsonValue val && val.TryGetValue<int>(out var n) && n > 0 ? n : null;
 
+    private static bool? ReadBool(JsonNode? node) =>
+        node is JsonValue val && val.TryGetValue<bool>(out var flag) ? flag : null;
+
+    private static T? ReadEnum<T>(JsonNode? node) where T : struct, Enum =>
+        Enum.TryParse<T>(Text(node), ignoreCase: true, out var value) && Enum.IsDefined(value) ? value : null;
+
     private static string? Text(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? NonEmpty(text) : null;
 
@@ -414,12 +1141,17 @@ public sealed record ProviderResolution(
     Func<string, string?>? DiscoverModel = null,
     Func<string, string?>? SavedPilotKey = null)
 {
+    public Func<string, string?, string?>? SavedProviderKey { get; init; }
+
     public static ProviderResolution FromProcess(ProviderCatalog? catalog = null) =>
-        new(
+        new ProviderResolution(
             Environment.GetEnvironmentVariable,
             catalog ?? ProviderCatalog.Load(),
             ProviderCatalog.DiscoverModel,
-            PilotKeyStore.Read);
+            PilotKeyStore.Read)
+        {
+            SavedProviderKey = ProviderCredentialStore.Read
+        };
 
     public static ProviderResolution Isolated(IReadOnlyDictionary<string, string?> env, ProviderCatalog? catalog = null)
     {

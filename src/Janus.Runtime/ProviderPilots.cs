@@ -74,6 +74,38 @@ public static class ProviderPilots
     public static bool IsSupportedModel(ProviderPilot pilot, string model) =>
         SupportedModels(pilot).Any(item => string.Equals(item, model, StringComparison.Ordinal));
 
+    public static IReadOnlyList<ProviderModel> ConfiguredModels(ProviderResolution resolution, ProviderPilot pilot) =>
+        resolution.Catalog.PilotCatalogs.TryGetValue(pilot.Id, out var custom) && custom.Models.Count > 0
+            ? custom.Models.Values.ToArray()
+            : SupportedModels(pilot).Select(id => new ProviderModel(id, null)).ToArray();
+
+    public static string DefaultModel(ProviderResolution resolution, ProviderPilot pilot)
+    {
+        if (resolution.Catalog.PilotCatalogs.TryGetValue(pilot.Id, out var custom) && custom.Models.Count > 0)
+        {
+            if (custom.DefaultModel is { } configured
+                && custom.Models.Values.FirstOrDefault(m => string.Equals(m.Id, configured, StringComparison.Ordinal)) is { } match)
+            {
+                return match.Id;
+            }
+
+            return custom.Models.Values.First().Id;
+        }
+
+        return pilot.Model;
+    }
+
+    public static bool IsConfiguredModel(
+        ProviderResolution resolution,
+        ProviderPilot pilot,
+        string model,
+        out ProviderModel? registered)
+    {
+        registered = ConfiguredModels(resolution, pilot)
+            .FirstOrDefault(item => string.Equals(item.Id, model, StringComparison.Ordinal));
+        return registered is not null;
+    }
+
     public static bool IsShadowed(ProviderResolution resolution, ProviderPilot pilot) =>
         resolution.Catalog.Providers.ContainsKey(pilot.Id);
 
@@ -87,7 +119,7 @@ public static class ProviderPilots
             var env = resolution.Env(pilot.EnvName);
             return new ProviderPilotStatus(
                 pilot,
-                QualifiedModelId(pilot),
+                pilot.Id + "/" + DefaultModel(resolution, pilot),
                 IsShadowed(resolution, pilot),
                 !string.IsNullOrWhiteSpace(saved),
                 !string.IsNullOrWhiteSpace(env),
@@ -120,7 +152,7 @@ public static class ProviderPilots
             return false;
         }
 
-        settings = new ModelSettings(key, pilot.Model, pilot.BaseUrl, pilot.Id) { IsPilot = true };
+        settings = new ModelSettings(key, DefaultModel(resolution, pilot), pilot.BaseUrl, pilot.Id) { IsPilot = true };
         error = null;
         return true;
     }
@@ -142,9 +174,9 @@ public static class ProviderPilots
         {
             if (!IsShadowed(resolution, pilot) && ResolveKey(resolution, pilot) is not null)
             {
-                foreach (var model in SupportedModels(pilot))
+                foreach (var model in ConfiguredModels(resolution, pilot))
                 {
-                    yield return pilot.Id + "/" + model;
+                    yield return pilot.Id + "/" + model.Id;
                 }
             }
         }

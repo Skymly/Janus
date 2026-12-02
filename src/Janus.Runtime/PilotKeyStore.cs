@@ -45,7 +45,12 @@ public static class PilotKeyStore
 
     internal static string? Read(string root, string id)
     {
-        if (!OperatingSystem.IsWindows() || !TryPath(root, id, out var path) || !File.Exists(path))
+        return TryPath(root, id, out var path) ? ReadProtected(path, Entropy(id)) : null;
+    }
+
+    internal static string? ReadProtected(string path, byte[] entropy)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(path))
         {
             return null;
         }
@@ -53,10 +58,16 @@ public static class PilotKeyStore
         try
         {
             var encrypted = File.ReadAllBytes(path);
-            var plain = ProtectedData.Unprotect(encrypted, Entropy(id), DataProtectionScope.CurrentUser);
-            var key = Encoding.UTF8.GetString(plain);
-            CryptographicOperations.ZeroMemory(plain);
-            return IsValidKey(key) ? key : null;
+            var plain = ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser);
+            try
+            {
+                var key = Encoding.UTF8.GetString(plain);
+                return IsValidKey(key) ? key : null;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
         }
         catch
         {
@@ -76,6 +87,12 @@ public static class PilotKeyStore
             return false;
         }
 
+        return TrySaveProtected(path, Entropy(id), key, out error);
+    }
+
+    internal static bool TrySaveProtected(string path, byte[] entropy, string key, out string? error)
+    {
+        error = null;
         if (!OperatingSystem.IsWindows())
         {
             error = "当前系统不支持 Janus 本机密钥保管；请使用对应的环境变量。";
@@ -92,10 +109,16 @@ public static class PilotKeyStore
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var encrypted = ProtectedData.Protect(
-                Encoding.UTF8.GetBytes(key.Trim()),
-                Entropy(id),
-                DataProtectionScope.CurrentUser);
+            var plain = Encoding.UTF8.GetBytes(key);
+            byte[] encrypted;
+            try
+            {
+                encrypted = ProtectedData.Protect(plain, entropy, DataProtectionScope.CurrentUser);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
             File.WriteAllBytes(temp, encrypted);
             File.Move(temp, path, overwrite: true);
             return true;
@@ -132,6 +155,12 @@ public static class PilotKeyStore
             return false;
         }
 
+        return TryForgetProtected(path, out error);
+    }
+
+    internal static bool TryForgetProtected(string path, out string? error)
+    {
+        error = null;
         try
         {
             if (File.Exists(path))

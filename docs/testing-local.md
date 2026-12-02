@@ -6,6 +6,12 @@ Janus real-model checks stay on the developer machine. They must not run in CI a
 
 OpenCode-style / CC Switch-style named providers live in `%AppData%\Janus\providers.json` (`JANUS_PROVIDERS_PATH` overrides). Comments and trailing commas are allowed. `provider` is an alias for `providers`.
 
+The desktop provider editor writes formatted JSON when a configuration changes, which removes JSONC comments and trailing commas. Keys entered in the Windows editor are encrypted with DPAPI and bound to the API base address. The catalog stores a `localCredentialId` reference.
+
+Set a model's `defaultThinkingLevel` to one of its supported levels. A Thread's explicit selection takes precedence. Defaults for supported built-in models live under the top-level `pilotThinkingDefaults` map, keyed by the qualified model ID. Built-in pilots (`openai`, `deepseek`, `opencode-go`) can also customize their active model list, display names, context windows, thinking levels, and default model under the top-level `pilotModels` map (keyed by pilot ID with `model` and `models`).
+
+The editor recognizes the official DeepSeek, OpenCode Go, and OpenRouter usage APIs. OpenRouter credits use `OPENROUTER_MANAGEMENT_KEY` or a separately saved management key. A custom usage query can specify `{"kind":"custom","url":"https://llm.acme.example/usage","envName":"ACME_USAGE_KEY","fields":[{"label":"Remaining","path":"/data/remaining","unit":"USD"}]}` in a provider's `usage` field. The usage key is separate from the inference key. Set `"usage": {"kind":"disabled"}` to turn off automatic usage queries for an individual provider.
+
 ```json
 {
   "model": "lmstudio/your-local-model",

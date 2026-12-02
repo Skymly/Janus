@@ -4,7 +4,8 @@ public enum ThinkingWireKind
 {
     None,
     ReasoningEffort,
-    DeepSeekThinking
+    DeepSeekThinking,
+    MiniMaxThinking
 }
 
 public enum FastWireKind
@@ -46,7 +47,10 @@ public sealed record ModelDescriptor(
     string Id,
     string DisplayName,
     string ProviderId,
-    ModelCapabilities Capabilities);
+    ModelCapabilities Capabilities)
+{
+    public bool IsDefault { get; init; }
+}
 
 public sealed record ModelOptions(
     string? ThinkingLevel = null,
@@ -110,11 +114,29 @@ public static class ModelCapabilityRegistry
     }
 
     public static ModelCapabilities Resolve(string? providerId, string modelId, ModelCapabilityOverrides? overrides = null)
+        => Resolve(providerId, modelId, overrides, baseUrl: null);
+
+    public static ModelCapabilities Resolve(string? providerId, string modelId, ModelCapabilityOverrides? overrides, string? baseUrl)
     {
         var bare = BareModelId(modelId);
-        var baseline = MatchPreset(bare);
+        var isDirectMiniMaxEndpoint = IsDirectMiniMaxEndpoint(baseUrl);
+        var baseline = MatchPreset(bare, IsDirectMiniMaxM3(modelId, baseUrl), isDirectMiniMaxEndpoint);
         return ApplyOverrides(baseline, overrides);
     }
+
+    internal static bool IsDirectMiniMaxM3(string modelId, string? baseUrl) =>
+        string.Equals(modelId, ChatClientFactory.MiniMaxModel, StringComparison.OrdinalIgnoreCase)
+        && IsDirectMiniMaxEndpoint(baseUrl);
+
+    internal static bool IsDirectMiniMaxEndpoint(string? baseUrl) =>
+        Uri.TryCreate(baseUrl, UriKind.Absolute, out var endpoint)
+        && endpoint.Scheme == Uri.UriSchemeHttps
+        && endpoint.IsDefaultPort
+        && endpoint.IdnHost is "api.minimax.cn" or "api.minimax.io" or "api.minimaxi.com"
+        && endpoint.AbsolutePath.TrimEnd('/') == "/v1"
+        && string.IsNullOrEmpty(endpoint.UserInfo)
+        && string.IsNullOrEmpty(endpoint.Query)
+        && string.IsNullOrEmpty(endpoint.Fragment);
 
     public static EffectiveModelOptions ResolveEffective(ModelOptions? requested, ModelCapabilities caps)
     {
@@ -134,8 +156,24 @@ public static class ModelCapabilityRegistry
             caps.FastWire);
     }
 
-    private static ModelCapabilities MatchPreset(string bareModelId)
+    private static ModelCapabilities MatchPreset(string bareModelId, bool isDirectMiniMaxM3, bool isDirectMiniMaxEndpoint)
     {
+        if (isDirectMiniMaxM3)
+        {
+            return new ModelCapabilities(
+                ThinkingLevels: ["none", "high"],
+                DefaultThinkingLevel: "high",
+                ThinkingWire: ThinkingWireKind.MiniMaxThinking,
+                RequiresReasoningReplay: false,
+                DefaultContextWindowTokens: 1_000_000,
+                MaxOutputTokens: 0,
+                ContextWindows: [new ContextWindowOption(1_000_000, "1M")],
+                FastSupported: false,
+                FastWire: FastWireKind.None,
+                FastModelId: null,
+                FastHint: null);
+        }
+
         if (bareModelId.StartsWith("gpt-5.4-mini", StringComparison.OrdinalIgnoreCase))
         {
             return new ModelCapabilities(
@@ -327,6 +365,59 @@ public static class ModelCapabilityRegistry
                 FastHint: null);
         }
 
+        if (!isDirectMiniMaxEndpoint && bareModelId.StartsWith("minimax-m3.1-flash", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_000_000, 131_072, ["low", "medium", "high", "xhigh", "max"], ThinkingWireKind.ReasoningEffort);
+        }
+
+        if (bareModelId.StartsWith("glm-5", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_000_000, 128_000, ["low", "medium", "high"], ThinkingWireKind.ReasoningEffort);
+        }
+
+        if (bareModelId.StartsWith("glm-4.7", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("glm-4.6", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("glm-4.5", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(200_000, 65_536);
+        }
+
+        if (bareModelId.StartsWith("kimi-k3", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_048_576, 131_072, ["low", "medium", "high", "max"], ThinkingWireKind.ReasoningEffort);
+        }
+
+        if (bareModelId.StartsWith("kimi-k2", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(262_144, 65_536);
+        }
+
+        if (bareModelId.StartsWith("qwen4", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("qwen3.8", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("qwen3.7", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("qwen3-coder", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("qwen3.5", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_000_000, 131_072);
+        }
+
+        if (bareModelId.StartsWith("mimo-v2", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_048_576, 131_072);
+        }
+
+        if (bareModelId.StartsWith("step-5", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("longcat-2", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_000_000, 65_536);
+        }
+
+        if (bareModelId.StartsWith("doubao-seed-2", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("doubao-seed-code", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(256_000, 65_536);
+        }
+
         return new ModelCapabilities(
             ThinkingLevels: [],
             DefaultThinkingLevel: null,
@@ -341,6 +432,24 @@ public static class ModelCapabilityRegistry
             FastHint: null);
     }
 
+    private static ModelCapabilities StaticCapabilities(
+        int contextTokens,
+        int maxOutputTokens,
+        string[]? thinkingLevels = null,
+        ThinkingWireKind thinkingWire = ThinkingWireKind.None) =>
+        new(
+            ThinkingLevels: thinkingLevels ?? [],
+            DefaultThinkingLevel: null,
+            ThinkingWire: thinkingWire,
+            RequiresReasoningReplay: false,
+            DefaultContextWindowTokens: contextTokens,
+            MaxOutputTokens: maxOutputTokens,
+            ContextWindows: [new ContextWindowOption(contextTokens, FormatTokens(contextTokens))],
+            FastSupported: false,
+            FastWire: FastWireKind.None,
+            FastModelId: null,
+            FastHint: null);
+
     private static ModelCapabilities ApplyOverrides(ModelCapabilities baseline, ModelCapabilityOverrides? overrides)
     {
         if (overrides is null)
@@ -348,19 +457,29 @@ public static class ModelCapabilityRegistry
             return baseline;
         }
 
-        var thinkingLevels = overrides.ThinkingLevels is { Length: > 0 } customLevels
+        var isNativeMiniMax = baseline.ThinkingWire == ThinkingWireKind.MiniMaxThinking;
+        var useBaselineThinking = isNativeMiniMax || overrides.ThinkingWire == ThinkingWireKind.MiniMaxThinking;
+        var thinkingLevels = !useBaselineThinking && overrides.ThinkingLevels is { Length: > 0 } customLevels
             ? customLevels.Where(IsCanonicalThinkingLevel).Select(l => l.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
             : baseline.ThinkingLevels;
-        var thinkingWire = overrides.ThinkingWire
-            ?? (thinkingLevels.Length > 0 && baseline.ThinkingWire == ThinkingWireKind.None
+        var thinkingWire = useBaselineThinking
+            ? baseline.ThinkingWire
+            : overrides.ThinkingWire ?? (thinkingLevels.Length > 0 && baseline.ThinkingWire == ThinkingWireKind.None
                 ? ThinkingWireKind.ReasoningEffort
                 : baseline.ThinkingWire);
-        var defaultThinking = overrides.DefaultThinkingLevel is not null
-            ? (thinkingLevels.FirstOrDefault(l => string.Equals(l, overrides.DefaultThinkingLevel.Trim(), StringComparison.OrdinalIgnoreCase)) ?? thinkingLevels.FirstOrDefault())
-            : (baseline.DefaultThinkingLevel is not null && thinkingLevels.Contains(baseline.DefaultThinkingLevel, StringComparer.OrdinalIgnoreCase)
-                ? baseline.DefaultThinkingLevel
-                : thinkingLevels.FirstOrDefault());
-        var requiresReplay = overrides.RequiresReasoningReplay ?? baseline.RequiresReasoningReplay;
+        var configuredDefault = overrides.DefaultThinkingLevel?.Trim();
+        if (isNativeMiniMax && string.Equals(configuredDefault, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            configuredDefault = "none";
+        }
+
+        var defaultThinking = thinkingLevels.FirstOrDefault(level =>
+                string.Equals(level, configuredDefault, StringComparison.OrdinalIgnoreCase))
+            ?? thinkingLevels.FirstOrDefault(level =>
+                string.Equals(level, baseline.DefaultThinkingLevel, StringComparison.OrdinalIgnoreCase));
+        var requiresReplay = useBaselineThinking
+            ? baseline.RequiresReasoningReplay
+            : overrides.RequiresReasoningReplay ?? baseline.RequiresReasoningReplay;
 
         var contextWindows = overrides.ContextWindows is { Length: > 0 } customWindows
             ? customWindows
@@ -415,7 +534,7 @@ public static class ModelCapabilityRegistry
 
         if (string.IsNullOrWhiteSpace(requested))
         {
-            return caps.DefaultThinkingLevel ?? caps.ThinkingLevels[0];
+            return caps.DefaultThinkingLevel;
         }
 
         var trimmed = requested.Trim();

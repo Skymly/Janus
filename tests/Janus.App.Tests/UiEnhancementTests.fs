@@ -332,6 +332,11 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
         Assert.Equal(Some 500_000, (requireThread threadId harness.Host).ContextWindowTokens)
         model <- fst (update (ToggleFastMode threadId) model)
         Assert.Equal(Some true, (requireThread threadId harness.Host).FastMode)
+        model <- fst (update (ResetThinkingLevel threadId) model)
+        let reset = requireThread threadId harness.Host
+        Assert.Equal(None, reset.ThinkingLevel)
+        Assert.Equal(Some 500_000, reset.ContextWindowTokens)
+        Assert.Equal(Some true, reset.FastMode)
         view model ignore |> ignore
     }
 
@@ -666,3 +671,127 @@ let railShortcutsFollowWorkspaceOrderVisibilityAndRecentWithoutDuplicates () =
         Assert.Equal(None, reset.WorkspaceFilter)
         Assert.False((requireThread second harness.Host).Archived)
     }
+
+[<Fact>]
+let providerPresetsAndEditorModelHelpersBehaveLikeCcSwitch () =
+    let openCode = ProviderPresets.search "opencode" None
+    let preset = Assert.Single(openCode)
+    Assert.Equal("opencode", preset.Id)
+    Assert.Equal(2, preset.Variants.Length)
+    Assert.Equal(Some "opencode-go", preset.Variants[0].PilotId)
+    Assert.Equal(None, preset.Variants[1].PilotId)
+    Assert.True(preset.Variants[0].Models.Length >= 5)
+
+    let pilotMatch = ProviderPresets.findByPilotId "opencode-go"
+    Assert.True(pilotMatch.IsSome)
+
+    let counts = ProviderPresets.countByCategory null
+    Assert.Equal(ProviderPresets.categories.Length, counts.Length)
+    Assert.True((counts |> List.sumBy snd) = ProviderPresets.all.Length)
+
+    let occupied = System.Collections.Generic.HashSet<string>([ "opencode-zen" ], StringComparer.OrdinalIgnoreCase)
+    Assert.Equal("opencode-zen-2", ProviderPresets.suggestProviderId "OpenCode Zen" occupied)
+
+    Assert.Equal("未设置", ProviderEditor.formatReasoningLevelsLabel [||] None false)
+    Assert.Equal("不可配置", ProviderEditor.formatReasoningLevelsLabel [| "low" |] None true)
+    Assert.Equal("low, high, max · 默认 high", ProviderEditor.formatReasoningLevelsLabel [| "low"; "high"; "max" |] (Some "high") false)
+
+    let discoveredGlm =
+        ProviderModel(
+            "glm-5.3",
+            "GLM 5.3 Remote",
+            ModelCapabilityOverrides(
+                ThinkingLevels = [| "low"; "high"; "max" |],
+                DefaultContextWindowTokens = Nullable 1_000_000,
+                ContextWindows = [| ContextWindowOption(1_000_000, "1M") |]))
+    let resolved = ProviderEditor.resolveRowMetadata "opencode-go" "https://opencode.ai/inference/go/openai/v1" (Map.ofList [ "glm-5.3", discoveredGlm ]) preset.Variants[0].Models "glm-5.3"
+    Assert.Equal("GLM 5.3 Remote", resolved.Name)
+    let resolvedCaps = match resolved.Capabilities with Null -> failwith "Expected capabilities" | NonNull caps -> caps
+    Assert.Equal<string seq>([| "low"; "high"; "max" |], match resolvedCaps.ThinkingLevels with Null -> [||] | NonNull arr -> arr)
+    Assert.Equal(Nullable 1_000_000, resolvedCaps.DefaultContextWindowTokens)
+
+    let current =
+        [ ProviderModel("glm-5.3", "Custom GLM Name", null)
+          ProviderModel("hy3", "Hy3", null) ]
+    let fetched =
+        [| discoveredGlm
+           ProviderModel("kimi-k3.1-pro", "Kimi K3.1 Pro", null) |]
+    let updated = ProviderEditor.applyPickerSelection current fetched (set [ "glm-5.3"; "kimi-k3.1-pro" ])
+    Assert.Equal<string list>([ "glm-5.3"; "kimi-k3.1-pro" ], updated |> List.map (fun m -> m.Id))
+    Assert.Equal("Custom GLM Name", updated[0].Name)
+    let updatedCaps = match updated[0].Capabilities with Null -> failwith "Expected capabilities" | NonNull caps -> caps
+    Assert.Equal<string seq>([| "low"; "high"; "max" |], match updatedCaps.ThinkingLevels with Null -> [||] | NonNull arr -> arr)
+    Assert.Equal("Kimi K3.1 Pro", updated[1].Name)
+
+[<Fact>]
+let inlineUsageFormattingShowsBalancesRemainingQuotasResetCountdownsAndErrors () =
+    let now = DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero)
+    Assert.Equal(Some "18天12h", ProviderUsageView.formatResetCountdown now (now.AddDays(18.).AddHours(12.)))
+    Assert.Equal(Some "2h15m", ProviderUsageView.formatResetCountdown now (now.AddHours(2.).AddMinutes(15.)))
+    Assert.Equal(Some "5m", ProviderUsageView.formatResetCountdown now (now.AddMinutes(4.2)))
+    Assert.Equal(None, ProviderUsageView.formatResetCountdown now (now.AddMinutes(-1.)))
+
+    let openCodeOpts = ProviderUsageOptions(ProviderUsageKind.OpenCodeGoUsage)
+    let openCodeResult =
+        ProviderUsageResult(
+            true,
+            "已更新用量。",
+            [| ProviderUsageRow("5 小时", "30% 已用", "有可用额度", Nullable(now.AddHours(2.).AddMinutes(10.)))
+               ProviderUsageRow("本周", "0% 已用", "有可用额度", Nullable(now.AddDays(3.).AddHours(4.)))
+               ProviderUsageRow("本月", "95% 已用", "有可用额度", Nullable(now.AddDays(18.).AddHours(12.))) |])
+    let goSummary = ProviderUsageView.formatInlineUsage now openCodeOpts openCodeResult
+    Assert.False(goSummary.IsError)
+    Assert.Equal(2, goSummary.Lines.Length)
+    Assert.Equal("5 小时剩余 70%", goSummary.Lines[0].Segments |> List.map (fun s -> s.Text) |> String.concat "")
+    Assert.Equal(ProviderUsageView.Healthy, goSummary.Lines[0].Segments[1].Tone)
+    Assert.Equal(Some "⏱ 2h10m", goSummary.Lines[0].ResetHint)
+    Assert.Equal("每周 100% · 每月 5%", goSummary.Lines[1].Segments |> List.map (fun s -> s.Text) |> String.concat "")
+    Assert.Equal(ProviderUsageView.Healthy, goSummary.Lines[1].Segments[1].Tone)
+    Assert.Equal(ProviderUsageView.Danger, goSummary.Lines[1].Segments[3].Tone)
+    Assert.Equal(Some "⏱ 18天12h", goSummary.Lines[1].ResetHint)
+    Assert.Contains("剩余 70%", goSummary.Tooltip)
+    Assert.Contains("重置时间", goSummary.Tooltip)
+
+    let deepSeekOpts = ProviderUsageOptions(ProviderUsageKind.DeepSeekBalance)
+    let deepSeekResult =
+        ProviderUsageResult(
+            true,
+            "DeepSeek 账户可调用 API。",
+            [| ProviderUsageRow("可用余额", "5.95 CNY")
+               ProviderUsageRow("赠送余额", "0.00 CNY") |])
+    let dsSummary = ProviderUsageView.formatInlineUsage now deepSeekOpts deepSeekResult
+    Assert.Single(dsSummary.Lines) |> ignore
+    Assert.Equal("余额 5.95 CNY", dsSummary.Lines[0].Segments |> List.map (fun s -> s.Text) |> String.concat "")
+    Assert.Equal(ProviderUsageView.Healthy, dsSummary.Lines[0].Segments[1].Tone)
+    Assert.Contains("赠送余额: 0.00 CNY", dsSummary.Tooltip)
+
+    let routerOpts = ProviderUsageOptions(ProviderUsageKind.OpenRouterCredits)
+    let routerResult =
+        ProviderUsageResult(
+            true,
+            "已更新用量。",
+            [| ProviderUsageRow("剩余额度", "74.75 USD")
+               ProviderUsageRow("累计购买", "100.00 USD") |])
+    let orSummary = ProviderUsageView.formatInlineUsage now routerOpts routerResult
+    Assert.Equal("余额 74.75 USD", orSummary.Lines[0].Segments |> List.map (fun s -> s.Text) |> String.concat "")
+    Assert.Contains("累计购买: 100.00 USD", orSummary.Tooltip)
+
+    let failedSummary =
+        ProviderUsageView.formatInlineUsage now deepSeekOpts (ProviderUsageResult(false, "用量接口返回 HTTP 404。", [||]))
+    Assert.True(failedSummary.IsError)
+    Assert.Equal("额度查询失败", failedSummary.Lines[0].Segments[0].Text)
+    Assert.Equal(ProviderUsageView.Danger, failedSummary.Lines[0].Segments[0].Tone)
+    Assert.Equal("用量接口返回 HTTP 404。", failedSummary.Lines[1].Segments[0].Text)
+    Assert.Equal(ProviderUsageView.Muted, failedSummary.Lines[1].Segments[0].Tone)
+
+    let customOpts =
+        ProviderUsageOptions(
+            ProviderUsageKind.Custom,
+            "https://usage.example/api",
+            Fields = [| ProviderUsageField("Credits", "/credits", "USD") |])
+    let customSummary =
+        ProviderUsageView.formatInlineUsage
+            now
+            customOpts
+            (ProviderUsageResult(true, "已更新用量。", [| ProviderUsageRow("Credits", "12.5 USD") |]))
+    Assert.Equal("Credits 12.5 USD", customSummary.Lines[0].Segments |> List.map (fun s -> s.Text) |> String.concat "")

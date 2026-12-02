@@ -1025,6 +1025,68 @@ public class ProviderPilotTests
         }
     }
 
+    [Fact]
+    public async Task GoDeepSeekV4ProPinsThinkingDisabledWhileGlm53DoesNotAndZenCustomGetsSessionHeaders()
+    {
+        var handler = new RecordingChatHandler();
+        using var http = PilotTransport.CreateClient(handler);
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "pilotModels": {
+                "opencode-go": {
+                  "model": "glm-5.3",
+                  "models": {
+                    "glm-5.3": { "name": "GLM 5.3", "thinkingLevels": ["low", "high", "max"], "defaultThinkingLevel": "high" },
+                    "deepseek-v4-pro": { "name": "DeepSeek V4 Pro" }
+                  }
+                }
+              },
+              "providers": {
+                "opencode-zen": {
+                  "baseUrl": "https://opencode.ai/zen/v1",
+                  "apiKey": "zen-key",
+                  "models": {
+                    "big-pickle": { "name": "Big Pickle" }
+                  }
+                }
+              }
+            }
+            """);
+        var resolution = Resolution(new Dictionary<string, string?>(), catalog, new Dictionary<string, string?> { ["opencode-go"] = "go-key" });
+
+        Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "opencode-go/deepseek-v4-pro", out var dsPro, out var err1), err1);
+        using (var dsClient = ChatClientFactory.CreateChatClient(dsPro!, "thread-dspro", http))
+        {
+            await dsClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
+        }
+
+        Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "opencode-go/glm-5.3", out var glm, out var err2), err2);
+        var glmEff = ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/glm-5.3")!);
+        using (var glmClient = ChatClientFactory.CreateChatClient(glm!, "thread-glm", glmEff, http))
+        {
+            await glmClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
+        }
+
+        Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "opencode-zen/big-pickle", out var zen, out var err3), err3);
+        using (var zenClient = ChatClientFactory.CreateChatClient(zen!, "thread-zen", http))
+        {
+            await zenClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
+        }
+
+        Assert.Equal(3, handler.Requests.Count);
+        var dsBody = BodyOf(handler.Requests[0]);
+        Assert.Equal("disabled", dsBody["thinking"]!["type"]!.GetValue<string>());
+
+        var glmBody = BodyOf(handler.Requests[1]);
+        Assert.Null(glmBody["thinking"]);
+        Assert.Equal("high", glmBody["reasoning_effort"]!.GetValue<string>());
+
+        var zenReq = handler.Requests[2];
+        Assert.True(zenReq.Headers.Contains("x-opencode-session"));
+        Assert.Contains("Janus/1.0", zenReq.Headers.GetValues("User-Agent").Single());
+        Assert.Equal(ProviderUsageKind.OpenCodeGoUsage, ProviderUsageQuery.Suggest("https://opencode.ai/zen/go/v1")?.Kind);
+    }
+
     private static JsonObject BodyOf(RecordedRequest request) =>
         JsonNode.Parse(request.Body!)!.AsObject();
 

@@ -158,7 +158,8 @@ internal static class PilotTransport
             var body = await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             var root = JsonNode.Parse(body) as JsonObject ?? new JsonObject();
             if (onlyForGoFlashModel
-                && !string.Equals(root["model"]?.GetValue<string>(), "deepseek-v4.1-flash", StringComparison.Ordinal))
+                && !(root["model"]?.GetValue<string>() is { } model
+                    && model.StartsWith("deepseek-", StringComparison.OrdinalIgnoreCase)))
             {
                 return;
             }
@@ -196,6 +197,29 @@ internal sealed class OpenCodeGoHeadersPolicy(string sessionId) : PipelinePolicy
     }
 }
 
+internal sealed class DefaultUserAgentPolicy(string userAgent) : PipelinePolicy
+{
+    public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        ProcessNext(message, pipeline, currentIndex);
+    }
+
+    public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        await ProcessNextAsync(message, pipeline, currentIndex).ConfigureAwait(false);
+    }
+
+    private void Apply(PipelineMessage message)
+    {
+        if (!message.Request.Headers.TryGetValue("User-Agent", out _))
+        {
+            message.Request.Headers.Set("User-Agent", userAgent);
+        }
+    }
+}
+
 internal static class OpenCodeSession
 {
     public static string ForThread(string threadId)
@@ -205,7 +229,7 @@ internal static class OpenCodeSession
     }
 }
 
-internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string? serviceTier) : PipelinePolicy
+internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string? serviceTier, string? thinkingType) : PipelinePolicy
 {
     public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
     {
@@ -274,6 +298,12 @@ internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string?
         if (!string.IsNullOrWhiteSpace(serviceTier))
         {
             root["service_tier"] = serviceTier;
+            changed = true;
+        }
+
+        if (thinkingType is not null)
+        {
+            root["thinking"] = new JsonObject { ["type"] = thinkingType };
             changed = true;
         }
 

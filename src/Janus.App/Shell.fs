@@ -78,6 +78,7 @@ type Msg =
     | ImplementPlan of threadId: string
     | SetApprovalPolicy of threadId: string * policy: string
     | SetThinkingLevel of threadId: string * level: string
+    | ResetThinkingLevel of threadId: string
     | SetContextWindow of threadId: string * tokens: int
     | ToggleFastMode of threadId: string
     | RefreshModelCatalog
@@ -498,10 +499,15 @@ let rec update (msg: Msg) (model: Model) =
             ModelCatalog = readModelCatalog model.Client model.ModelCatalog
             ModelDescriptors = readModelDescriptors model.Client model.ModelDescriptors
             Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
-    | SetThinkingLevel(threadId, level) ->
+    | SetThinkingLevel(threadId, _)
+    | ResetThinkingLevel threadId ->
         match model.Client.Snapshot.TryThread threadId with
         | Some thread ->
-            let ok, status = HostCommand.setModelOptions model.Client threadId (Some level) thread.ContextWindowTokens thread.FastMode
+            let level =
+                match msg with
+                | SetThinkingLevel(_, value) -> Some value
+                | _ -> None
+            let ok, status = HostCommand.setModelOptions model.Client threadId level thread.ContextWindowTokens thread.FastMode
             { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
         | None -> { model with Status = "Thread not found." }, Cmd.none
     | SetContextWindow(threadId, tokens) ->
@@ -2475,9 +2481,12 @@ let view (model: Model) dispatch =
     let openProviderSetup () =
         ProviderSetup.tryShow (fun qualifiedId ->
             dispatch RefreshModelCatalog
-            let mutable ids: string[] = [||]
-            let mutable listError = null
-            model.Client.TryListModels(&ids, &listError) && (ids |> Array.exists ((=) qualifiedId)))
+            match qualifiedId with
+            | None -> true
+            | Some id ->
+                let mutable ids: string[] = [||]
+                let mutable listError = null
+                model.Client.TryListModels(&ids, &listError) && (ids |> Array.exists ((=) id)))
 
     let workModePicker =
         match selected with
@@ -2545,11 +2554,13 @@ let view (model: Model) dispatch =
         match selected with
         | Some thread when thread.Mode <> "external" ->
             let current, choices = ComposerBar.modelChoices thread.Model model.ModelCatalog
+            let label = ComposerBar.modelChoiceLabel model.ModelDescriptors
             let menuItems =
                 choices
                 |> List.map (fun choice ->
                     MenuItem.create [
-                        MenuItem.header (string choice)
+                        MenuItem.header (label choice)
+                        Control.tip (choice.Id |> Option.defaultValue "默认模型")
                         MenuItem.isEnabled (choice.Available && choice.Id <> current.Id)
                         MenuItem.onClick (
                             (fun _ -> dispatch (SetModel(thread.Id, choice.Id))),
@@ -2573,7 +2584,7 @@ let view (model: Model) dispatch =
                         Control.tip (string current)
                         Button.content (
                             TextBlock.create [
-                                TextBlock.text (string current + " ▾")
+                                TextBlock.text (label current + " ▾")
                                 TextBlock.foreground p.Text
                                 TextBlock.fontSize 12.
                                 TextBlock.maxWidth 230.
@@ -2605,17 +2616,23 @@ let view (model: Model) dispatch =
                 match controls.ThinkingLevels, controls.EffectiveThinking with
                 | [], _ -> []
                 | levels, current ->
-                    let activeLevel = defaultArg current levels.Head
+                    let activeLabel = current |> Option.map ComposerBar.thinkingLevelLabel |> Option.defaultValue "默认"
                     let items =
-                        levels
-                        |> List.map (fun level ->
+                        [ MenuItem.create [
+                              MenuItem.header "跟随模型默认"
+                              MenuItem.isEnabled thread.ThinkingLevel.IsSome
+                              MenuItem.onClick (
+                                  (fun _ -> dispatch (ResetThinkingLevel thread.Id)),
+                                  SubPatchOptions.OnChangeOf thread.Id)
+                          ] |> iview
+                          for level in levels do
                             MenuItem.create [
                                 MenuItem.header (ComposerBar.thinkingLevelLabel level)
-                                MenuItem.isEnabled (not (String.Equals(level, activeLevel, StringComparison.OrdinalIgnoreCase)))
+                                MenuItem.isEnabled (thread.ThinkingLevel <> Some level)
                                 MenuItem.onClick (
                                     (fun _ -> dispatch (SetThinkingLevel(thread.Id, level))),
                                     SubPatchOptions.OnChangeOf (thread.Id, level))
-                            ] |> iview)
+                            ] |> iview ]
                     [ Button.create [
                         DockPanel.dock Dock.Left
                         Button.classes [ "subtle" ]
@@ -2624,7 +2641,7 @@ let view (model: Model) dispatch =
                         Control.tip "思考级别"
                         Button.content (
                             TextBlock.create [
-                                TextBlock.text ("思考: " + ComposerBar.thinkingLevelLabel activeLevel + " ▾")
+                                TextBlock.text ("思考: " + activeLabel + " ▾")
                                 TextBlock.foreground p.Text
                                 TextBlock.fontSize 12.
                             ])
@@ -3242,7 +3259,7 @@ let view (model: Model) dispatch =
                                             Button.horizontalContentAlignment HorizontalAlignment.Left
                                             Button.fontSize 12.
                                             Button.padding (Thickness(6., 5.))
-                                            Control.tip "Configure first-party provider credentials"
+                                            Control.tip "管理模型提供商和连接凭证"
                                             Button.onClick (fun _ -> openProviderSetup ())
                                         ]
                                         Grid.create [

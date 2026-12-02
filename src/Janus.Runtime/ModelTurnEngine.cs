@@ -24,7 +24,7 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
             yield break;
         }
 
-        var caps = request.ModelCapabilities ?? ModelCapabilityRegistry.Resolve(chosen.ProviderId, chosen.Model);
+        var caps = request.ModelCapabilities ?? ModelCapabilityRegistry.Resolve(chosen.ProviderId, chosen.Model, null, chosen.BaseUrl);
         var effective = ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, caps);
         using var client = ChatClientFactory.CreateChatClient(chosen, request.ThreadId, effective);
         await using var engine = new CodingLiteTurnEngine(client, compact: compact) { BoundRoute = TurnInstructions.DescribeRoute(chosen) };

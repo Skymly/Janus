@@ -17,7 +17,9 @@ dotnet run --project src/Janus.App -- C:\path\to\workspace
 
 Open **设置** at the bottom of the rail (or press `Ctrl+,`) for General, Sidebar, Models & Providers, and Shortcuts. Theme, default mode for new Threads, and Enter-to-send behavior are saved in `%AppData%\Janus\ui-settings.json`; rail layout remains in `ui-rail.json`. With Enter-to-send off, Enter inserts a line, Ctrl+Enter sends or steers, and Ctrl+Shift+Enter queues the next Turn. Provider credentials are never written to the UI settings file.
 
-Custom OpenAI-compatible provider (OpenCode / CC Switch style). `%AppData%\Janus\providers.json`, or `JANUS_PROVIDERS_PATH`. A plaintext `apiKey` there is local configuration, not an encrypted store. See [docs/testing-local.md](docs/testing-local.md).
+Open **设置 → 模型与提供商 → 管理提供商…** to configure built-in providers (`OpenAI`, `DeepSeek`, `OpenCode Go`) or add an OpenAI-compatible provider from the preset gallery or manually. Each provider card in the list displays inline balance, remaining quota, and reset countdown alongside **检测连通性**, **配置用量查询** (DeepSeek balance, OpenCode Go subscription usage, OpenRouter credits, or custom read-only GET JSON Pointer endpoints), and **配置** / **编辑**. **获取模型列表** discovers all available chat models from the provider endpoint and opens the multi-select picker dialog with search, select all/none, and metadata autofill (context window and reasoning levels). Each supported model has a configurable set of thinking levels and default level, and a Thread can override it or return to **跟随模型默认**.
+
+Provider settings live in `%AppData%\Janus\providers.json` or the path set by `JANUS_PROVIDERS_PATH`. Keys entered in the Windows editor use DPAPI and remain tied to the configured API address. Environment-variable credentials are also supported. See [docs/testing-local.md](docs/testing-local.md) for file examples.
 
 ```json
 {

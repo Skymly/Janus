@@ -130,6 +130,172 @@ public class ModelCapabilitiesTests
     }
 
     [Fact]
+    public void ModelDescriptorsMarkResolvedDefaultWithoutChangingSortOrder()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "model": "ZETA/vendor/model",
+              "providers": {
+                "zeta": {
+                  "baseUrl": "http://127.0.0.1:1234/v1",
+                  "models": { "vendor/model": { "contextWindow": 128000 } }
+                },
+                "alpha": { "models": { "first": "First" } }
+              }
+            }
+            """);
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?>(), catalog);
+
+        var descriptors = ChatClientFactory.ListModelDescriptors(resolution);
+
+        Assert.Equal(["alpha/first", "zeta/vendor/model"], descriptors.Select(descriptor => descriptor.Id));
+        Assert.Equal("zeta/vendor/model", Assert.Single(descriptors, descriptor => descriptor.IsDefault).Id);
+        Assert.Equal(128000, ChatClientFactory.ResolveCapabilities(resolution, null)?.DefaultContextWindowTokens);
+    }
+
+    [Fact]
+    public void ModelDescriptorsDoNotDiscoverUnlistedDefault()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "activeProvider": "local",
+              "providers": {
+                "local": { "baseUrl": "http://127.0.0.1:1234/v1" },
+                "other": { "models": { "first": "First" } }
+              }
+            }
+            """);
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?>(), catalog) with
+        {
+            DiscoverModel = _ => throw new InvalidOperationException("Listing descriptors must not make a discovery request.")
+        };
+
+        Assert.False(Assert.Single(ChatClientFactory.ListModelDescriptors(resolution)).IsDefault);
+    }
+
+    [Fact]
+    public void ListedThinkingLevelsWithoutADefaultDoNotSelectAnArbitraryLevel()
+    {
+        var caps = ModelCapabilityRegistry.Resolve("custom", "example-model",
+            new ModelCapabilityOverrides(ThinkingLevels: ["low", "high"]));
+        Assert.Null(caps.DefaultThinkingLevel);
+        Assert.Null(ModelCapabilityRegistry.ResolveEffective(null, caps).ThinkingLevel);
+        Assert.Equal("high", ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), caps).ThinkingLevel);
+
+        var known = ModelCapabilityRegistry.Resolve("openai", "gpt-5.4-mini",
+            new ModelCapabilityOverrides(ThinkingLevels: ["high", "none"]));
+        Assert.Equal("none", ModelCapabilityRegistry.ResolveEffective(null, known).ThinkingLevel);
+    }
+
+    [Fact]
+    public void BuiltInDefaultAppliesToDescriptorsAndImplicitOrExplicitRoutes()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            { "pilotThinkingDefaults": {
+                "openai/gpt-5.4-mini": "high",
+                "opencode-go/hy3": "low"
+            } }
+            """);
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?>
+        {
+            ["JANUS_PROVIDER"] = "openai",
+            ["OPENAI_API_KEY"] = "openai-test",
+            ["OPENCODE_API_KEY"] = "go-test"
+        }, catalog);
+
+        var descriptors = ChatClientFactory.ListModelDescriptors(resolution);
+        Assert.Equal("high", Assert.Single(descriptors, model => model.Id == "openai/gpt-5.4-mini").Capabilities.DefaultThinkingLevel);
+        Assert.Equal("high", ChatClientFactory.ResolveCapabilities(resolution, null)?.DefaultThinkingLevel);
+        Assert.Equal("high", ChatClientFactory.ResolveCapabilities(resolution, "gpt-5.4-mini")?.DefaultThinkingLevel);
+        Assert.Equal("high", ChatClientFactory.ResolveCapabilities(resolution, "openai/gpt-5.4-mini")?.DefaultThinkingLevel);
+        Assert.Equal("low", ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/hy3")?.DefaultThinkingLevel);
+        Assert.Null(ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/deepseek-v4.1-flash")?.DefaultThinkingLevel);
+    }
+
+    [Fact]
+    public void NativeThinkingIsAvailableForDirectCatalogModelsOnly()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "activeProvider": "direct",
+              "providers": {
+                "direct": {
+                  "baseUrl": "https://api.minimax.cn/v1/",
+                  "apiKey": "test-key",
+                  "model": "MiniMax-M3",
+                  "models": {
+                    "MiniMax-M3": {
+                      "thinkingLevels": ["low", "max"],
+                      "defaultThinkingLevel": "high",
+                      "thinkingWire": "ReasoningEffort",
+                      "requiresReasoningReplay": true,
+                      "contextWindow": 256000
+                    },
+                    "MiniMax-M3.1-Flash": {}
+                  }
+                },
+                "gateway": {
+                  "baseUrl": "https://example.com/v1",
+                  "models": {
+                    "MiniMax-M3": {
+                      "thinkingLevels": ["none", "high"],
+                      "defaultThinkingLevel": "high",
+                      "thinkingWire": "MiniMaxThinking",
+                      "contextWindow": 128000
+                    }
+                  }
+                }
+              }
+            }
+            """);
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?>(), catalog);
+        var native = ChatClientFactory.ResolveCapabilities(resolution, "direct/MiniMax-M3")!;
+        Assert.Equal(["none", "high"], native.ThinkingLevels);
+        Assert.Equal("high", native.DefaultThinkingLevel);
+        Assert.Equal(ThinkingWireKind.MiniMaxThinking, native.ThinkingWire);
+        Assert.Equal(256000, native.DefaultContextWindowTokens);
+        Assert.Equal("high", ModelCapabilityRegistry.ResolveEffective(null, native).ThinkingLevel);
+        Assert.Equal(native.ThinkingWire, ChatClientFactory.ResolveCapabilities(resolution, null)?.ThinkingWire);
+        Assert.Empty(ChatClientFactory.ResolveCapabilities(resolution, "direct/MiniMax-M3.1-Flash")!.ThinkingLevels);
+        var gateway = ChatClientFactory.ResolveCapabilities(resolution, "gateway/MiniMax-M3")!;
+        Assert.Empty(gateway.ThinkingLevels);
+        Assert.Equal(ThinkingWireKind.None, gateway.ThinkingWire);
+        Assert.Equal(128000, gateway.DefaultContextWindowTokens);
+    }
+
+    [Theory]
+    [InlineData("none", "none")]
+    [InlineData(" Off ", "none")]
+    [InlineData("medium", "high")]
+    public void NativeThinkingKeepsCompatibleDefaults(string configuredDefault, string expected)
+    {
+        var caps = ModelCapabilityRegistry.Resolve("direct", "MiniMax-M3",
+            new ModelCapabilityOverrides(DefaultThinkingLevel: configuredDefault), "https://api.minimax.io/v1");
+
+        Assert.Equal(expected, caps.DefaultThinkingLevel);
+    }
+
+    [Fact]
+    public void EnvironmentDefaultDoesNotUseSameNamedCustomProviderCapabilities()
+    {
+        var catalog = ProviderCatalog.Parse("""
+            {
+              "providers": {
+                "minimax": { "models": { "MiniMax-M3": { "contextWindow": 128000 } } },
+                "other": { "models": { "first": "First" } }
+              }
+            }
+            """);
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?> { ["MINIMAX"] = "test-key" }, catalog);
+
+        Assert.DoesNotContain(ChatClientFactory.ListModelDescriptors(resolution), descriptor => descriptor.IsDefault);
+        var fallback = ChatClientFactory.ResolveCapabilities(resolution, null);
+        Assert.Equal(1_000_000, fallback?.DefaultContextWindowTokens);
+        Assert.Equal(ThinkingWireKind.MiniMaxThinking, fallback?.ThinkingWire);
+        Assert.Equal(128000, ChatClientFactory.ResolveCapabilities(resolution, "minimax/MiniMax-M3")?.DefaultContextWindowTokens);
+    }
+
+    [Fact]
     public async Task CodingLiteEngineAppliesEffectiveOptionsAndStreamsReasoningContent()
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-caps-engine-" + Guid.NewGuid().ToString("N"));
@@ -202,6 +368,32 @@ public class ModelCapabilitiesTests
         Assert.Equal("disabled", goBody["thinking"]?["type"]?.GetValue<string>());
         Assert.Null(goBody["reasoning_effort"]);
         Assert.Null(goBody["service_tier"]);
+    }
+
+    [Theory]
+    [InlineData("https://api.minimax.cn/v1", "MiniMax-M3", "none", null, "disabled")]
+    [InlineData("https://api.minimax.io/v1", "MiniMax-M3", "high", null, "adaptive")]
+    [InlineData("https://api.minimaxi.com/v1", "MiniMax-M3", "high", null, "adaptive")]
+    [InlineData("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", "high", null, null)]
+    [InlineData("https://example.com/v1", "MiniMax-M3", "high", null, null)]
+    [InlineData("https://api.minimax.cn.example.com/v1", "MiniMax-M3", "high", null, null)]
+    [InlineData("https://api.minimax.cn/v1", "MiniMax-M3", "high", "MiniMax-M3.1-Flash", null)]
+    public async Task NativeThinkingWireUsesProviderSpecificParameter(string baseUrl, string model, string level,
+        string? fastModel, string? expected)
+    {
+        var handler = new RecordingHandler();
+        using var http = PilotTransport.CreateClient(handler);
+        var settings = new ModelSettings("test-key", model, baseUrl, "profile");
+        var effective = new EffectiveModelOptions(level, 1_000_000, 0, fastModel is not null, fastModel,
+            ThinkingWireKind.MiniMaxThinking, FastWireKind.ModelVariantSwap);
+        using var client = ChatClientFactory.CreateChatClient(settings, "thread-test", effective, http);
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
+
+        var body = JsonNode.Parse(Assert.Single(handler.Bodies))!.AsObject();
+        Assert.Equal(fastModel ?? model, body["model"]?.GetValue<string>());
+        Assert.Equal(expected, body["thinking"]?["type"]?.GetValue<string>());
+        Assert.Null(body["reasoning_effort"]);
     }
 
     private static async Task<List<RuntimeEvent>> DrainAsync(ITurnEngine engine, TurnRequest request)

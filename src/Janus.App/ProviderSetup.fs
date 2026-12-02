@@ -1,29 +1,26 @@
 module Janus.App.ProviderSetup
 
 open System
+open System.Collections.Generic
+open System.Diagnostics
 open System.IO
 open System.Text.Json
 open System.Threading
+open System.Threading.Tasks
 open Avalonia
+open Avalonia.Automation
 open Avalonia.Controls
 open Avalonia.Controls.ApplicationLifetimes
+open Avalonia.Controls.Primitives
 open Avalonia.Layout
 open Avalonia.Media
+open Avalonia.Threading
 open Janus.Runtime
 
-let private keyPageUrl (pilotId: string) =
-    match pilotId with
-    | "openai" -> "https://platform.openai.com/api-keys"
-    | "deepseek" -> "https://platform.deepseek.com/api_keys"
-    | _ -> "https://opencode.ai/console"
-
-let private textBlock text size foreground wrapping =
-    let block = TextBlock()
-    block.Text <- text
-    block.FontSize <- size
-    block.Foreground <- foreground
-    block.TextWrapping <- wrapping
-    block
+type private ViewMode =
+    | ListView
+    | PresetPickerView
+    | FormView of ProviderEditor.FormTarget * openedFromGallery: bool
 
 let private tryLoadResolution () =
     try
@@ -34,197 +31,632 @@ let private tryLoadResolution () =
     | :? JsonException
     | :? InvalidOperationException -> None
 
+let private summarizeModels (models: seq<string>) =
+    let items = models |> Seq.toArray
+    if items.Length = 0 then "未配置模型"
+    else
+        let preview = items |> Array.truncate 5 |> String.concat " · "
+        if items.Length > 5 then sprintf "%d 个模型：%s …" items.Length preview
+        else sprintf "%d 个模型：%s" items.Length preview
+
+let private presetBadgeForUrl (baseUrl: string | null) (fallbackName: string) =
+    let url = match baseUrl with Null -> "" | NonNull s -> s
+    let matched =
+        ProviderPresets.all
+        |> List.tryFind (fun p ->
+            p.Variants
+            |> List.exists (fun v ->
+                not (String.IsNullOrWhiteSpace v.BaseUrl)
+                && url.StartsWith(v.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
+    match matched with
+    | Some p -> p.BadgeText, p.BadgeHex
+    | None ->
+        let cleaned = fallbackName.Trim()
+        let letters =
+            if cleaned.Length >= 2 then cleaned.Substring(0, 2).ToUpperInvariant()
+            elif cleaned.Length = 1 then cleaned.ToUpperInvariant()
+            else "AI"
+        letters, "#475569"
+
+let private pilotUsageOf (loaded: ProviderResolution) (pilotId: string) : ProviderUsageOptions | null =
+    match loaded.Catalog.PilotCatalogs.TryGetValue pilotId with
+    | true, catalog -> catalog.Usage
+    | _ -> null
+
+let private withUsage (provider: ProviderDefinition) (usage: ProviderUsageOptions | null) =
+    ProviderDefinition(
+        provider.Id,
+        provider.Name,
+        provider.BaseUrl,
+        provider.ApiKey,
+        provider.EnvNames,
+        provider.DefaultModel,
+        provider.Models,
+        Website = provider.Website,
+        Notes = provider.Notes,
+        LocalCredentialId = provider.LocalCredentialId,
+        Usage = usage
+    )
+
+type private CardConfig =
+    { BadgeText: string
+      BadgeHex: string
+      Name: string
+      Detail: string
+      Subtitle: string
+      ActionLabel: string
+      Enabled: bool
+      UsageBaseUrl: string | null
+      ConfiguredUsage: ProviderUsageOptions | null
+      HasInferenceKey: bool
+      Connection: unit -> (string | null) * (string | null)
+      OnAction: unit -> unit
+      OnCheck: CancellationToken -> Task<bool * string>
+      OnSaveUsage: ProviderUsageOptions option -> Result<string, string> }
+
 /// refreshAndCheck: called with the qualified model id after a save; refreshes the
 /// model catalog and returns whether the Host currently lists that model.
-let show (owner: Window) (refreshAndCheck: string -> bool) =
+let private show (owner: Window) (refreshAndCheck: string option -> bool) =
     let p = Theme.current ()
-    let cts = new CancellationTokenSource()
-    let window = Window()
-    window.Title <- "模型提供商"
-    window.Width <- 470.
-    window.SizeToContent <- SizeToContent.Height
-    window.CanResize <- false
-    window.Background <- p.Background
-    window.WindowStartupLocation <- WindowStartupLocation.CenterOwner
+    let path = ProviderCatalog.ResolvePath()
+    let window =
+        Window(
+            Title = "模型提供商",
+            Width = 1140.,
+            Height = 740.,
+            MinWidth = 920.,
+            MinHeight = 580.,
+            Background = p.Background,
+            FontFamily = Theme.ui,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        )
 
-    let picker = ComboBox()
-    picker.ItemsSource <- (ProviderPilots.All |> Seq.map (fun p -> p.Name) |> Seq.toArray)
-    picker.SelectedIndex <- 0
-    picker.HorizontalAlignment <- HorizontalAlignment.Stretch
+    let mutable mode = ListView
+    let mutable resolution = tryLoadResolution ()
+    let mutable listStatusText = ""
+    let mutable listStatusError = false
+    let mutable selectedCategory: string option = None
+    let mutable searchQuery = ""
+    let mutable activeCleanup: (unit -> unit) option = None
 
-    let details = textBlock "" 12. p.Muted TextWrapping.Wrap
-    let status = textBlock "" 12. p.Muted TextWrapping.Wrap
+    let clearCleanup () =
+        match activeCleanup with
+        | Some cleanup ->
+            activeCleanup <- None
+            cleanup ()
+        | None -> ()
 
-    let keyLink = SelectableTextBlock()
-    keyLink.FontSize <- 11.5
-    keyLink.Foreground <- p.Muted
+    window.Closed.Add(fun _ -> clearCleanup ())
 
-    let entry = TextBox()
-    entry.PasswordChar <- '●'
-    entry.PlaceholderText <- "粘贴 API 密钥；留空则验证已配置的凭证"
-    entry.MinHeight <- 32.
+    let nextProviderId (suggested: string) =
+        let occupied = HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        resolution |> Option.iter (fun loaded -> occupied.UnionWith loaded.Catalog.Providers.Keys)
+        occupied.UnionWith(ProviderPilots.All |> Seq.map (fun pilot -> pilot.Id))
+        if not (occupied.Contains suggested) then suggested
+        else ProviderPresets.suggestProviderId suggested occupied
 
-    let message = textBlock "" 12.5 p.Muted TextWrapping.Wrap
+    let rec setMode next =
+        clearCleanup ()
+        mode <- next
+        renderWindow ()
 
-    let verifyButton = Button()
-    verifyButton.Content <- "验证并保存"
-    verifyButton.Classes.Add "evergreen"
-    verifyButton.Padding <- Thickness(14., 7.)
+    and renderListView () =
+        let listCts = new CancellationTokenSource()
+        let listToken = listCts.Token
+        activeCleanup <-
+            Some(fun () ->
+                listCts.Cancel()
+                listCts.Dispose())
 
-    let forgetButton = Button()
-    forgetButton.Content <- "移除本机密钥"
-    forgetButton.Padding <- Thickness(10., 7.)
+        let usageRefreshers = ResizeArray<unit -> unit>()
+        let title = ProviderEditor.text p 23. "模型提供商"
+        title.FontWeight <- FontWeight.SemiBold
+        let summary = ProviderEditor.hint p "管理内置与自定义供应商连接、可用模型目录、额度余额与连通状态。"
+        let refreshAllBtn =
+            ProviderEditor.button "刷新余额" (fun () ->
+                for refresh in usageRefreshers do refresh ())
+        refreshAllBtn.VerticalAlignment <- VerticalAlignment.Center
+        refreshAllBtn.IsVisible <- false
+        let addBtn = Button(Content = "+ 添加提供商", Padding = Thickness(14., 8.))
+        addBtn.Classes.Add "evergreen"
+        addBtn.VerticalAlignment <- VerticalAlignment.Center
+        addBtn.IsEnabled <- resolution.IsSome
+        addBtn.Click.Add(fun _ ->
+            listStatusText <- ""
+            setMode PresetPickerView)
 
-    let closeButton = Button()
-    closeButton.Content <- "关闭"
-    closeButton.Padding <- Thickness(10., 7.)
-    closeButton.Click.Add(fun _ -> window.Close())
+        let heading = StackPanel(Spacing = 4.)
+        heading.Children.Add title
+        heading.Children.Add summary
+        let headerActions = ProviderEditor.horizontal ()
+        headerActions.VerticalAlignment <- VerticalAlignment.Center
+        headerActions.Children.Add refreshAllBtn
+        headerActions.Children.Add addBtn
+        let header = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"), ColumnSpacing = 16.)
+        header.Children.Add heading
+        Grid.SetColumn(headerActions, 1)
+        header.Children.Add headerActions
 
-    let storageHint = textBlock "" 11.5 p.Muted TextWrapping.Wrap
+        let rows = StackPanel(Spacing = 10.)
+        let statusLbl = ProviderEditor.hint p listStatusText
+        if listStatusError then statusLbl.Foreground <- p.Danger
+        statusLbl.VerticalAlignment <- VerticalAlignment.Center
 
-    window.Closed.Add(fun _ ->
-        cts.Cancel()
-        entry.Text <- "")
+        let reportList (isErr: bool) (msg: string) =
+            listStatusError <- isErr
+            listStatusText <- msg
+            statusLbl.Foreground <- if isErr then p.Danger else p.Muted
+            statusLbl.Text <- msg
 
-    let selectedPilot () = ProviderPilots.All[max picker.SelectedIndex 0]
+        let renderCard (card: CardConfig) =
+            let row = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 14.)
+            let icon = ProviderEditor.badge p card.BadgeText card.BadgeHex
+            icon.VerticalAlignment <- VerticalAlignment.Center
+            row.Children.Add icon
 
-    let mutable configValid = true
+            let info = StackPanel(Spacing = 3., VerticalAlignment = VerticalAlignment.Center)
+            let titleText = ProviderEditor.text p 14.5 card.Name
+            titleText.FontWeight <- FontWeight.SemiBold
+            info.Children.Add titleText
+            if not (String.IsNullOrWhiteSpace card.Detail) then info.Children.Add(ProviderEditor.hint p card.Detail)
+            if not (String.IsNullOrWhiteSpace card.Subtitle) then info.Children.Add(ProviderEditor.hint p card.Subtitle)
+            let connLabel = ProviderEditor.hint p ""
+            connLabel.IsVisible <- false
+            info.Children.Add connLabel
+            Grid.SetColumn(info, 1)
+            row.Children.Add info
 
-    let refreshStatus () =
-        let pilot = selectedPilot ()
-        details.Text <- sprintf "默认模型 %s · 环境变量 %s" pilot.Model pilot.EnvName
-        keyLink.Text <- "获取密钥: " + keyPageUrl pilot.Id
-        match tryLoadResolution () with
+            let openUsageConfig () =
+                ProviderUsageView.showConfigDialog window card.Name card.UsageBaseUrl card.ConfiguredUsage card.Connection (fun nextUsage ->
+                    match card.OnSaveUsage nextUsage with
+                    | Ok msg ->
+                        reportList false msg
+                        Dispatcher.UIThread.Post(fun () ->
+                            match mode with
+                            | ListView -> setMode ListView
+                            | _ -> ())
+                        Ok msg
+                    | Error err -> Error err)
+
+            let quotaBtn =
+                Button(
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Padding = Thickness(6., 4.),
+                    Background = Brushes.Transparent,
+                    BorderThickness = Thickness(0.)
+                )
+            AutomationProperties.SetName(quotaBtn, "刷新额度 " + card.Name)
+
+            let effectiveUsage =
+                if card.Enabled then ProviderUsageView.effective card.UsageBaseUrl card.ConfiguredUsage
+                else None
+
+            match effectiveUsage with
+            | Some opts when ProviderUsageView.hasAutoQueryCredential opts card.HasInferenceKey ->
+                let mutable loadingQuota = false
+                let refreshQuota () =
+                    if not loadingQuota && not listToken.IsCancellationRequested then
+                        loadingQuota <- true
+                        quotaBtn.IsEnabled <- false
+                        quotaBtn.Content <- TextBlock(Text = "查询额度中…", FontSize = 11.5, Foreground = p.Muted)
+                        ToolTip.SetTip(quotaBtn, "正在查询额度…")
+                        let baseUrl, inferenceKey = card.Connection ()
+                        let dedicatedKey = ProviderUsageView.resolveDedicatedKey opts None
+                        task {
+                            try
+                                let! result = ProviderUsageQuery.QueryAsync(opts, dedicatedKey, baseUrl, inferenceKey, listToken)
+                                if not listToken.IsCancellationRequested then
+                                    let inlineSummary = ProviderUsageView.formatInlineUsage DateTimeOffset.Now opts result
+                                    quotaBtn.Content <- ProviderUsageView.renderInlineControl p inlineSummary
+                                    let clickHint =
+                                        if String.IsNullOrWhiteSpace inlineSummary.Tooltip then "点击刷新额度"
+                                        else inlineSummary.Tooltip + Environment.NewLine + "点击刷新额度"
+                                    ToolTip.SetTip(quotaBtn, clickHint)
+                            finally
+                                loadingQuota <- false
+                                if not listToken.IsCancellationRequested then
+                                    quotaBtn.IsEnabled <- true
+                        } |> ignore
+                quotaBtn.Click.Add(fun _ -> refreshQuota ())
+                usageRefreshers.Add refreshQuota
+                refreshAllBtn.IsVisible <- true
+                refreshQuota ()
+            | Some opts when opts.Kind = ProviderUsageKind.OpenRouterCredits && card.HasInferenceKey ->
+                quotaBtn.Content <- TextBlock(Text = "需配置管理密钥", FontSize = 11.5, Foreground = p.Muted)
+                ToolTip.SetTip(quotaBtn, "点击配置 OpenRouter 管理密钥以显示账户余额")
+                quotaBtn.Click.Add(fun _ -> openUsageConfig ())
+            | _ ->
+                quotaBtn.IsVisible <- false
+
+            Grid.SetColumn(quotaBtn, 2)
+            row.Children.Add quotaBtn
+
+            let actions = ProviderEditor.horizontal ()
+            actions.VerticalAlignment <- VerticalAlignment.Center
+
+            let testBtn = ProviderEditor.button "检测连通性" ignore
+            testBtn.IsEnabled <- card.Enabled
+            AutomationProperties.SetName(testBtn, "检测连通性 " + card.Name)
+            testBtn.Click.Add(fun _ ->
+                if not listToken.IsCancellationRequested then
+                    testBtn.IsEnabled <- false
+                    testBtn.Content <- "检测中…"
+                    connLabel.IsVisible <- true
+                    connLabel.Foreground <- p.Muted
+                    connLabel.Text <- "正在检测连通性…"
+                    task {
+                        try
+                            let! ok, msg = card.OnCheck listToken
+                            if not listToken.IsCancellationRequested then
+                                connLabel.Foreground <- if ok then p.DiffAddText else p.Danger
+                                connLabel.Text <- msg
+                                reportList (not ok) (sprintf "%s：%s" card.Name msg)
+                        finally
+                            if not listToken.IsCancellationRequested then
+                                testBtn.Content <- "检测连通性"
+                                testBtn.IsEnabled <- card.Enabled
+                    } |> ignore)
+            actions.Children.Add testBtn
+
+            let usageCfgBtn = ProviderEditor.button "配置用量查询" openUsageConfig
+            usageCfgBtn.IsEnabled <- card.Enabled
+            AutomationProperties.SetName(usageCfgBtn, "配置用量查询 " + card.Name)
+            actions.Children.Add usageCfgBtn
+
+            let actBtn = ProviderEditor.button card.ActionLabel card.OnAction
+            actBtn.IsEnabled <- card.Enabled
+            AutomationProperties.SetName(actBtn, card.ActionLabel + " " + card.Name)
+            actions.Children.Add actBtn
+
+            Grid.SetColumn(actions, 3)
+            row.Children.Add actions
+
+            rows.Children.Add(ProviderEditor.panel p 14. row)
+
+        match resolution with
         | None ->
-            configValid <- false
-            status.Text <- "无法读取 providers.json；请修正后重新打开。"
-            verifyButton.IsEnabled <- false
-            entry.IsEnabled <- false
-        | Some resolution ->
-            configValid <- true
-            verifyButton.IsEnabled <- true
-            entry.IsEnabled <- true
-            let shadowed = ProviderPilots.IsShadowed(resolution, pilot)
-            let saved = PilotKeyStore.HasSavedKey pilot.Id
-            let envKey = not (String.IsNullOrWhiteSpace (Environment.GetEnvironmentVariable pilot.EnvName))
-            status.Text <-
-                if shadowed then
-                    "注意：providers.json 存在同名自定义配置并优先；此处密钥不会发送给自定义端点。"
-                else
-                    match saved, envKey with
-                    | true, _ -> "状态：本机已保存密钥。"
-                    | false, true -> sprintf "状态：检测到环境变量 %s。" pilot.EnvName
-                    | false, false -> sprintf "状态：未配置。可验证并保存，或设置 %s（新环境变量需重启 Host 生效）。" pilot.EnvName
-        storageHint.Text <-
-            if PilotKeyStore.CanSaveLocally then
-                "密钥经 Windows DPAPI 加密后仅保存在当前用户本机，不写入 providers.json。"
+            reportList true "无法读取 providers.json。请修正文件后重新打开设置。"
+        | Some loaded ->
+            rows.Children.Add(ProviderEditor.section p "内置直连")
+            for item in ProviderPilots.Describe loaded do
+                let badgeText, badgeHex =
+                    match ProviderPresets.findByPilotId item.Pilot.Id with
+                    | Some (preset, _) -> preset.BadgeText, preset.BadgeHex
+                    | None -> presetBadgeForUrl item.Pilot.BaseUrl item.Pilot.Name
+                let state =
+                    if item.ShadowedByCustomProvider then "由同 ID 的自定义连接接管"
+                    elif item.HasSavedKey then "已保存本机密钥"
+                    elif item.HasEnvironmentKey then sprintf "环境变量 %s" item.Pilot.EnvName
+                    else "待配置密钥"
+                let models =
+                    ProviderPilots.ConfiguredModels(loaded, item.Pilot)
+                    |> Seq.map (fun m -> m.Id)
+                let pilotUsage = pilotUsageOf loaded item.Pilot.Id
+                let pilotConn () : (string | null) * (string | null) =
+                    let key : string | null =
+                        match ProviderPilots.TryResolve(loaded, item.Pilot.Id) with
+                        | true, NonNull settings, _ -> settings.ApiKey
+                        | _ -> null
+                    item.Pilot.BaseUrl, key
+                renderCard
+                    { BadgeText = badgeText
+                      BadgeHex = badgeHex
+                      Name = item.Pilot.Name
+                      Detail = item.Pilot.BaseUrl + "  ·  " + state
+                      Subtitle = summarizeModels models
+                      ActionLabel = "配置"
+                      Enabled = not item.ShadowedByCustomProvider
+                      UsageBaseUrl = item.Pilot.BaseUrl
+                      ConfiguredUsage = pilotUsage
+                      HasInferenceKey = item.HasCredential
+                      Connection = pilotConn
+                      OnAction = fun () ->
+                          let presetMatch = ProviderPresets.findByPilotId item.Pilot.Id
+                          setMode (FormView(ProviderEditor.BuiltInPilot(item.Pilot.Id, presetMatch |> Option.map fst, presetMatch |> Option.map (fun (_, v) -> v.Key)), false))
+                      OnCheck = fun token ->
+                          task {
+                              let sw = Stopwatch.StartNew()
+                              let! res = ProviderPilots.CheckAsync(item.Pilot.Id, null, token)
+                              sw.Stop()
+                              if res.Ok then return true, sprintf "✓ 连通 · %dms" sw.ElapsedMilliseconds
+                              else return false, "✗ " + res.Message
+                          }
+                      OnSaveUsage = fun nextUsage ->
+                          try
+                              ProviderCatalog.SavePilotUsage(item.Pilot.Id, Option.toObj nextUsage, path)
+                              resolution <- tryLoadResolution ()
+                              Ok(sprintf "已保存 %s 用量查询配置。" item.Pilot.Name)
+                          with
+                          | :? IOException
+                          | :? UnauthorizedAccessException
+                          | :? JsonException
+                          | :? InvalidOperationException as ex -> Error ex.Message }
+
+            rows.Children.Add(ProviderEditor.section p "自定义连接")
+            let configured = loaded.Catalog.Providers.Values |> Seq.sortBy (fun provider -> provider.Id) |> Seq.toArray
+            if configured.Length = 0 then
+                rows.Children.Add(ProviderEditor.hint p "还没有自定义连接。点击右上角「+ 添加提供商」可从预设或兼容端点快速配置。")
+            for provider in configured do
+                let name =
+                    match provider.Name with
+                    | NonNull value when not (String.IsNullOrWhiteSpace value) -> value
+                    | _ -> provider.Id
+                let address =
+                    match provider.BaseUrl with
+                    | NonNull value when not (String.IsNullOrWhiteSpace value) -> provider.Id + "  ·  " + value
+                    | _ -> provider.Id
+                let credential = ChatClientFactory.ResolveProviderCredential(loaded, provider, provider.BaseUrl)
+                let hasCredOrLoopback = not (String.IsNullOrWhiteSpace credential) || ProviderCatalog.IsLoopback provider.BaseUrl
+                let connection =
+                    if not (String.IsNullOrWhiteSpace credential) then "已配置凭证"
+                    elif ProviderCatalog.IsLoopback provider.BaseUrl then "本机服务"
+                    else "未检测到凭证"
+                let modelSummary = summarizeModels provider.Models.Keys
+                let subtitle =
+                    match provider.Notes with
+                    | NonNull notes when not (String.IsNullOrWhiteSpace notes) ->
+                        sprintf "%s  ·  %s  ·  %s" connection modelSummary notes
+                    | _ -> sprintf "%s  ·  %s" connection modelSummary
+                let badgeText, badgeHex = presetBadgeForUrl provider.BaseUrl name
+                let providerConn () : (string | null) * (string | null) =
+                    provider.BaseUrl, ChatClientFactory.ResolveProviderCredential(loaded, provider, provider.BaseUrl)
+                renderCard
+                    { BadgeText = badgeText
+                      BadgeHex = badgeHex
+                      Name = name
+                      Detail = address
+                      Subtitle = subtitle
+                      ActionLabel = "编辑"
+                      Enabled = true
+                      UsageBaseUrl = provider.BaseUrl
+                      ConfiguredUsage = provider.Usage
+                      HasInferenceKey = hasCredOrLoopback
+                      Connection = providerConn
+                      OnAction = fun () ->
+                          setMode (FormView(ProviderEditor.CustomProvider(provider.Id, None, None, Some provider), false))
+                      OnCheck = fun token ->
+                          task {
+                              let sw = Stopwatch.StartNew()
+                              let _, key = providerConn ()
+                              let! res = ProviderModelDiscovery.ListAsync(provider.BaseUrl, key, token)
+                              sw.Stop()
+                              if res.Ok then return true, sprintf "✓ 连通 · %d 个模型 · %dms" res.Models.Count sw.ElapsedMilliseconds
+                              else return false, "✗ " + res.Message
+                          }
+                      OnSaveUsage = fun nextUsage ->
+                          try
+                              ProviderCatalog.SaveProvider(withUsage provider (Option.toObj nextUsage), provider, path)
+                              resolution <- tryLoadResolution ()
+                              Ok(sprintf "已保存 %s 用量查询配置。" name)
+                          with
+                          | :? IOException
+                          | :? UnauthorizedAccessException
+                          | :? JsonException
+                          | :? InvalidOperationException as ex -> Error ex.Message }
+
+        let closeBtn = ProviderEditor.button "关闭" (fun () -> window.Close())
+        let footer = DockPanel(Margin = Thickness(0., 12., 0., 0.))
+        DockPanel.SetDock(closeBtn, Dock.Right)
+        footer.Children.Add closeBtn
+        footer.Children.Add statusLbl
+
+        let root = DockPanel(Margin = Thickness(24.))
+        header.Margin <- Thickness(0., 0., 0., 14.)
+        DockPanel.SetDock(header, Dock.Top)
+        DockPanel.SetDock(footer, Dock.Bottom)
+        root.Children.Add header
+        root.Children.Add footer
+        root.Children.Add(ScrollViewer(Content = rows, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled))
+        window.Content <- root
+
+    and renderPresetPickerView () =
+        let backBtn = ProviderEditor.button "← 返回列表" (fun () -> setMode ListView)
+        let title = ProviderEditor.text p 21. "添加供应商"
+        title.FontWeight <- FontWeight.SemiBold
+        title.VerticalAlignment <- VerticalAlignment.Center
+        let topHeader = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*"), ColumnSpacing = 12.)
+        topHeader.Children.Add backBtn
+        Grid.SetColumn(title, 1)
+        topHeader.Children.Add title
+
+        let searchBox = TextBox(Text = searchQuery, PlaceholderText = "搜索供应商预设，例如 opencode、kimi、智谱、siliconflow、openrouter…", MinHeight = 36.)
+        AutomationProperties.SetName(searchBox, "搜索供应商预设")
+
+        let leftRail = StackPanel(Spacing = 4.)
+        let rightContent = StackPanel(Spacing = 12.)
+
+        let openPreset (preset: ProviderPresets.Preset) =
+            match preset.Variants with
+            | first :: _ ->
+                let target =
+                    match first.PilotId, resolution with
+                    | Some pid, Some loaded ->
+                        match ProviderPilots.TryGet(pid) with
+                        | true, NonNull pilot when not (ProviderPilots.IsShadowed(loaded, pilot)) ->
+                            ProviderEditor.BuiltInPilot(pid, Some preset, Some first.Key)
+                        | _ ->
+                            ProviderEditor.CustomProvider(nextProviderId first.SuggestedId, Some preset, Some first.Key, None)
+                    | _ ->
+                        ProviderEditor.CustomProvider(nextProviderId first.SuggestedId, Some preset, Some first.Key, None)
+                setMode (FormView(target, true))
+            | [] ->
+                setMode (FormView(ProviderEditor.CustomProvider(nextProviderId preset.Id, Some preset, None, None), true))
+
+        let openCustom () =
+            setMode (FormView(ProviderEditor.CustomProvider(nextProviderId "custom", None, None, None), true))
+
+        let rec renderGallery () =
+            leftRail.Children.Clear()
+            rightContent.Children.Clear()
+
+            let counts = ProviderPresets.countByCategory searchBox.Text
+            let totalMatching = counts |> List.sumBy snd
+
+            let addCategoryBtn (label: string) (count: int) (catValue: string option) =
+                let active = selectedCategory = catValue
+                let btn = Button(
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = Thickness(10., 8.)
+                )
+                if active then btn.Classes.Add "evergreen"
+                let g = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"))
+                let nameLbl = TextBlock(Text = label, FontSize = 13., Foreground = (if active then (Brushes.White :> IBrush) else (p.Text :> IBrush)))
+                let cntLbl = TextBlock(Text = string count, FontSize = 12., Foreground = (if active then (Brushes.White :> IBrush) else (p.Muted :> IBrush)))
+                g.Children.Add nameLbl
+                Grid.SetColumn(cntLbl, 1)
+                g.Children.Add cntLbl
+                btn.Content <- g
+                btn.Click.Add(fun _ ->
+                    selectedCategory <- catValue
+                    renderGallery ())
+                leftRail.Children.Add btn
+
+            addCategoryBtn "全部" totalMatching None
+            for catName, cnt in counts do
+                addCategoryBtn catName cnt (Some catName)
+
+            // Pinned custom configuration card at top
+            let customGrid = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12.)
+            customGrid.Children.Add(ProviderEditor.badge p "CU" "#475569")
+            let customInfo = StackPanel(Spacing = 2., VerticalAlignment = VerticalAlignment.Center)
+            let customTitle = ProviderEditor.text p 14. "自定义配置"
+            customTitle.FontWeight <- FontWeight.SemiBold
+            customInfo.Children.Add customTitle
+            customInfo.Children.Add(ProviderEditor.hint p "手动填写 OpenAI 兼容 API 请求地址、密钥与模型列表")
+            Grid.SetColumn(customInfo, 1)
+            customGrid.Children.Add customInfo
+            let customChevron = ProviderEditor.hint p "进入配置 →"
+            customChevron.VerticalAlignment <- VerticalAlignment.Center
+            Grid.SetColumn(customChevron, 2)
+            customGrid.Children.Add customChevron
+            let customCardBtn = Button(
+                Content = ProviderEditor.panel p 12. customGrid,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = Thickness(0.),
+                Background = Brushes.Transparent,
+                BorderThickness = Thickness(0.)
+            )
+            AutomationProperties.SetName(customCardBtn, "自定义配置")
+            customCardBtn.Click.Add(fun _ -> openCustom ())
+            rightContent.Children.Add customCardBtn
+
+            let matching = ProviderPresets.search searchBox.Text selectedCategory
+            let buildPresetCard (preset: ProviderPresets.Preset) =
+                let cardGrid = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*"), ColumnSpacing = 11.)
+                let badgeCtrl = ProviderEditor.badge p preset.BadgeText preset.BadgeHex
+                badgeCtrl.VerticalAlignment <- VerticalAlignment.Center
+                cardGrid.Children.Add badgeCtrl
+                let info = StackPanel(Spacing = 2., VerticalAlignment = VerticalAlignment.Center)
+                let titleRow = ProviderEditor.horizontal ()
+                let nameLbl = ProviderEditor.text p 13.5 preset.Name
+                nameLbl.FontWeight <- FontWeight.SemiBold
+                titleRow.Children.Add nameLbl
+                let hasPilot = preset.Variants |> List.exists (fun v -> v.PilotId.IsSome)
+                if hasPilot then
+                    let tagBorder = Border(
+                        Background = p.AccentSoft,
+                        CornerRadius = CornerRadius(4.),
+                        Padding = Thickness(5., 1.),
+                        Child = TextBlock(Text = "内置直连", FontSize = 10.5, Foreground = p.Accent)
+                    )
+                    titleRow.Children.Add tagBorder
+                info.Children.Add titleRow
+                let sub =
+                    if preset.Variants.Length > 1 then sprintf "%s · %d 个版本" preset.Domain preset.Variants.Length
+                    elif preset.Domain <> "" then preset.Domain
+                    else preset.Category
+                info.Children.Add(ProviderEditor.hint p sub)
+                Grid.SetColumn(info, 1)
+                cardGrid.Children.Add info
+
+                let btn = Button(
+                    Content = ProviderEditor.panel p 12. cardGrid,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = Thickness(0.),
+                    Background = Brushes.Transparent,
+                    BorderThickness = Thickness(0.)
+                )
+                AutomationProperties.SetName(btn, preset.Name)
+                btn.Click.Add(fun _ -> openPreset preset)
+                btn
+
+            if matching.IsEmpty then
+                rightContent.Children.Add(ProviderEditor.hint p "没有匹配的供应商预设，可点击上方「自定义配置」手动添加。")
             else
-                sprintf "当前系统不支持本机加密保管，请使用环境变量 %s。" pilot.EnvName
-        forgetButton.IsEnabled <- PilotKeyStore.CanSaveLocally && PilotKeyStore.HasSavedKey pilot.Id
-
-    picker.SelectionChanged.Add(fun _ ->
-        entry.Text <- ""
-        message.Text <- ""
-        refreshStatus ())
-
-    let setBusy busy =
-        picker.IsEnabled <- not busy
-        entry.IsEnabled <- (not busy) && configValid
-        verifyButton.IsEnabled <- (not busy) && configValid
-        forgetButton.IsEnabled <-
-            (not busy) && PilotKeyStore.CanSaveLocally && PilotKeyStore.HasSavedKey (selectedPilot ()).Id
-
-    let mutable verifyRunning = false
-    verifyButton.Click.Add(fun _ ->
-        if verifyRunning then () else
-        verifyRunning <- true
-        setBusy true
-        message.Foreground <- p.Muted
-        message.Text <- "正在验证权限（不会发起对话）…"
-        let pilot = selectedPilot ()
-        let entered = match entry.Text with null -> "" | text -> text.Trim()
-        let task = task {
-            try
-                let! result = ProviderPilots.CheckAsync(pilot.Id, (if entered = "" then null else entered), cts.Token)
-                if cts.IsCancellationRequested then () else
-                if result.Ok then
-                    if entered = "" then
-                        message.Foreground <- p.Accent
-                        message.Text <- result.Message + "（验证的是已配置的凭证，未修改保存内容。）"
-                    elif not PilotKeyStore.CanSaveLocally then
-                        message.Foreground <- p.Accent
-                        message.Text <- sprintf "验证通过，但当前系统无法本机保存。请设置环境变量 %s 并重启 Host。" pilot.EnvName
+                let grouped =
+                    if selectedCategory.IsSome then [ (selectedCategory.Value, matching) ]
                     else
-                        let saved, saveError = PilotKeyStore.TrySave(pilot.Id, entered)
-                        if saved then
-                            entry.Text <- ""
-                            let qualifiedId = pilot.Id + "/" + pilot.Model
-                            let listed = refreshAndCheck qualifiedId
-                            message.Foreground <- p.Accent
-                            message.Text <-
-                                if listed then
-                                    sprintf "已验证并保存。在输入区的模型菜单选择 %s；已进行的 Turn 不变。" qualifiedId
-                                else
-                                    "已保存/已验证，但当前 Host 未提供该模型；检查是否以 --fake 启动或使用不同配置。"
-                            refreshStatus ()
-                        else
-                            message.Foreground <- p.Danger
-                            message.Text <- saveError
-                else
-                    message.Foreground <- p.Danger
-                    message.Text <- result.Message
-            with _ ->
-                if not cts.IsCancellationRequested then
-                    message.Foreground <- p.Danger
-                    message.Text <- "验证中断，请检查网络后重试。"
-            verifyRunning <- false
-            if not cts.IsCancellationRequested then
-                setBusy false
-        }
-        task |> ignore)
+                        ProviderPresets.categories
+                        |> List.choose (fun cat ->
+                            let items = matching |> List.filter (fun pr -> pr.Category = cat)
+                            if items.IsEmpty then None else Some(cat, items))
+                for catName, items in grouped do
+                    rightContent.Children.Add(ProviderEditor.section p catName)
+                    let grid = UniformGrid(Columns = 2)
+                    for item in items do
+                        let card = buildPresetCard item
+                        card.Margin <- Thickness(0., 0., 10., 10.)
+                        grid.Children.Add card
+                    rightContent.Children.Add grid
 
-    forgetButton.Click.Add(fun _ ->
-        let pilot = selectedPilot ()
-        let removed, removeError = PilotKeyStore.TryForget pilot.Id
-        if removed then
-            message.Foreground <- p.Accent
-            message.Text <- "已移除本机密钥（环境变量不受影响）。"
-            refreshAndCheck (pilot.Id + "/" + pilot.Model) |> ignore
-            refreshStatus ()
-        else
-            message.Foreground <- p.Danger
-            message.Text <- removeError)
+        searchBox.TextChanged.Add(fun _ ->
+            searchQuery <- match searchBox.Text with Null -> "" | NonNull s -> s
+            renderGallery ())
 
-    let note = textBlock "验证仅检查凭证权限，不保证推理额度；保存密钥不会切换当前 Thread 的模型。" 11.5 p.Muted TextWrapping.Wrap
+        let bodySplit = Grid(ColumnDefinitions = ColumnDefinitions("184,*"), ColumnSpacing = 18., Margin = Thickness(0., 14., 0., 0.))
+        bodySplit.Children.Add leftRail
+        let rightScroll = ScrollViewer(Content = rightContent, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled)
+        Grid.SetColumn(rightScroll, 1)
+        bodySplit.Children.Add rightScroll
 
-    let buttons = StackPanel()
-    buttons.Orientation <- Orientation.Horizontal
-    buttons.Spacing <- 8.
-    buttons.HorizontalAlignment <- HorizontalAlignment.Right
-    buttons.Children.Add verifyButton
-    buttons.Children.Add forgetButton
-    buttons.Children.Add closeButton
+        let topBar = StackPanel(Spacing = 12.)
+        topBar.Children.Add topHeader
+        topBar.Children.Add searchBox
 
-    let layout = StackPanel()
-    layout.Margin <- Thickness 22.
-    layout.Spacing <- 10.
-    layout.Children.Add(textBlock "模型提供商" 20. p.Text TextWrapping.NoWrap)
-    layout.Children.Add(textBlock "为内置提供商配置 API 密钥；OpenCode Go 另可选用 hy3。" 12.5 p.Muted TextWrapping.Wrap)
-    layout.Children.Add picker
-    layout.Children.Add details
-    layout.Children.Add keyLink
-    layout.Children.Add status
-    layout.Children.Add entry
-    layout.Children.Add storageHint
-    layout.Children.Add message
-    layout.Children.Add buttons
-    layout.Children.Add note
-    window.Content <- layout
+        let root = DockPanel(Margin = Thickness(24.))
+        DockPanel.SetDock(topBar, Dock.Top)
+        root.Children.Add topBar
+        root.Children.Add bodySplit
+        window.Content <- root
+        renderGallery ()
+        Dispatcher.UIThread.Post(fun () -> searchBox.Focus() |> ignore)
 
-    refreshStatus ()
+    and renderFormView (target: ProviderEditor.FormTarget) (openedFromGallery: bool) =
+        match resolution with
+        | None ->
+            setMode ListView
+        | Some loaded ->
+            let callbacks : ProviderEditor.FormCallbacks =
+                { OnBack = fun () -> setMode (if openedFromGallery then PresetPickerView else ListView)
+                  OnSaved = fun change ->
+                      let listed = refreshAndCheck change.ModelId
+                      resolution <- tryLoadResolution ()
+                      listStatusError <- not listed
+                      listStatusText <-
+                          if listed then change.Message
+                          else change.Message + "（当前 Host 尚未列出该模型，请检查是否处于 --fake 模式。）"
+                      setMode ListView
+                  OnSwitchPreset = fun () -> setMode PresetPickerView
+                  OnSelectTarget = fun nextTarget -> setMode (FormView(nextTarget, openedFromGallery)) }
+            let form =
+                ProviderEditor.buildFormView window path loaded target openedFromGallery callbacks (fun cleanup ->
+                    activeCleanup <- Some cleanup)
+            window.Content <- form
+
+    and renderWindow () =
+        match mode with
+        | ListView -> renderListView ()
+        | PresetPickerView -> renderPresetPickerView ()
+        | FormView(target, openedFromGallery) -> renderFormView target openedFromGallery
+
+    renderWindow ()
     window.ShowDialog(owner) |> ignore
 
-let tryShow (refreshAndCheck: string -> bool) =
+let tryShow (refreshAndCheck: string option -> bool) =
     match Application.Current with
     | null -> ()
     | app ->
