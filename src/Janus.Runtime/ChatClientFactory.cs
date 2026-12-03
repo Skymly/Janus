@@ -25,6 +25,12 @@ public static class ChatClientFactory
 
     public static ModelSettings? Resolve(ProviderResolution resolution)
     {
+        TryResolveDefault(resolution, out var settings, out _);
+        return settings;
+    }
+
+    private static ModelSettings? ResolveAutomatic(ProviderResolution resolution)
+    {
         var envProvider = NonEmpty(resolution.Env("JANUS_PROVIDER"));
         var envKey = First(resolution, "JANUS_API_KEY", "OPENAI_API_KEY");
         var envModel = NonEmpty(resolution.Env("JANUS_MODEL"));
@@ -215,7 +221,12 @@ public static class ChatClientFactory
 
     public static bool TryResolveDefault(ProviderResolution resolution, out ModelSettings? settings, out string? error)
     {
-        settings = Resolve(resolution);
+        if (resolution.Catalog.ModelRoutes.Main is { } main)
+        {
+            return TryResolveCatalogModel(resolution, main, out settings, out error);
+        }
+
+        settings = ResolveAutomatic(resolution);
         error = null;
         if (settings is not null)
         {
@@ -241,6 +252,25 @@ public static class ChatClientFactory
         }
 
         return true;
+    }
+
+    public static Func<IChatClient>? AuxiliaryClientFactory(ProviderResolution resolution, string? modelId, string threadId)
+    {
+        if (modelId is null)
+        {
+            return null;
+        }
+
+        return () =>
+        {
+            if (!TryResolveCatalogModel(resolution, modelId, out var model, out var error))
+            {
+                throw new InvalidOperationException(error);
+            }
+            var capabilities = ResolveCapabilities(resolution, modelId);
+            var effective = capabilities is null ? null : ModelCapabilityRegistry.ResolveEffective(null, capabilities);
+            return CreateChatClient(model!, threadId, effective);
+        };
     }
 
     public static IReadOnlyList<string> ListModelIds(ProviderResolution resolution) =>
@@ -388,7 +418,10 @@ public static class ChatClientFactory
     {
         if (!forceFake)
         {
-            var settings = Resolve(resolution);
+            if (!TryResolveDefault(resolution, out var settings, out var error))
+            {
+                return new ConfigErrorTurnEngine(error!);
+            }
             if (settings is not null)
             {
                 if (settings.IsPilot)
@@ -397,15 +430,6 @@ public static class ChatClientFactory
                 }
 
                 return new CodingLiteTurnEngine(CreateChatClient(settings), new CodingLiteMode(), CreateMcpClients(), compact) { BoundRoute = TurnInstructions.DescribeRoute(settings) };
-            }
-
-            var explicitId = NonEmpty(resolution.Env("JANUS_PROVIDER"));
-            if (explicitId is not null
-                && (ProviderPilots.TryGet(explicitId, out var explicitPilot) && explicitPilot is not null
-                    || resolution.Catalog.Providers.ContainsKey(explicitId)))
-            {
-                return new ConfigErrorTurnEngine(
-                    $"Explicit provider '{explicitId}' has no configured credentials. Fix the configuration or unset JANUS_PROVIDER.");
             }
         }
 

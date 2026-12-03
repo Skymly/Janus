@@ -67,6 +67,12 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryListModels(out string[] modelIds, out string? error) =>
         _host.TryListModels(out modelIds, out error);
 
+    public bool TryGetModelCatalog(out HostModels catalog, out string? error) =>
+        _host.TryGetModelCatalog(out catalog, out error);
+
+    public bool SetModelRoute(string role, string? modelId, out string? error) =>
+        _host.SetModelRoute(role, modelId, out error);
+
     public bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error) =>
         _host.TryListModelDescriptors(out descriptors, out error);
 

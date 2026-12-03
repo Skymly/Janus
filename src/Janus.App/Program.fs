@@ -7,6 +7,7 @@ open Avalonia.FuncUI.Hosts
 open Avalonia.Themes.Fluent
 open Avalonia.Controls
 open Avalonia.Input
+open Avalonia.Layout
 open Avalonia.Markup.Xaml.MarkupExtensions
 open Avalonia.Media
 open Avalonia.Styling
@@ -27,6 +28,8 @@ module UiStyles =
         baseButton.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
         baseButton.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.controlRadius))
         baseButton.Setters.Add(Setter(Button.PaddingProperty, Thickness(10., 6.)))
+        baseButton.Setters.Add(Setter(Button.HorizontalContentAlignmentProperty, HorizontalAlignment.Center))
+        baseButton.Setters.Add(Setter(Button.VerticalContentAlignmentProperty, VerticalAlignment.Center))
         baseButton.Setters.Add(Setter(Button.FontSizeProperty, 13.))
         baseButton.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.Hand)))
         styles.Add(baseButton)
@@ -50,6 +53,20 @@ module UiStyles =
         subtle.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextBrush"))
         styles.Add(subtle)
 
+        let capsule = Style(fun x -> x.OfType<Button>().Class("composerCapsule"))
+        capsule.Setters.Add(Setter(Button.HeightProperty, 28.))
+        capsule.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        capsule.Setters.Add(Setter(Button.FontSizeProperty, 12.))
+        capsule.Setters.Add(Setter(Button.PaddingProperty, Thickness(9., 0.)))
+        styles.Add capsule
+
+        let headerIcon = Style(fun x -> x.OfType<Button>().Class("headerIcon"))
+        headerIcon.Setters.Add(Setter(Button.HeightProperty, 30.))
+        headerIcon.Setters.Add(Setter(Button.MinWidthProperty, 30.))
+        headerIcon.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius 7.))
+        headerIcon.Setters.Add(Setter(Button.PaddingProperty, Thickness(6., 0.)))
+        styles.Add headerIcon
+
         let subtleHover = Style(fun x -> x.OfType<Button>().Class("subtle").Class(":pointerover"))
         subtleHover.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusHoverBrush"))
         subtleHover.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineStrongBrush"))
@@ -69,6 +86,10 @@ module UiStyles =
         let composerInput = Style(fun x -> x.OfType<TextBox>().Class("composerInput"))
         composerInput.Setters.Add(Setter(TextBox.PlaceholderForegroundProperty, dyn "JanusMutedBrush"))
         styles.Add(composerInput)
+        let placeholder = Style(fun x ->
+            x.OfType<TextBox>().Class("composerInput").Template().OfType<TextBlock>().Name("PART_Placeholder"))
+        placeholder.Setters.Add(Setter(Visual.OpacityProperty, 1.))
+        styles.Add placeholder
 
         for state in [ ":disabled"; ":pointerover"; ":focus" ] do
             let templateBorder =
@@ -84,7 +105,7 @@ module UiStyles =
             styles.Add(templateBorder)
 
         let composerFrame = Style(fun x -> x.OfType<Border>().Class("composerFrame"))
-        composerFrame.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusLineBrush"))
+        composerFrame.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusLineStrongBrush"))
         styles.Add(composerFrame)
 
         let composerFrameFocused = Style(fun x -> x.OfType<Border>().Class("composerFrame").Class(":focus-within"))
@@ -128,7 +149,7 @@ module UiStyles =
         let railRow = Style(fun x -> x.OfType<Button>().Class("railRow"))
         railRow.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
         railRow.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
-        railRow.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 0.))
+        railRow.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
         railRow.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.controlRadius))
         styles.Add(railRow)
 
@@ -138,8 +159,8 @@ module UiStyles =
 
         let railRowSelected = Style(fun x -> x.OfType<Button>().Class("railRowSelected"))
         railRowSelected.Setters.Add(Setter(Button.BackgroundProperty, dyn "JanusSelectedBrush"))
-        railRowSelected.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusAccentBrush"))
-        railRowSelected.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness(2., 0., 0., 0.)))
+        railRowSelected.Setters.Add(Setter(Button.BorderBrushProperty, dyn "JanusLineStrongBrush"))
+        railRowSelected.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
         railRowSelected.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.controlRadius))
         styles.Add(railRowSelected)
 

@@ -35,8 +35,9 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             {
                 try
                 {
-                    using var modelClient = _summarize is null && request.Model is { } model
-                        ? ChatClientFactory.CreateChatClient(model)
+                    using var modelClient = _summarize is null
+                        ? request.CreateCompactionClient?.Invoke() ?? (request.Model is { } model
+                            ? ChatClientFactory.CreateChatClient(model, request.ThreadId) : null)
                         : null;
                     if ((_summarize ?? modelClient) is { } summarizer)
                     {

@@ -3,6 +3,8 @@ using Janus.Runtime;
 
 namespace Janus.Host;
 
+public sealed record HostModels(string[] Models, ModelDescriptor[] Descriptors, ModelRoutes? Routes);
+
 internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
 {
     public bool TryList(out string[] modelIds, out string? error)
@@ -19,26 +21,56 @@ internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
         return ok;
     }
 
-    public bool TryResolveCapabilities(string? modelId, out ModelCapabilities? capabilities)
+    public bool TryGetCatalog(out HostModels catalog, out string? error)
     {
-        capabilities = null;
-        if (!TryLoad(out var resolution, out _) || resolution is null)
-        {
-            return false;
-        }
-
-        capabilities = ChatClientFactory.ResolveCapabilities(resolution, modelId);
-        return capabilities is not null;
+        var ok = TryLoad(out var resolution, out error);
+        catalog = resolution is null ? new([], [], null) : new(
+            ChatClientFactory.ListModelIds(resolution).ToArray(),
+            ChatClientFactory.ListModelDescriptors(resolution).ToArray(),
+            resolution.Catalog.ModelRoutes);
+        return ok;
     }
 
-    public bool TryResolve(string? modelId, out ModelSettings? settings, out string? error)
+    public bool SetRoute(string role, string? modelId, out string? error)
     {
-        settings = null;
         if (!TryLoad(out var resolution, out error))
         {
             return false;
         }
+        if (resolution?.CatalogPath is not { } path)
+        {
+            error = "当前 Host 的模型配置为只读。";
+            return false;
+        }
+        if (modelId is not null && !ChatClientFactory.TryResolveCatalogModel(resolution, modelId, out _, out error))
+        {
+            return false;
+        }
+        try
+        {
+            ProviderCatalog.SetModelRoute(role, modelId, path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            error = "无法保存模型设置：" + ex.Message;
+            return false;
+        }
+    }
 
+    public bool TryResolveTurnModel(string? modelId, bool external, out ProviderResolution? resolution, out ModelSettings? settings, out string? error)
+    {
+        settings = null;
+        if (!TryLoad(out resolution, out error))
+        {
+            return false;
+        }
+
+        // External agents use their own model. Only the local summary may need a fallback.
+        if (external && resolution?.Catalog.ModelRoutes.Compaction is not null)
+        {
+            return true;
+        }
         if (modelId is null)
         {
             return resolution is null || ChatClientFactory.TryResolveDefault(resolution, out settings, out error);

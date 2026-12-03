@@ -1,13 +1,78 @@
 module Janus.App.Tests.UiEnhancementTests
 
 open System
+open System.IO
+open Avalonia.Automation
+open Avalonia.Controls
+open Avalonia.FuncUI.VirtualDom
 open Avalonia.Input
+open Avalonia.Interactivity
+open Avalonia.LogicalTree
+open Avalonia.Threading
 open Xunit
 open Janus.Ahp
 open Janus.App
 open Janus.App.Shell
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Runtime
+
+[<Fact>]
+let modelsSettingsListsEachHostModel () =
+    task {
+        let mutable catalog = ProviderCatalog.Parse """{"providers":{"test":{"models":{"alpha":{}}}}}"""
+        let providers = Func<ProviderResolution>(fun () ->
+            ProviderResolution.Isolated(Collections.Generic.Dictionary<string, string | null>(), catalog))
+        use harness = new Harness("janus-settings-model-list-", ScriptedTurnEngine(), providers)
+        let initial, _ = init harness.Host harness.Workspace
+        let opened, _ = update (OpenSettings SettingsPage.Models) initial
+        let visibleText model =
+            Dispatcher.UIThread.Invoke(Func<string list>(fun () ->
+                let root = VirtualDom.create (view model ignore)
+                root.GetLogicalDescendants()
+                |> Seq.choose (function :? TextBlock as block -> Option.ofObj block.Text | _ -> None)
+                |> Seq.toList))
+        Assert.Contains("test/alpha", visibleText opened)
+        catalog <- ProviderCatalog.Parse """{"providers":{"other":{"models":{"beta":{}}}}}"""
+        let refreshed, _ = update RefreshModelCatalog opened
+        let rows = visibleText refreshed
+        Assert.Contains("other/beta", rows)
+        Assert.DoesNotContain("test/alpha", rows)
+        catalog <- ProviderCatalog.Empty
+        let empty, _ = update RefreshModelCatalog refreshed
+        Assert.Contains("当前 Host 没有可用模型", visibleText empty)
+    }
+
+[<Fact>]
+let modelSettingsMenuSavesAndClearsAnAuxiliaryModel () =
+    task {
+        let path = Path.GetTempFileName()
+        try
+            File.WriteAllText(path, """{"providers":{"local":{"baseUrl":"http://localhost:1234/v1","models":{"alpha":{}}}}}""")
+            let providers = Func<ProviderResolution>(fun () ->
+                ProviderResolution((fun _ -> null), ProviderCatalog.Load(path), CatalogPath = path))
+            use harness = new Harness("janus-settings-model-picker-", ScriptedTurnEngine(), providers)
+            let initial, _ = init harness.Host harness.Workspace
+            let opened, _ = update (OpenSettings SettingsPage.Models) initial
+            let choose model current choice =
+                let messages = ResizeArray<Msg>()
+                Dispatcher.UIThread.Invoke(fun () ->
+                    let root = VirtualDom.create (view model messages.Add)
+                    let button =
+                        root.GetLogicalDescendants()
+                        |> Seq.choose (function :? Button as b -> Some b | _ -> None)
+                        |> Seq.find (fun b -> AutomationProperties.GetName(b) = "上下文压缩：" + current)
+                    let menu = Assert.IsType<MenuFlyout>(button.Flyout)
+                    let item = menu.Items |> Seq.cast<MenuItem> |> Seq.find (fun i -> (string i.Header).Trim() = choice)
+                    item.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
+                fst (update (Assert.Single messages) model)
+            let selected = choose opened "跟随主模型" "local/alpha"
+            Assert.Equal("local/alpha", ProviderCatalog.Load(path).ModelRoutes.Compaction)
+            let cleared = choose selected "local/alpha" "跟随主模型"
+            Assert.Null(ProviderCatalog.Load(path).ModelRoutes.Compaction)
+            Assert.True(cleared.ModelSettingsError.IsNone)
+        finally
+            File.Delete path
+    }
 
 let private makeThread id title workspace mode turns pinned =
     { Id = id

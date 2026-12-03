@@ -22,11 +22,13 @@ public sealed class ChatClientApprovalJudge : IApprovalJudge
         "Never include markdown prose outside the JSON.";
 
     private readonly IChatClient _client;
+    private readonly Func<IChatClient>? _createClient;
     private readonly TimeSpan _timeout;
 
-    public ChatClientApprovalJudge(IChatClient client, TimeSpan? timeout = null)
+    public ChatClientApprovalJudge(IChatClient client, TimeSpan? timeout = null, Func<IChatClient>? createClient = null)
     {
         _client = client;
+        _createClient = createClient;
         _timeout = timeout ?? DefaultTimeout;
     }
 
@@ -47,7 +49,8 @@ public sealed class ChatClientApprovalJudge : IApprovalJudge
                 new(ChatRole.System, JudgeSystemPrompt),
                 new(ChatRole.User, FormatContext(context))
             };
-            var response = await _client.GetResponseAsync(
+            using var dedicated = _createClient?.Invoke();
+            var response = await (dedicated ?? _client).GetResponseAsync(
                 messages,
                 new ChatOptions { Tools = [] },
                 timeoutCts.Token).ConfigureAwait(false);

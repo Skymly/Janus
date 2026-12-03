@@ -1,8 +1,10 @@
 module Janus.App.ConversationViewport
 
 open Avalonia
+open Avalonia.Automation
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
+open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
@@ -10,10 +12,11 @@ open Avalonia.Layout
 let nearBottom extent viewport offset = extent - viewport - offset <= 24.
 
 // The ScrollViewer and its follow state belong to this Thread's visual tree.
-let view threadKey (content: IView) =
+let viewWithPalette (p: Theme.Palette) threadKey (content: IView) =
     let attach (grid: Grid) =
         let scroll = grid.Children[0] :?> ScrollViewer
-        let jump = grid.Children[1] :?> Button
+        let pill = grid.Children[1] :?> Border
+        let jump = nonNull pill.Child :?> Button
         let mutable following = true
         jump.Click.Add(fun _ ->
             following <- true
@@ -23,7 +26,7 @@ let view threadKey (content: IView) =
                 scroll.ScrollToEnd()
             else
                 following <- nearBottom scroll.Extent.Height scroll.Viewport.Height scroll.Offset.Y
-            jump.IsVisible <- not following)
+            pill.IsVisible <- not following)
         scroll.ScrollToEnd()
     Grid.create [
         Grid.children [
@@ -31,13 +34,20 @@ let view threadKey (content: IView) =
                 ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
                 ScrollViewer.content content
             ]
-            Button.create [
-                Button.classes [ "subtle" ]
-                Button.content "回到底部"
-                Button.isVisible false
-                Button.horizontalAlignment HorizontalAlignment.Center
-                Button.verticalAlignment VerticalAlignment.Bottom
-                Button.margin (Thickness(0., 0., 0., 8.))
+            Border.create [
+                Border.cornerRadius 16.
+                Border.boxShadow p.Elevation
+                Border.isVisible false
+                Border.horizontalAlignment HorizontalAlignment.Right
+                Border.verticalAlignment VerticalAlignment.Bottom
+                Border.margin (Thickness(0., 0., 24., 8.))
+                Border.child (Button.create [
+                    Button.classes [ "subtle" ]
+                    AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "回到底部", ValueNone)
+                    Button.content (Icons.labelSized 12. Icons.down p.TextSecondary "回到底部")
+                    Button.cornerRadius 16.
+                    Button.padding (Thickness(12., 6.))
+                ])
             ]
         ]
     ]
@@ -48,3 +58,5 @@ let view threadKey (content: IView) =
             if not initialized then
                 initialized <- true
                 attach grid))
+
+let view threadKey content = viewWithPalette (Theme.palette Theme.activeMode) threadKey content

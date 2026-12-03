@@ -45,6 +45,10 @@ public interface IAhpClient
 
     bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error);
 
+    bool TryGetModelCatalog(out HostModels catalog, out string? error);
+
+    bool SetModelRoute(string role, string? modelId, out string? error);
+
     bool SetThreadModel(string threadId, string? modelId, out string? error);
 
     bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error);

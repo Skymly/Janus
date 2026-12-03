@@ -12,7 +12,7 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 
-let toggleIcon (p: Theme.Palette) = Icons.view Icons.pane p.TextSecondary
+let toggleIcon (p: Theme.Palette) = Icons.viewSized 15. Icons.pane p.TextSecondary
 
 let private glyph = function
     | Chrome.Home -> Icons.pane
@@ -111,8 +111,8 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                     DockPanel.children [
                         Button.create [
                             DockPanel.dock Dock.Right
-                            Button.content (toggleIcon p)
-                            Button.padding 7.
+                            Button.classes [ "headerIcon" ]
+                            Button.content (Icons.viewSized 12. Icons.close p.Muted)
                             Control.tip "收起工作面板 (Ctrl+Alt+B)"
                             AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "收起工作面板", ValueNone)
                             Button.onClick (fun _ -> collapse ())
@@ -120,9 +120,8 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                         if tab <> Chrome.Home then
                             Button.create [
                                 DockPanel.dock Dock.Left
-                                Button.content (Icons.view Icons.back p.TextSecondary)
-                                Button.fontSize 18.
-                                Button.padding (Thickness(6., 0.))
+                                Button.classes [ "headerIcon" ]
+                                Button.content (Icons.viewSized 15. Icons.back p.TextSecondary)
                                 Control.tip "返回工作面板"
                                 AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "返回工作面板", ValueNone)
                                 Button.onClick (fun _ -> select Chrome.Home)
@@ -149,7 +148,7 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                             Button.horizontalContentAlignment HorizontalAlignment.Center
                             Button.padding (Thickness(4., 6.))
                             Button.background (if tab = target then p.Selected :> IBrush else Brushes.Transparent)
-                            Button.content (Icons.view (glyph target) (if tab = target then p.RunningDot else p.Muted))
+                            Button.content (Icons.viewSized 15. (glyph target) (if tab = target then p.RunningDot else p.Muted))
                             Control.tip (title target)
                             AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "切换到" + title target, ValueNone)
                             Button.onClick (fun _ -> select target)

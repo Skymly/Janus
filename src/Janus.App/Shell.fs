@@ -21,6 +21,9 @@ open Janus.Host
 
 let windowTitle = "Janus"
 
+[<RequireQualifiedAccess>]
+type StatusNotice = Hidden | Transient of Guid | Failure of string
+
 type Model =
     { Client: IAhpClient
       Workspace: string
@@ -32,6 +35,7 @@ type Model =
       McpCommand: string
       McpArgs: string
       Status: string
+      StatusNotice: StatusNotice
       Revision: int
       CompactRailOpen: bool
       ConsoleHeight: float
@@ -48,6 +52,8 @@ type Model =
       CommandQuery: string
       ModelCatalog: string list
       ModelDescriptors: Janus.Runtime.ModelDescriptor list
+      ModelRoutes: Janus.Runtime.ModelRoutes option
+      ModelSettingsError: string option
       ShowArchived: bool
       ThemeMode: Theme.Mode
       EnterToSend: bool
@@ -86,6 +92,7 @@ type Msg =
     | SetContextWindow of threadId: string * tokens: int
     | ToggleFastMode of threadId: string
     | RefreshModelCatalog
+    | SetModelRoute of role: string * id: string option
     | SetWorkspace
     | McpNameChanged of string
     | McpCommandChanged of string
@@ -179,17 +186,19 @@ type Msg =
     | ClearCopyNotice of string
     | CopyText of string
     | DismissStatus
+    | ExpireStatus of Guid
     | MoveCommandSelection of int
 
-let private readModelCatalog (client: IAhpClient) fallback =
-    let mutable ids = Array.empty<string>
+let private refreshModelCatalog (model: Model) =
+    let mutable catalog = Unchecked.defaultof<HostModels>
     let mutable error = null
-    if client.TryListModels(&ids, &error) then Array.toList ids else fallback
-
-let private readModelDescriptors (client: IAhpClient) fallback =
-    let mutable descriptors = Array.empty<Janus.Runtime.ModelDescriptor>
-    let mutable error = null
-    if client.TryListModelDescriptors(&descriptors, &error) then Array.toList descriptors else fallback
+    if model.Client.TryGetModelCatalog(&catalog, &error) then
+        { model with ModelCatalog = Array.toList catalog.Models
+                     ModelDescriptors = Array.toList catalog.Descriptors
+                     ModelRoutes = Option.ofObj catalog.Routes
+                     ModelSettingsError = None }
+    else
+        { model with ModelSettingsError = Some ("读取模型目录失败。" + string error) }
 
 let private activeMainWindow () : Window option =
     match Application.Current with
@@ -278,6 +287,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       McpCommand = ""
       McpArgs = ""
       Status = "Ready"
+      StatusNotice = StatusNotice.Hidden
       Revision = 0
       CompactRailOpen = false
       ConsoleHeight = 210.
@@ -292,8 +302,10 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       ExpandedPatches = []
       CommandMenuOpen = false
       CommandQuery = ""
-      ModelCatalog = readModelCatalog client []
-      ModelDescriptors = readModelDescriptors client []
+      ModelCatalog = []
+      ModelDescriptors = []
+      ModelRoutes = None
+      ModelSettingsError = None
       ShowArchived = false
       ThemeMode = preferences.Theme
       EnterToSend = preferences.EnterToSend
@@ -312,8 +324,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       ExpandedTurnActivities = Set.empty
       CommandSelectedIndex = 0
       SearchOpen = false
-      CopiedNotice = None },
-    Cmd.none
+      CopiedNotice = None }
+    |> refreshModelCatalog, Cmd.none
 
 let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option) =
     initWithSettings client workspace railState railStatePath UserPreferences.defaults None
@@ -351,6 +363,20 @@ let private changeRail model rail =
     persistRail next
     next, Cmd.none
 
+let private notify status model =
+    let notice =
+        match model.StatusNotice with
+        | StatusNotice.Failure _ -> model.StatusNotice
+        | _ -> StatusNotice.Transient(Guid.NewGuid())
+    { model with Status = status; StatusNotice = notice }
+
+let private notifyFailure status model =
+    { model with Status = status; StatusNotice = StatusNotice.Failure status }
+
+let private reportResult ok status model =
+    if ok then notify status { model with Revision = model.Revision + 1 }
+    else notifyFailure status model
+
 let private changeSettings (model: Model) =
     let preferences : UserPreferences.Persisted =
         { Theme = model.ThemeMode
@@ -358,8 +384,8 @@ let private changeSettings (model: Model) =
           EnterToSend = model.EnterToSend }
     match model.SettingsPath with
     | Some path when not (UserPreferences.save path preferences) ->
-        { model with Status = "设置已应用，但保存失败；重新启动后可能还原。" }, Cmd.none
-    | _ when model.SettingsOpen -> { model with Status = "设置已应用" }, Cmd.none
+        notifyFailure "设置已应用，但保存失败；重新启动后可能还原。" model, Cmd.none
+    | _ when model.SettingsOpen -> notify "设置已应用" model, Cmd.none
     | _ -> model, Cmd.none
 
 let private hasRailFilter model =
@@ -428,11 +454,10 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
                 EditingTitle = false
                 HeaderMenuOpen = false
                 Rail = { model.Rail with HiddenWorkspaces = Set.remove key model.Rail.HiddenWorkspaces; CollapsedWorkspaces = Set.remove key model.Rail.CollapsedWorkspaces }
-                Status = "Thread created."
                 Revision = model.Revision + 1 }
         if next.Rail <> model.Rail then
             persistRail next
-        next, Cmd.none
+        notify "Thread created." next, Cmd.none
     else
         let mutable accepted = ""
         let mutable error = null
@@ -450,14 +475,13 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
                     EditingTitle = false
                     HeaderMenuOpen = false
                     Rail = { model.Rail with HiddenWorkspaces = Set.remove key model.Rail.HiddenWorkspaces; CollapsedWorkspaces = Set.remove key model.Rail.CollapsedWorkspaces }
-                    Status = "Thread created."
                     Revision = model.Revision + 1 }
             if next.Rail <> model.Rail then
                 persistRail next
-            next, Cmd.none
+            notify "Thread created." next, Cmd.none
         else
             let status = if isNull error then WorkspacePath.MissingFolder else string error
-            { model with Status = status }, Cmd.none
+            notifyFailure status model, Cmd.none
 
 let rec update (msg: Msg) (model: Model) =
 
@@ -477,50 +501,39 @@ let rec update (msg: Msg) (model: Model) =
     | McpArgsChanged text -> { model with McpArgs = text }, Cmd.none
     | Attach ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.attachMcp model.Client threadId model.McpName model.McpCommand model.McpArgs
-            { model with
-                Status = status
-                McpName = if ok then "" else model.McpName
-                McpCommand = if ok then "" else model.McpCommand
-                McpArgs = if ok then "" else model.McpArgs
-                Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            let updated = if ok then { model with McpName = ""; McpCommand = ""; McpArgs = "" } else model
+            reportResult ok status updated, Cmd.none
     | ClearMcp ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.clearMcp model.Client threadId
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | Detach ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.detachMcp model.Client threadId model.McpName
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | DetachMcpByName name ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.detachMcp model.Client threadId name
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | SetTitle ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.setTitle model.Client threadId model.TitleDraft
-            { model with
-                Status = status
-                Revision = if ok then model.Revision + 1 else model.Revision
-                RenamingId = if ok then None else model.RenamingId
-                EditingTitle = if ok then false else model.EditingTitle }, Cmd.none
+            let updated = if ok then { model with RenamingId = None; EditingTitle = false } else model
+            reportResult ok status updated, Cmd.none
     | SetModel(threadId, modelId) ->
         let ok, status = HostCommand.setModel model.Client threadId modelId
-        { model with
-            Status = status
-            ModelCatalog = readModelCatalog model.Client model.ModelCatalog
-            ModelDescriptors = readModelDescriptors model.Client model.ModelDescriptors
-            Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status (refreshModelCatalog model), Cmd.none
     | SetThinkingLevel(threadId, _)
     | ResetThinkingLevel threadId ->
         match model.Client.Snapshot.TryThread threadId with
@@ -530,64 +543,62 @@ let rec update (msg: Msg) (model: Model) =
                 | SetThinkingLevel(_, value) -> Some value
                 | _ -> None
             let ok, status = HostCommand.setModelOptions model.Client threadId level thread.ContextWindowTokens thread.FastMode
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
-        | None -> { model with Status = "Thread not found." }, Cmd.none
+            reportResult ok status model, Cmd.none
+        | None -> notifyFailure "Thread not found." model, Cmd.none
     | SetContextWindow(threadId, tokens) ->
         match model.Client.Snapshot.TryThread threadId with
         | Some thread ->
             let ok, status = HostCommand.setModelOptions model.Client threadId thread.ThinkingLevel (Some tokens) thread.FastMode
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
-        | None -> { model with Status = "Thread not found." }, Cmd.none
+            reportResult ok status model, Cmd.none
+        | None -> notifyFailure "Thread not found." model, Cmd.none
     | ToggleFastMode threadId ->
         match model.Client.Snapshot.TryThread threadId with
         | Some thread ->
             let controls = ComposerBar.modelControlState thread model.ModelDescriptors
             let nextFast = not controls.EffectiveFast
             let ok, status = HostCommand.setModelOptions model.Client threadId thread.ThinkingLevel thread.ContextWindowTokens (Some nextFast)
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
-        | None -> { model with Status = "Thread not found." }, Cmd.none
+            reportResult ok status model, Cmd.none
+        | None -> notifyFailure "Thread not found." model, Cmd.none
     | RefreshModelCatalog ->
-        { model with
-            ModelCatalog = readModelCatalog model.Client model.ModelCatalog
-            ModelDescriptors = readModelDescriptors model.Client model.ModelDescriptors }, Cmd.none
+        refreshModelCatalog model, Cmd.none
+    | SetModelRoute(role, id) ->
+        let mutable error = null
+        let saved = model.Client.SetModelRoute(role, Option.toObj id, &error)
+        let refreshed = refreshModelCatalog model
+        if saved then refreshed, Cmd.none
+        else { refreshed with ModelSettingsError = Some ("模型设置保存失败。" + string error) }, Cmd.none
     | SetWorkMode(threadId, workMode) ->
         let ok, status = HostCommand.setWorkMode model.Client threadId (Some workMode)
-        { model with
-            Status = status
-            Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status model, Cmd.none
     | SetApprovalPolicy(threadId, policy) ->
         let ok, status = HostCommand.setApprovalPolicy model.Client threadId (Some policy)
-        { model with
-            Status = status
-            Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status model, Cmd.none
     | CycleWorkMode ->
         match model.SelectedThreadId |> Option.bind model.Client.Snapshot.TryThread with
         | Some thread when String.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->
             let current = ComposerBar.effectiveWorkMode thread
             let next = ComposerBar.nextWorkMode current.Id
             let ok, status = HostCommand.setWorkMode model.Client thread.Id (Some next.Id)
-            { model with
-                Status = status
-                Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
         | _ -> model, Cmd.none
     | ImplementPlan threadId ->
         match model.Client.Snapshot.TryThread threadId with
         | Some thread when ComposerBar.canImplementPlan (Some thread) ->
             let ok, status = HostCommand.setWorkMode model.Client threadId (Some "code")
             if not ok then
-                { model with Status = status }, Cmd.none
+                notifyFailure status model, Cmd.none
             else
                 let started, startStatus = HostCommand.startTurn model.Client threadId "Execute the plan above."
-                { model with
-                    Status = if started then startStatus else status
-                    Revision = model.Revision + 1 }, Cmd.none
+                let updated = { model with Revision = model.Revision + 1 }
+                if started then notify startStatus updated, Cmd.none
+                else { updated with Status = status; StatusNotice = StatusNotice.Failure startStatus }, Cmd.none
         | _ -> model, Cmd.none
     | SetWorkspace ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.setWorkspace model.Client threadId model.Workspace
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | ApplyWorkspaceFolder path ->
         let updated = { model with Workspace = path }
         match updated.SelectedThreadId with
@@ -596,7 +607,7 @@ let rec update (msg: Msg) (model: Model) =
             | null -> updated, Cmd.none
             | thread when thread.ActiveTurn.IsNone ->
                 let ok, status = HostCommand.setWorkspace updated.Client threadId path
-                { updated with Status = status; Revision = if ok then updated.Revision + 1 else updated.Revision }, Cmd.none
+                reportResult ok status updated, Cmd.none
             | _ -> updated, Cmd.none
         | None -> updated, Cmd.none
     | Delete threadId ->
@@ -606,7 +617,7 @@ let rec update (msg: Msg) (model: Model) =
             // An attached client can acknowledge deletion before its snapshot drops the Thread.
             let remaining = snapshot.Threads |> List.filter (fun thread -> thread.Id <> threadId)
             let findRemaining id = remaining |> List.tryFind (fun thread -> thread.Id = id)
-            let deleted = { model with Status = status; Revision = model.Revision + 1 }
+            let deleted = reportResult ok status model
             match model.SelectedThreadId with
             | Some id when findRemaining id |> Option.isNone ->
                 let nextThread =
@@ -623,7 +634,7 @@ let rec update (msg: Msg) (model: Model) =
                 { deleted with
                     RenamingId = model.RenamingId |> Option.filter (fun id -> findRemaining id |> Option.isSome) }, Cmd.none
         else
-            { model with Status = status }, Cmd.none
+            notifyFailure status model, Cmd.none
     | ModeChanged mode when List.contains mode ThreadRail.modeIds ->
         changeSettings { model with Mode = mode }
     | ModeChanged _ -> model, Cmd.none
@@ -640,123 +651,118 @@ let rec update (msg: Msg) (model: Model) =
             createThreadInWorkspaceWithMode model (Some targetMode) ws
     | Send ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some _ when String.IsNullOrWhiteSpace model.Composer ->
-            { model with Status = "Write a prompt first." }, Cmd.none
+            notify "Write a prompt first." model, Cmd.none
         | Some threadId when model.Client.IsTurnActive threadId ->
             let mutable error = null
             if model.Client.Steer(threadId, model.Composer, &error) then
                 { model with
                     Composer = ""
                     PromptHistory = ComposerBar.remember model.Composer model.PromptHistory
-                    Status = "Steered."
-                    Revision = model.Revision + 1 }, Cmd.none
+                    Revision = model.Revision + 1 } |> notify "Steered.", Cmd.none
             else
                 let status = if isNull error then "Could not steer." else string error
-                { model with Status = status }, Cmd.none
+                notifyFailure status model, Cmd.none
         | Some threadId ->
             let mutable error = null
             if model.Client.TryStartTurn(threadId, model.Composer, &error) then
                 { model with
                     Composer = ""
                     PromptHistory = ComposerBar.remember model.Composer model.PromptHistory
-                    Status = "Turn started."
-                    Revision = model.Revision + 1 }, Cmd.none
+                    Revision = model.Revision + 1 } |> notify "Turn started.", Cmd.none
             else
                 let status = if isNull error then "Could not start turn." else string error
-                { model with
-                    Status = status
-                    ModelCatalog = readModelCatalog model.Client model.ModelCatalog }, Cmd.none
+                notifyFailure status (refreshModelCatalog model), Cmd.none
     | Queue ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some _ when String.IsNullOrWhiteSpace model.Composer ->
-            { model with Status = "Write a prompt first." }, Cmd.none
+            notify "Write a prompt first." model, Cmd.none
         | Some threadId ->
             let mutable error = null
             if model.Client.QueueTurn(threadId, model.Composer, &error) then
-                { model with Composer = ""; Status = "Queued next turn."; Revision = model.Revision + 1 }, Cmd.none
+                notify "Queued next turn." { model with Composer = ""; Revision = model.Revision + 1 }, Cmd.none
             else
                 let status = if isNull error then "Could not queue." else string error
-                { model with Status = status }, Cmd.none
+                notifyFailure status model, Cmd.none
     | ClearQueue ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.clearQueue model.Client threadId
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | DropQueue ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.dropQueue model.Client threadId
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | StopTurn ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.stopTurn model.Client threadId
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | ForgetGrant ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.forgetGrant model.Client threadId
-            { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+            reportResult ok status model, Cmd.none
     | Cancel threadId ->
         let mutable error = null
         if model.Client.Interrupt(threadId, &error) then
-            { model with Status = "Turn interrupted."; Revision = model.Revision + 1 }, Cmd.none
+            reportResult true "Turn interrupted." model, Cmd.none
         else
             let status = if isNull error then "Could not interrupt." else string error
-            { model with Status = status }, Cmd.none
+            notifyFailure status model, Cmd.none
     | Approve(threadId, approvalId, accepted) ->
         let ok = model.Client.ResolveApproval(threadId, approvalId, accepted)
         let status = if ok then "Approval sent." else "discard approval " + approvalId
-        { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
+        (if ok then notify else notifyFailure) status { model with Revision = model.Revision + 1 }, Cmd.none
     | AcceptForThread(threadId, approvalId) ->
         let ok = model.Client.ResolveApproval(threadId, approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession)
         let status = if ok then "Approval sent." else "discard approval " + approvalId
-        { model with Status = status; Revision = model.Revision + 1 }, Cmd.none
+        (if ok then notify else notifyFailure) status { model with Revision = model.Revision + 1 }, Cmd.none
     | Fork(threadId, turnId) ->
         let mutable error = null
         match model.Client.ForkThread(threadId, turnId, &error) with
         | null ->
             let status = if isNull error then "Could not fork." else string error
-            { model with Status = status }, Cmd.none
+            notifyFailure status model, Cmd.none
         | forkedId ->
             { model with
                 SelectedThreadId = Some forkedId
-                Status = "Thread forked."
-                Revision = model.Revision + 1 },
+                Revision = model.Revision + 1 } |> notify "Thread forked.",
             Cmd.none
     | Rollback threadId ->
         let mutable error = null
         if model.Client.RollbackThread(threadId, 1, &error) then
-            { model with Status = "Rolled back."; Revision = model.Revision + 1 }, Cmd.none
+            reportResult true "Rolled back." model, Cmd.none
         else
             let status = if isNull error then "Could not rollback." else string error
-            { model with Status = status }, Cmd.none
+            notifyFailure status model, Cmd.none
     | RollbackTwo threadId ->
         let ok, status = HostCommand.rollbackTwo model.Client threadId
-        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status model, Cmd.none
     | Retry threadId ->
         match model.Client.FindThread threadId with
-        | null -> { model with Status = "Thread missing." }, Cmd.none
+        | null -> notifyFailure "Thread missing." model, Cmd.none
         | thread when thread.ActiveTurn.IsSome ->
-            { model with Status = "A turn is already in progress." }, Cmd.none
+            notify "A turn is already in progress." model, Cmd.none
         | thread ->
             match List.tryLast thread.Turns with
             | Some turn when (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed) ->
                 match firstUserText turn with
-                | None -> { model with Status = "Nothing to retry." }, Cmd.none
+                | None -> notify "Nothing to retry." model, Cmd.none
                 | Some text ->
                     let ok, status = HostCommand.startTurn model.Client threadId text
-                    { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
-            | _ -> { model with Status = "Nothing to retry." }, Cmd.none
+                    reportResult ok status model, Cmd.none
+            | _ -> notify "Nothing to retry." model, Cmd.none
     | Compact threadId ->
         let ok, status = HostCommand.compact model.Client threadId
-        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status model, Cmd.none
     | ToggleRail when Chrome.compactRail model.WindowWidth ->
         { model with CompactRailOpen = not model.CompactRailOpen; Chrome = { model.Chrome with WorkspaceOpen = false } }, Cmd.none
     | ToggleRail ->
@@ -796,7 +802,7 @@ let rec update (msg: Msg) (model: Model) =
         { model with RenamingId = None; EditingTitle = false; TitleDraft = title }, Cmd.none
     | EditTitle ->
         match model.SelectedThreadId with
-        | None -> { model with Status = "Create a thread first." }, Cmd.none
+        | None -> notify "Create a thread first." model, Cmd.none
         | Some id ->
             let title =
                 match model.Client.FindThread id with
@@ -854,13 +860,13 @@ let rec update (msg: Msg) (model: Model) =
     | TogglePin threadId ->
         match model.Client.Snapshot.TryThread threadId with
         | Some thread -> update (SetPinned(threadId, not thread.Pinned)) model
-        | None -> { model with Status = "Thread not found." }, Cmd.none
+        | None -> notifyFailure "Thread not found." model, Cmd.none
     | SetPinned(threadId, pinned) ->
         let ok, status = HostCommand.setPinned model.Client threadId pinned
-        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status model, Cmd.none
     | SetArchived(threadId, archived) ->
         let ok, status = HostCommand.setArchived model.Client threadId archived
-        { model with Status = status; Revision = if ok then model.Revision + 1 else model.Revision }, Cmd.none
+        reportResult ok status model, Cmd.none
     | ToggleArchivedView ->
         { model with ShowArchived = not model.ShowArchived }, Cmd.none
     | ToggleTheme ->
@@ -875,6 +881,7 @@ let rec update (msg: Msg) (model: Model) =
     | SetEnterToSend value ->
         changeSettings { model with EnterToSend = value }
     | OpenSettings section ->
+        let model = if section = SettingsPage.Models then refreshModelCatalog model else model
         { model with
             SettingsOpen = true
             SettingsSection = section
@@ -918,7 +925,7 @@ let rec update (msg: Msg) (model: Model) =
                 model.Rail.SavedWorkspaces
                 |> List.exists (fun ws -> String.Equals(ThreadRail.normalizeWorkspacePath ws, norm, StringComparison.OrdinalIgnoreCase))
             let saved = if exists then model.Rail.SavedWorkspaces else model.Rail.SavedWorkspaces @ [ norm ]
-            changeRail { model with Status = "Workspace added." }
+            changeRail (notify "Workspace added." model)
                 { model.Rail with SavedWorkspaces = saved
                                   HiddenWorkspaces = Set.remove key model.Rail.HiddenWorkspaces
                                   CollapsedWorkspaces = Set.remove key model.Rail.CollapsedWorkspaces }
@@ -926,7 +933,7 @@ let rec update (msg: Msg) (model: Model) =
         changeRail model { model.Rail with PinnedWorkspaces = toggleSetKey key model.Rail.PinnedWorkspaces }
     | RemoveWorkspaceGroup key ->
         let saved = model.Rail.SavedWorkspaces |> List.filter (fun ws -> ThreadRail.workspaceKey ws "coding" <> key)
-        changeRail { model with Status = "Workspace removed from sidebar." }
+        changeRail (notify "Workspace removed from sidebar." model)
             { model.Rail with SavedWorkspaces = saved
                               PinnedWorkspaces = Set.remove key model.Rail.PinnedWorkspaces
                               HiddenWorkspaces = Set.add key model.Rail.HiddenWorkspaces
@@ -952,9 +959,7 @@ let rec update (msg: Msg) (model: Model) =
             if skipped > 0 then sprintf "%s %d thread(s); skipped %d running." verb changed skipped
             elif changed > 0 then sprintf "%s %d thread(s)." verb changed
             else "No threads to update."
-        { model with
-            Status = status
-            Revision = if changed > 0 then model.Revision + 1 else model.Revision }, Cmd.none
+        notify status { model with Revision = if changed > 0 then model.Revision + 1 else model.Revision }, Cmd.none
     | ExpandAllWorkspaces ->
         changeRail model { model.Rail with CollapsedWorkspaces = Set.empty }
     | CollapseAllWorkspaces ->
@@ -994,16 +999,19 @@ let rec update (msg: Msg) (model: Model) =
                     dispatch (ClipboardWritten (Ok ()))
                 with ex -> dispatch (ClipboardWritten (Error ex.Message))
             } |> ignore ]
-    | ClipboardWritten (Error error) -> { model with Status = "复制失败 · " + error; CopiedNotice = None }, Cmd.none
+    | ClipboardWritten (Error error) -> notifyFailure ("复制失败 · " + error) { model with CopiedNotice = None }, Cmd.none
     | ClipboardWritten (Ok ()) ->
         let id = Guid.NewGuid().ToString("N")
         { model with CopiedNotice = Some id }, [ fun dispatch ->
-            DispatcherTimer.RunOnce((fun () -> dispatch (ClearCopyNotice id)), TimeSpan.FromSeconds 1.6) |> ignore ]
+            DispatcherTimer.RunOnce((fun () -> dispatch (ClearCopyNotice id)), TimeSpan.FromSeconds 2.8) |> ignore ]
     | ClearCopyNotice id ->
         if model.CopiedNotice = Some id then { model with CopiedNotice = None }, Cmd.none
         else model, Cmd.none
     | DismissStatus ->
-        { model with Status = "Ready"; CopiedNotice = None }, Cmd.none
+        { model with Status = "Ready"; StatusNotice = StatusNotice.Hidden; CopiedNotice = None }, Cmd.none
+    | ExpireStatus id when model.StatusNotice = StatusNotice.Transient id ->
+        { model with StatusNotice = StatusNotice.Hidden }, Cmd.none
+    | ExpireStatus _ -> model, Cmd.none
     | JumpThread index ->
         let rows = visibleRows model
         if index >= 0 && index < rows.Length then update (SelectThread rows[index].Id) model
@@ -1021,7 +1029,7 @@ let rec update (msg: Msg) (model: Model) =
                 else
                     let chrome = if Chrome.compactWorkspace closed.WindowWidth then { closed.Chrome with WorkspaceOpen = false } else closed.Chrome
                     { editing with Chrome = chrome; EditingTitle = true }, cmd
-            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+            | None -> notify "Create a thread first." closed, Cmd.none
         | "filter-threads" ->
             let opened, _ = update ToggleSearch { closed with SearchOpen = false }
             opened, [ fun _ -> focusInput "railSearch" ]
@@ -1045,16 +1053,16 @@ let rec update (msg: Msg) (model: Model) =
             | Some thread ->
                 match Inspector.lastCompleted thread with
                 | Some last -> update (Fork(thread.Id, last.Id)) closed
-                | None -> { closed with Status = "Nothing to fork." }, Cmd.none
-            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+                | None -> notify "Nothing to fork." closed, Cmd.none
+            | None -> notify "Create a thread first." closed, Cmd.none
         | "rollback-last" ->
             match closed.SelectedThreadId with
             | Some threadId -> update (Rollback threadId) closed
-            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+            | None -> notify "Create a thread first." closed, Cmd.none
         | "compact" ->
             match closed.SelectedThreadId with
             | Some threadId -> update (Compact threadId) closed
-            | None -> { closed with Status = "Create a thread first." }, Cmd.none
+            | None -> notify "Create a thread first." closed, Cmd.none
         | "focus-composer" ->
             let chrome = if Chrome.compactWorkspace closed.WindowWidth then { closed.Chrome with WorkspaceOpen = false } else closed.Chrome
             { closed with Chrome = chrome; CompactRailOpen = false }, [ fun _ -> focusInput "composerInput" ]
@@ -1169,15 +1177,7 @@ let private modePillSelector (p: Theme.Palette) (currentMode: string) dispatch =
     ]
 
 let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option) =
-    let currentWs =
-        match thread with
-        | Some t -> t.Workspace
-        | None -> model.Workspace
-    let currentMode =
-        match thread with
-        | Some t -> t.Mode
-        | None -> model.Mode
-    let wsName = ThreadRail.workspaceName currentWs currentMode
+    let currentMode = thread |> Option.map (fun t -> t.Mode) |> Option.defaultValue model.Mode
     let headlineText =
         match thread with
         | None -> "从哪里开始工作？"
@@ -1189,27 +1189,28 @@ let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Threa
         | Some _ -> "描述要完成的任务，按 Ctrl+Enter 发送，Enter 换行。"
     let starterPrompts =
         if currentMode = "cowork" then
-            [ Theme.folderGlyph, "梳理资料", "总结工作区资料，列出主要主题。"
+            [ Theme.folderGlyph, "梳理资料", "梳理工作区资料的主题。"
               Icons.plan, "整理待办", "从现有资料中提取待办事项。"
-              Icons.file, "起草摘要", "根据工作区资料起草一份摘要。" ]
+              Icons.file, "起草摘要", "根据工作区资料起草摘要。" ]
         else
-            [ Theme.folderGlyph, "了解项目", "概括工作区结构和最近的改动。"
+            [ Theme.folderGlyph, "了解项目", "概括项目结构与近期改动。"
               Icons.search, "检查代码", "检查近期改动中的边界情况。"
               Icons.plan, "补充测试", "为核心模块设计并编写测试。" ]
     Border.create [
         Border.horizontalAlignment HorizontalAlignment.Center
         Border.verticalAlignment VerticalAlignment.Center
-        Border.margin (Thickness(0., 48., 0., 24.))
-        Border.maxWidth 560.
+        Border.margin (Thickness(16., 12., 16., 28.))
+        Border.maxWidth 640.
         Border.child (
             StackPanel.create [
                 StackPanel.spacing 14.
                 StackPanel.horizontalAlignment HorizontalAlignment.Center
                 StackPanel.children (
                     [ Border.create [
-                          Border.width 42.
-                          Border.height 42.
-                          Border.cornerRadius 12.
+                          Border.width 50.
+                          Border.height 50.
+                          Border.cornerRadius 15.
+                          Border.boxShadow p.Elevation
                           Border.background p.AccentSoft
                           Border.borderBrush p.Accent
                           Border.borderThickness (Thickness 1.)
@@ -1217,9 +1218,9 @@ let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Threa
                           Border.child (
                               TextBlock.create [
                                   TextBlock.text "J"
-                                  TextBlock.foreground p.Accent
+                                  TextBlock.foreground p.RunningDot
                                   TextBlock.fontFamily Theme.display
-                                  TextBlock.fontSize 22.
+                                  TextBlock.fontSize 28.
                                   TextBlock.fontWeight FontWeight.Bold
                                   TextBlock.horizontalAlignment HorizontalAlignment.Center
                                   TextBlock.verticalAlignment VerticalAlignment.Center
@@ -1246,44 +1247,22 @@ let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Threa
                           TextBlock.textAlignment TextAlignment.Center
                           TextBlock.textWrapping TextWrapping.Wrap
                       ]
-                      |> iview
-                      StackPanel.create [
-                          StackPanel.orientation Orientation.Horizontal
-                          StackPanel.horizontalAlignment HorizontalAlignment.Center
-                          StackPanel.spacing 8.
-                          StackPanel.children [
-                              Button.create [
-                                  Button.content (Icons.label Theme.folderGlyph p.TextSecondary wsName)
-                                  Button.classes [ "subtle" ]
-                                  Button.fontSize 12.
-                                  Button.padding (Thickness(10., 5.))
-                                  Control.tip currentWs
-                                  Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
-                              ]
-                              Border.create [
-                                  Border.background p.SurfaceAlt
-                                  Border.borderBrush p.Line
-                                  Border.borderThickness (Thickness 1.)
-                                  Border.cornerRadius 7.
-                                  Border.padding (Thickness(10., 5.))
-                                  Border.child (
-                                      TextBlock.create [
-                                          TextBlock.text (Chrome.modeShell + " · " + ThreadRail.modeLabel currentMode)
-                                          TextBlock.foreground p.Muted
-                                          TextBlock.fontSize 12.
-                                      ]
-                                  )
-                              ]
-                          ]
-                      ]
                       |> iview ]
                     @ (match thread with
                        | None ->
                            [ StackPanel.create [
                                  StackPanel.spacing 10.
                                  StackPanel.horizontalAlignment HorizontalAlignment.Center
-                                 StackPanel.width 280.
+                                 StackPanel.maxWidth 280.
                                  StackPanel.children [
+                                     Button.create [
+                                         Button.content ("工作区 · " + ThreadRail.workspaceName model.Workspace model.Mode)
+                                         Button.foreground p.TextSecondary
+                                         Button.fontSize 12.
+                                         Button.horizontalAlignment HorizontalAlignment.Center
+                                         Control.tip model.Workspace
+                                         Button.onClick (fun _ -> pickWorkspaceFolder (ApplyWorkspaceFolder >> dispatch))
+                                     ] |> iview
                                      modePillSelector p model.Mode dispatch |> iview
                                      Button.create [
                                          Button.content "新建对话"
@@ -1301,11 +1280,15 @@ let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Threa
                                  WrapPanel.orientation Orientation.Horizontal
                                  WrapPanel.horizontalAlignment HorizontalAlignment.Center
                                  WrapPanel.margin (Thickness(0., 6., 0., 0.))
+                                 WrapPanel.itemsAlignment WrapPanelItemsAlignment.Center
+                                 WrapPanel.itemSpacing 10.
+                                 WrapPanel.lineSpacing 10.
                                  WrapPanel.children (
                                      starterPrompts
                                      |> List.map (fun (glyph, title, prompt) ->
                                          Button.create [
-                                             Button.width 158.
+                                             Button.width 196.
+                                             Button.height 90.
                                              Button.horizontalContentAlignment HorizontalAlignment.Stretch
                                              Button.content (StackPanel.create [
                                                  StackPanel.spacing 7.
@@ -1314,15 +1297,15 @@ let private emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Threa
                                                      TextBlock.create [
                                                          TextBlock.text prompt
                                                          TextBlock.foreground p.Muted
-                                                         TextBlock.fontSize 11.5
+                                                         TextBlock.fontSize 12.
+                                                         TextBlock.lineHeight 18.
                                                          TextBlock.textWrapping TextWrapping.Wrap
                                                      ]
                                                  ]
                                              ])
                                              Button.classes [ "subtle" ]
                                              Button.fontSize 12.
-                                             Button.padding (Thickness(10., 6.))
-                                             Button.margin (Thickness(3., 3.))
+                                             Button.padding (Thickness(14., 12.))
                                              Button.onClick (fun _ -> dispatch (ComposerChanged prompt); focusInput "composerInput")
                                          ]
                                          |> iview)
@@ -1375,7 +1358,7 @@ let private renderTurnActivityGroup
                                 Button.content (
                                     DockPanel.create [
                                         DockPanel.children [
-                                            Icons.view chevron p.Muted |> View.withAttrs [ DockPanel.dock Dock.Right ]
+                                            Icons.viewSized 12. chevron p.Muted |> View.withAttrs [ DockPanel.dock Dock.Right ]
                                             StackPanel.create [
                                                 StackPanel.orientation Orientation.Horizontal
                                                 StackPanel.spacing 7.
@@ -1546,14 +1529,6 @@ let private renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread
     |> View.withKey turn.Id
     |> iview
 
-let private conversationChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread option) =
-    match thread with
-    | None -> [ emptyState model p dispatch None ]
-    | Some t when t.Turns.IsEmpty -> [ emptyState model p dispatch (Some t) ]
-    | Some t ->
-        Conversation.sections t
-        |> List.map (renderTurnSection model p dispatch t)
-
 let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
     let busy = thread.ActiveTurn.IsSome
     let session = model.Client.Snapshot
@@ -1619,7 +1594,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                                 ]
                                                 DiffView.badge p (DiffView.stats file.Patch) |> View.withAttrs [ Grid.column 1 ]
-                                                Icons.view (if expanded then Icons.chevronDown else Icons.forward) p.Muted |> View.withAttrs [ Grid.column 2 ]
+                                                Icons.viewSized 12. (if expanded then Icons.chevronDown else Icons.forward) p.Muted |> View.withAttrs [ Grid.column 2 ]
                                             ]
                                         ]
                                     )
@@ -1782,7 +1757,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                             DockPanel.children [
                                 Button.create [
                                     DockPanel.dock Dock.Right
-                                    Button.content (Icons.view Icons.close p.Muted)
+                                    Button.content (Icons.viewSized 12. Icons.close p.Muted)
                                     Button.fontSize 12.
                                     Button.padding (Thickness(6., 1.))
                                     Control.tip ("Detach " + binding.Name)
@@ -2066,17 +2041,19 @@ let private railPropertyStrip (p: Theme.Palette) compact (details: ThreadRail.Ro
         | ThreadRail.Workspace -> Theme.folderGlyph
         | ThreadRail.Turns -> Theme.turnsGlyph
         | ThreadRail.ForkOrigin -> Theme.forkGlyph
-    let size = if compact then 10. else 12.
+
     WrapPanel.create [
         Grid.row 1
-        Grid.column 1
+        Grid.column 2
         Grid.columnSpan 2
+        WrapPanel.itemSpacing 6.
+        WrapPanel.lineSpacing 1.
         WrapPanel.margin (Thickness(0., (if compact then 1. else 3.), 0., 0.))
         WrapPanel.children [
             for detail in details do
                 Grid.create [
                     Grid.columnDefinitions "Auto,*"
-                    Grid.margin (Thickness(0., 0., (if compact then 6. else 9.), 1.))
+                    Grid.columnSpacing 2.5
                     Control.tip (detail.Label + " · " + detail.Value)
                     Grid.children [
                         Path.create [
@@ -2084,16 +2061,15 @@ let private railPropertyStrip (p: Theme.Palette) compact (details: ThreadRail.Ro
                             Path.stroke p.Muted
                             Path.strokeThickness 1.2
                             Path.stretch Stretch.Uniform
-                            Path.width size
-                            Path.height size
+                            Path.width 10.
+                            Path.height 10.
                             Path.verticalAlignment VerticalAlignment.Center
                         ]
                         TextBlock.create [
                             Grid.column 1
-                            TextBlock.margin (Thickness(3., 0., 0., 0.))
                             TextBlock.text detail.Value
-                            TextBlock.fontSize (if compact then 10.5 else 11.5)
-                            TextBlock.foreground p.TextSecondary
+                            TextBlock.fontSize (if compact then 10. else 10.5)
+                            TextBlock.foreground p.Muted
                             TextBlock.textTrimming TextTrimming.CharacterEllipsis
                         ]
                     ]
@@ -2138,17 +2114,28 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix:
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
             Button.margin (Thickness((if keyPrefix = "" && model.Rail.GroupByWorkspace then 12. else 0.), 1., 0., 1.))
-            Button.padding (Thickness(8., (if compact then 3. else 6.)))
+            let inset = if compact then 3. else 6.
+            Button.padding (Thickness(3., inset, 8., inset))
             Control.tip tipText
             Button.onClick (fun _ -> dispatch (SelectThread row.Id))
             Button.contextMenu (threadRowMenu row dispatch)
             Button.content (
                 Grid.create [
-                    Grid.columnDefinitions "12,*,Auto"
+                    Grid.columnDefinitions "6,12,*,Auto"
                     Grid.rowDefinitions "Auto,Auto"
                     Grid.children [
+                        if row.Selected then
+                            Border.create [
+                                Grid.rowSpan 2
+                                Border.width 3.
+                                Border.height 16.
+                                Border.cornerRadius 1.5
+                                Border.background p.Accent
+                                Border.verticalAlignment VerticalAlignment.Center
+                                Border.horizontalAlignment HorizontalAlignment.Left
+                            ]
                         Border.create [
-                            Grid.column 0
+                            Grid.column 1
                             Border.width 6.
                             Border.height 6.
                             Border.cornerRadius 3.
@@ -2158,7 +2145,7 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix:
                             Border.horizontalAlignment HorizontalAlignment.Left
                         ]
                         TextBlock.create [
-                            Grid.column 1
+                            Grid.column 2
                             TextBlock.text row.Title
                             TextBlock.foreground p.Text
                             TextBlock.fontSize 13.
@@ -2169,9 +2156,9 @@ let private renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix:
                         ]
                         if not details.IsEmpty then railPropertyStrip p compact details
                         Button.create [
-                            Grid.column 2
+                            Grid.column 3
                             Button.classes [ "railRowAction"; "railAccessory" ]
-                            Button.content (Icons.view Icons.more p.TextSecondary)
+                            Button.content (Icons.viewSized 15. Icons.more p.TextSecondary)
                             Button.fontSize 11.5
                             Button.padding (Thickness(4., 1.))
                             Button.margin (Thickness(2., 0., 0., 0.))
@@ -2204,7 +2191,7 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                     StackPanel.children [
                         Button.create [
                             Button.classes [ "railIconBtn"; "railAccessory" ]
-                            Button.content (Icons.view Icons.more p.TextSecondary)
+                            Button.content (Icons.viewSized 15. Icons.more p.TextSecondary)
                             Button.fontSize 11.5
                             Button.padding (Thickness(5., 1.))
                             Button.foreground p.Muted
@@ -2213,7 +2200,7 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                         ]
                         Button.create [
                             Button.classes [ "railIconBtn"; "railAccessory" ]
-                            Button.content (Icons.view Icons.plus p.TextSecondary)
+                            Button.content (Icons.viewSized 13. Icons.plus p.TextSecondary)
                             Button.fontSize 12.5
                             Button.padding (Thickness(5., 1.))
                             Button.foreground p.Muted
@@ -2233,7 +2220,7 @@ let private renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (gro
                         Grid.create [
                             Grid.columnDefinitions "18,*,Auto,Auto"
                             Grid.children [
-                                Icons.view chevron p.Muted
+                                Icons.viewSized 12. chevron p.Muted
                                 TextBlock.create [
                                     Grid.column 1
                                     TextBlock.text group.Name
@@ -2495,10 +2482,7 @@ let view (model: Model) dispatch =
                             SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
                     ] |> iview)
             [ Button.create [
-                DockPanel.dock Dock.Left
-                Button.classes [ "subtle" ]
-                Button.padding (Thickness(9., 4.))
-                Button.margin (Thickness(0., 0., 8., 0.))
+                Button.classes [ "subtle"; "composerCapsule" ]
                 Control.tip (current.Description + " (Shift+Tab)")
                 Button.content (
                     Icons.trailing Icons.chevronDown p.Text current.Label)
@@ -2522,10 +2506,7 @@ let view (model: Model) dispatch =
                             SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
                     ] |> iview)
             [ Button.create [
-                DockPanel.dock Dock.Left
-                Button.classes [ "subtle" ]
-                Button.padding (Thickness(9., 4.))
-                Button.margin (Thickness(0., 0., 8., 0.))
+                Button.classes [ "subtle"; "composerCapsule" ]
                 Control.tip current.Description
                 Button.content (
                     Icons.trailing Icons.chevronDown (if current.IsElevated then p.Danger else p.Text) current.Label)
@@ -2538,6 +2519,11 @@ let view (model: Model) dispatch =
         | Some thread when thread.Mode <> "external" ->
             let current, choices = ComposerBar.modelChoices thread.Model model.ModelCatalog
             let label = ComposerBar.modelChoiceLabel model.ModelDescriptors
+            let defaultModel = model.ModelDescriptors |> List.tryFind (fun descriptor -> descriptor.IsDefault)
+            let name, detail =
+                match current.Id, defaultModel with
+                | None, Some descriptor -> descriptor.DisplayName, "默认 · " + descriptor.Id
+                | _ -> label current, defaultArg current.Id "默认"
             let menuItems =
                 choices
                 |> List.map (fun choice ->
@@ -2549,38 +2535,23 @@ let view (model: Model) dispatch =
                             (fun _ -> dispatch (SetModel(thread.Id, choice.Id))),
                             SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
                     ] |> iview)
-            [ StackPanel.create [
-                DockPanel.dock Dock.Left
-                StackPanel.orientation Orientation.Horizontal
-                StackPanel.spacing 6.
-                StackPanel.maxWidth 290.
-                StackPanel.children [
-                    TextBlock.create [
-                        TextBlock.text "模型"
-                        TextBlock.foreground p.Muted
-                        TextBlock.fontSize 12.
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                    ]
-                    Button.create [
-                        Button.classes [ "subtle" ]
-                        Button.padding (Thickness(9., 4.))
-                        Control.tip (string current)
-                        Button.content (
-                            Icons.trailing Icons.chevronDown p.Text (label current)
-                            |> View.withAttrs [ DockPanel.maxWidth 230. ])
-                        Button.onClick (fun _ -> dispatch RefreshModelCatalog)
-                        Button.flyout (
-                            MenuFlyout.create [
-                                MenuFlyout.viewItems (
-                                    menuItems
-                                    @ [ MenuItem.create [
-                                            MenuItem.header "管理提供商"
-                                            MenuItem.onClick (fun _ -> dispatch (OpenSettings SettingsPage.Providers))
-                                        ] |> iview ]
-                                )
-                            ])
-                    ]
-                ]
+            [ Button.create [
+                  Button.classes [ "subtle"; "composerCapsule" ]
+                  Control.tip ("模型 · " + detail)
+                  Button.content (
+                      Icons.trailing Icons.chevronDown p.Text ("模型 · " + name)
+                      |> View.withAttrs [ DockPanel.maxWidth 230. ])
+                  Button.onClick (fun _ -> dispatch RefreshModelCatalog)
+                  Button.flyout (
+                      MenuFlyout.create [
+                          MenuFlyout.viewItems (
+                              menuItems
+                              @ [ MenuItem.create [
+                                      MenuItem.header "管理提供商"
+                                      MenuItem.onClick (fun _ -> dispatch (OpenSettings SettingsPage.Providers))
+                                  ] |> iview ]
+                          )
+                      ])
               ] |> iview ]
         | _ -> []
 
@@ -2610,10 +2581,7 @@ let view (model: Model) dispatch =
                                     SubPatchOptions.OnChangeOf (thread.Id, level))
                             ] |> iview ]
                     [ Button.create [
-                        DockPanel.dock Dock.Left
-                        Button.classes [ "subtle" ]
-                        Button.padding (Thickness(8., 4.))
-                        Button.margin (Thickness(8., 0., 0., 0.))
+                        Button.classes [ "subtle"; "composerCapsule" ]
                         Control.tip "思考级别"
                         Button.content (
                             Icons.trailing Icons.chevronDown p.Text ("思考 · " + activeLabel))
@@ -2624,17 +2592,18 @@ let view (model: Model) dispatch =
                 | [] -> []
                 | [ single ] ->
                     [ Border.create [
-                        DockPanel.dock Dock.Left
                         Border.background p.SurfaceAlt
-                        Border.cornerRadius 6.
-                        Border.padding (Thickness(7., 4.))
-                        Border.margin (Thickness(8., 0., 0., 0.))
+                        Border.cornerRadius 7.
+                        Border.height 28.
+                        Border.borderBrush p.Line
+                        Border.borderThickness 1.
+                        Border.padding (Thickness(9., 0.))
                         Control.tip "固定上下文长度"
                         Border.child (
                             TextBlock.create [
                                 TextBlock.text single.Label
-                                TextBlock.foreground p.Muted
-                                TextBlock.fontSize 11.5
+                                TextBlock.foreground p.TextSecondary
+                                TextBlock.fontSize 12.
                                 TextBlock.verticalAlignment VerticalAlignment.Center
                             ])
                       ] |> iview ]
@@ -2655,10 +2624,7 @@ let view (model: Model) dispatch =
                                     SubPatchOptions.OnChangeOf (thread.Id, opt.Tokens))
                             ] |> iview)
                     [ Button.create [
-                        DockPanel.dock Dock.Left
-                        Button.classes [ "subtle" ]
-                        Button.padding (Thickness(8., 4.))
-                        Button.margin (Thickness(8., 0., 0., 0.))
+                        Button.classes [ "subtle"; "composerCapsule" ]
                         Control.tip "上下文长度"
                         Button.content (
                             Icons.trailing Icons.chevronDown p.Text active.Label)
@@ -2671,10 +2637,7 @@ let view (model: Model) dispatch =
                         | Some hint -> "Fast 模式（" + hint + "）"
                         | None -> "Fast 模式"
                     [ Button.create [
-                        DockPanel.dock Dock.Left
-                        Button.classes [ "subtle" ]
-                        Button.padding (Thickness(8., 4.))
-                        Button.margin (Thickness(8., 0., 0., 0.))
+                        Button.classes [ "subtle"; "composerCapsule" ]
                         Control.tip tipText
                         Button.content (
                             Icons.label Icons.bolt (if controls.EffectiveFast then p.RunningDot else p.Muted) "Fast")
@@ -2687,13 +2650,21 @@ let view (model: Model) dispatch =
         | _ -> []
 
     let conversation =
-        StackPanel.create [
-            StackPanel.horizontalAlignment HorizontalAlignment.Stretch
-            StackPanel.maxWidth 800.
-            StackPanel.margin (Thickness(24., 20., 24., 22.))
-            StackPanel.spacing 12.
-            StackPanel.children (conversationChildren model p dispatch selected)
-        ] |> ConversationViewport.view (defaultArg model.SelectedThreadId "welcome")
+        match selected with
+        | Some t when not t.Turns.IsEmpty ->
+            StackPanel.create [
+                StackPanel.horizontalAlignment HorizontalAlignment.Stretch
+                StackPanel.maxWidth 800.
+                StackPanel.margin (Thickness(24., 20., 24., 22.))
+                StackPanel.spacing 12.
+                StackPanel.children (Conversation.sections t |> List.map (renderTurnSection model p dispatch t))
+            ] |> ConversationViewport.viewWithPalette p t.Id |> iview
+        | _ ->
+            ScrollViewer.create [
+                ScrollViewer.verticalAlignment VerticalAlignment.Center
+                ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+                ScrollViewer.content (emptyState model p dispatch selected)
+            ] |> iview
 
     let pendingOverlay =
         match selected with
@@ -2723,7 +2694,7 @@ let view (model: Model) dispatch =
                 [ Border.create [
                       Border.background (if queued.IsEmpty then p.RunningSoft else p.QueuedSoft)
                       Border.padding (Thickness(12., 4.))
-                      Border.cornerRadius (CornerRadius(13., 13., 0., 0.))
+                      Border.cornerRadius 6.
                       Border.child (DockPanel.create [
                           DockPanel.children [
                               if not queued.IsEmpty then
@@ -2754,9 +2725,9 @@ let view (model: Model) dispatch =
                 TextBox.text model.Composer
                 TextBox.foreground p.Text
                 TextBox.fontSize 14.
-                TextBox.minHeight 48.
+                TextBox.minHeight 44.
                 TextBox.maxHeight 160.
-                TextBox.padding (Thickness(4., 6.))
+                TextBox.padding (Thickness 4.)
                 TextBox.background Brushes.Transparent
                 TextBox.borderThickness 0.
                 TextBox.acceptsReturn true
@@ -2809,19 +2780,23 @@ let view (model: Model) dispatch =
                 ]
             ]
         let footer =
-            StackPanel.create [
-                StackPanel.spacing 6.
-                StackPanel.children [
+            Grid.create [
+                Grid.columnDefinitions "*,Auto"
+                Grid.columnSpacing 10.
+                Grid.children [
                     WrapPanel.create [
-                        WrapPanel.itemSpacing 4.
-                        WrapPanel.lineSpacing 4.
+                        Grid.column 0
+                        WrapPanel.verticalAlignment VerticalAlignment.Bottom
+                        WrapPanel.itemSpacing 6.
+                        WrapPanel.lineSpacing 6.
                         WrapPanel.children (workModePicker @ approvalPolicyPicker @ modelPicker @ modelCapabilityControls)
                     ]
-                    WrapPanel.create [
-                        WrapPanel.horizontalAlignment HorizontalAlignment.Right
-                        WrapPanel.itemSpacing 6.
-                        WrapPanel.lineSpacing 4.
-                        WrapPanel.children [
+                    StackPanel.create [
+                        Grid.column 1
+                        StackPanel.orientation Orientation.Horizontal
+                        StackPanel.verticalAlignment VerticalAlignment.Bottom
+                        StackPanel.spacing 6.
+                        StackPanel.children [
                               if ComposerBar.canImplementPlan selected then
                                   match selected with
                                   | Some thread ->
@@ -2829,7 +2804,8 @@ let view (model: Model) dispatch =
                                           Button.content "切到 Code 执行"
                                           Button.classes [ "subtle" ]
                                           Button.fontSize 12.
-                                          Button.padding (Thickness(10., 6.))
+                                          Button.height 32.
+                                          Button.padding (Thickness(9., 0.))
                                           Control.tip "切到 Code 并执行计划"
                                           Button.onClick (fun _ -> dispatch (ImplementPlan thread.Id))
                                       ]
@@ -2840,7 +2816,8 @@ let view (model: Model) dispatch =
                                       Button.content "排队"
                                       Button.classes [ "subtle" ]
                                       Button.fontSize 12.
-                                      Button.padding (Thickness(10., 6.))
+                                      Button.height 32.
+                                      Button.padding (Thickness(9., 0.))
                                       Control.tip (
                                           if model.EnterToSend then "当前轮次结束后执行 (Ctrl+Enter)"
                                           else "当前轮次结束后执行 (Ctrl+Shift+Enter)")
@@ -2852,7 +2829,8 @@ let view (model: Model) dispatch =
                                       Button.content (Icons.label Icons.stop p.Danger "停止")
                                       Button.classes [ "danger" ]
                                       Button.fontSize 12.
-                                      Button.padding (Thickness(10., 6.))
+                                      Button.height 32.
+                                      Button.padding (Thickness(9., 0.))
                                       Control.tip "中断正在执行的轮次"
                                       Button.onClick (fun _ ->
                                           match model.SelectedThreadId with
@@ -2863,59 +2841,24 @@ let view (model: Model) dispatch =
                               Button.create [
                                   Button.content (if primary = ComposerBar.Steer then "追加" else "发送")
                                   Button.classes [ "evergreen" ]
-                                  Button.minWidth 76.
-                                  Button.padding (Thickness(14., 7.))
+                                  Button.minWidth 72.
+                                  Button.height 32.
+                                  Button.cornerRadius 8.
+                                  Button.fontWeight FontWeight.SemiBold
+                                  Button.padding (Thickness(12., 0.))
                                   Button.isEnabled (ComposerBar.sendEnabled primary)
                                   Button.onClick (fun _ -> dispatch Send)
                               ]
                               |> iview
                               Button.create [
-                                  Button.content (Icons.view Icons.more p.TextSecondary)
-                                  Button.padding (Thickness(8., 5.))
+                                  Button.content (Icons.viewSized 15. Icons.more p.TextSecondary)
+                                  Button.height 32.
+                                  Button.padding (Thickness(6., 0.))
                                   Control.tip "更多输入操作"
                                   Button.flyout composerFlyout
                               ]
                               |> iview
                         ]
-                    ]
-                ]
-            ]
-            |> iview
-        let statusText =
-            match model.Status with
-            | "Thread created." -> "对话已创建"
-            | "Turn started." -> "已开始执行"
-            | "Steered." -> "已追加到当前轮次"
-            | "Queued next turn." -> "已加入队列"
-            | "Workspace updated." -> "工作区已更新"
-            | "Thread forked." -> "已创建分支对话"
-            | "Turn interrupted." -> "当前轮次已中断"
-            | "Write a prompt first." -> "请先输入任务"
-            | "Create a thread first." -> "请先创建对话"
-            | other -> other
-        let statusVisible = model.Status <> "Ready" && not (String.IsNullOrWhiteSpace model.Status)
-        let statusLine =
-            DockPanel.create [
-                DockPanel.isVisible statusVisible
-                DockPanel.margin (Thickness(4., 4., 4., 0.))
-                DockPanel.children [
-                    Button.create [
-                        DockPanel.dock Dock.Right
-                        Button.content (Icons.view Icons.close p.Muted)
-                        Button.fontSize 11.
-                        Button.foreground p.Muted
-                        Button.padding (Thickness(5., 1.))
-                        Button.onClick (fun _ -> dispatch DismissStatus)
-                    ]
-                    TextBlock.create [
-                        TextBlock.foreground p.Muted
-                        TextBlock.fontSize 11.5
-                        TextBlock.text statusText
-                        TextBlock.maxLines 2
-                        TextBlock.textWrapping TextWrapping.Wrap
-                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                        Control.tip statusText
-                        TextBlock.verticalAlignment VerticalAlignment.Center
                     ]
                 ]
             ]
@@ -2933,16 +2876,12 @@ let view (model: Model) dispatch =
                         Border.background p.Card
                         Border.borderThickness (Thickness 1.)
                         Border.cornerRadius 14.
+                        Border.padding (Thickness(14., 10., 14., 10.))
                         Border.child (
                             StackPanel.create [
+                                StackPanel.spacing 8.
                                 StackPanel.children (
-                                    contextStrip
-                                    @ [ StackPanel.create [
-                                            StackPanel.margin (Thickness(12., 8., 12., 10.))
-                                            StackPanel.spacing 6.
-                                            StackPanel.children [ input; footer; statusLine ]
-                                        ]
-                                        |> iview ])
+                                    contextStrip @ [ input; footer ])
                             ]
                         )
                     ]
@@ -3039,7 +2978,7 @@ let view (model: Model) dispatch =
                                                             ] |> iview
                                                         Button.create [
                                                             Button.classes [ (if model.SearchOpen then "railRowSelected" else "railIconBtn") ]
-                                                            Button.content (Icons.view Icons.search p.TextSecondary)
+                                                            Button.content (Icons.viewSized 15. Icons.search p.TextSecondary)
                                                             Button.fontSize 13.
                                                             Button.padding (Thickness(6., 3.))
                                                             Control.tip "搜索对话 (Ctrl+Shift+F)"
@@ -3056,7 +2995,7 @@ let view (model: Model) dispatch =
                                                                     StackPanel.orientation Orientation.Horizontal
                                                                     StackPanel.spacing 3.
                                                                     StackPanel.children [
-                                                                        Icons.view Icons.more p.TextSecondary
+                                                                        Icons.viewSized 15. Icons.more p.TextSecondary
                                                                         if hasFilterOrArchive then
                                                                             Border.create [
                                                                                 Border.width 5.
@@ -3102,10 +3041,11 @@ let view (model: Model) dispatch =
                                         Button.create [
                                             Grid.column 0
                                             Button.classes [ "railNewBtn" ]
+                                            Button.height 34.
                                             Button.content (Icons.label Icons.plus p.TextSecondary "新对话")
                                             Button.horizontalAlignment HorizontalAlignment.Stretch
                                             Button.horizontalContentAlignment HorizontalAlignment.Left
-                                            Button.padding (Thickness(10., 6.))
+                                            Button.padding (Thickness(10., 0.))
                                             Button.fontSize 13.
                                             Button.fontWeight FontWeight.Medium
                                             Control.tip "新建对话 (Ctrl+N)"
@@ -3114,9 +3054,11 @@ let view (model: Model) dispatch =
                                         Button.create [
                                             Grid.column 1
                                             Button.classes [ "subtle" ]
+                                            Button.height 34.
+                                            Button.cornerRadius 8.
                                             Button.margin (Thickness(6., 0., 0., 0.))
-                                            Button.padding (Thickness(9., 6.))
-                                            Button.fontSize 12.
+                                            Button.padding (Thickness(9., 0.))
+                                            Button.fontSize 13.
                                             Control.tip (Chrome.modeShell + " · 下一条新对话的默认模式")
                                             Button.content (Icons.trailing Icons.chevronDown p.Text (ThreadRail.modeLabel model.Mode))
                                             Button.flyout railModeFlyout
@@ -3130,7 +3072,7 @@ let view (model: Model) dispatch =
                                                 Button.create [
                                                     DockPanel.dock Dock.Right
                                                     Button.classes [ "railIconBtn" ]
-                                                    Button.content (Icons.view Icons.close p.Muted)
+                                                    Button.content (Icons.viewSized 12. Icons.close p.Muted)
                                                     Button.fontSize 12.
                                                     Button.padding (Thickness(6., 2.))
                                                     Button.onClick (fun _ -> dispatch (RailFilterChanged ""))
@@ -3176,7 +3118,7 @@ let view (model: Model) dispatch =
                                             Button.create [
                                                 DockPanel.dock Dock.Right
                                                 Button.classes [ "railIconBtn" ]
-                                                Button.content (Icons.view glyph p.TextSecondary)
+                                                Button.content (Icons.viewSized 15. glyph p.TextSecondary)
                                                 Button.padding 7.
                                                 Control.tip label
                                                 Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, label, ValueNone)
@@ -3371,12 +3313,21 @@ let view (model: Model) dispatch =
             StackPanel.children (
                 hiddenHotkeys
                 @ [ Button.create [
+                        Button.content "⋯"
+                        Button.contentTemplate (Icons.template Icons.more)
+                        Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, "对话操作", ValueNone)
+                        Button.classes [ "headerIcon" ]
+                        Button.isEnabled selected.IsSome
+                        Control.tip (if selected.IsSome then "对话操作" else "请选择对话")
+                        Button.flyout headerMenuFlyout
+                    ]
+                    |> View.withKey actionsKey
+                    |> iview
+                    Button.create [
                         Button.content ">_"
                         Button.contentTemplate (Icons.template Icons.terminal)
                         Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, "控制台", ValueNone)
-                        Button.fontSize 11.5
-                        Button.fontFamily Theme.mono
-                        Button.padding (Thickness(8., 4.))
+                        Button.classes [ "headerIcon" ]
                         Button.background (if model.Chrome.BottomOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
                         Control.tip "控制台 (Ctrl+J)"
                         Button.onClick (fun _ -> dispatch ToggleBottom)
@@ -3399,35 +3350,22 @@ let view (model: Model) dispatch =
                         ])
                         Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(
                             Avalonia.Automation.AutomationProperties.NameProperty, "工作面板", ValueNone)
-                        Button.fontSize 12.
-                        Button.padding (Thickness(9., 4.))
+                        Button.classes [ "headerIcon" ]
                         Button.background (if model.Chrome.WorkspaceOpen then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
                         Control.tip "工作面板 (Ctrl+Alt+B)"
                         Button.hotKey Chrome.workspaceGesture
                         Button.onClick (fun _ -> dispatch ToggleWorkspace)
                     ]
                     |> iview
-                    Button.create [
-                        Button.content "⋯"
-                        Button.contentTemplate (Icons.template Icons.more)
-                        Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, "对话操作", ValueNone)
-                        Button.fontSize 14.
-                        Button.padding (Thickness(8., 3.))
-                        Button.isEnabled selected.IsSome
-                        Control.tip (if selected.IsSome then "对话操作" else "请选择对话")
-                        Button.flyout headerMenuFlyout
-                    ]
-                    |> View.withKey actionsKey
-                    |> iview ])
+ ])
         ]
         |> iview
 
     let railToggleBtn =
         Button.create [
             DockPanel.dock Dock.Left
-            Button.content (Icons.view Icons.rail p.TextSecondary)
-            Button.fontSize 14.
-            Button.padding (Thickness(7., 4.))
+            Button.content (Icons.viewSized 15. Icons.rail p.TextSecondary)
+            Button.classes [ "headerIcon" ]
             Button.margin (Thickness(0., 0., 10., 0.))
             Button.background (if fst (Chrome.visibleWidths model.WindowWidth model.Chrome) > 0. then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
             Control.tip "对话侧栏 (Ctrl+B)"
@@ -3586,7 +3524,7 @@ let view (model: Model) dispatch =
                                     DockPanel.children [
                                         Button.create [
                                             DockPanel.dock Dock.Right
-                                            Button.content (Icons.view Icons.close p.Muted)
+                                            Button.content (Icons.viewSized 12. Icons.close p.Muted)
                                             Button.fontSize 13.
                                             Button.padding (Thickness(6., 1.))
                                             Control.tip "收起控制台 (Ctrl+J)"
@@ -3705,12 +3643,76 @@ let view (model: Model) dispatch =
             )
         ]
 
+    let statusToast () =
+        let status, failed =
+            match model.StatusNotice with
+            | StatusNotice.Failure error -> error, true
+            | _ -> model.Status, false
+        let statusText =
+            match status with
+            | "Thread created." -> "对话已创建"
+            | "Turn started." -> "已开始执行"
+            | "Steered." -> "已追加到当前轮次"
+            | "Queued next turn." -> "已加入队列"
+            | "Workspace updated." -> "工作区已更新"
+            | "Thread forked." -> "已创建分支对话"
+            | "Turn interrupted." -> "当前轮次已中断"
+            | "Write a prompt first." -> "请先输入任务"
+            | "Create a thread first." -> "请先创建对话"
+            | "Work mode updated." -> "工作模式已更新"
+            | "Approval policy updated." -> "审批策略已更新"
+            | "Model options updated." -> "模型选项已更新"
+            | "Next Turn model updated." -> "模型已更新"
+            | "Thread deleted." -> "对话已删除"
+            | other -> other
+        let foreground = if failed then p.Danger else p.TextSecondary
+        Border.create [
+            Border.horizontalAlignment HorizontalAlignment.Center
+            Border.verticalAlignment VerticalAlignment.Bottom
+            Border.maxWidth 560.
+            Border.margin (Thickness(12., 0., 12., 4.))
+            Border.padding (Thickness(12., 3., 4., 3.))
+            Border.cornerRadius 15.
+            Border.background (if failed then p.DangerSoft else p.SurfaceElevated)
+            Border.borderBrush (if failed then p.Danger else p.Line)
+            Border.borderThickness 1.
+            Border.boxShadow p.Elevation
+            Border.child (DockPanel.create [
+                DockPanel.children [
+                    Button.create [
+                        DockPanel.dock Dock.Right
+                        Button.content (Icons.viewSized 12. Icons.close foreground)
+                        Button.padding 4.
+                        Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, "关闭提示", ValueNone)
+                        Control.tip "关闭提示"
+                        Button.onClick (fun _ -> dispatch DismissStatus)
+                    ]
+                    TextBlock.create [
+                        TextBlock.text statusText
+                        TextBlock.foreground foreground
+                        TextBlock.fontSize 12.
+                        TextBlock.margin (Thickness(0., 0., 6., 0.))
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.maxLines 2
+                        TextBlock.textWrapping TextWrapping.Wrap
+                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                        Control.tip statusText
+                    ]
+                ]
+            ])
+        ]
+
     let center =
         DockPanel.create [
             DockPanel.children [
                 header
                 composer
-                conversation
+                Grid.create [
+                    Grid.children [
+                        conversation
+                        if model.StatusNotice <> StatusNotice.Hidden then statusToast () |> iview
+                    ]
+                ]
             ]
         ]
 
@@ -3745,7 +3747,10 @@ let view (model: Model) dispatch =
           EnterToSend = model.EnterToSend
           Rail = model.Rail
           ShowArchived = model.ShowArchived
-          ModelCount = model.ModelCatalog.Length
+          ModelIds = model.ModelCatalog
+          Descriptors = model.ModelDescriptors
+          Routes = model.ModelRoutes
+          ModelError = model.ModelSettingsError
           Status = model.Status }
     let onSettingsAction (action: SettingsPage.Action) =
         match action with
@@ -3763,6 +3768,7 @@ let view (model: Model) dispatch =
         | SettingsPage.ToggleArchivedView -> dispatch ToggleArchivedView
         | SettingsPage.ResetRailView -> dispatch ResetRailView
         | SettingsPage.RefreshModels -> dispatch RefreshModelCatalog
+        | SettingsPage.SetModelRoute(role, id) -> dispatch (SetModelRoute(role, id))
 
     let shell =
         DockPanel.create [
@@ -3877,4 +3883,9 @@ let subscriptions (model: Model) : Sub<Msg> =
                 timer.Tick.RemoveHandler handler }
 
     [ [ "snapshot" ], snapshotSub
-      [ "rail-clock" ], clockSub ]
+      [ "rail-clock" ], clockSub
+      match model.StatusNotice with
+      | StatusNotice.Transient id ->
+          [ "status-toast"; string id ], fun dispatch ->
+              DispatcherTimer.RunOnce((fun () -> dispatch (ExpireStatus id)), TimeSpan.FromSeconds 2.8)
+      | _ -> () ]

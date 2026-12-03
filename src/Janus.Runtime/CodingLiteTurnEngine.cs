@@ -43,7 +43,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         var channel = Channel.CreateUnbounded<RuntimeEvent>();
         var mcp = CombineMcp(request);
         var judge = request.ApprovalJudge
-            ?? (request.ApprovalPolicy == ApprovalPolicyKind.Assist ? new ChatClientApprovalJudge(_client) : null);
+            ?? (request.ApprovalPolicy == ApprovalPolicyKind.Assist
+                ? new ChatClientApprovalJudge(_client, createClient: request.CreateApprovalClient)
+                : null);
         var ctx = new WorkspaceTools(
             request,
             approvals,
@@ -115,7 +117,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 try
                 {
-                    var summarized = await _client.GetResponseAsync(
+                    using var dedicated = request.CreateCompactionClient?.Invoke();
+                    var summarized = await (dedicated ?? _client).GetResponseAsync(
                         ModelContext.SummarizeRequest(request),
                         new ChatOptions { Tools = [] },
                         cancellationToken).ConfigureAwait(false);

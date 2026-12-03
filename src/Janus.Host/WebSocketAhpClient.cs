@@ -165,6 +165,24 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         return ok;
     }
 
+    public bool TryGetModelCatalog(out HostModels catalog, out string? error)
+    {
+        var result = SendRequest(AhpMethods.ModelList, null);
+        var ok = ReadOk(result, out error);
+        catalog = ok ? new(
+            result?["models"]?.Deserialize<string[]>(AhpJson.Options) ?? [],
+            result?["descriptors"]?.Deserialize<Janus.Runtime.ModelDescriptor[]>(AhpJson.Options) ?? [],
+            result?["routes"]?.Deserialize<Janus.Runtime.ModelRoutes>(AhpJson.Options)) : new([], [], null);
+        return ok;
+    }
+
+    public bool SetModelRoute(string role, string? modelId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ModelSetRoute, new JsonObject
+        {
+            ["role"] = role,
+            ["modelId"] = modelId
+        }), out error);
+
     public bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error)
     {
         var result = SendRequest(AhpMethods.ModelList, null);

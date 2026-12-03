@@ -214,6 +214,62 @@ module ThreadDeleteInteractionTests =
     let private threadIds (host: JanusHost) =
         host.Snapshot.Threads |> List.map (fun thread -> thread.Id)
 
+    [<Fact>]
+    let workspaceToggleIsLastVisibleHeaderAction () =
+        task {
+            use harness = new Harness("janus-header-order-", ScriptedTurnEngine())
+            let model, _ = init harness.Host harness.Workspace
+            let panel = createMounted (extractHeaderActionsPanel model ignore)
+            onUiThread (fun () ->
+                let names =
+                    panel.Children |> Seq.choose (function
+                        | :? Button as button when button.IsVisible -> Option.ofObj (Avalonia.Automation.AutomationProperties.GetName button)
+                        | _ -> None) |> Seq.toList
+                Assert.Equal<string list>([ "对话操作"; "控制台"; "工作面板" ], names))
+        }
+
+    [<Theory>]
+    [<InlineData(true)>]
+    [<InlineData(false)>]
+    let composerFooterAndStatusOverlayUseSeparateContainers dark =
+        task {
+            use harness = new Harness("janus-composer-layout-", ScriptedTurnEngine())
+            let initial, _ = init harness.Host harness.Workspace
+            let created, _ = update NewThread initial
+            let theme = if dark then Theme.Dark else Theme.Light
+            onUiThread (fun () ->
+                let root = view { created with ThemeMode = theme } ignore
+                let hasText value node = propString "Text" node = Some value
+                let contains predicate node = findAllViews predicate node |> List.isEmpty |> not
+                let hasChild predicate node = childViews node |> List.exists predicate
+                let footer =
+                    findAllViews (fun node ->
+                        node.ViewType = typeof<Grid>
+                        && hasChild (fun child -> child.ViewType = typeof<WrapPanel>) node
+                        && hasChild (fun child -> child.ViewType = typeof<StackPanel>
+                                                  && hasChild (fun b -> propString "Content" b = Some "发送") child) node) root
+                    |> List.exactlyOne
+                let grid = VirtualDom.create footer :?> Grid
+                Assert.Equal(2, grid.ColumnDefinitions.Count)
+                Assert.True(grid.ColumnDefinitions[0].Width.IsStar)
+                Assert.True(grid.ColumnDefinitions[1].Width.IsAuto)
+                let config = Assert.IsType<WrapPanel>(grid.Children[0])
+                Assert.Equal(6., config.ItemSpacing)
+                let actions = Assert.IsType<StackPanel>(grid.Children[1])
+                Assert.Equal(1, Grid.GetColumn actions)
+                Assert.Equal(Avalonia.Layout.Orientation.Horizontal, actions.Orientation)
+
+                let overlay =
+                    findAllViews (fun node ->
+                        node.ViewType = typeof<Grid>
+                        && hasChild (fun child -> child.ViewType = typeof<ScrollViewer>
+                                                  && contains (hasText "想在这个工作区完成什么？") child) node
+                        && hasChild (fun child -> child.ViewType = typeof<Border>
+                                                  && contains (hasText "对话已创建") child) node) root
+                    |> List.exactlyOne
+                Assert.False(contains (fun child -> child.ViewType = typeof<TextBox>) overlay))
+        }
+
     [<Theory>]
     [<InlineData(true)>]
     [<InlineData(false)>]
@@ -446,6 +502,8 @@ module ThreadDeleteInteractionTests =
             member _.RollbackThread(threadId, n, error) = inner.RollbackThread(threadId, n, &error)
             member _.SetThreadTitle(threadId, title, error) = inner.SetThreadTitle(threadId, title, &error)
             member _.TryListModels(modelIds, error) = inner.TryListModels(&modelIds, &error)
+            member _.TryGetModelCatalog(catalog, error) = inner.TryGetModelCatalog(&catalog, &error)
+            member _.SetModelRoute(role, id, error) = inner.SetModelRoute(role, id, &error)
             member _.TryListModelDescriptors(descriptors, error) = inner.TryListModelDescriptors(&descriptors, &error)
             member _.SetThreadModel(threadId, modelId, error) = inner.SetThreadModel(threadId, modelId, &error)
             member _.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, error) = inner.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, &error)

@@ -49,8 +49,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         ModelSettings? model = null;
-        if ((thread.Mode != "external" || forceCompact)
-            && !_models.TryResolve(thread.ModelOrNull, out model, out error))
+        ProviderResolution? resolution = null;
+        var external = thread.Mode == "external";
+        if ((!external || forceCompact)
+            && !_models.TryResolveTurnModel(thread.ModelOrNull, external, out resolution, out model, out error))
         {
             return false;
         }
@@ -70,14 +72,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             ? WorkModes.Resolve(thread.WorkModeOrNull)
             : null;
         var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
-        ModelCapabilities? capabilities = null;
-        if (thread.Mode != "external")
-        {
-            if (!_models.TryResolveCapabilities(thread.ModelOrNull, out capabilities) && model is not null)
-            {
-                capabilities = ModelCapabilityRegistry.Resolve(model.ProviderId, model.Model);
-            }
-        }
+        var capabilities = external || resolution is null ? null :
+            ChatClientFactory.ResolveCapabilities(resolution, thread.ModelOrNull);
 
         var thinkingOpt = thread.ThinkingLevelOrNull;
         int? contextOpt = thread.ContextWindowTokensOrNull.HasValue ? thread.ContextWindowTokensOrNull.Value : null;
@@ -101,7 +97,13 @@ internal sealed class TurnDirector : IAsyncDisposable
             approvalPolicy,
             ApprovalJudge: null,
             ModelOptions: modelOptions,
-            ModelCapabilities: capabilities);
+            ModelCapabilities: capabilities)
+        {
+            CreateCompactionClient = resolution is null ? null :
+                ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
+            CreateApprovalClient = resolution is null ? null :
+                ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId)
+        };
         _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
         return true;
     }

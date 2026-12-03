@@ -142,14 +142,14 @@ public class ApprovalPolicyTests
 
         // Assist mode: allow low-risk write without prompting ApprovalGate
         var assistClient = new OneWriteToolChatClient("assist.txt", "from-assist");
-        var allowJudge = new ChatClientApprovalJudge(new StaticResponseChatClient("{\"decision\":\"allow\",\"risk\":\"low\",\"reason\":\"safe write\"}"));
+        var approvalClient = new StaticResponseChatClient("{\"decision\":\"allow\",\"risk\":\"low\",\"reason\":\"safe write\"}");
         await using (var engine = new CodingLiteTurnEngine(assistClient))
         {
             var request = new TurnRequest(
                 "t1", "turn-assist", workspace, "write", new CodingLiteMode(),
-                ApprovalPolicy: ApprovalPolicyKind.Assist,
-                ApprovalJudge: allowJudge);
+                ApprovalPolicy: ApprovalPolicyKind.Assist) { CreateApprovalClient = () => approvalClient };
             var events = await DrainAsync(engine, request);
+            Assert.Equal(1, approvalClient.CallCount);
             Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent);
             Assert.Contains(events, ev => ev is ApprovalEvaluatedEvent { Status: ApprovalOutcomeStatus.AssistApproved });
             Assert.Contains(events, ev => ev is FileChangeEvent { Status: FileChangeStatus.Applied });

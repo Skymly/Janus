@@ -8,6 +8,7 @@ open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
+open Janus.Runtime
 
 type Section = General | Sidebar | Models | Providers | Shortcuts
 
@@ -26,6 +27,7 @@ type Action =
     | ToggleArchivedView
     | ResetRailView
     | RefreshModels
+    | SetModelRoute of role: string * id: string option
 
 type State =
     { Section: Section
@@ -34,7 +36,10 @@ type State =
       EnterToSend: bool
       Rail: RailState.Persisted
       ShowArchived: bool
-      ModelCount: int
+      ModelIds: string list
+      Descriptors: ModelDescriptor list
+      Routes: ModelRoutes option
+      ModelError: string option
       Status: string }
 
 let private iview (view: IView) = view
@@ -113,6 +118,7 @@ let private picker (p: Theme.Palette) label selected options dispatch =
         Button.classes [ "subtle" ]
         Button.minWidth 112.
         Button.horizontalContentAlignment HorizontalAlignment.Right
+        Button.maxWidth 320.
         Button.content (
             Icons.trailing Icons.chevronDown p.Text selected)
         Button.fontSize 12.
@@ -224,21 +230,78 @@ let private sidebar (state: State) p dispatch =
       ] |> iview ]
 
 let private models (state: State) p dispatch =
-    [ group p "模型来源" "模型目录来自当前连接的 Host，凭证仅在本机配置。" [
-          settingRow p "已发现的模型" "在对话输入区的模型菜单中切换模型。" (
-              TextBlock.create [
-                  TextBlock.text (string state.ModelCount)
-                  TextBlock.foreground p.TextSecondary
-                  TextBlock.fontSize 13.
-              ] |> iview)
-          settingRow p "模型列表" "重新向 Host 查询可用模型。" (
+    let descriptors = state.Descriptors |> List.map (fun d -> d.Id, d) |> Map.ofList
+    let routeRow role label help inherited selected =
+        let value = Option.ofObj selected
+        let current =
+            match value with
+            | Some id when not (List.contains id state.ModelIds) -> id + "（不可用）"
+            | Some id -> id
+            | None -> inherited
+        settingRow p label help (
+            picker p label current
+                [ yield inherited, value.IsNone, SetModelRoute(role, None)
+                  for id in state.ModelIds -> id, value = Some id, SetModelRoute(role, Some id) ] dispatch)
+    [ match state.ModelError with
+      | Some error ->
+          TextBlock.create [
+              TextBlock.text error
+              TextBlock.foreground p.Danger
+              TextBlock.textWrapping TextWrapping.Wrap
+          ] |> iview
+      | None -> ()
+      settingRow p $"可用模型（{state.ModelIds.Length}）" "" (
+          Button.create [
+              Button.classes [ "subtle" ]
+              Button.content "刷新"
+              Button.onClick (fun _ -> dispatch RefreshModels)
+          ] |> iview)
+      if state.ModelIds.IsEmpty && state.ModelError.IsNone then
+          settingRow p "当前 Host 没有可用模型" "在提供商设置中保存连接和模型后，返回这里刷新。" (
               Button.create [
                   Button.classes [ "subtle" ]
-                  Button.content "刷新"
-                  Button.fontSize 12.
-                  Button.onClick (fun _ -> dispatch RefreshModels)
+                  Button.content "配置提供商"
+                  Button.onClick (fun _ -> dispatch (SelectSection Providers))
               ] |> iview)
-      ] ]
+      for id in state.ModelIds do
+          let descriptor = Map.tryFind id descriptors
+          let detail =
+              [ match descriptor with
+                | Some d when d.DisplayName <> id -> d.DisplayName
+                | _ -> ()
+                if descriptor |> Option.exists (fun d -> d.IsDefault) then "主模型" ]
+              |> String.concat " · "
+          Grid.create [
+              Grid.columnDefinitions "*,Auto"
+              Grid.margin (Thickness(0., 2.))
+              Grid.children [
+                  TextBlock.create [
+                      TextBlock.text id
+                      TextBlock.foreground p.Text
+                      TextBlock.fontFamily Theme.mono
+                      TextBlock.fontSize 12.
+                      TextBlock.textWrapping TextWrapping.Wrap
+                  ]
+                  TextBlock.create [
+                      Grid.column 1
+                      TextBlock.text detail
+                      TextBlock.foreground p.TextSecondary
+                      TextBlock.fontSize 12.
+                      TextBlock.margin (Thickness(12., 0., 0., 0.))
+                  ]
+              ]
+          ] |> iview
+      match state.Routes with
+      | Some routes ->
+          Border.create [
+              Border.margin (Thickness(0., 16., 0., 0.))
+              Border.child (group p "按场景选择模型" "辅助任务默认使用当前对话的主模型，也可以单独指定。" [
+                  routeRow "main" "主模型" "输入区选择「默认」的对话从下一轮开始使用此模型。" "Host 默认" routes.Main
+                  routeRow "compaction" "上下文压缩" "为较早的对话内容生成摘要。" "跟随主模型" routes.Compaction
+                  routeRow "approval" "辅助审批" "在辅助审批模式下评估工具操作。" "跟随主模型" routes.Approval
+              ])
+          ] |> iview
+      | None -> () ]
 
 let private shortcuts (state: State) p =
     let send = if state.EnterToSend then "Enter" else "Ctrl+Enter"
@@ -343,7 +406,7 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
         match state.Section with
         | General -> sectionContent "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。" (general state p dispatch)
         | Sidebar -> sectionContent "调整对话列表的排列和显示内容。" (sidebar state p dispatch)
-        | Models -> sectionContent "查看当前 Host 提供的模型。" (models state p dispatch)
+        | Models -> sectionContent "查看当前 Host 的模型目录，为对话和辅助任务选择模型。" (models state p dispatch)
         | Providers ->
             Border.create [
                 Border.maxWidth 1000.

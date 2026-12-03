@@ -6,6 +6,7 @@ using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
 using Janus.Protocols.Acp;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
@@ -27,6 +28,53 @@ public class LocalAhpWebSocketTests
         Assert.Equal("Demo", seen.Title);
         Assert.Equal(workspace, seen.Workspace);
         Assert.Equal(threadId, hostSide.Client.FindThread(threadId)!.Id);
+    }
+
+    [Fact]
+    public async Task ModelRoutesPersistAcrossClientsAndBindForEachTurn()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-model-routes");
+        var path = Path.Combine(data, ProviderCatalog.DefaultFileName);
+        await File.WriteAllTextAsync(path, """
+            {"model":"local/original","providers":{"local":{"baseUrl":"http://localhost:1234/v1",
+              "models":{"original":{},"chat":{},"summary":{},"judge":{}}}}}
+            """);
+        ProviderResolution Providers() => ProviderResolution.Isolated(new Dictionary<string, string?>(),
+            ProviderCatalog.Load(path)) with { CatalogPath = path };
+        var engine = new HeldTurnEngine();
+        await using var host = await LocalAhp.ListenAsync(data, engine, port, providers: Providers);
+        await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var client = attached.Client;
+        var thread = client.CreateThread("Routes", workspace);
+        Assert.True(client.SetModelRoute("main", "local/chat", out var error), error);
+        Assert.True(client.SetModelRoute("compaction", "local/summary", out error), error);
+        Assert.True(client.SetModelRoute("approval", "local/judge", out error), error);
+        Assert.False(client.SetModelRoute("main", "local/missing", out _));
+        Assert.True(client.TryGetModelCatalog(out var catalog, out error), error);
+        Assert.Equal(new ModelRoutes("local/chat", "local/summary", "local/judge"), catalog.Routes);
+        Assert.Equal(catalog.Routes, ProviderCatalog.Load(path).ModelRoutes);
+        Assert.Equal("local/chat", Assert.Single(catalog.Descriptors, d => d.IsDefault).Id);
+        Assert.True(client.TryStartTurn(thread, "hold", out error), error);
+        var first = await engine.NextRequestAsync();
+        Assert.Equal("chat", first.Model?.Model);
+        using var summarizer = first.CreateCompactionClient!();
+        using var judge = first.CreateApprovalClient!();
+        Assert.Equal("summary", summarizer.GetService<ChatClientMetadata>()?.DefaultModelId);
+        Assert.Equal("judge", judge.GetService<ChatClientMetadata>()?.DefaultModelId);
+
+        Assert.True(client.SetThreadModel(thread, "local/original", out error), error);
+        Assert.True(client.SetModelRoute("compaction", null, out error), error);
+        Assert.True(client.SetModelRoute("approval", null, out error), error);
+        Assert.True(client.QueueTurn(thread, "next", out error), error);
+        engine.Release();
+        var next = await engine.NextRequestAsync();
+        Assert.Equal("original", next.Model?.Model);
+        Assert.Null(next.CreateCompactionClient);
+        Assert.Null(next.CreateApprovalClient);
+        Assert.True(client.SetModelRoute("main", null, out error), error);
+        Assert.True(host.Client.TryGetModelCatalog(out catalog, out error), error);
+        Assert.Equal(new ModelRoutes(), catalog.Routes);
+        Assert.Equal("local/original", Assert.Single(catalog.Descriptors, d => d.IsDefault).Id);
     }
 
     [Fact]

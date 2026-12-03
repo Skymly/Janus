@@ -248,6 +248,10 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool TryListModels(out string[] modelIds, out string? error) => _models.TryList(out modelIds, out error);
 
+    public bool TryGetModelCatalog(out HostModels catalog, out string? error) => _models.TryGetCatalog(out catalog, out error);
+
+    public bool SetModelRoute(string role, string? modelId, out string? error) => _models.SetRoute(role, modelId, out error);
+
     public bool TryListModelDescriptors(out ModelDescriptor[] descriptors, out string? error) =>
         _models.TryListDescriptors(out descriptors, out error);
 

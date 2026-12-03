@@ -26,6 +26,7 @@ public class AhpMethodsTests
                 AhpMethods.ThreadSetWorkMode,
                 AhpMethods.ThreadSetApprovalPolicy,
                 AhpMethods.ModelList,
+                AhpMethods.ModelSetRoute,
                 AhpMethods.ThreadSetModelOptions,
                 AhpMethods.ThreadSetPinned,
                 AhpMethods.ThreadSetArchived,

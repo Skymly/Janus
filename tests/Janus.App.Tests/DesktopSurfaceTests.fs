@@ -241,3 +241,31 @@ let chineseShellsKeepCodingNamesInEnglish () =
     Assert.Equal("追加", ComposerBar.label ComposerBar.Steer)
     Assert.Equal("Send", ComposerBar.label ComposerBar.Send)
 
+
+[<Fact>]
+let repeatedNoticesExpireIndependentlyAndFailuresStayUntilDismissed () =
+    task {
+        use harness = new Harness("janus-status-toast-", Janus.Runtime.ScriptedTurnEngine())
+        let initial, _ = init harness.Host harness.Workspace
+        let created, _ = update NewThread initial
+        let repeated, _ = update NewThread created
+        let token model =
+            match model.StatusNotice with
+            | StatusNotice.Transient id -> id
+            | other -> failwithf "Expected a transient notice, got %A" other
+        let previous, latest = token created, token repeated
+        Assert.NotEqual(previous, latest)
+        let afterOldTimer, _ = update (ExpireStatus previous) repeated
+        Assert.Equal(repeated.StatusNotice, afterOldTimer.StatusNotice)
+        let expired, _ = update (ExpireStatus latest) afterOldTimer
+        Assert.Equal(StatusNotice.Hidden, expired.StatusNotice)
+        Assert.Equal("Thread created.", expired.Status)
+
+        let failed, _ = update (ClipboardWritten (Error "clipboard busy")) repeated
+        let afterStaleTimer, _ = update (ExpireStatus latest) failed
+        let afterSuccess, _ = update NewThread afterStaleTimer
+        Assert.Equal(StatusNotice.Failure "复制失败 · clipboard busy", afterSuccess.StatusNotice)
+        Assert.Equal("Thread created.", afterSuccess.Status)
+        let dismissed, _ = update DismissStatus afterSuccess
+        Assert.Equal(StatusNotice.Hidden, dismissed.StatusNotice)
+    }

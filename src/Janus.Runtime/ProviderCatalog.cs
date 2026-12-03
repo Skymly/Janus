@@ -9,6 +9,8 @@ namespace Janus.Runtime;
 
 public sealed record ProviderModel(string Id, string? Name, ModelCapabilityOverrides? Capabilities = null);
 
+public sealed record ModelRoutes(string? Main = null, string? Compaction = null, string? Approval = null);
+
 public sealed record PilotModelCatalog(string? DefaultModel, IReadOnlyDictionary<string, ProviderModel> Models)
 {
     public ProviderUsageOptions? Usage { get; init; }
@@ -53,6 +55,8 @@ public sealed record ProviderCatalog(
 
     public IReadOnlyDictionary<string, PilotModelCatalog> PilotCatalogs { get; init; } =
         new Dictionary<string, PilotModelCatalog>(StringComparer.OrdinalIgnoreCase);
+
+    public ModelRoutes ModelRoutes { get; init; } = new();
 
     public IEnumerable<string> ModelIds =>
         Providers.Values.SelectMany(provider => provider.Models.Values.Select(model => provider.Id + "/" + model.Id));
@@ -104,11 +108,44 @@ public sealed record ProviderCatalog(
             ?? Text(root["model_provider"]);
         var providers = new Dictionary<string, ProviderDefinition>(StringComparer.OrdinalIgnoreCase);
         ReadProviders(root["providers"] ?? root["provider"], providers);
+        var routes = root["modelRoutes"] as JsonObject;
         return new ProviderCatalog(model, active, providers)
         {
+            ModelRoutes = new(Text(routes?["main"]), Text(routes?["compaction"]), Text(routes?["approval"])),
             PilotThinkingDefaults = ReadPilotThinkingDefaults(root["pilotThinkingDefaults"]),
             PilotCatalogs = ReadPilotCatalogs(root["pilotModels"])
         };
+    }
+
+    public static void SetModelRoute(string role, string? modelId, string path)
+    {
+        if (role is not ("main" or "compaction" or "approval"))
+        {
+            throw new ArgumentException("Unknown model role.", nameof(role));
+        }
+
+        EditCatalog(path, root =>
+        {
+            if (root["modelRoutes"] is not (null or JsonObject))
+            {
+                throw new JsonException("Model routes must be a JSON object.");
+            }
+            var routes = root["modelRoutes"] as JsonObject ?? new JsonObject();
+            if (Text(routes[role]) == modelId)
+            {
+                return false;
+            }
+            Replace(routes, role, JsonValue.Create(modelId));
+            if (routes.Count == 0)
+            {
+                root.Remove("modelRoutes");
+            }
+            else if (routes.Parent is null)
+            {
+                root["modelRoutes"] = routes;
+            }
+            return true;
+        });
     }
 
     public static string? DiscoverModel(string baseUrl)
@@ -1142,16 +1179,21 @@ public sealed record ProviderResolution(
     Func<string, string?>? SavedPilotKey = null)
 {
     public Func<string, string?, string?>? SavedProviderKey { get; init; }
+    public string? CatalogPath { get; init; }
 
-    public static ProviderResolution FromProcess(ProviderCatalog? catalog = null) =>
-        new ProviderResolution(
+    public static ProviderResolution FromProcess(ProviderCatalog? catalog = null)
+    {
+        var path = catalog is null ? ProviderCatalog.ResolvePath() : null;
+        return new ProviderResolution(
             Environment.GetEnvironmentVariable,
-            catalog ?? ProviderCatalog.Load(),
+            catalog ?? ProviderCatalog.Load(path),
             ProviderCatalog.DiscoverModel,
             PilotKeyStore.Read)
         {
-            SavedProviderKey = ProviderCredentialStore.Read
+            SavedProviderKey = ProviderCredentialStore.Read,
+            CatalogPath = path
         };
+    }
 
     public static ProviderResolution Isolated(IReadOnlyDictionary<string, string?> env, ProviderCatalog? catalog = null)
     {

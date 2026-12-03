@@ -33,11 +33,11 @@ let changes = PathGeometry.Parse("M3,1 H13 V15 H3 Z M5,6 H11 M8,3 V9 M5,12 H11")
 let stop = PathGeometry.Parse("M3,3 H13 V13 H3 Z")
 let ring = PathGeometry.Parse("M13,8 A5,5 0 1 1 3,8 A5,5 0 0 1 13,8 Z")
 
-let view (data: Geometry) (brush: IBrush) =
+let private path thickness (data: Geometry) (brush: IBrush) =
     Path.create [
         Path.data data
         Path.stroke brush
-        Path.strokeThickness 1.5
+        Path.strokeThickness thickness
         Path.strokeLineCap PenLineCap.Round
         Path.strokeJoin PenLineJoin.Round
         Path.width 16.
@@ -45,14 +45,27 @@ let view (data: Geometry) (brush: IBrush) =
         Path.verticalAlignment VerticalAlignment.Center
     ]
 
+let view data brush = path 1.5 data brush
+
+// Scale the entire 16-unit canvas so short strokes (especially the chevron) retain their proportions.
+let private scaledStroke size = (if size >= 15. then 1.45 else 1.4) * 16. / size
+
+let viewSized size data brush =
+    Viewbox.create [
+        Viewbox.width size
+        Viewbox.height size
+        Viewbox.verticalAlignment VerticalAlignment.Center
+        Viewbox.child (path (scaledStroke size) data brush)
+    ]
+
 let native data =
     Path(Data = data, Stroke = (Theme.current ()).TextSecondary, StrokeThickness = 1.5,
          StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round, Width = 16., Height = 16.)
 
-let label geometry brush text =
+let labelSized size geometry brush text =
     DockPanel.create [
         DockPanel.children [
-            view geometry brush |> View.withAttrs [ DockPanel.dock Dock.Left; Path.margin (Thickness(0., 0., 6., 0.)) ]
+            viewSized size geometry brush |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(0., 0., 6., 0.)) ]
             TextBlock.create [
                 TextBlock.text text
                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
@@ -61,18 +74,22 @@ let label geometry brush text =
         ]
     ]
 
+let label geometry brush text = labelSized 13. geometry brush text
+
 // Preserve the literal Content used by automation clients while rendering vector artwork.
 let template geometry =
-    Templates.FuncDataTemplate<obj>(fun _ _ -> native geometry :> (Control | null)) :> Templates.IDataTemplate
+    Templates.FuncDataTemplate<obj>(fun _ _ ->
+        let icon = native geometry
+        icon.StrokeThickness <- scaledStroke 15.
+        Viewbox(Width = 15., Height = 15., Child = icon) :> (Control | null)) :> Templates.IDataTemplate
 
 let trailing geometry brush text =
     DockPanel.create [
         DockPanel.children [
-            view geometry brush |> View.withAttrs [ DockPanel.dock Dock.Right; Path.margin (Thickness(4., 0., 0., 0.)) ]
+            viewSized 12. geometry brush |> View.withAttrs [ DockPanel.dock Dock.Right; Control.margin (Thickness(4., 0., 0., 0.)) ]
             TextBlock.create [
                 TextBlock.text text
                 TextBlock.foreground brush
-                TextBlock.fontSize Theme.captionSize
                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
                 TextBlock.verticalAlignment VerticalAlignment.Center
             ]

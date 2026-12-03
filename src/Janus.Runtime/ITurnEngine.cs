@@ -1,3 +1,5 @@
+using Microsoft.Extensions.AI;
+
 namespace Janus.Runtime;
 
 public sealed record TurnRequest(
@@ -16,6 +18,9 @@ public sealed record TurnRequest(
     ModelOptions? ModelOptions = null,
     ModelCapabilities? ModelCapabilities = null)
 {
+    public Func<IChatClient>? CreateCompactionClient { get; init; }
+    public Func<IChatClient>? CreateApprovalClient { get; init; }
+
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
 
     public IReadOnlyList<IMcpClient> Extra => ExtraMcp ?? [];

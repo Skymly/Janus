@@ -23,6 +23,7 @@ internal static class AhpMethods
     public const string ThreadSetWorkMode = "thread/set-work-mode";
     public const string ThreadSetApprovalPolicy = "thread/set-approval-policy";
     public const string ModelList = "model/list";
+    public const string ModelSetRoute = "model/set-route";
     public const string ThreadSetModelOptions = "thread/set-model-options";
     public const string ThreadSetPinned = "thread/set-pinned";
     public const string ThreadSetArchived = "thread/set-archived";
@@ -52,6 +53,7 @@ internal static class AhpMethods
         ThreadSetWorkMode,
         ThreadSetApprovalPolicy,
         ModelList,
+        ModelSetRoute,
         ThreadSetModelOptions,
         ThreadSetPinned,
         ThreadSetArchived,
@@ -104,7 +106,7 @@ internal static class AhpMethods
             ThreadSetTitle => host.SetThreadTitle(ReadString(@params, "threadId"), ReadString(@params, "title"), out var titleError)
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
-            ThreadSetModel => SetModel(host, @params),
+            ThreadSetModel or ModelSetRoute => SetModel(host, method, @params),
             ThreadSetWorkMode => SetWorkMode(host, @params),
             ThreadSetApprovalPolicy => SetApprovalPolicy(host, @params),
             ModelList => ListModels(host),
@@ -154,7 +156,7 @@ internal static class AhpMethods
             _ => OkResult.Fail("Unknown method: " + method)
         };
 
-    private static OkResult SetModel(IAhpClient host, JsonNode? @params)
+    private static OkResult SetModel(IAhpClient host, string method, JsonNode? @params)
     {
         if (@params is not JsonObject args || !args.TryGetPropertyValue("modelId", out var rawModel))
         {
@@ -167,9 +169,21 @@ internal static class AhpMethods
             return OkResult.Fail("modelId must be a string or null.");
         }
 
-        return host.SetThreadModel(ReadString(args, "threadId"), modelId, out var error)
-            ? OkResult.Success()
-            : OkResult.Fail(error);
+        string? error;
+        bool ok;
+        if (method == ModelSetRoute)
+        {
+            if (args["role"] is not JsonValue role || !role.TryGetValue<string>(out var roleName))
+            {
+                return OkResult.Fail("role must be a string.");
+            }
+            ok = host.SetModelRoute(roleName, modelId, out error);
+        }
+        else
+        {
+            ok = host.SetThreadModel(ReadString(args, "threadId"), modelId, out error);
+        }
+        return ok ? OkResult.Success() : OkResult.Fail(error);
     }
 
     private static OkResult SetWorkMode(IAhpClient host, JsonNode? @params)
@@ -210,13 +224,12 @@ internal static class AhpMethods
 
     private static object ListModels(IAhpClient host)
     {
-        if (!host.TryListModels(out var modelIds, out var catalogError))
+        if (!host.TryGetModelCatalog(out var catalog, out var catalogError))
         {
             return OkResult.Fail(catalogError);
         }
 
-        var descriptors = host.TryListModelDescriptors(out var list, out _) ? list : [];
-        return new { Ok = true, Models = modelIds, Descriptors = descriptors };
+        return new { Ok = true, catalog.Models, catalog.Descriptors, catalog.Routes };
     }
 
     private static OkResult SetModelOptions(IAhpClient host, JsonNode? @params)
