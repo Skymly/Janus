@@ -30,24 +30,14 @@ let diffTotals (fileRows: FileRow list) : DiffView.DiffStats =
 let lastCompleted (thread: Thread) =
     thread.Turns |> List.tryFindBack (fun turn -> turn.Status = Completed)
 
-let private displayArgs (args: string) =
-    if System.String.IsNullOrEmpty args || not (args.StartsWith "[") then args
-    else
-        try
-            match System.Text.Json.JsonSerializer.Deserialize<string array>(args) with
-            | null -> args
-            | values ->
-                values
-                |> Array.map (fun value -> if value.Contains " " then "\"" + value + "\"" else value)
-                |> String.concat " "
-        with _ -> args
-
 let mcpSummary (thread: Thread) =
     thread.McpBindings
     |> List.map (fun binding ->
-        let args = displayArgs binding.Args
-        if args = "" then binding.Name + " · " + binding.Command
-        else binding.Name + " · " + binding.Command + " " + args)
+        binding.Name + " · " +
+            match binding.Trust with
+            | McpTrust.Trusted -> "已信任"
+            | McpTrust.Missing -> "定义缺失"
+            | McpTrust.Pending -> "待确认")
 
 let fileKey (file: FileRow) = file.TurnId + ":" + file.Path
 

@@ -749,7 +749,8 @@ let threadMcpAttachedStoresBindingAndClears () =
         |> fun s -> unwrap (Reducer.reduce s (ThreadMcpAttached("t1", "desk", "echo", "")))
     let thread = Option.get (session.TryThread "t1")
     Assert.Equal("desk", thread.McpBindings.Head.Name)
-    Assert.Equal("echo", thread.McpBindings.Head.Command)
+    Assert.Equal(ThreadMcp.definitionId "desk" "echo" "", thread.McpBindings.Head.DefinitionId)
+    Assert.Equal(McpTrust.Pending, thread.McpBindings.Head.Trust)
     let two = unwrap (Reducer.reduce session (ThreadMcpAttached("t1", "desk2", "echo", "")))
     Assert.Equal(2, (Option.get (two.TryThread "t1")).McpBindings.Length)
     let cleared = unwrap (Reducer.reduce two (ThreadMcpCleared "t1"))
@@ -765,13 +766,16 @@ let threadMcpAttachedSameNameReplacesBinding () =
     let bindings = (Option.get (session.TryThread "t1")).McpBindings
     Assert.Equal(1, bindings.Length)
     Assert.Equal("desk", bindings.Head.Name)
-    Assert.Equal("false", bindings.Head.Command)
-    Assert.Equal("x", bindings.Head.Args)
+    Assert.Equal(ThreadMcp.definitionId "desk" "false" "x", bindings.Head.DefinitionId)
+    Assert.Equal(McpTrust.Pending, bindings.Head.Trust)
 
 [<Fact>]
 let threadMcpAttachedRoundtripsCodec () =
-    match Codec.ofDto (Codec.toDto (ThreadMcpAttached("t1", "desk", "echo", "a"))) with
-    | ThreadMcpAttached("t1", "desk", "echo", "a") -> ()
+    let dto = Codec.toDto (ThreadMcpAttached("t1", "desk", "echo", "a"))
+    Assert.Equal("", dto.Command)
+    Assert.Equal("", dto.Text)
+    match Codec.ofDto dto with
+    | ThreadMcpRegistered("t1", "desk", id) when id = ThreadMcp.definitionId "desk" "echo" "a" -> ()
     | other -> failwithf "codec %A" other
 
 [<Fact>]
@@ -793,6 +797,26 @@ let threadMcpDetachedRoundtripsCodec () =
     match Codec.ofDto (Codec.toDto (ThreadMcpDetached("t1", "desk2"))) with
     | ThreadMcpDetached("t1", "desk2") -> ()
     | other -> failwithf "codec %A" other
+
+[<Fact>]
+let threadMcpTrustIsVersionedAndNotInheritedByForkOrWorkspaceChange () =
+    let id = ThreadMcp.definitionId "desk" "echo" "a"
+    let initial = Reducer.replay [
+        ThreadCreated("t1", "A", "ws", "coding")
+        ThreadMcpRegistered("t1", "desk", id)
+        ThreadMcpTrustChanged("t1", "desk", "stale", McpTrust.Trusted)
+    ]
+    Assert.Equal(McpTrust.Pending, (Option.get (initial.TryThread "t1")).McpBindings.Head.Trust)
+    let trusted = unwrap (Reducer.reduce initial (ThreadMcpTrustChanged("t1", "desk", id, McpTrust.Trusted)))
+    let same = unwrap (Reducer.reduce trusted (ThreadWorkspaceSet("t1", "ws")))
+    Assert.Equal(McpTrust.Trusted, (Option.get (same.TryThread "t1")).McpBindings.Head.Trust)
+    let moved = unwrap (Reducer.reduce same (ThreadWorkspaceSet("t1", "other")))
+    Assert.Equal(McpTrust.Pending, (Option.get (moved.TryThread "t1")).McpBindings.Head.Trust)
+    let complete = Reducer.replay [ ThreadCreated("t1", "A", "ws", "coding"); ThreadMcpRegistered("t1", "desk", id);
+                                    ThreadMcpTrustChanged("t1", "desk", id, McpTrust.Trusted);
+                                    TurnStarted("t1", "u", "hello"); TurnCompleted("t1", "u") ]
+    let fork = unwrap (Reducer.reduce complete (ThreadForked("t2", "t1", "u")))
+    Assert.Equal(McpTrust.Pending, (Option.get (fork.TryThread "t2")).McpBindings.Head.Trust)
 
 [<Fact>]
 let threadWorkspaceSetWritesPath () =

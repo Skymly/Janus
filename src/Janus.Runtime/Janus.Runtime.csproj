@@ -8,6 +8,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Janus.Runtime.Tests" />
     <InternalsVisibleTo Include="Janus.App" />
+    <InternalsVisibleTo Include="Janus.Host" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.0" />

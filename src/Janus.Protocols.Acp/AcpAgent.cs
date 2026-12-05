@@ -219,7 +219,12 @@ public sealed class AcpAgent : IDisposable
 
         var mode = ResolveMode(@params["mode"]?.GetValue<string>());
         var sessionId = _client.CreateThread(title, cwd, mode);
-        SessionReconnect.BindMcp(_client, sessionId, @params["mcpServers"]);
+        if (!SessionReconnect.BindMcp(_client, sessionId, @params["mcpServers"], true, out var mcpError))
+        {
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, mcpError ?? "Could not register MCP."), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
         await WriteAsync(
                 JsonRpcNdjson.Success(Clone(id), new JsonObject
                 {

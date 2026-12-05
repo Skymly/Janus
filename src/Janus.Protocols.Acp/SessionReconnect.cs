@@ -25,6 +25,12 @@ internal static class SessionReconnect
         }
 
         var sessionId = @params["sessionId"]!.GetValue<string>();
+        if (!BindMcp(client, sessionId, @params["mcpServers"], false, out var bindError))
+        {
+            errorCode = JsonRpcNdjson.ServerError;
+            error = bindError ?? "Could not register MCP.";
+            return false;
+        }
         var thread = client.FindThread(sessionId);
         if (thread is null)
         {
@@ -32,8 +38,6 @@ internal static class SessionReconnect
             error = "Thread not found.";
             return false;
         }
-
-        BindMcp(client, sessionId, @params["mcpServers"]);
         opened = new Opened(thread);
         errorCode = 0;
         error = "";
@@ -54,34 +58,63 @@ internal static class SessionReconnect
         }
     }
 
-    internal static void BindMcp(IAhpClient client, string threadId, JsonNode? servers)
+    internal static bool BindMcp(IAhpClient client, string threadId, JsonNode? servers, bool isNew, out string? error)
     {
-        client.ClearThreadMcp(threadId, out _);
-        if (servers is not JsonArray array)
+        var declarations = new List<ThreadMcpDeclaration>();
+        if (servers is JsonArray array)
         {
-            return;
+            foreach (var item in array)
+            {
+                if (item is not JsonObject server ||
+                    server["command"] is not JsonValue commandValue ||
+                    !commandValue.TryGetValue<string>(out var command) || string.IsNullOrWhiteSpace(command))
+                {
+                    continue;
+                }
+                if (server.TryGetPropertyValue("type", out var rawType) &&
+                    (rawType is not JsonValue typeValue || !typeValue.TryGetValue<string>(out var type) || type != "stdio"))
+                {
+                    continue;
+                }
+                var name = "acp";
+                if (server["name"] is not null)
+                {
+                    if (server["name"] is not JsonValue nameValue || !nameValue.TryGetValue<string>(out var suppliedName))
+                    {
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(suppliedName)) name = suppliedName;
+                }
+                string arguments;
+                if (server["args"] is JsonArray argumentsArray)
+                {
+                    if (argumentsArray.Any(argument => argument is not JsonValue value || !value.TryGetValue<string>(out _)))
+                    {
+                        continue;
+                    }
+                    arguments = Janus.Runtime.McpArguments.Encode(argumentsArray);
+                }
+                else if (server["args"] is null)
+                {
+                    arguments = "";
+                }
+                else if (server["args"] is JsonValue value && value.TryGetValue<string>(out var text) && text is not null)
+                {
+                    arguments = text;
+                }
+                else
+                {
+                    continue;
+                }
+                declarations.Add(new ThreadMcpDeclaration(name, command, arguments));
+            }
         }
 
-        foreach (var item in array)
+        if (isNew && declarations.Count == 0)
         {
-            var name = item?["name"]?.GetValue<string>();
-            var command = item?["command"]?.GetValue<string>();
-            client.AttachThreadMcp(
-                threadId,
-                string.IsNullOrWhiteSpace(name) ? "acp" : name,
-                command ?? "",
-                JoinArgs(item?["args"]),
-                out _);
+            error = null;
+            return true;
         }
-    }
-
-    private static string JoinArgs(JsonNode? args)
-    {
-        if (args is JsonArray array)
-        {
-            return Janus.Runtime.McpArguments.Encode(array);
-        }
-
-        return args?.GetValue<string>() ?? "";
+        return client.ReconcileThreadMcp(threadId, declarations.ToArray(), out error);
     }
 }

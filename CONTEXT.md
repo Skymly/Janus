@@ -60,4 +60,30 @@ _Avoid_：Server（太泛）；App（那是 AHP client）
 跑 Turn 的执行器（MEAI `IChatClient` 显式 Turn 循环 + 工具 + 审批 await）。只发事件，不持有 UI 树。
 _Avoid_：Agent（太泛）；Harness（历史 MAF 术语，不要再当领域词）
 
+**Customization**：
+用户为 Janus 定义的规则、流程知识、外部工具、生命周期动作或跨 Thread 记忆的统称。Plugin 是这些能力的分发容器，不是第六种原语。
+_Avoid_：把 Customization 等同于 Plugin；把它当成新的 Mode
 
+**Plugin**：
+可作为一个整体安装、启停和分享的声明式组合包，可包含 Rule、Skill、MCP Server 定义和 Hook。
+_Avoid_：可执行插件；把用户的 Memory 当作分发内容
+
+**Rule**：
+提供给模型的行为约定，例如项目术语或编码风格。它是软约束，不授予工具权限。
+_Avoid_：审批规则（`ApprovalRules`）；Hook（确定性动作）
+
+**Skill**：
+完成特定任务所需的流程或领域知识包。模型先看到名称和用途，需要时才读取正文。
+_Avoid_：每个 Turn 都注入的 Rule；自动触发的 Hook
+
+**MCP Server**：
+通过 MCP 向 Janus 提供外部工具的程序或服务。发现其定义不表示已获准启动、连接或调用工具。
+_Avoid_：单个 MCP 工具；Janus Host
+
+**Hook**：
+在指定生命周期事件发生时按约定触发的动作，不依赖模型是否采纳提示。
+_Avoid_：Rule（给模型的约定）；Skill（按需读取的流程）
+
+**Memory**：
+供不同 Thread 复用的用户偏好或项目经验，作用域为用户全局或单个工作区。
+_Avoid_：单条 Thread 的历史记录；Pin（只改变侧栏位置）

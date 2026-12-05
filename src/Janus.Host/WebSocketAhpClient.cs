@@ -241,6 +241,20 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadMcpAttach, new { threadId, name, command, arguments }), out error);
 
+    public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadMcpReconcile, new { threadId, declarations }), out error);
+
+    public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
+    {
+        var result = SendRequest(AhpMethods.ThreadMcpDescribe, new { threadId, name, definitionId });
+        var ok = ReadOk(result, out error);
+        preview = result?["preview"]?.GetValue<string>() ?? "";
+        return ok;
+    }
+
+    public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadMcpSetTrust, new { threadId, name, definitionId, trusted }), out error);
+
     public bool ClearThreadMcp(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadMcpClear, new { threadId }), out error);
 
@@ -516,6 +530,4 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         _cts.Dispose();
     }
 }
-
-
 

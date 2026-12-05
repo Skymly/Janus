@@ -10,13 +10,14 @@ let attachAppendsBindings () =
     Assert.Equal(2, twice.Length)
     Assert.Equal("desk", twice.Head.Name)
     Assert.Equal("desk2", twice[1].Name)
-    Assert.Equal("a", twice[1].Args)
+    Assert.Equal(ThreadMcp.definitionId "desk2" "echo" "a", twice[1].DefinitionId)
+    Assert.Equal(McpTrust.Pending, twice[1].Trust)
 
 [<Fact>]
 let decodePrefersRowsOverLegacyTriple () =
     let rows =
-        [| { Name = "desk"; Command = "echo"; Args = "" }
-           { Name = "desk2"; Command = "echo"; Args = "" } |]
+        [| ThreadMcp.binding "desk" "echo" ""
+           ThreadMcp.binding "desk2" "echo" "" |]
     let decoded = ThreadMcp.decode rows "old" "legacy" "x"
     Assert.Equal(2, decoded.Length)
     Assert.Equal("desk", decoded.Head.Name)
@@ -26,21 +27,17 @@ let decodeFallsBackToLegacyTriple () =
     let decoded = ThreadMcp.decode [||] "desk" "echo" "args"
     Assert.Equal(1, decoded.Length)
     Assert.Equal("desk", decoded.Head.Name)
-    Assert.Equal("echo", decoded.Head.Command)
-    Assert.Equal("args", decoded.Head.Args)
+    Assert.Equal(ThreadMcp.definitionId "desk" "echo" "args", decoded.Head.DefinitionId)
+    Assert.Equal(McpTrust.Pending, decoded.Head.Trust)
 
 [<Fact>]
 let decodeEmptyWhenNoRowsAndNoCommand () =
     Assert.Empty(ThreadMcp.decode [||] "desk" "" "")
 
 [<Fact>]
-let legacyHeadReadsFirstBinding () =
-    let bindings = ThreadMcp.attach ThreadMcp.empty "desk" "echo" "x"
-    let name, command, args = ThreadMcp.legacyHead bindings
-    Assert.Equal("desk", name)
-    Assert.Equal("echo", command)
-    Assert.Equal("x", args)
-    Assert.Equal(("", "", ""), ThreadMcp.legacyHead ThreadMcp.empty)
+let definitionIdEncodesFieldsWithoutAmbiguity () =
+    Assert.NotEqual<string>(ThreadMcp.definitionId "ab" "c" "", ThreadMcp.definitionId "a" "bc" "")
+    Assert.Equal(64, (ThreadMcp.definitionId "desk" "echo" "x").Length)
 
 [<Fact>]
 let detachRemovesMatchingNameAndLeavesOthers () =

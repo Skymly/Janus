@@ -1,9 +1,74 @@
 using Janus.Host;
+using Janus.Runtime;
+using System.Text.Json.Nodes;
 
 namespace Janus.Host.Tests;
 
 public class AhpMethodsTests
 {
+    [Fact]
+    public async Task McpReconcileRejectsMalformedDeclarationsBeforeMutation()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-mcp-reconcile-method-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        try
+        {
+            await using var host = new JanusHost(data, new ScriptedTurnEngine());
+            var thread = host.CreateThread("MCP", data);
+            Assert.True(host.AttachThreadMcp(thread, "existing", "echo", "", out var error), error);
+            var binding = Assert.Single(host.FindThread(thread)!.McpBindings);
+            Assert.True(host.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
+            var malformed = new[]
+            {
+                "{}", """{"declarations":null}""", """{"declarations":{}}""",
+                """{"declarations":[null]}""",
+                """{"declarations":[{"name":"new","command":"echo","arguments":""},{"name":"bad","command":"","arguments":""}]}""",
+                """{"declarations":[{"name":"new","command":"echo"}]}""",
+                """{"declarations":[{"name":"new","command":"echo","arguments":42}]}"""
+            };
+            foreach (var raw in malformed)
+            {
+                var args = JsonNode.Parse(raw)!.AsObject();
+                args["threadId"] = thread;
+                var result = Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpReconcile, args));
+                Assert.False(result.Ok);
+                Assert.Equal("Invalid MCP declarations.", result.Error);
+                var unchanged = Assert.Single(host.FindThread(thread)!.McpBindings);
+                Assert.Equal(binding.DefinitionId, unchanged.DefinitionId);
+                Assert.Equal(Janus.Ahp.McpTrust.Trusted, unchanged.Trust);
+            }
+        }
+        finally
+        {
+            Directory.Delete(data, true);
+        }
+    }
+
+    [Fact]
+    public async Task McpTrustRequiresExplicitBooleanAndCurrentDefinition()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-mcp-method-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        try
+        {
+            await using var host = new JanusHost(data, new ScriptedTurnEngine());
+            var threadId = host.CreateThread("MCP", data);
+            Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "sensitive", out var error), error);
+            var id = Assert.Single(host.FindThread(threadId)!.McpBindings).DefinitionId;
+            var args = new JsonObject { ["threadId"] = threadId, ["name"] = "desk", ["definitionId"] = id };
+            Assert.False(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpSetTrust, args)).Ok);
+            args["trusted"] = "true";
+            Assert.False(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpSetTrust, args)).Ok);
+            args["trusted"] = true;
+            Assert.True(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpSetTrust, args)).Ok);
+            Assert.False(host.TryDescribeThreadMcp(threadId, "desk", "stale", out _, out _));
+        }
+        finally
+        {
+            Directory.Delete(data, true);
+        }
+    }
+
     [Fact]
     public void HostMethodTableIsTheSingleAhpControlSurface()
     {
@@ -34,6 +99,9 @@ public class AhpMethodsTests
                 AhpMethods.ThreadDelete,
                 AhpMethods.ThreadCompact,
                 AhpMethods.ThreadMcpAttach,
+                AhpMethods.ThreadMcpReconcile,
+                AhpMethods.ThreadMcpDescribe,
+                AhpMethods.ThreadMcpSetTrust,
                 AhpMethods.ThreadMcpClear,
                 AhpMethods.ThreadMcpDetach,
                 AhpMethods.ThreadGrantForget

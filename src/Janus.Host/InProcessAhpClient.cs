@@ -106,6 +106,15 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error) =>
         _host.AttachThreadMcp(threadId, name, command, arguments, out error);
 
+    public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error) =>
+        _host.ReconcileThreadMcp(threadId, declarations, out error);
+
+    public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error) =>
+        _host.TryDescribeThreadMcp(threadId, name, definitionId, out preview, out error);
+
+    public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
+        _host.SetThreadMcpTrust(threadId, name, definitionId, trusted, out error);
+
     public bool ClearThreadMcp(string threadId, out string? error) =>
         _host.ClearThreadMcp(threadId, out error);
 

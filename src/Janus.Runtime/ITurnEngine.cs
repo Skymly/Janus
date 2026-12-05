@@ -2,6 +2,11 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime;
 
+public sealed record StaticRulesSnapshot(string Text, bool Truncated = false)
+{
+    public static StaticRulesSnapshot Empty { get; } = new(string.Empty);
+}
+
 public sealed record TurnRequest(
     string ThreadId,
     string TurnId,
@@ -18,6 +23,7 @@ public sealed record TurnRequest(
     ModelOptions? ModelOptions = null,
     ModelCapabilities? ModelCapabilities = null)
 {
+    public StaticRulesSnapshot Rules { get; init; } = StaticRulesSnapshot.Empty;
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }
 

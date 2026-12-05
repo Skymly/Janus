@@ -34,6 +34,8 @@ type ActionDto =
       ItemId: string
       ItemText: string
       Command: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      DefinitionId: string | null
       Status: string
       Output: string
       Path: string
@@ -69,6 +71,7 @@ let emptyDto =
       ItemId = ""
       ItemText = ""
       Command = ""
+      DefinitionId = null
       Status = ""
       Output = ""
       Path = ""
@@ -360,11 +363,19 @@ let toDto action =
         { emptyDto with Type = "ThreadDeleted"; ThreadId = threadId }
     | ThreadMcpAttached(threadId, name, command, arguments) ->
         { emptyDto with
-            Type = "ThreadMcpAttached"
+            Type = "ThreadMcpRegistered"
             ThreadId = threadId
             Title = name
-            Command = command
-            Text = arguments }
+            DefinitionId = ThreadMcp.definitionId name command arguments }
+    | ThreadMcpRegistered(threadId, name, definitionId) ->
+        { emptyDto with Type = "ThreadMcpRegistered"; ThreadId = threadId; Title = name; DefinitionId = definitionId }
+    | ThreadMcpTrustChanged(threadId, name, definitionId, trust) ->
+        { emptyDto with
+            Type = "ThreadMcpTrustChanged"
+            ThreadId = threadId
+            Title = name
+            DefinitionId = definitionId
+            Status = match trust with McpTrust.Trusted -> "trusted" | McpTrust.Missing -> "missing" | _ -> "pending" }
     | ThreadMcpCleared threadId ->
         { emptyDto with Type = "ThreadMcpCleared"; ThreadId = threadId }
     | ThreadMcpDetached(threadId, name) ->
@@ -413,6 +424,10 @@ let ofDto dto =
     | "ThreadWorkspaceSet" -> ThreadWorkspaceSet(dto.ThreadId, dto.Workspace)
     | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
     | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, textOrEmpty dto.Text)
+    | "ThreadMcpRegistered" -> ThreadMcpRegistered(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId)
+    | "ThreadMcpTrustChanged" ->
+        let trust = match dto.Status with "trusted" -> McpTrust.Trusted | "missing" -> McpTrust.Missing | _ -> McpTrust.Pending
+        ThreadMcpTrustChanged(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId, trust)
     | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
     | "ThreadMcpDetached" -> ThreadMcpDetached(dto.ThreadId, dto.Title)
     | "ThreadGrantRevoked" -> ThreadGrantRevoked(dto.ThreadId, dto.Kind)
@@ -433,8 +448,12 @@ type TurnDto =
 [<CLIMutable>]
 type ThreadMcpBindingDto =
     { Name: string
-      Command: string
-      Args: string }
+      DefinitionId: string | null
+      Trust: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Command: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Args: string | null }
 
 [<CLIMutable>]
 type ThreadDto =
@@ -521,7 +540,6 @@ let private turnFromDto (dto: TurnDto) : Turn =
         | error -> Some error }
 
 let private threadToDto (thread: Thread) : ThreadDto =
-    let mcpName, mcpCommand, mcpArgs = ThreadMcp.legacyHead thread.McpBindings
     { Id = thread.Id
       Title = thread.Title
       Workspace = thread.Workspace
@@ -539,13 +557,17 @@ let private threadToDto (thread: Thread) : ThreadDto =
       UpdatedAtUtc = thread.UpdatedAtUtcOrNull
       QueuedText = match ThreadQueue.head thread.QueuedText with null -> "" | text -> text
       QueuedTexts = ThreadQueue.encode thread.QueuedText
-      McpName = mcpName
-      McpCommand = mcpCommand
-      McpArgs = mcpArgs
+      McpName = ""
+      McpCommand = ""
+      McpArgs = ""
       McpBindings =
         ThreadMcp.encode thread.McpBindings
         |> Array.map (fun binding ->
-            { Name = binding.Name; Command = binding.Command; Args = binding.Args })
+            { Name = binding.Name
+              DefinitionId = binding.DefinitionId
+              Trust = match binding.Trust with McpTrust.Trusted -> "trusted" | McpTrust.Missing -> "missing" | _ -> "pending"
+              Command = null
+              Args = null })
       ForgottenKinds = thread.ForgottenKinds |> List.toArray
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
@@ -573,7 +595,13 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       McpBindings =
         let rows =
             arr dto.McpBindings
-            |> Array.map (fun row -> ThreadMcp.binding row.Name row.Command row.Args)
+            |> Array.map (fun row ->
+                if System.String.IsNullOrWhiteSpace row.DefinitionId then
+                    ThreadMcp.binding row.Name (textOrEmpty row.Command) (textOrEmpty row.Args)
+                else
+                    { Name = textOrEmpty row.Name
+                      DefinitionId = textOrEmpty row.DefinitionId
+                      Trust = match row.Trust with "trusted" -> McpTrust.Trusted | "missing" -> McpTrust.Missing | _ -> McpTrust.Pending })
         ThreadMcp.decode rows dto.McpName dto.McpCommand dto.McpArgs
       ForgottenKinds = arr dto.ForgottenKinds |> Array.toList }
 
@@ -619,4 +647,3 @@ let sessionFromDto (dto: SessionDto) : Session =
             match dto.FocusedThreadId with
             | null | "" -> None
             | focused -> Some focused }
-

@@ -1,10 +1,46 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Janus.Runtime;
 
 namespace Janus.Runtime.Tests;
 
 public class WorkspaceToolsTests
 {
+    [Fact]
+    public async Task CapturedMcpBindingDoesNotDispatchToSameNamedEarlierClient()
+    {
+        var first = new NamedMcpClient("same", "first");
+        var captured = new NamedMcpClient("same", "captured");
+        var request = new TurnRequest("t", "u", "", "task", new CodingLiteMode());
+        var approvals = new ApprovalGate();
+        var events = new List<RuntimeEvent>();
+        var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; },
+            CancellationToken.None, [first, captured]);
+        var result = tools.CallMcpAsync(new McpBinding(captured, new McpTool("echo", "echo"), "mcp_same_echo"), JsonSerializer.SerializeToElement(new { nested = new { value = 1 } }));
+        var approval = Assert.Single(events.OfType<ApprovalRequestedEvent>());
+        Assert.True(approvals.TryResolve(approval.ApprovalId, true));
+        Assert.Equal("captured", await result);
+        Assert.Equal(0, first.Calls);
+        Assert.Equal(1, captured.Calls);
+        Assert.Equal("""{"nested":{"value":1}}""", captured.Arguments);
+    }
+
+    private sealed class NamedMcpClient(string name, string result) : IMcpClient
+    {
+        public string ServerName => name;
+        public int Calls { get; private set; }
+        public string? Arguments { get; private set; }
+        public Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<McpTool>>([]);
+        public Task<string> CallAsync(string tool, JsonElement arguments, CancellationToken cancellationToken)
+        {
+            Calls++;
+            Arguments = arguments.GetRawText();
+            return Task.FromResult(result);
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     [Fact]
     public async Task WriteRequestsApprovalThenApplies()
     {

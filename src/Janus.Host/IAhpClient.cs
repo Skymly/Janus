@@ -5,6 +5,8 @@ using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
+public sealed record ThreadMcpDeclaration(string Name, string Command, string Arguments);
+
 public interface IAhpClient
 {
     Session Snapshot { get; }
@@ -68,6 +70,12 @@ public interface IAhpClient
     bool CompactThread(string threadId, out string? error);
 
     bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error);
+
+    bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error);
+
+    bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error);
+
+    bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error);
 
     bool ClearThreadMcp(string threadId, out string? error);
 

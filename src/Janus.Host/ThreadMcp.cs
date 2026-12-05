@@ -1,41 +1,117 @@
-using Janus.Ahp;
-using Janus.Runtime;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 
 namespace Janus.Host;
 
-internal static class ThreadMcp
+internal sealed record McpLaunch(string Command, string Arguments);
+
+internal sealed class ThreadMcpDefinitions(string dataDirectory)
 {
-    public static IReadOnlyList<IMcpClient> Rehydrate(Session session, TurnDirector turns)
-    {
-        var replaced = new List<IMcpClient>();
-        foreach (var thread in session.Threads)
-        {
-            replaced.AddRange(Rehydrate(thread, turns));
-        }
+    private readonly string _directory = Path.Combine(Path.GetFullPath(dataDirectory), "customizations", "mcp-bindings");
+    private readonly Dictionary<string, McpLaunch> _definitions = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _protected = new(StringComparer.Ordinal);
 
-        return replaced;
+    internal string RememberLegacy(string name, string command, string arguments)
+    {
+        var id = Janus.Ahp.ThreadMcp.definitionId(name, command, arguments);
+        if (!_protected.Contains(id))
+        {
+            _definitions[id] = new McpLaunch(command, arguments);
+        }
+        return id;
     }
 
-    public static IReadOnlyList<IMcpClient> Rehydrate(Janus.Ahp.Thread thread, TurnDirector turns)
+    internal void RememberProtected(string id)
     {
-        var replaced = new List<IMcpClient>();
-        foreach (var binding in thread.McpBindings)
+        if (OperatingSystem.IsWindows())
         {
-            if (string.IsNullOrWhiteSpace(binding.Command))
-            {
-                continue;
-            }
+            _protected.Add(id);
+            _definitions.Remove(id);
+        }
+    }
 
-            var client = ChatClientFactory.TryCreateClient(
-                binding.Command,
-                string.IsNullOrWhiteSpace(binding.Args) ? null : binding.Args,
-                binding.Name);
-            if (client is not null)
+    internal bool TryRegister(string name, string command, string arguments, out string id, out string? error)
+    {
+        id = Janus.Ahp.ThreadMcp.definitionId(name, command, arguments);
+        var launch = new McpLaunch(command, arguments);
+        if (OperatingSystem.IsWindows())
+        {
+            string? temporary = null;
+            byte[]? plaintext = null;
+            try
             {
-                replaced.AddRange(turns.AttachReplacing(thread.Id, client));
+                plaintext = JsonSerializer.SerializeToUtf8Bytes(launch);
+                var encrypted = ProtectedData.Protect(plaintext, Entropy(id), DataProtectionScope.CurrentUser);
+                Directory.CreateDirectory(_directory);
+                temporary = Path.Combine(_directory, Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllBytes(temporary, encrypted);
+                File.Move(temporary, Path.Combine(_directory, id + ".bin"), overwrite: true);
+                RememberProtected(id);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException or NotSupportedException)
+            {
+                if (temporary is not null)
+                {
+                    try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+                error = "Could not securely save MCP definition.";
+                return false;
+            }
+            finally
+            {
+                if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext);
             }
         }
+        else
+        {
+            _definitions[id] = launch;
+        }
 
-        return replaced;
+        error = null;
+        return true;
     }
+
+    internal McpLaunch? Find(string name, string id)
+    {
+        if (id.Length != 64 || id.Any(c => c is not (>= '0' and <= '9') and not (>= 'a' and <= 'f')))
+        {
+            return null;
+        }
+
+        if (_definitions.TryGetValue(id, out var cached))
+        {
+            return Janus.Ahp.ThreadMcp.definitionId(name, cached.Command, cached.Arguments) == id ? cached : null;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        byte[]? plaintext = null;
+        try
+        {
+            var encrypted = File.ReadAllBytes(Path.Combine(_directory, id + ".bin"));
+            plaintext = ProtectedData.Unprotect(encrypted, Entropy(id), DataProtectionScope.CurrentUser);
+            var launch = JsonSerializer.Deserialize<McpLaunch>(plaintext);
+            if (launch is null || launch.Command is null || launch.Arguments is null ||
+                Janus.Ahp.ThreadMcp.definitionId(name, launch.Command, launch.Arguments) != id)
+            {
+                return null;
+            }
+
+            return launch;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static byte[] Entropy(string id) => Encoding.UTF8.GetBytes("Janus.ThreadMcp/v1/" + id);
 }

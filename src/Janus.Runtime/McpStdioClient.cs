@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Janus.Runtime;
@@ -15,6 +16,7 @@ public sealed class McpStdioClient : IMcpClient
     private readonly Task _drain;
     private int _nextId;
     private bool _initialized;
+    private volatile bool _readerEnded;
     private int _disposed;
 
     public string ServerName { get; }
@@ -55,53 +57,106 @@ public sealed class McpStdioClient : IMcpClient
     {
         var result = await SendAsync("tools/list", null, cancellationToken).ConfigureAwait(false);
         var tools = new List<McpTool>();
-        if (result?["tools"] is JsonArray array)
+        JsonArray array;
+        try
         {
-            foreach (var item in array)
+            array = result is JsonObject resultObject && resultObject["tools"] is JsonArray valid
+                ? valid : throw new InvalidOperationException("Invalid MCP tools/list result.");
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
+        {
+            throw new InvalidOperationException("Invalid MCP tools/list result.");
+        }
+        foreach (var item in array)
+        {
+            try
             {
-                var name = item?["name"]?.GetValue<string>();
-                if (string.IsNullOrWhiteSpace(name))
+                if (item is not JsonObject obj || obj["name"] is not JsonValue nameValue ||
+                    !nameValue.TryGetValue<string>(out var name) || string.IsNullOrWhiteSpace(name))
                 {
                     continue;
                 }
 
-                tools.Add(new McpTool(name, item?["description"]?.GetValue<string>() ?? name));
+                var description = obj["description"] is JsonValue descriptionValue &&
+                    descriptionValue.TryGetValue<string>(out var descriptionText) ? descriptionText : name;
+                if (obj.TryGetPropertyValue("inputSchema", out var schema))
+                {
+                    if (schema is not JsonObject schemaObject ||
+                        (schemaObject.TryGetPropertyValue("type", out var type) &&
+                         (type is not JsonValue value || !value.TryGetValue<string>(out var rootType) || rootType != "object")))
+                    {
+                        Trace.TraceWarning("MCP invalid schema: {0}/{1}", ServerName, name);
+                        continue;
+                    }
+                    tools.Add(new McpTool(name, description, JsonSerializer.SerializeToElement(schemaObject)));
+                }
+                else
+                {
+                    tools.Add(new McpTool(name, description));
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
+            {
+                Trace.TraceWarning("MCP invalid tool: {0}", ServerName);
             }
         }
 
         return tools;
     }
 
-    public async Task<string> CallAsync(string name, string text, CancellationToken cancellationToken)
+    public async Task<string> CallAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
     {
+        if (arguments.ValueKind != JsonValueKind.Object)
+        {
+            throw new ArgumentException("MCP tool arguments must be an object.", nameof(arguments));
+        }
         var result = await SendAsync(
             "tools/call",
             new JsonObject
             {
                 ["name"] = name,
-                ["arguments"] = new JsonObject { ["text"] = text ?? "" }
+                ["arguments"] = JsonSerializer.SerializeToNode(arguments)
             },
             cancellationToken).ConfigureAwait(false);
 
-        if (result?["content"] is JsonArray content)
+        var parts = new List<string>();
+        bool isError;
+        string output;
+        try
         {
-            var parts = new List<string>();
-            foreach (var item in content)
+            if (result is not JsonObject resultObject)
+                throw new InvalidOperationException("Invalid MCP tools/call result.");
+            var content = resultObject["content"] as JsonArray;
+            if (content is null && resultObject["structuredContent"] is not JsonObject)
+                throw new InvalidOperationException("Invalid MCP tools/call result.");
+            isError = false;
+            if (resultObject.TryGetPropertyValue("isError", out var errorValue) &&
+                (errorValue is not JsonValue value || !value.TryGetValue<bool>(out isError)))
+                throw new InvalidOperationException("Invalid MCP tools/call result.");
+            if (content is not null)
             {
-                var value = item?["text"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(value))
+                foreach (var item in content)
                 {
-                    parts.Add(value);
+                    if (item is JsonObject contentItem && contentItem["text"] is JsonValue textValue &&
+                        textValue.TryGetValue<string>(out var text) && !string.IsNullOrEmpty(text))
+                    {
+                        parts.Add(text);
+                    }
                 }
             }
-
-            if (parts.Count > 0)
-            {
-                return string.Join("", parts);
-            }
+            output = parts.Count > 0 ? string.Join("", parts) : result.ToJsonString();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
+        {
+            throw new InvalidOperationException("Invalid MCP tools/call result.");
         }
 
-        return result?.ToJsonString() ?? "";
+        if (isError)
+        {
+            throw new InvalidOperationException(parts.Count > 0 ? output : "MCP tool failed.");
+        }
+
+        return output;
     }
 
     public async ValueTask DisposeAsync()
@@ -257,9 +312,14 @@ public sealed class McpStdioClient : IMcpClient
             message["params"] = @params.DeepClone();
         }
 
-        await WriteAsync(message, cancellationToken).ConfigureAwait(false);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_readerEnded)
+            {
+                throw new IOException("MCP server connection closed.");
+            }
+            await WriteAsync(message, cancellationToken).ConfigureAwait(false);
             return await waiter.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -297,34 +357,59 @@ public sealed class McpStdioClient : IMcpClient
                     continue;
                 }
 
-                JsonNode? node;
+                JsonDocument document;
                 try
                 {
-                    node = JsonNode.Parse(line);
+                    document = JsonDocument.Parse(line);
                 }
-                catch (Exception)
+                catch (JsonException)
                 {
                     continue;
                 }
 
-                if (node?["id"] is not JsonValue idValue || !idValue.TryGetValue(out int id))
+                using (document)
                 {
-                    continue;
-                }
+                    var response = document.RootElement;
+                    if (response.ValueKind != JsonValueKind.Object ||
+                        !response.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.Number ||
+                        !idValue.TryGetInt32(out var id) || !_pending.TryRemove(id, out var waiter))
+                    {
+                        continue;
+                    }
 
-                if (!_pending.TryRemove(id, out var waiter))
-                {
-                    continue;
+                    try
+                    {
+                        var resultCount = 0;
+                        var errorCount = 0;
+                        var idCount = 0;
+                        foreach (var property in response.EnumerateObject())
+                        {
+                            if (property.NameEquals("id")) idCount++;
+                            else if (property.NameEquals("result")) resultCount++;
+                            else if (property.NameEquals("error")) errorCount++;
+                        }
+                        if (idCount != 1 || resultCount > 1 || errorCount > 1 || (resultCount > 0 && errorCount > 0))
+                        {
+                            waiter.TrySetException(new InvalidOperationException("MCP JSON-RPC error."));
+                        }
+                        else if (response.TryGetProperty("error", out var error))
+                        {
+                            waiter.TrySetException(new InvalidOperationException(ErrorMessage(error)));
+                        }
+                        else if (response.TryGetProperty("result", out var result) && result.ValueKind != JsonValueKind.Null)
+                        {
+                            waiter.TrySetResult(JsonSerializer.SerializeToNode(result));
+                        }
+                        else
+                        {
+                            waiter.TrySetException(new InvalidOperationException("MCP JSON-RPC error."));
+                        }
+                    }
+                    catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
+                    {
+                        waiter.TrySetException(new InvalidOperationException("MCP JSON-RPC error."));
+                    }
                 }
-
-                if (node?["error"] is JsonNode error)
-                {
-                    var message = error["message"]?.GetValue<string>() ?? error.ToJsonString();
-                    waiter.TrySetException(new InvalidOperationException(message));
-                    continue;
-                }
-
-                waiter.TrySetResult(node?["result"]);
             }
         }
         catch (OperationCanceledException)
@@ -338,11 +423,26 @@ public sealed class McpStdioClient : IMcpClient
         }
         finally
         {
+            _readerEnded = true;
             foreach (var waiter in _pending.Values)
             {
-                waiter.TrySetCanceled();
+                waiter.TrySetException(new IOException("MCP server connection closed."));
             }
         }
+    }
+
+    private static string ErrorMessage(JsonElement error)
+    {
+        if (error.ValueKind == JsonValueKind.Object)
+        {
+            var messages = error.EnumerateObject().Where(property => property.NameEquals("message")).ToArray();
+            if (messages.Length == 1 && messages[0].Value.ValueKind == JsonValueKind.String &&
+                messages[0].Value.GetString() is { } text && !string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
+        }
+        return "MCP JSON-RPC error.";
     }
 
     private static async Task DrainAsync(StreamReader reader, CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Janus.Ahp;
 
@@ -31,6 +32,9 @@ internal static class AhpMethods
     public const string ThreadDelete = "thread/delete";
     public const string ThreadCompact = "thread/compact";
     public const string ThreadMcpAttach = "thread/mcp-attach";
+    public const string ThreadMcpReconcile = "thread/mcp-reconcile";
+    public const string ThreadMcpDescribe = "thread/mcp-describe";
+    public const string ThreadMcpSetTrust = "thread/mcp-set-trust";
     public const string ThreadMcpClear = "thread/mcp-clear";
     public const string ThreadMcpDetach = "thread/mcp-detach";
     public const string ThreadGrantForget = "thread/grant-forget";
@@ -61,6 +65,9 @@ internal static class AhpMethods
         ThreadDelete,
         ThreadCompact,
         ThreadMcpAttach,
+        ThreadMcpReconcile,
+        ThreadMcpDescribe,
+        ThreadMcpSetTrust,
         ThreadMcpClear,
         ThreadMcpDetach,
         ThreadGrantForget
@@ -141,6 +148,14 @@ internal static class AhpMethods
                     out var mcpError)
                 ? OkResult.Success()
                 : OkResult.Fail(mcpError),
+            ThreadMcpReconcile => ReconcileMcp(host, @params),
+            ThreadMcpDescribe => DescribeMcp(host, @params),
+            ThreadMcpSetTrust when TryReadBoolean(@params, "trusted", out var trusted) =>
+                host.SetThreadMcpTrust(ReadString(@params, "threadId"), ReadString(@params, "name"),
+                    ReadString(@params, "definitionId"), trusted, out var trustError)
+                    ? OkResult.Success()
+                    : OkResult.Fail(trustError),
+            ThreadMcpSetTrust => OkResult.Fail("trusted must be a boolean."),
             ThreadMcpClear => host.ClearThreadMcp(ReadString(@params, "threadId"), out var clearError)
                 ? OkResult.Success()
                 : OkResult.Fail(clearError),
@@ -155,6 +170,47 @@ internal static class AhpMethods
                 : OkResult.Fail(forgetError),
             _ => OkResult.Fail("Unknown method: " + method)
         };
+
+    private static OkResult ReconcileMcp(IAhpClient host, JsonNode? parameters)
+    {
+        if (parameters is not JsonObject args ||
+            args["threadId"] is not JsonValue rawThreadId || !rawThreadId.TryGetValue<string>(out var threadId) ||
+            string.IsNullOrWhiteSpace(threadId) || args["declarations"] is not JsonArray rows)
+        {
+            return OkResult.Fail("Invalid MCP declarations.");
+        }
+
+        foreach (var row in rows)
+        {
+            if (row is not JsonObject declaration ||
+                declaration["name"] is not JsonValue rawName || !rawName.TryGetValue<string>(out var name) || string.IsNullOrWhiteSpace(name) ||
+                declaration["command"] is not JsonValue rawCommand || !rawCommand.TryGetValue<string>(out var command) || string.IsNullOrWhiteSpace(command) ||
+                declaration["arguments"] is not JsonValue rawArguments || !rawArguments.TryGetValue<string>(out var arguments) || arguments is null)
+            {
+                return OkResult.Fail("Invalid MCP declarations.");
+            }
+        }
+
+        try
+        {
+            var declarations = rows.Deserialize<ThreadMcpDeclaration[]>(AhpJson.Options);
+            if (declarations is null) return OkResult.Fail("Invalid MCP declarations.");
+            return host.ReconcileThreadMcp(threadId, declarations, out var error)
+                ? OkResult.Success()
+                : OkResult.Fail(error);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        {
+            return OkResult.Fail("Invalid MCP declarations.");
+        }
+    }
+
+    private static object DescribeMcp(IAhpClient host, JsonNode? args)
+    {
+        var ok = host.TryDescribeThreadMcp(ReadString(args, "threadId"), ReadString(args, "name"),
+            ReadString(args, "definitionId"), out var preview, out var error);
+        return new { Ok = ok, Preview = preview, Error = error };
+    }
 
     private static OkResult SetModel(IAhpClient host, string method, JsonNode? @params)
     {

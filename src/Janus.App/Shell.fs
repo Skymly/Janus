@@ -24,6 +24,13 @@ let windowTitle = "Janus"
 [<RequireQualifiedAccess>]
 type StatusNotice = Hidden | Transient of Guid | Failure of string
 
+type McpLaunchReview =
+    { ThreadId: string
+      Workspace: string
+      Name: string
+      DefinitionId: string
+      Preview: string }
+
 type Model =
     { Client: IAhpClient
       Workspace: string
@@ -34,6 +41,7 @@ type Model =
       McpName: string
       McpCommand: string
       McpArgs: string
+      McpReview: McpLaunchReview option
       Status: string
       StatusNotice: StatusNotice
       Revision: int
@@ -97,6 +105,8 @@ type Msg =
     | McpNameChanged of string
     | McpCommandChanged of string
     | McpArgsChanged of string
+    | ReviewThreadMcp of threadId: string * name: string * definitionId: string
+    | SetThreadMcpTrust of threadId: string * name: string * definitionId: string * trusted: bool
     | Attach
     | ClearMcp
     | Detach
@@ -286,6 +296,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       McpName = ""
       McpCommand = ""
       McpArgs = ""
+      McpReview = None
       Status = "Ready"
       StatusNotice = StatusNotice.Hidden
       Revision = 0
@@ -377,6 +388,17 @@ let private reportResult ok status model =
     if ok then notify status { model with Revision = model.Revision + 1 }
     else notifyFailure status model
 
+let private currentMcpReview (model: Model) =
+    model.McpReview
+    |> Option.filter (fun review ->
+        model.SelectedThreadId = Some review.ThreadId
+        && match model.Client.FindThread review.ThreadId with
+           | null -> false
+           | thread ->
+               thread.Workspace = review.Workspace
+               && (thread.McpBindings |> List.exists (fun binding ->
+                   binding.Name = review.Name && binding.DefinitionId = review.DefinitionId && binding.Trust = McpTrust.Pending)))
+
 let private changeSettings (model: Model) =
     let preferences : UserPreferences.Persisted =
         { Theme = model.ThemeMode
@@ -449,6 +471,7 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
             { model with
                 CompactRailOpen = false
                 SelectedThreadId = Some id
+                McpReview = None
                 TitleDraft = title
                 RenamingId = None
                 EditingTitle = false
@@ -470,6 +493,7 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
                     Workspace = accepted
                     CompactRailOpen = false
                     SelectedThreadId = Some id
+                    McpReview = None
                     TitleDraft = title
                     RenamingId = None
                     EditingTitle = false
@@ -486,7 +510,7 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
 let rec update (msg: Msg) (model: Model) =
 
     match msg with
-    | Snapshot -> { model with Revision = model.Revision + 1; NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, Cmd.none
+    | Snapshot -> { model with Revision = model.Revision + 1; NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); McpReview = currentMcpReview model }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> { model with Composer = text }, Cmd.none
     | SelectThread id ->
@@ -494,36 +518,63 @@ let rec update (msg: Msg) (model: Model) =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-        { model with CompactRailOpen = false; SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false }, Cmd.none
+        { model with CompactRailOpen = false; SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false; McpReview = None }, Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
-    | McpNameChanged text -> { model with McpName = text }, Cmd.none
-    | McpCommandChanged text -> { model with McpCommand = text }, Cmd.none
-    | McpArgsChanged text -> { model with McpArgs = text }, Cmd.none
+    | McpNameChanged text -> { model with McpName = text; McpReview = None }, Cmd.none
+    | McpCommandChanged text -> { model with McpCommand = text; McpReview = None }, Cmd.none
+    | McpArgsChanged text -> { model with McpArgs = text; McpReview = None }, Cmd.none
+    | ReviewThreadMcp(threadId, name, definitionId) ->
+        let mutable preview = ""
+        let mutable error: string | null = null
+        let failed () =
+            notifyFailure (if isNull error then "Could not review MCP." else string error) { model with McpReview = None }, Cmd.none
+        match model.Client.FindThread threadId with
+        | null -> failed ()
+        | thread ->
+            if model.SelectedThreadId = Some threadId
+               && (thread.McpBindings |> List.exists (fun binding ->
+                   binding.Name = name && binding.DefinitionId = definitionId && binding.Trust = McpTrust.Pending))
+               && model.Client.TryDescribeThreadMcp(threadId, name, definitionId, &preview, &error) then
+                { model with McpReview = Some { ThreadId = threadId; Workspace = thread.Workspace; Name = name; DefinitionId = definitionId; Preview = preview } }, Cmd.none
+            else
+                failed ()
+    | SetThreadMcpTrust(threadId, name, definitionId, trusted) ->
+        let reviewed =
+            match currentMcpReview model with
+            | Some review -> review.ThreadId = threadId && review.Name = name && review.DefinitionId = definitionId
+            | None -> false
+        if model.SelectedThreadId <> Some threadId || (trusted && not reviewed) then
+            notifyFailure "Review the MCP launch command first." { model with McpReview = None }, Cmd.none
+        else
+            let mutable error: string | null = null
+            let ok = model.Client.SetThreadMcpTrust(threadId, name, definitionId, trusted, &error)
+            let status = if ok then (if trusted then "MCP trusted and started." else "MCP trust revoked.") else (if isNull error then "Could not change MCP trust." else string error)
+            reportResult ok status { model with McpReview = None }, Cmd.none
     | Attach ->
         match model.SelectedThreadId with
         | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.attachMcp model.Client threadId model.McpName model.McpCommand model.McpArgs
-            let updated = if ok then { model with McpName = ""; McpCommand = ""; McpArgs = "" } else model
+            let updated = if ok then { model with McpName = ""; McpCommand = ""; McpArgs = ""; McpReview = None } else model
             reportResult ok status updated, Cmd.none
     | ClearMcp ->
         match model.SelectedThreadId with
         | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.clearMcp model.Client threadId
-            reportResult ok status model, Cmd.none
+            reportResult ok status (if ok then { model with McpReview = None } else model), Cmd.none
     | Detach ->
         match model.SelectedThreadId with
         | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.detachMcp model.Client threadId model.McpName
-            reportResult ok status model, Cmd.none
+            reportResult ok status (if ok then { model with McpReview = None } else model), Cmd.none
     | DetachMcpByName name ->
         match model.SelectedThreadId with
         | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.detachMcp model.Client threadId name
-            reportResult ok status model, Cmd.none
+            reportResult ok status (if ok then { model with McpReview = None } else model), Cmd.none
     | SetTitle ->
         match model.SelectedThreadId with
         | None -> notify "Create a thread first." model, Cmd.none
@@ -598,7 +649,7 @@ let rec update (msg: Msg) (model: Model) =
         | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.setWorkspace model.Client threadId model.Workspace
-            reportResult ok status model, Cmd.none
+            reportResult ok status (if ok then { model with McpReview = None } else model), Cmd.none
     | ApplyWorkspaceFolder path ->
         let updated = { model with Workspace = path }
         match updated.SelectedThreadId with
@@ -626,6 +677,7 @@ let rec update (msg: Msg) (model: Model) =
                     | None -> List.tryLast remaining
                 { deleted with
                     SelectedThreadId = nextThread |> Option.map (fun thread -> thread.Id)
+                    McpReview = None
                     TitleDraft = nextThread |> Option.map (fun thread -> thread.Title) |> Option.defaultValue ""
                     RenamingId = None
                     EditingTitle = false
@@ -734,6 +786,7 @@ let rec update (msg: Msg) (model: Model) =
         | forkedId ->
             { model with
                 SelectedThreadId = Some forkedId
+                McpReview = None
                 Revision = model.Revision + 1 } |> notify "Thread forked.",
             Cmd.none
     | Rollback threadId ->
@@ -790,7 +843,7 @@ let rec update (msg: Msg) (model: Model) =
             match model.Client.FindThread threadId with
             | null -> ""
             | thread -> thread.Title
-        { model with SelectedThreadId = Some threadId; TitleDraft = title; RenamingId = Some threadId }, Cmd.none
+        { model with SelectedThreadId = Some threadId; TitleDraft = title; RenamingId = Some threadId; McpReview = None }, Cmd.none
     | CancelRename ->
         let title =
             match model.SelectedThreadId with
@@ -1746,6 +1799,10 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
         else
             List.zip thread.McpBindings bindings
             |> List.map (fun (binding, summary) ->
+                let preview =
+                    match currentMcpReview model with
+                    | Some review when review.ThreadId = thread.Id && review.Name = binding.Name && review.DefinitionId = binding.DefinitionId -> Some review.Preview
+                    | _ -> None
                 Border.create [
                     Border.background p.SurfaceAlt
                     Border.borderBrush p.Line
@@ -1753,24 +1810,57 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                     Border.cornerRadius 6.
                     Border.padding (Thickness(8., 5.))
                     Border.child (
-                        DockPanel.create [
-                            DockPanel.children [
-                                Button.create [
-                                    DockPanel.dock Dock.Right
-                                    Button.content (Icons.viewSized 12. Icons.close p.Muted)
-                                    Button.fontSize 12.
-                                    Button.padding (Thickness(6., 1.))
-                                    Control.tip ("Detach " + binding.Name)
-                                    Button.onClick (fun _ -> dispatch (DetachMcpByName binding.Name))
+                        StackPanel.create [
+                            StackPanel.children [
+                                yield DockPanel.create [
+                                    DockPanel.children [
+                                        Button.create [
+                                            DockPanel.dock Dock.Right
+                                            Button.content (Icons.viewSized 12. Icons.close p.Muted)
+                                            Button.fontSize 12.
+                                            Button.padding (Thickness(6., 1.))
+                                            Control.tip ("Detach " + binding.Name)
+                                            Button.onClick (fun _ -> dispatch (DetachMcpByName binding.Name))
+                                        ]
+                                        TextBlock.create [
+                                            TextBlock.text summary
+                                            TextBlock.foreground p.Text
+                                            TextBlock.fontSize 11.5
+                                            TextBlock.fontFamily Theme.mono
+                                            TextBlock.textWrapping TextWrapping.Wrap
+                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                        ]
+                                    ]
                                 ]
-                                TextBlock.create [
-                                    TextBlock.text summary
-                                    TextBlock.foreground p.Text
-                                    TextBlock.fontSize 11.5
-                                    TextBlock.fontFamily Theme.mono
-                                    TextBlock.textWrapping TextWrapping.Wrap
-                                    TextBlock.verticalAlignment VerticalAlignment.Center
-                                ]
+                                match binding.Trust with
+                                | McpTrust.Pending ->
+                                    yield Button.create [
+                                        Button.content "查看启动命令"
+                                        Button.onClick (fun _ -> dispatch (ReviewThreadMcp(thread.Id, binding.Name, binding.DefinitionId)))
+                                    ]
+                                    match preview with
+                                    | Some text ->
+                                        yield TextBlock.create [
+                                            TextBlock.text text
+                                            TextBlock.foreground p.Text
+                                            TextBlock.textWrapping TextWrapping.Wrap
+                                        ]
+                                        yield Button.create [
+                                            Button.content "信任并启动"
+                                            Button.onClick (fun _ -> dispatch (SetThreadMcpTrust(thread.Id, binding.Name, binding.DefinitionId, true)))
+                                        ]
+                                    | None -> ()
+                                | McpTrust.Trusted ->
+                                    yield Button.create [
+                                        Button.content "撤销信任"
+                                        Button.onClick (fun _ -> dispatch (SetThreadMcpTrust(thread.Id, binding.Name, binding.DefinitionId, false)))
+                                    ]
+                                | McpTrust.Missing ->
+                                    yield TextBlock.create [
+                                        TextBlock.text "定义缺失，请重新登记。"
+                                        TextBlock.foreground p.Muted
+                                        TextBlock.textWrapping TextWrapping.Wrap
+                                    ]
                             ]
                         ]
                     )
@@ -1933,7 +2023,7 @@ let private inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread
                                   WrapPanel.orientation Orientation.Horizontal
                                   WrapPanel.children [
                                       Button.create [
-                                          Button.content "连接 MCP"
+                                          Button.content "登记 MCP"
                                           Button.classes [ "evergreen" ]
                                           Button.fontSize 12.
                                           Button.margin (Thickness(0., 0., 6., 4.))

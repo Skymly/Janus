@@ -1408,6 +1408,85 @@ type DesktopEchoChatClient() =
             channel.Writer.Complete()
             channel.Reader.ReadAllAsync(ct)
 
+let private reviewAndTrustMcp name (model: Model) =
+    let threadId = Option.get model.SelectedThreadId
+    let binding = (requireThread threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
+    let model =
+        if binding.Trust = McpTrust.Missing then
+            fst (update Attach { model with McpName = name; McpCommand = "echo"; McpArgs = "" })
+        else model
+    let binding = (requireThread threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
+    Assert.Equal(McpTrust.Pending, binding.Trust)
+    let refused = fst (update (SetThreadMcpTrust(threadId, name, binding.DefinitionId, true)) model)
+    Assert.Equal("Review the MCP launch command first.", refused.Status)
+    let reviewed = fst (update (ReviewThreadMcp(threadId, name, binding.DefinitionId)) model)
+    Assert.True(reviewed.McpReview.IsSome)
+    let confirmed = fst (update (SetThreadMcpTrust(threadId, name, binding.DefinitionId, true)) reviewed)
+    Assert.Equal("MCP trusted and started.", confirmed.Status)
+    Assert.True(confirmed.McpReview.IsNone)
+    confirmed
+
+[<Fact>]
+let userCannotReuseMcpReviewAfterClearingBinding () =
+    task {
+        use harness = new Harness("janus-app-mcp-review-", ScriptedTurnEngine())
+        let mutable model, _ = init harness.Host harness.Workspace
+        model <- fst (update NewThread model)
+        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update Attach { model with McpName = "desk"; McpCommand = "echo" })
+        let binding = (requireThread threadId model.Client).McpBindings.Head
+        model <- fst (update (ReviewThreadMcp(threadId, "desk", binding.DefinitionId)) model)
+        Assert.True(model.McpReview.IsSome)
+        model <- fst (update ClearMcp model)
+        Assert.True(model.McpReview.IsNone)
+        model <- fst (update Attach { model with McpName = "desk"; McpCommand = "echo" })
+        model <- fst (update (SetThreadMcpTrust(threadId, "desk", binding.DefinitionId, true)) model)
+        Assert.Equal("Review the MCP launch command first.", model.Status)
+        Assert.Equal(McpTrust.Pending, (requireThread threadId model.Client).McpBindings.Head.Trust)
+    }
+
+[<Fact>]
+let mcpReviewSurvivesUnrelatedSnapshotsButNotBindingOrWorkspaceChanges () =
+    task {
+        use harness = new Harness("janus-app-mcp-review-validity-", ScriptedTurnEngine())
+        let host = harness.Host
+        let threadId = host.CreateThread("Review", harness.Workspace)
+        let otherId = host.CreateThread("Other", harness.Workspace)
+        let mutable model, _ = init host harness.Workspace
+        model <- fst (update (SelectThread threadId) model)
+        let mutable error = null
+        Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "first", &error), error)
+        let binding = (requireThread threadId host).McpBindings.Head
+        model <- fst (update (ReviewThreadMcp(threadId, "desk", binding.DefinitionId)) model)
+        let review = model.McpReview
+        Assert.True(review.IsSome)
+        Assert.True(host.SetThreadTitle(otherId, "Other changed", &error), error)
+        model <- fst (update Snapshot model)
+        Assert.Equal(review, model.McpReview)
+        Assert.True(host.SetThreadTitle(threadId, "Review changed", &error), error)
+        model <- fst (update Snapshot model)
+        Assert.Equal(review, model.McpReview)
+
+        Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "replacement", &error), error)
+        let stale = model
+        model <- fst (update Snapshot model)
+        Assert.True(model.McpReview.IsNone)
+        let denied = fst (update (SetThreadMcpTrust(threadId, "desk", binding.DefinitionId, true)) stale)
+        Assert.Equal("Review the MCP launch command first.", denied.Status)
+        let replacement = (requireThread threadId host).McpBindings.Head
+        model <- fst (update (ReviewThreadMcp(threadId, "desk", replacement.DefinitionId)) model)
+        Assert.True(model.McpReview.IsSome)
+        let otherWorkspace = Path.Combine(harness.Root, "other-workspace")
+        Directory.CreateDirectory(otherWorkspace) |> ignore
+        Assert.True(host.SetThreadWorkspace(threadId, otherWorkspace, &error), error)
+        let staleWorkspace = model
+        model <- fst (update Snapshot model)
+        Assert.True(model.McpReview.IsNone)
+        let deniedWorkspace = fst (update (SetThreadMcpTrust(threadId, "desk", replacement.DefinitionId, true)) staleWorkspace)
+        Assert.Equal("Review the MCP launch command first.", deniedWorkspace.Status)
+        Assert.Equal(McpTrust.Pending, (requireThread threadId host).McpBindings.Head.Trust)
+    }
+
 [<Fact>]
 let userCanAttachLocalMcpOnSelectedThread () =
     task {
@@ -1423,7 +1502,8 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 threadId <- Option.get model.SelectedThreadId
                 model <- { model with McpName = "desk"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk" model
                 model <- { model with Composer = "echo please" }
                 model <- fst (update Send model)
                 Assert.Equal("Turn started.", model.Status)
@@ -1445,7 +1525,11 @@ let userCanAttachLocalMcpOnSelectedThread () =
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
                 model <- { model with McpCommand = "/nonexistent/janus-mcp-does-not-exist" }
                 model <- fst (update Attach model)
-                Assert.Equal("Could not attach MCP.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                let bad = (requireThread threadId host).McpBindings |> List.find (fun b -> b.Name = "desktop")
+                model <- fst (update (ReviewThreadMcp(threadId, bad.Name, bad.DefinitionId)) model)
+                model <- fst (update (SetThreadMcpTrust(threadId, bad.Name, bad.DefinitionId, true)) model)
+                Assert.Equal("Could not start MCP.", model.Status)
                 Assert.NotNull(host.FindThread threadId)
                 Assert.True(
                     (requireThread threadId host).Turns.Head.Items
@@ -1459,7 +1543,7 @@ let userCanAttachLocalMcpOnSelectedThread () =
     }
 
 [<Fact>]
-let userCanCallDesktopMcpAfterHostResumeWithoutAttach () =
+let userCanCallDesktopMcpAfterHostResumeWithConfirmation () =
     task {
         let mutable data = ""
         let mutable threadId = ""
@@ -1475,7 +1559,8 @@ let userCanCallDesktopMcpAfterHostResumeWithoutAttach () =
                 threadId <- Option.get model.SelectedThreadId
                 model <- { model with McpName = "desk"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk" model
                 model <- { model with Composer = "echo please" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
@@ -1488,6 +1573,7 @@ let userCanCallDesktopMcpAfterHostResumeWithoutAttach () =
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new DesktopEchoChatClient()))
         let mutable model, _ = init resumed workspace
         model <- fst (update (SelectThread threadId) model)
+        model <- reviewAndTrustMcp "desk" model
         model <- { model with Composer = "echo again" }
         model <- fst (update Send model)
         Assert.Equal("Turn started.", model.Status)
@@ -1563,7 +1649,8 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
                 threadId <- Option.get model.SelectedThreadId
                 model <- { model with McpName = "desk"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk" model
                 model <- { model with Composer = "echo please" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
@@ -1676,10 +1763,12 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
                 threadId <- Option.get model.SelectedThreadId
                 model <- { model with McpName = "desk"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk" model
                 model <- { model with McpName = "desk2"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk2" model
                 model <- { model with Composer = "echo both" }
                 model <- fst (update Send model)
                 let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
@@ -1694,6 +1783,8 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
         let mutable model, _ = init resumed workspace
         model <- fst (update (SelectThread threadId) model)
+        model <- reviewAndTrustMcp "desk" model
+        model <- reviewAndTrustMcp "desk2" model
         model <- { model with Composer = "echo both again" }
         model <- fst (update Send model)
         let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
@@ -1735,10 +1826,12 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
                 threadId <- Option.get model.SelectedThreadId
                 model <- { model with McpName = "desk"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk" model
                 model <- { model with McpName = "desk2"; McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP attached.", model.Status)
+                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                model <- reviewAndTrustMcp "desk2" model
                 model <- { model with McpName = "nope" }
                 model <- fst (update Detach model)
                 Assert.Equal("MCP detached.", model.Status)
@@ -1769,6 +1862,7 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
         let mutable model, _ = init resumed workspace
         model <- fst (update (SelectThread threadId) model)
+        model <- reviewAndTrustMcp "desk" model
         model <- { model with Composer = "echo after resume" }
         model <- fst (update Send model)
         let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model

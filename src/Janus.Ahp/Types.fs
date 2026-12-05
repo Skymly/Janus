@@ -146,10 +146,13 @@ type Turn =
     member this.ErrorOrNull =
         this.Error |> Option.toObj
 
+[<RequireQualifiedAccess>]
+type McpTrust = Pending | Trusted | Missing
+
 type ThreadMcpBinding =
     { Name: string
-      Command: string
-      Args: string }
+      DefinitionId: string
+      Trust: McpTrust }
 
 type Thread =
     { Id: string
@@ -261,6 +264,8 @@ type Action =
     | ThreadWorkspaceSet of threadId: string * workspace: string
     | ThreadDeleted of threadId: string
     | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string
+    | ThreadMcpRegistered of threadId: string * name: string * definitionId: string
+    | ThreadMcpTrustChanged of threadId: string * name: string * definitionId: string * trust: McpTrust
     | ThreadMcpCleared of threadId: string
     | ThreadMcpDetached of threadId: string * name: string
     | ThreadGrantRevoked of threadId: string * kind: string

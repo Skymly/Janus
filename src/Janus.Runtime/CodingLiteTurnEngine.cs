@@ -101,14 +101,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 foreach (var binding in await McpCatalog.BindAsync(CombineMcp(request), cancellationToken).ConfigureAwait(false))
                 {
-                    var captured = binding;
-                    tools.Add(AIFunctionFactory.Create(
-                        (string text) => ctx.CallMcpAsync(captured.Server, captured.Name, text),
-                        new AIFunctionFactoryOptions
-                        {
-                            Name = captured.FunctionName,
-                            Description = captured.Tool.Description
-                        }));
+                    tools.Add(new McpFunction(binding, ctx));
                 }
             }
 
@@ -147,7 +140,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 : null;
             var chatOptions = new ChatOptions
             {
-                Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode),
+                Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules),
                 Tools = tools
             };
             if (effectiveOptions is { ThinkingLevel: { Length: > 0 } level, ThinkingWire: ThinkingWireKind.ReasoningEffort })
@@ -317,20 +310,24 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
     {
         try
         {
-            if (call.Exception is not null)
-            {
-                throw call.Exception;
-            }
-
             if (!functions.TryGetValue(call.Name, out var function))
             {
                 return $"Error calling {call.Name}: Unknown function.";
             }
 
+            if (call.Exception is not null)
+            {
+                if (function is McpFunction)
+                {
+                    return McpFunction.Error("Invalid MCP tool arguments.");
+                }
+                throw call.Exception;
+            }
+
             var arguments = call.Arguments is null ? new AIFunctionArguments() : new AIFunctionArguments(call.Arguments);
             return await function.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return $"Error calling {call.Name}: {ex.Message}";
         }

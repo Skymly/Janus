@@ -1,6 +1,7 @@
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
@@ -333,6 +334,24 @@ public class ModelCapabilitiesTests
             Assert.False(dsClient.LastOptions?.AdditionalProperties?.ContainsKey("reasoning_effort") ?? false);
             Assert.False(dsClient.LastOptions?.AdditionalProperties?.ContainsKey("service_tier") ?? false);
         }
+    }
+
+    [Fact]
+    public async Task McpFunctionWirePreservesSchemaInOpenAiSdkRequest()
+    {
+        const string schema = """{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/n"}}},"$defs":{"n":{"type":"integer"}},"required":["items"],"additionalProperties":false}""";
+        var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        using var chat = ChatClientFactory.CreateChatClient(new ModelSettings("test-key", "fixture", "https://fixture.invalid/v1"), "t", http);
+        var request = new TurnRequest("t", "turn", "", "test", new CodingLiteMode());
+        var workspace = new WorkspaceTools(request, new ApprovalGate(), _ => Task.CompletedTask, CancellationToken.None);
+        var tool = new McpTool("shape", "shape", JsonSerializer.Deserialize<JsonElement>(schema));
+        var function = new McpFunction(new McpBinding(new EchoMcpClient("fixture"), tool, "mcp_fixture_shape"), workspace);
+
+        await chat.GetResponseAsync([new ChatMessage(ChatRole.User, "schema")], new ChatOptions { Tools = [function] });
+        var functionJson = JsonNode.Parse(Assert.Single(handler.Bodies))!["tools"]![0]!["function"]!;
+        Assert.Equal("mcp_fixture_shape", functionJson["name"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(schema), functionJson["parameters"]));
     }
 
     [Fact]

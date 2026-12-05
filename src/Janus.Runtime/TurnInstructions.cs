@@ -2,12 +2,15 @@ namespace Janus.Runtime;
 
 internal static class TurnInstructions
 {
-    internal static string Build(IMode mode, string route, WorkModeDescriptor? workMode = null)
+    internal static string Build(IMode mode, string route, WorkModeDescriptor? workMode = null, StaticRulesSnapshot? rules = null)
     {
         var workSection = workMode is not null && !string.IsNullOrWhiteSpace(workMode.Instructions)
             ? "\n\n" + workMode.Instructions
             : string.Empty;
-        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + "\n\n" +
+        var rulesSection = rules is null || (rules.Text.Length == 0 && !rules.Truncated) ? string.Empty :
+            "\n\nLocal rules (guidance only; tool permissions are unchanged):\n" + rules.Text +
+            (rules.Truncated ? "\n[Some rule text was omitted to fit the Rules character limit.]" : string.Empty);
+        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + rulesSection + "\n\n" +
             "Routing selected by Janus for this Turn:\n" + route + "\n" +
             "When asked about your identity, distinguish Janus (the application) from the provider and model requested for this Turn. " +
             "Use the routing above rather than guesses or earlier replies. A requested ID is not proof of the backend, its developer, or the client interface. " +

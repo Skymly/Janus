@@ -12,21 +12,24 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Func<Session> _session;
     private readonly Action<AhpAction> _apply;
     private readonly Func<RuntimeEvent, Task> _onEvent;
+    private readonly string _dataDirectory;
     private readonly Dictionary<string, TurnSession> _active = new();
-    private readonly Dictionary<string, List<IMcpClient>> _threadMcp = new();
+    private readonly Dictionary<string, List<RevocableMcpClient>> _threadMcp = new();
 
     public TurnDirector(
         ITurnEngine engine,
         HostModelCatalog models,
         Func<Session> session,
         Action<AhpAction> apply,
-        Func<RuntimeEvent, Task> onEvent)
+        Func<RuntimeEvent, Task> onEvent,
+        string dataDirectory)
     {
         _engine = engine;
         _models = models;
         _session = session;
         _apply = apply;
         _onEvent = onEvent;
+        _dataDirectory = Path.GetFullPath(dataDirectory);
     }
 
     public bool TryStart(string threadId, string text, out string? error) =>
@@ -66,8 +69,10 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
-        _apply(started);
         var pack = Modes.Resolve(thread.Mode);
+        var workspace = string.IsNullOrWhiteSpace(thread.Workspace) ? pack.DefaultWorkspace : thread.Workspace;
+        var rules = pack.Name is "coding" or "cowork" ? StaticRuleLoader.Load(_dataDirectory, workspace) : StaticRulesSnapshot.Empty;
+        _apply(started);
         var workMode = string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase)
             ? WorkModes.Resolve(thread.WorkModeOrNull)
             : null;
@@ -86,7 +91,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         var request = new TurnRequest(
             threadId,
             turnId,
-            thread.Workspace,
+            workspace,
             text,
             pack,
             ThreadHistory.FromCompleted(thread),
@@ -99,6 +104,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             ModelOptions: modelOptions,
             ModelCapabilities: capabilities)
         {
+            Rules = rules,
             CreateCompactionClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
             CreateApprovalClient = resolution is null ? null :
@@ -240,11 +246,18 @@ internal sealed class TurnDirector : IAsyncDisposable
     }
 
     /// <summary>Remove thread MCP clients from the map. Caller disposes outside the Host gate.</summary>
-    public IReadOnlyList<IMcpClient> TakeMcp(string threadId) =>
-        _threadMcp.Remove(threadId, out var clients) ? clients : [];
+    public IReadOnlyList<IMcpClient> TakeMcp(string threadId)
+    {
+        if (!_threadMcp.Remove(threadId, out var clients)) return [];
+        foreach (var client in clients) client.Revoke();
+        return clients;
+    }
+
+    public bool HasMcp(string threadId, string name) =>
+        _threadMcp.TryGetValue(threadId, out var clients) && clients.Any(client => client.ServerName == name);
 
     /// <summary>Attach, replacing same-name clients. Caller disposes the returned list outside the Host gate.</summary>
-    public IReadOnlyList<IMcpClient> AttachReplacing(string threadId, IMcpClient client)
+    public IReadOnlyList<IMcpClient> AttachReplacing(string threadId, RevocableMcpClient client)
     {
         if (!_threadMcp.TryGetValue(threadId, out var clients))
         {
@@ -253,11 +266,12 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         var replaced = new List<IMcpClient>();
-        var remaining = new List<IMcpClient>();
+        var remaining = new List<RevocableMcpClient>();
         foreach (var existing in clients)
         {
             if (existing.ServerName == client.ServerName)
             {
+                existing.Revoke();
                 replaced.Add(existing);
             }
             else
@@ -280,11 +294,12 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         var detached = new List<IMcpClient>();
-        var remaining = new List<IMcpClient>();
+        var remaining = new List<RevocableMcpClient>();
         foreach (var client in clients)
         {
             if (client.ServerName == name)
             {
+                client.Revoke();
                 detached.Add(client);
             }
             else
@@ -315,6 +330,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         var all = new List<IMcpClient>();
         foreach (var clients in _threadMcp.Values)
         {
+            foreach (var client in clients) client.Revoke();
             all.AddRange(clients);
         }
 

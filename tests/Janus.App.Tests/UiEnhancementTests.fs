@@ -202,7 +202,7 @@ let inspectorPlanDetailsAndConsoleEntriesExtractTurnArtifacts () =
           Error = None
           Items =
             [ CommandExecution("c1", "dotnet test", CommandStatus.Completed, "Passed 10")
-              ToolCall("tc1", "fs", "read", "README.md", CommandStatus.Completed, "hello")
+              ToolCall("tc1", "fs", "read", """{"path":"README.md","options":{"recursive":true}}""", CommandStatus.Completed, "hello")
               Plan("p1", "Ship UI", [ { Id = "s1"; Label = "Theme"; Status = Janus.Ahp.PlanStepStatus.Completed }; { Id = "s2"; Label = "Tests"; Status = Janus.Ahp.PlanStepStatus.InProgress } ]) ] }
     let t = makeThread "1" "UI" @"C:\Code\Janus" "coding" [ turn ] false
     let plans = Inspector.planDetails t
@@ -214,6 +214,7 @@ let inspectorPlanDetailsAndConsoleEntriesExtractTurnArtifacts () =
     Assert.Equal(2, console.Length)
     Assert.Equal("Command", console[0].Kind)
     Assert.Equal("Tool", console[1].Kind)
+    Assert.Equal("""{"path":"README.md","options":{"recursive":true}}""", console[1].Arguments)
 
 [<Fact>]
 let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =

@@ -72,7 +72,7 @@ let attachMcp (client: IAhpClient) threadId name command arguments =
     let server = if String.IsNullOrWhiteSpace name then "desktop" else name.Trim()
     let args = if String.IsNullOrWhiteSpace arguments then null else arguments
     let mutable error: string | null = null
-    finish (client.AttachThreadMcp(threadId, server, command, args, &error)) error "MCP attached." "Could not attach MCP."
+    finish (client.AttachThreadMcp(threadId, server, command, args, &error)) error "MCP registered; trust confirmation required." "Could not register MCP."
 
 let clearMcp (client: IAhpClient) threadId =
     let mutable error: string | null = null

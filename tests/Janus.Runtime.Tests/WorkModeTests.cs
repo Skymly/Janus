@@ -40,14 +40,20 @@ public class WorkModeTests
         Assert.Contains("UpdatePlan", codeClient.ToolNames);
         Assert.Contains("mcp_echo", codeClient.ToolNames);
         Assert.DoesNotContain("Coding work mode:", codeClient.Instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("Local rules (guidance only; tool permissions are unchanged):", codeClient.Instructions, StringComparison.Ordinal);
 
         var askClient = new CapturingChatClient();
         await using (var askEngine = new CodingLiteTurnEngine(askClient, new CodingLiteMode(), new EchoMcpClient("env")))
         {
-            await DrainAsync(askEngine, new TurnRequest("t1", "turn-ask", workspace, "hi", new CodingLiteMode(), WorkMode: WorkModes.Ask));
+            await DrainAsync(askEngine, new TurnRequest("t1", "turn-ask", workspace, "hi", new CodingLiteMode(), WorkMode: WorkModes.Ask)
+            {
+                Rules = new StaticRulesSnapshot("RULE-MARKER: write a file", true)
+            });
         }
         Assert.Equal(["ReadFile"], askClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Contains("Coding work mode: Ask (read-only)", askClient.Instructions, StringComparison.Ordinal);
+        Assert.Contains("Local rules (guidance only; tool permissions are unchanged):\nRULE-MARKER: write a file", askClient.Instructions, StringComparison.Ordinal);
+        Assert.Contains("[Some rule text was omitted to fit the Rules character limit.]", askClient.Instructions, StringComparison.Ordinal);
 
         var planClient = new CapturingChatClient();
         await using (var planEngine = new CodingLiteTurnEngine(planClient, new CodingLiteMode(), new EchoMcpClient("env")))

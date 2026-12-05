@@ -4,6 +4,43 @@ open Xunit
 open Janus.Ahp
 
 [<Fact>]
+let threadMcpLegacyAndRedactedCodecCompatibility () =
+    let legacy =
+        { Codec.emptyDto with Type = "ThreadMcpAttached"; ThreadId = "t"; Title = "desk"; Command = "old-command"; Text = "secret-args" }
+    match Codec.ofDto legacy with
+    | ThreadMcpAttached("t", "desk", "old-command", "secret-args") -> ()
+    | other -> failwithf "legacy: %A" other
+    let id = ThreadMcp.definitionId "desk" "old-command" "secret-args"
+    let sanitized = Codec.toDto (Codec.ofDto legacy)
+    Assert.Equal("ThreadMcpRegistered", sanitized.Type)
+    Assert.Equal(id, sanitized.DefinitionId)
+    Assert.Equal("", sanitized.Command)
+    Assert.Equal("", sanitized.Text)
+    for trust in [ McpTrust.Pending; McpTrust.Trusted; McpTrust.Missing ] do
+        match Codec.ofDto (Codec.toDto (ThreadMcpTrustChanged("t", "desk", id, trust))) with
+        | ThreadMcpTrustChanged("t", "desk", actualId, actual) ->
+            Assert.Equal(id, actualId)
+            Assert.Equal(trust, actual)
+        | other -> failwithf "trust: %A" other
+    let unknown = { Codec.toDto (ThreadMcpTrustChanged("t", "desk", id, McpTrust.Trusted)) with Status = "unknown" }
+    match Codec.ofDto unknown with
+    | ThreadMcpTrustChanged(_, _, _, McpTrust.Pending) -> ()
+    | other -> failwithf "unknown trust: %A" other
+
+    let baseSession = Reducer.replay [ ThreadCreated("t", "T", "ws", "coding") ] |> Codec.sessionToDto
+    let old = baseSession.Threads[0]
+    let triple = { old with McpName = "desk"; McpCommand = "old-command"; McpArgs = "secret-args" }
+    let decode dto = Codec.sessionFromDto { baseSession with Threads = [| dto |] }
+    let fromTriple = decode triple
+    Assert.Equal(id, (Option.get (fromTriple.TryThread "t")).McpBindings.Head.DefinitionId)
+    let row = { Name = "desk"; DefinitionId = null; Trust = null; Command = "old-command"; Args = "secret-args" } : Codec.ThreadMcpBindingDto
+    let fromRows = decode { old with McpBindings = [| row |] }
+    Assert.Equal(McpTrust.Pending, (Option.get (fromRows.TryThread "t")).McpBindings.Head.Trust)
+    let json = System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto fromRows)
+    Assert.DoesNotContain("old-command", json)
+    Assert.DoesNotContain("secret-args", json)
+
+[<Fact>]
 let compactionUsesCompactedThroughTurnIdNotKind () =
     let action = ItemUpserted("t1", "turn2", Compaction("c1", "summary janus-0.10", "turn1"))
     let dto = Codec.toDto action

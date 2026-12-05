@@ -13,6 +13,38 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task ThreadMcpTrustFansOutRedactedAndDescribeIsPointToPoint()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-mcp-trust");
+        await using var host = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var thread = host.Client.CreateThread("MCP", workspace);
+        await WaitFor(() => attached.Client.FindThread(thread) is not null);
+        Assert.True(host.Client.AttachThreadMcp(thread, "desk", "echo", "PRIVATE-ARGS", out var error), error);
+        await WaitFor(() => attached.Client.FindThread(thread)?.McpBindings.Count() == 1);
+        var binding = Assert.Single(attached.Client.FindThread(thread)!.McpBindings);
+        Assert.Equal(McpTrust.Pending, binding.Trust);
+        var snapshot = System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(attached.Client.Snapshot));
+        Assert.DoesNotContain("PRIVATE-ARGS", snapshot);
+        Assert.False(attached.Client.TryDescribeThreadMcp(thread, "desk", "old-id", out _, out _));
+        Assert.True(attached.Client.TryDescribeThreadMcp(thread, "desk", binding.DefinitionId, out var preview, out error), error);
+        Assert.Contains("PRIVATE-ARGS", preview);
+        Assert.True(attached.Client.SetThreadMcpTrust(thread, "desk", binding.DefinitionId, true, out error), error);
+        await WaitFor(() => Assert.Single(host.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Trusted);
+        await WaitFor(() => Assert.Single(attached.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Trusted);
+        Assert.True(attached.Client.ReconcileThreadMcp(thread, [], out error), error);
+        await WaitFor(() => Assert.Single(host.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Pending);
+        await WaitFor(() => Assert.Single(attached.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Pending);
+        Assert.True(attached.Client.ReconcileThreadMcp(thread, [new("replacement", "echo", "REPLACEMENT-SECRET")], out error), error);
+        await WaitFor(() => host.Client.FindThread(thread)!.McpBindings.Any(b => b.Name == "replacement"));
+        var replacement = Assert.Single(host.Client.FindThread(thread)!.McpBindings);
+        Assert.Equal(McpTrust.Pending, replacement.Trust);
+        Assert.DoesNotContain("REPLACEMENT-SECRET", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(host.Client.Snapshot)));
+        Assert.True(host.Client.ClearThreadMcp(thread, out error), error);
+        await WaitFor(() => attached.Client.FindThread(thread)!.McpBindings.IsEmpty);
+    }
+
+    [Fact]
     public async Task SecondAttachSeesExistingThreadOnTheSamePort()
     {
         var (data, workspace, port) = NewEndpoint("ws-attach");
@@ -990,4 +1022,3 @@ public class LocalAhpWebSocketTests
         }
     }
 }
-

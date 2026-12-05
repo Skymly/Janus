@@ -268,7 +268,7 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                               UpdatedAtUtc = timestampUtc
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
-                              McpBindings = source.McpBindings
+                              McpBindings = ThreadMcp.untrust source.McpBindings
                               ForgottenKinds = source.ForgottenKinds }
                         let copied =
                             prefix
@@ -376,7 +376,9 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
             match thread.ActiveTurn with
             | Some _ -> Error(TurnAlreadyActive threadId)
             | None ->
-                Ok(replaceThread session (touch timestampUtc { thread with Workspace = workspace.Trim() })))
+                let cleaned = workspace.Trim()
+                let bindings = if cleaned = thread.Workspace then thread.McpBindings else ThreadMcp.untrust thread.McpBindings
+                Ok(replaceThread session (touch timestampUtc { thread with Workspace = cleaned; McpBindings = bindings })))
 
     | ThreadDeleted threadId ->
         requireThread session threadId
@@ -401,6 +403,16 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
             replaceThread session
                 { thread with
                     McpBindings = ThreadMcp.attach thread.McpBindings name command arguments })
+
+    | ThreadMcpRegistered(threadId, name, definitionId) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            replaceThread session { thread with McpBindings = ThreadMcp.register thread.McpBindings name definitionId })
+
+    | ThreadMcpTrustChanged(threadId, name, definitionId, trust) ->
+        requireThread session threadId
+        |> Result.map (fun thread ->
+            replaceThread session { thread with McpBindings = ThreadMcp.setTrust thread.McpBindings name definitionId trust })
 
     | ThreadMcpCleared threadId ->
         requireThread session threadId

@@ -131,7 +131,7 @@ let conversationPendingAndRetryFollowActiveTurn () =
 let inspectorListsChangesetFilesAndMcpBindings () =
     let t =
         { thread "Alpha" "coding" [] [] with
-            McpBindings = [ { Name = "desk"; Command = "echo"; Args = "" } ] }
+            McpBindings = [ { Name = "desk"; DefinitionId = "id"; Trust = McpTrust.Pending } ] }
     let session =
         { Session.empty with
             Threads = [ t ]
@@ -144,7 +144,7 @@ let inspectorListsChangesetFilesAndMcpBindings () =
     Assert.Equal("README.md", files.Head.Path)
     Assert.Equal("Applied", files.Head.Status)
     Assert.Equal("n1:README.md", Inspector.fileKey files.Head)
-    Assert.Equal<string list>([ "desk · echo" ], Inspector.mcpSummary t)
+    Assert.Equal<string list>([ "desk · 待确认" ], Inspector.mcpSummary t)
     Assert.Empty(Inspector.plans t)
     let withPlan =
         { t with

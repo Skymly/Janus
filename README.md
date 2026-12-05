@@ -35,6 +35,16 @@ Provider settings live in `%AppData%\Janus\providers.json` or the path set by `J
 
 `JANUS_PROVIDER=lmstudio` selects that block even if `MiniMax` is set. Loopback (`127.0.0.1` / `localhost`) does not need a key. See [docs/testing-local.md](docs/testing-local.md).
 
+## Static rules
+
+For built-in Coding and CoWork Turns, the Host reads `%AppData%\Janus\customizations\rules\*.md`, then `AGENTS.md` at the Thread's workspace root, then `.janus/rules/*.md` there. Files in each rules directory are ordered by filename (ordinal); nested directories are not scanned. Edits take effect on the next Turn. The 16,384-character budget includes separators: if the combined text exceeds the budget, later rules keep priority and the model receives a truncation notice. Workspace links that resolve outside the workspace are skipped. Rules guide the model; they do not grant tools or change approvals, and are not forwarded to external ACP agents.
+
+## Thread MCP trust
+
+Register a Thread MCP definition, review its launch command and arguments, then explicitly trust it to start the server. Restored and Forked Threads, and editor load/resume, require confirmation again. Revocation immediately blocks new calls, including from an already running Turn; per-call approval still applies. New definitions are stored encrypted for the current Windows user; on other platforms they are memory-only and must be registered again after restart. Environment MCP configuration is unchanged.
+
+MCP tools expose their full object input schemas, including nested values and empty objects; servers that omit a schema retain the legacy `text` argument. Tool and JSON-RPC failures are isolated to the call. Provider-safe tool names are deterministically disambiguated, with warnings for collisions and discovery failures. Approval and history projections mask recognizable credential fields and withhold argument summaries if a recognized credential is repeated elsewhere. All results and errors are withheld from history when inputs contain such fields, while successful results still reach the model. Servers remain responsible for validating arguments, and arbitrary unlabeled secrets cannot be reliably detected.
+
 ## First-party providers
 
 Three curated providers are built in; no `providers.json` needed:
@@ -78,4 +88,3 @@ dotnet test Janus.slnx --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!
 ## Local live model
 
 Real-model checks use MiniMax (`MiniMax` env) or a local LM Studio server on `http://127.0.0.1:1234`. Local only, not CI. See [docs/testing-local.md](docs/testing-local.md).
-

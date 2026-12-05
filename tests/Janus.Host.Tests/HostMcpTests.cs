@@ -35,13 +35,16 @@ public class HostMcpTests
     }
 
     [Fact]
-    public async Task ForkStartsLiveMcpClientsFromCopiedBindings()
+    public async Task ForkRequiresConfirmationForCopiedBindings()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-fork-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         await using var host = new JanusHost(data, new ExtraMcpEngine());
         var threadId = host.CreateThread("Demo", data);
         Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", null, out var error), error);
+        var sourceBinding = Assert.Single(host.FindThread(threadId)!.McpBindings);
+        Assert.Equal(McpTrust.Pending, sourceBinding.Trust);
+        Assert.True(host.SetThreadMcpTrust(threadId, "desk", sourceBinding.DefinitionId, true, out error), error);
 
         Assert.True(host.TryStartTurn(threadId, "echo source", out error), error);
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
@@ -52,6 +55,9 @@ public class HostMcpTests
         var forkedId = host.ForkThread(threadId, sourceTurnId, out error);
         Assert.Null(error);
         Assert.False(string.IsNullOrWhiteSpace(forkedId));
+        var forkBinding = Assert.Single(host.FindThread(forkedId!)!.McpBindings);
+        Assert.Equal(McpTrust.Pending, forkBinding.Trust);
+        Assert.True(host.SetThreadMcpTrust(forkedId!, "desk", forkBinding.DefinitionId, true, out error), error);
 
         Assert.True(host.TryStartTurn(forkedId!, "echo forked", out error), error);
         await WaitFor(() => host.FindActiveTurn(forkedId!) is null);
