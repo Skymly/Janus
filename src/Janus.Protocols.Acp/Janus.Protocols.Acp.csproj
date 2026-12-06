@@ -4,6 +4,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <ProjectReference Include="..\Janus.Host\Janus.Host.csproj" />
     <ProjectReference Include="..\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />

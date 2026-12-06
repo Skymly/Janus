@@ -39,12 +39,24 @@ public sealed partial class WorkspaceTools
     internal Task<string> CallMcpAsync(McpBinding binding, JsonElement arguments) =>
         CallMcpAsync(binding.Server, binding.Name, arguments, binding);
 
-    private async Task<string> CallMcpAsync(string server, string name, JsonElement arguments, McpBinding? binding)
+    private async Task<string> CallMcpAsync(string server, string name, JsonElement arguments, McpBinding? binding) =>
+        (await InvokeMcpAsync(server, name, arguments, binding, structured: false)).Text;
+
+    internal async Task<McpToolResult> CallMcpToolAsync(McpBinding binding, JsonElement arguments, Func<string, string> redact) =>
+        (await InvokeMcpAsync(binding.Server, binding.Name, arguments, binding, structured: true, redact)).Result!;
+
+    private async Task<(string Text, McpToolResult? Result)> InvokeMcpAsync(
+        string server, string name, JsonElement arguments, McpBinding? binding, bool structured, Func<string, string>? redact = null)
     {
         var client = binding?.Client ?? _mcp.LastOrDefault(client => client.ServerName == server);
-        var projection = McpCallProjection.Create(arguments, client is null ? null : client.Redact);
-        var safeServer = client?.Redact(server) ?? server;
-        var safeName = client?.Redact(name) ?? name;
+        string Redact(string value)
+        {
+            var safe = client?.Redact(value) ?? value;
+            return redact is null ? safe : redact(safe);
+        }
+        var projection = McpCallProjection.Create(arguments, Redact);
+        var safeServer = Redact(server);
+        var safeName = Redact(name);
         var text = projection.Arguments;
         var approvalId = Guid.NewGuid().ToString("N");
         var itemId = approvalId + ":mcp";
@@ -61,24 +73,32 @@ public sealed partial class WorkspaceTools
             _toolOutcome = ToolOutcome.Declined;
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
-            return denial ?? "User declined the MCP tool.";
+            var message = denial ?? "User declined the MCP tool.";
+            return (message, McpToolResult.Text(message, isError: true));
         }
 
         try
         {
-            var output = await (binding is null
+            var result = structured ? await binding!.Client.CallToolAsync(name, arguments, _cancellationToken) : null;
+            var output = result?.Output ?? await (binding is null
                 ? McpCatalog.CallAsync(_mcp, server, name, arguments, _cancellationToken)
-                : binding.Client.CallAsync(binding.Name, arguments, _cancellationToken));
+                : binding.Client.CallAsync(name, arguments, _cancellationToken));
+            if (structured) _cancellationToken.ThrowIfCancellationRequested();
+            var projected = result is null ? null : projection.Result(result);
+            var failed = result?.IsError == true;
+            if (failed) _toolOutcome = ToolOutcome.Failed;
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Completed, projection.Output(output)));
-            return output;
+                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text,
+                failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, projection.Output(output)));
+            return (output, projected);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
         {
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
-            return McpFunction.Error(projection.ErrorForModel(ex.Message));
+            var message = projection.ErrorForModel(ex.Message);
+            return (McpFunction.Error(message), McpToolResult.Text(message, isError: true));
         }
     }
 

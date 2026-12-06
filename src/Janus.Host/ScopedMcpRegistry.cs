@@ -28,13 +28,14 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         var state = State();
         var workspace = McpDiscovery.Scope(Workspace(thread));
         var definitions = scan.Definitions.ToDictionary(d => d.Info.DefinitionId, StringComparer.Ordinal);
+        var supportsMcp = scan.View.RuntimeSupported || scan.View.ExternalMode;
         return scan.View with
         {
             Definitions = scan.View.Definitions.Select(info =>
             {
                 if (info.Source == McpDefinitionSource.ThreadOverride)
                 {
-                    var bindingReason = !scan.View.RuntimeSupported ? McpAvailability.UnsupportedRuntime
+                    var bindingReason = !supportsMcp ? McpAvailability.UnsupportedRuntime
                         : !scan.View.WorkModeAllowsMcp ? McpAvailability.ReadOnlyWorkMode
                         : info.Status == McpDefinitionStatus.Missing ? McpAvailability.Missing
                         : !info.Trusted ? McpAvailability.TrustRequired : McpAvailability.Ready;
@@ -52,7 +53,7 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
                 var modes = definitions[info.DefinitionId].Modes;
                 var credentials = _credentials.Describe(definitions[info.DefinitionId]);
                 var reason = !info.IsPreferred ? McpAvailability.Overridden
-                    : !scan.View.RuntimeSupported ? McpAvailability.UnsupportedRuntime
+                    : !supportsMcp ? McpAvailability.UnsupportedRuntime
                     : !scan.View.WorkModeAllowsMcp ? McpAvailability.ReadOnlyWorkMode
                     : modes.Length > 0 && !modes.Contains(thread.Mode, StringComparer.Ordinal) ? McpAvailability.ModeExcluded
                     : over == McpOverride.Disable ? McpAvailability.DisabledForThread
@@ -95,8 +96,14 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     internal bool Describe(AhpThread thread, string id, string hash, out string preview, out string? error)
     {
         preview = "";
-        if (!Find(thread, id, hash, out var definition, out error)) return false;
-        preview = JsonSerializer.Serialize(new { command = definition!.Launch.Command, arguments = definition.Launch.Arguments, modes = definition.Modes, credentials = definition.Credentials });
+        if (!Find(thread, id, hash, out var found, out error)) return false;
+        var definition = found!;
+        preview = definition.Target switch
+        {
+            McpRemoteTarget remote => JsonSerializer.Serialize(new { transport = remote.Transport, url = remote.Url.OriginalString, modes = definition.Modes, credentials = definition.Credentials }),
+            McpLaunch launch => JsonSerializer.Serialize(new { command = launch.Command, arguments = launch.Arguments, modes = definition.Modes, credentials = definition.Credentials }),
+            _ => throw new InvalidOperationException("Unknown MCP transport.")
+        };
         return true;
     }
 

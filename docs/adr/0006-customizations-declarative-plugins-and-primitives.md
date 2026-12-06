@@ -75,7 +75,7 @@ Customizations 不把 6 项做成平级执行机制，而是分为三层：
 延续 [ADR-0003](0003-one-runtime-two-modes.md)：
 
 * **`coding` 与 `cowork` 共用同一套 Customizations 解析与执行器**：所有原语通过元数据声明适用 Mode（默认通用，或限定 `coding` / `cowork`），不按 Mode 分叉两套实现。
-* **`external`（`ExternalAcpTurnEngine`）的能力边界**：外部 Agent 自行持有 Turn 循环，目前 `AcpClient.SessionNewAsync` 外发的 `mcpServers` 为空数组，**将本地 MCP 转发给外部 Agent 属于后续新增能力，而非现有通道透传**。Phase 1 仅保留现有编辑器入站 `mcpServers` 转 Thread 绑定（接入新信任闸门）；**Hooks、内置工具级 Skills 与 Memory 工具**仅对 Janus 内置 MEAI Runtime 生效，UI 需明确标注支持范围。
+* **`external`（`ExternalAcpTurnEngine`）的能力边界**。外部 Agent 持有 Turn 循环。Phase 1 的出站 `mcpServers` 为空，编辑器入站 `mcpServers` 继续转换为 Thread 绑定。Phase 3 通过每个 Turn 独有的回环 MCP 端点转发 Host 快照中的工具。ACP `initialize` 确认 Agent 支持 HTTP 或 SSE 后，`session/new` 提供端点和临时凭据。Host 持有实际连接和上游凭据，并执行逐次工具审批与撤销信任。Rules、Hooks、Skills 和 Memory 仍由内置 MEAI Runtime 消费。
 * **`SettingsPage` 作为 Host 权威视图与轻量管理面**：遵循 [ADR-0001](0001-ahp-host-acp-adapters.md)，Customizations 设置页通过 Host AHP 方法读取生效状态与诊断信息（来源、作用域、启用/覆盖原因、连接与信任状态），并仅通过 Host 执行信任确认/撤销与启停切换，保证多窗口视图一致；复杂定义仍由本地配置文件维护，UI 提供打开目录与重载入口。
 
 ### 6. 分阶段演进顺序
@@ -89,7 +89,7 @@ Customizations 不把 6 项做成平级执行机制，而是分为三层：
      1. 打开带历史 `ThreadMcpAttached` 绑定的 `Thread`（包括 Host 恢复、`Fork` 和 ACP `load`）时，绑定显示为待确认；用户确认前，Host 不得启动对应的 MCP 进程。
      2. 在 `Turn` 已取得快照后撤销某项 MCP 定义的信任，再从该 `Turn` 调用其工具：Host 必须拒绝新调用，MCP Server 不得收到该请求。撤销不等到下一次 `Turn` 才生效。
 2. **Phase 2（Skills + Memory + 路径动态 Rules）**：建立渐进式索引注入与 Token 预算机制；落地 `SKILL.md` 按需读取工具、按路径动态 Rules 加载机制与两层 Markdown Memory 读写工具。
-3. **Phase 3（Hooks + 远程 MCP / External 出站）**：在 `CodingLiteTurnEngine` 与 `WorkspaceTools` 抽出标准生命周期拦截接口，接入超时控制、AHP 事件投影并与 `BeforeCompact` 联动 Memory 提取；按需补齐 Streamable HTTP/SSE 传输与 External ACP 出站 MCP 转发规范。
+3. **Phase 3（Hooks + 远程 MCP / External 出站）**。`CodingLiteTurnEngine` 与 `WorkspaceTools` 接入生命周期拦截、超时、AHP 事件投影以及 `BeforeCompact` Memory 提取。全局和工作区 MCP 定义支持 Streamable HTTP 与旧式 SSE，并复用 stdio 的信任、连接池和每 Turn 快照。External ACP 复用 Host 的 MCP 工具审批和 AHP 投影。配置与出站行为见 [Customizations](../customizations.md#external-acp-mcp-forwarding)。
 4. **Phase 4（Plugins）**：待前五项目录结构与 Schema 稳定后，引入 `plugin.json` 声明式清单实现统一打包、安装、启停与冲突检测。
 
 ## Consequences

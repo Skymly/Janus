@@ -5,10 +5,17 @@ namespace Janus.Protocols.Acp;
 
 public static class HostEngines
 {
-    public static ITurnEngine Create(bool fake, CompactSettings? compact = null) =>
-        new CompositeTurnEngine(
+    public static ITurnEngine Create(bool fake, CompactSettings? compact = null)
+    {
+        var command = fake ? null : Environment.GetEnvironmentVariable("JANUS_ACP_CLIENT_COMMAND");
+        var args = string.IsNullOrWhiteSpace(command) ? null : Environment.GetEnvironmentVariable("JANUS_ACP_CLIENT_ARGS");
+        var external = string.IsNullOrWhiteSpace(command)
+            ? new ExternalAcpTurnEngine(LoopbackAcp.ConnectAsync, compact)
+            : new ExternalAcpTurnEngine((workspace, token) => AcpProcess.ConnectAsync(command, args, workspace, token), compact);
+        return new CompositeTurnEngine(
             fake ? new ScriptedTurnEngine(compact) : ChatClientFactory.CreateModelTurnEngine(compact),
-            new ExternalAcpTurnEngine(LoopbackAcp.ConnectAsync, compact));
+            external);
+    }
 
     public static Task<LocalAhpSession> ListenOrAttachAsync(
         bool fake,

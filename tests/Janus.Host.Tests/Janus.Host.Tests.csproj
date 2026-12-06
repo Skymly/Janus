@@ -39,5 +39,6 @@
     <None Include="..\Shared\McpHangFixture.ps1" Link="McpHangFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Shared\McpSchemaFixture.ps1" Link="McpSchemaFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Shared\McpCredentialFixture.ps1" Link="McpCredentialFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="ExternalAcpFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

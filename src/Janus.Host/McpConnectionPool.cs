@@ -208,18 +208,35 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
         {
             private int _released;
             public string ServerName => name;
+            public bool IsAvailable => Volatile.Read(ref _released) == 0 && !connection.IsRevoked;
             public string Redact(string text) => connection.Redact(text);
             public bool ContainsSecret(string text) => connection.ContainsSecret(text);
             public async Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken)
             {
                 Check(cancellationToken);
-                try { return await connection.Invoke(client => client.ListToolsAsync(cancellationToken), discovery: true).ConfigureAwait(false); }
+                try
+                {
+                    var tools = await connection.Invoke(client => client.ListToolsAsync(cancellationToken), discovery: true).ConfigureAwait(false);
+                    return tools.Where(tool => tool is not null && !ContainsSecret(tool.Name))
+                        .Select(tool =>
+                        {
+                            var rawSchema = tool.InputSchema.GetRawText();
+                            var safeSchema = Redact(rawSchema);
+                            return new McpTool(tool.Name, Redact(tool.Description), safeSchema == rawSchema
+                                ? tool.InputSchema : JsonSerializer.Deserialize<JsonElement>(safeSchema));
+                        }).ToArray();
+                }
                 catch (Exception) when (!cancellationToken.IsCancellationRequested && connection.IsRevoked) { return []; }
             }
             public async Task<string> CallAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
             {
                 Check(cancellationToken);
                 return Redact(McpCallProjection.SanitizeOutput(await connection.Invoke(client => client.CallAsync(name, arguments, cancellationToken)).ConfigureAwait(false)));
+            }
+            public Task<McpToolResult> CallToolAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
+            {
+                Check(cancellationToken);
+                return connection.Invoke(client => client.CallToolAsync(name, arguments, cancellationToken));
             }
             private void Check(CancellationToken cancellationToken)
             {

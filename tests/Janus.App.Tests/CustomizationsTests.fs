@@ -238,8 +238,8 @@ let panelShowsEmptyAndExternalSupportBoundaries () =
         harness.Host.CreateThread("External", harness.Workspace, "external") |> ignore
         let externalModel = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
         let visible = texts externalModel
-        Assert.Contains(visible, fun text -> text.Contains("尚未转发给外部 Agent"))
-        Assert.Contains("尚未发现 MCP 定义。定义包含 command 和 args，可选 enabled、modes、credentials。", visible)
+        Assert.Contains(visible, fun text -> text.Contains("向支持 HTTP 或 SSE 的 ACP Agent 转发"))
+        Assert.Contains(visible, fun text -> text.Contains("HTTP / SSE 使用 transport 和 url"))
     }
 
 [<Fact>]

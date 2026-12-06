@@ -13,6 +13,7 @@ public enum McpConnectionState { Disconnected, Connected, Failed }
 public enum McpAvailability { Ready, Overridden, UnsupportedRuntime, ReadOnlyWorkMode, ModeExcluded, DisabledForThread, DisabledAtSource, TrustRequired, Missing, CredentialMissing }
 public sealed record McpDefinitionInfo(string Name, McpDefinitionSource Source, string Location, McpDefinitionStatus Status, bool IsPreferred)
 {
+    public string Transport { get; init; } = "stdio";
     public string DefinitionId { get; init; } = "";
     public string ConfigHash { get; init; } = "";
     public bool Enabled { get; init; } = true;
@@ -31,13 +32,14 @@ public sealed record McpDiscoveryResult(ImmutableArray<McpDefinitionInfo> Defini
     public string GlobalDirectory { get; init; } = "";
     public string WorkspaceDirectory { get; init; } = "";
     public bool RuntimeSupported { get; init; }
+    public bool ExternalMode { get; init; }
     public bool WorkModeAllowsMcp { get; init; }
     public int RuleCharacters { get; init; }
     public bool RulesTruncated { get; init; }
     public bool CanStoreCredentials { get; init; } = OperatingSystem.IsWindows();
 }
 
-internal sealed record McpDefinition(McpDefinitionInfo Info, McpLaunch Launch, string[] Modes)
+internal sealed record McpDefinition(McpDefinitionInfo Info, McpTarget Target, string[] Modes)
 {
     internal IReadOnlyDictionary<string, McpCredentialReference> Credentials { get; init; } = ImmutableDictionary<string, McpCredentialReference>.Empty;
     internal string? ThreadId { get; init; }
@@ -103,6 +105,7 @@ internal static class McpDiscovery
             GlobalDirectory = Path.Combine(Path.GetFullPath(dataDirectory), "customizations"),
             WorkspaceDirectory = string.IsNullOrWhiteSpace(workspace) ? "" : SafeWorkspaceDirectory(workspace),
             RuntimeSupported = thread.Mode is "coding" or "cowork",
+            ExternalMode = thread.Mode == "external",
             WorkModeAllowsMcp = thread.Mode != "coding" || WorkModes.Resolve(thread.WorkModeOrNull).AllowMcpTools
         };
         return new(view, definitions);
@@ -163,18 +166,17 @@ internal static class McpDiscovery
                     return;
                 }
                 var definition = ParseDefinition(bytes);
-                if (definition is null)
+                if (definition is null || ReadTarget(definition) is not { } target || !ValidMetadata(definition, target))
                 {
                     diagnostics.Add(new(source, location, "Invalid MCP definition JSON or schema."));
                     return;
                 }
-                var launch = new McpLaunch(definition.Command!, JsonSerializer.Serialize(definition.Args));
                 var root = source == McpDefinitionSource.Global ? dataDirectory : workspace;
                 var credentials = definition.Credentials!.ToImmutableDictionary(StringComparer.Ordinal);
-                var info = Identify(new(name, source, location, McpDefinitionStatus.Discovered, false), root, launch, definition.Modes!, credentials)
+                var info = Identify(new(name, source, location, McpDefinitionStatus.Discovered, false), root, target, definition.Modes!, credentials)
                     with { Enabled = definition.Enabled };
                 candidates.Add(info);
-                definitions.Add(new(info, launch, definition.Modes!) { Credentials = credentials });
+                definitions.Add(new(info, target, definition.Modes!) { Credentials = credentials });
             }
             catch (Exception ex) when (IsUnavailable(ex))
             {
@@ -183,19 +185,12 @@ internal static class McpDiscovery
         }
     }
 
-    private static StdioDefinition? ParseDefinition(ReadOnlySpan<byte> utf8)
+    private static FileDefinition? ParseDefinition(ReadOnlySpan<byte> utf8)
     {
         if (utf8.StartsWith("\uFEFF"u8)) utf8 = utf8[3..];
         try
         {
-            var definition = JsonSerializer.Deserialize<StdioDefinition>(utf8, JsonOptions);
-            return definition is not null && !string.IsNullOrWhiteSpace(definition.Command) &&
-                definition.Args is not null && definition.Args.All(arg => arg is not null) &&
-                definition.Modes is not null && definition.Modes.All(mode => mode is "coding" or "cowork") &&
-                definition.Credentials is not null && definition.Credentials.Count <= 32 &&
-                definition.Credentials.All(pair => CustomizationCredentialStore.ValidVariable(pair.Key) && CustomizationCredentialStore.ValidReference(pair.Value)) &&
-                definition.Credentials.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == definition.Credentials.Count
-                ? definition : null;
+            return JsonSerializer.Deserialize<FileDefinition>(utf8, JsonOptions);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -203,27 +198,56 @@ internal static class McpDiscovery
         }
     }
 
+    private static McpTarget? ReadTarget(FileDefinition definition) => definition.Transport switch
+    {
+        "stdio" when !string.IsNullOrWhiteSpace(definition.Command) && definition.Url is null &&
+            definition.Args is not null && definition.Args.All(arg => arg is not null) =>
+            new McpLaunch(definition.Command, JsonSerializer.Serialize(definition.Args)),
+        "http" or "sse" when definition.Command is null && definition.Args is { Length: 0 } &&
+            Uri.TryCreate(definition.Url, UriKind.Absolute, out var endpoint) &&
+            endpoint.Scheme is "https" or "http" && endpoint.UserInfo.Length == 0 && endpoint.Fragment.Length == 0 =>
+            new McpRemoteTarget(definition.Transport, endpoint),
+        _ => null
+    };
+
+    private static bool ValidMetadata(FileDefinition definition, McpTarget target) =>
+        definition.Modes is not null && definition.Modes.All(mode => mode is "coding" or "cowork" or "external") &&
+        definition.Credentials is not null && definition.Credentials.Count <= 32 &&
+        definition.Credentials.All(pair => CustomizationCredentialStore.ValidReference(pair.Value) &&
+            (target is McpRemoteTarget ? McpHttpClient.ValidHeaderName(pair.Key) : CustomizationCredentialStore.ValidVariable(pair.Key))) &&
+        definition.Credentials.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == definition.Credentials.Count;
+
     private static bool IsUnavailable(Exception ex) =>
         ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException;
 
-    private sealed class StdioDefinition
+    private sealed class FileDefinition
     {
+        public string Transport { get; set; } = "stdio";
         public string? Command { get; set; }
         public string?[]? Args { get; set; } = [];
+        public string? Url { get; set; }
         public bool Enabled { get; set; } = true;
         public string[]? Modes { get; set; } = [];
         public Dictionary<string, McpCredentialReference>? Credentials { get; set; } = [];
     }
 
-    private static McpDefinitionInfo Identify(McpDefinitionInfo info, string root, McpLaunch launch, string[] modes,
+    private static McpDefinitionInfo Identify(McpDefinitionInfo info, string root, McpTarget target, string[] modes,
         IReadOnlyDictionary<string, McpCredentialReference>? credentials = null)
     {
-        var config = credentials is { Count: > 0 }
-            ? JsonSerializer.Serialize(new { launch.Command, launch.Arguments, Modes = modes.Order(StringComparer.Ordinal).ToArray(),
-                Credentials = credentials.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray() })
-            : JsonSerializer.Serialize(new { launch.Command, launch.Arguments, Modes = modes.Order(StringComparer.Ordinal).ToArray() });
+        var orderedModes = modes.Order(StringComparer.Ordinal).ToArray();
+        var orderedCredentials = credentials?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray() ?? [];
+        // Keep the existing stdio hash so saved trust and protected credentials still resolve.
+        var config = target switch
+        {
+            McpRemoteTarget remote => JsonSerializer.Serialize(new { remote.Transport, Url = remote.Url.OriginalString, Modes = orderedModes, Credentials = orderedCredentials }),
+            McpLaunch launch when orderedCredentials.Length != 0 =>
+                JsonSerializer.Serialize(new { launch.Command, launch.Arguments, Modes = orderedModes, Credentials = orderedCredentials }),
+            McpLaunch launch => JsonSerializer.Serialize(new { launch.Command, launch.Arguments, Modes = orderedModes }),
+            _ => throw new InvalidOperationException("Unknown MCP transport.")
+        };
         return info with
         {
+            Transport = target is McpRemoteTarget endpoint ? endpoint.Transport : "stdio",
             DefinitionId = Hash(JsonSerializer.Serialize(new[] { info.Source.ToString(), Scope(root), info.Name })),
             ConfigHash = Hash(config)
         };

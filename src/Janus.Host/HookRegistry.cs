@@ -18,12 +18,6 @@ internal sealed class HookRegistry(string dataDirectory)
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties = false
     };
-    private static readonly string[] StandardEnvironment =
-    [
-        "PATH", "PATHEXT", "SystemRoot", "WINDIR", "ComSpec", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
-        "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
-        "DOTNET_ROOT", "PSModulePath", "LANG", "LC_ALL"
-    ];
 
     private readonly object _gate = new();
     private readonly CustomizationCredentialStore _credentials = new(dataDirectory, "Hook");
@@ -130,9 +124,7 @@ internal sealed class HookRegistry(string dataDirectory)
             StandardErrorEncoding = Encoding.UTF8
         };
         foreach (var arg in config.Args) start.ArgumentList.Add(arg);
-        start.Environment.Clear();
-        foreach (var name in StandardEnvironment)
-            if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        CustomizationProcessEnvironment.CopyStandardVariables(start);
         foreach (var (name, value) in credentials.Environment) start.Environment[name] = value;
 
         Process? Start(CancellationToken cancellationToken)
@@ -289,13 +281,7 @@ internal sealed class HookRegistry(string dataDirectory)
         if (Path.IsPathFullyQualified(command)) return Existing(command);
         if (command.IndexOfAny(['/', '\\']) >= 0 || Path.IsPathRooted(command)) return Existing(ScopedPath.Resolve(root, command));
 
-        foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var directory = entry.Trim('"');
-            if (!Path.IsPathFullyQualified(directory)) continue;
-            if (Existing(Path.Combine(directory, command)) is { } executable) return executable;
-        }
-        return null;
+        return CustomizationProcessEnvironment.FindOnPath(command) is { } executable ? Existing(executable) : null;
 
         static string? Existing(string candidate) => File.Exists(candidate) ? ScopedPath.CanonicalDirectory(candidate) : null;
     }

@@ -386,8 +386,10 @@ public class ScopedMcpTests
         Assert.True(host.TryStartTurn(cowork, "snapshot", out error), error);
         Assert.Equal("desk", Assert.Single(engine.Requests[cowork].Extra).ServerName);
         Assert.True(host.TryStartTurn(external, "snapshot", out error), error);
-        Assert.Empty(engine.Requests[external].Extra);
-        Assert.False(Discover(host, external).RuntimeSupported);
+        Assert.Equal("desk", Assert.Single(engine.Requests[external].Extra).ServerName);
+        var externalView = Discover(host, external);
+        Assert.True(externalView.ExternalMode);
+        Assert.False(externalView.RuntimeSupported);
     }
 
     [Fact]

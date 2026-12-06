@@ -351,7 +351,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
     let reasonLabel (row: McpDefinitionInfo) =
         match row.Reason with
         | McpAvailability.Overridden -> "被更高优先级的同名定义覆盖"
-        | McpAvailability.UnsupportedRuntime -> "仅内置 Coding / CoWork 可用"
+        | McpAvailability.UnsupportedRuntime -> "当前模式不支持 MCP"
         | McpAvailability.ReadOnlyWorkMode -> "Ask / Plan 不提供 MCP 工具"
         | McpAvailability.ModeExcluded -> "不适用于当前模式"
         | McpAvailability.DisabledForThread -> "已在当前对话禁用"
@@ -377,8 +377,8 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
               text discovery.GlobalDirectory p.Muted
               text discovery.WorkspaceDirectory p.Muted
           ]
-          if not discovery.RuntimeSupported then
-              text "当前为 External 模式。本地 Skills、Memory、Rules 和 MCP 仅接入 Janus 内置 Runtime，尚未转发给外部 Agent。" p.Warning
+          if discovery.ExternalMode then
+              text "External 模式会向支持 HTTP 或 SSE 的 ACP Agent 转发当前 Turn 已启用且受信任的 MCP 工具。Skills、Memory、Rules 和 Hooks 由内置 Runtime 使用。" p.TextSecondary
           elif not discovery.WorkModeAllowsMcp then
               text "当前为 Ask / Plan 工作模式，Turn 不会连接或调用 MCP。" p.Warning
           group p "Rules" "无 paths 的规则按全局 rules/*.md → 工作区 AGENTS.md → .janus/rules/*.md 的顺序注入；含 paths 的规则按文件路径加载。" [
@@ -389,7 +389,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
           ]
           if discovery.Definitions.IsEmpty then
               group p "MCP Servers" "在全局 customizations/mcp 或工作区 .janus/mcp 中添加 <name>.json。" [
-                  text "尚未发现 MCP 定义。定义包含 command 和 args，可选 enabled、modes、credentials。" p.Muted
+                  text "尚未发现 MCP 定义。stdio 使用 command 和 args，HTTP / SSE 使用 transport 和 url。" p.Muted
               ]
           for row in discovery.Definitions do
               let isBinding = row.Source = McpDefinitionSource.ThreadOverride
@@ -400,7 +400,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                   | McpConnectionState.Failed -> "连接失败；下轮可重试"
                   | _ -> "未连接"
               group p (row.Name + " · " + sourceLabel row.Source)
-                  (row.Location + "\n" + reasonLabel row + " · " + connection) [
+                  (row.Location + "\n" + row.Transport + " · " + reasonLabel row + " · " + connection) [
                   for credential in row.Credentials do
                       let reference =
                           [ if not (isNull credential.Local) then "本机引用：" + credential.Local
@@ -444,7 +444,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                               TextBox.maxHeight 180.
                               Avalonia.FuncUI.Builder.AttrBuilder<TextBox>.CreateProperty(AutomationProperties.NameProperty, "MCP 启动定义", ValueNone)
                           ] |> iview
-                          text "确认后允许 Host 在需要时启动此定义；工具调用仍按当前审批策略处理。" p.Muted
+                          text "确认后允许 Host 在需要时启动或连接此 MCP Server。工具调用仍按当前审批策略处理。" p.Muted
                           button ("信任此定义 · " + row.Name) true (TrustMcp(row, true))
                       | None -> ()
               ]

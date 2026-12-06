@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using Microsoft.Extensions.AI;
 using Janus.Runtime;
 
@@ -6,13 +7,18 @@ namespace Janus.Protocols.Acp;
 
 public sealed class ExternalAcpTurnEngine : ITurnEngine
 {
-    private readonly Func<CancellationToken, Task<AcpClient>> _connect;
+    private readonly Func<string, CancellationToken, Task<AcpClient>> _connect;
     private readonly CompactSettings _compact;
     private readonly IChatClient? _summarize;
 
     public ExternalAcpTurnEngine(
         Func<CancellationToken, Task<AcpClient>> connect,
         CompactSettings? compact = null,
+        IChatClient? summarize = null) : this((_, token) => connect(token), compact, summarize)
+    {
+    }
+
+    internal ExternalAcpTurnEngine(Func<string, CancellationToken, Task<AcpClient>> connect, CompactSettings? compact = null,
         IChatClient? summarize = null)
     {
         _connect = connect;
@@ -69,14 +75,48 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             prompt = BuildPrompt(request, _compact);
         }
 
-        await using var client = await _connect(cancellationToken).ConfigureAwait(false);
-        await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
-        var sessionId = await client.SessionNewAsync(request.Workspace, cancellationToken).ConfigureAwait(false);
+        // The agent can wait on a forwarded tool while Janus publishes and resolves its approval.
+        var events = Channel.CreateUnbounded<RuntimeEvent>(new UnboundedChannelOptions { SingleReader = true });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var running = RunAcpAsync(request, approvals, prompt, events.Writer, stop.Token);
+        try
+        {
+            await foreach (var ev in events.Reader.ReadAllAsync().ConfigureAwait(false)) yield return ev;
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            await running.ConfigureAwait(false);
+        }
+    }
 
+    private async Task RunAcpAsync(TurnRequest request, ApprovalGate approvals, string prompt, ChannelWriter<RuntimeEvent> events,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var completed = await PromptAsync(request, approvals, prompt, events, cancellationToken).ConfigureAwait(false);
+            events.TryWrite(completed ? new TurnCompletedEvent(request.ThreadId, request.TurnId)
+                : new TurnAbortedEvent(request.ThreadId, request.TurnId));
+            events.TryComplete();
+        }
+        catch (Exception ex) { events.TryComplete(ex); }
+    }
+
+    private async Task<bool> PromptAsync(TurnRequest request, ApprovalGate approvals, string prompt, ChannelWriter<RuntimeEvent> events,
+        CancellationToken cancellationToken)
+    {
+        await using var client = await _connect(request.Workspace, cancellationToken).ConfigureAwait(false);
+        var initialized = await client.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await using var relay = await OutboundMcpRelay.StartAsync(initialized, request, approvals,
+            ev => events.WriteAsync(ev).AsTask(), cancellationToken).ConfigureAwait(false);
+        var sessionId = await client.SessionNewAsync(request.Workspace, relay?.ServerList() ?? [], cancellationToken).ConfigureAwait(false);
+
+        relay?.BeginPrompt();
         var promptTask = client.PromptAsync(sessionId, prompt, cancellationToken);
         using var cancel = cancellationToken.Register(() =>
         {
-            _ = client.CancelAsync(sessionId, CancellationToken.None);
+            _ = NotifyCancelAsync(client, sessionId);
         });
 
         while (!promptTask.IsCompleted)
@@ -125,13 +165,14 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             if (method == AcpMethods.SessionRequestPermission)
             {
                 var approvalId = request.TurnId + ":ext:" + Guid.NewGuid().ToString("N");
-                yield return new ApprovalRequestedEvent(
+                var title = notice["params"]?["toolCall"]?["title"]?.GetValue<string>() ?? "external";
+                events.TryWrite(new ApprovalRequestedEvent(
                     request.ThreadId,
                     request.TurnId,
                     approvalId,
                     approvalId,
                     ApprovalKind.RunCommand,
-                    notice["params"]?["toolCall"]?["title"]?.GetValue<string>() ?? "external");
+                    relay?.Redact(title) ?? title));
                 ApprovalDecision? decision = null;
                 try
                 {
@@ -144,11 +185,10 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
 
                 if (decision is null)
                 {
-                    yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-                    yield break;
+                    return false;
                 }
 
-                yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value);
+                events.TryWrite(new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value));
                 var option = decision.Value == ApprovalDecision.Decline ? "reject_once" : "allow_once";
                 await client.RespondAsync(
                     notice["id"],
@@ -160,11 +200,11 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                 var text = ReadUpdateText(notice);
                 if (!string.IsNullOrWhiteSpace(text))
                 {
-                    yield return new AgentMessageEvent(
+                    events.TryWrite(new AgentMessageEvent(
                         request.ThreadId,
                         request.TurnId,
                         request.TurnId + ":ext-msg",
-                        text);
+                        relay?.Redact(text) ?? text));
                 }
             }
         }
@@ -178,11 +218,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         {
         }
 
-        if (result is null)
-        {
-            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-            yield break;
-        }
+        if (result is null) return false;
 
         while (client.TryTakeNotification(out var late) && late is not null)
         {
@@ -194,18 +230,18 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             var text = ReadUpdateText(late);
             if (!string.IsNullOrWhiteSpace(text))
             {
-                yield return new AgentMessageEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":ext-msg", text);
+                events.TryWrite(new AgentMessageEvent(
+                    request.ThreadId, request.TurnId, request.TurnId + ":ext-msg", relay?.Redact(text) ?? text));
             }
         }
 
-        if (result["stopReason"]?.GetValue<string>() == "cancelled")
-        {
-            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
-            yield break;
-        }
+        return !cancellationToken.IsCancellationRequested && result["stopReason"]?.GetValue<string>() != "cancelled";
+    }
 
-        yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+    private static async Task NotifyCancelAsync(AcpClient client, string sessionId)
+    {
+        try { await client.CancelAsync(sessionId, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException) { }
     }
 
     public static string BuildPrompt(TurnRequest request, CompactSettings? compact = null)

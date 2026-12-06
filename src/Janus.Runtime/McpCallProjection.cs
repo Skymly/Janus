@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Janus.Runtime;
 
@@ -56,6 +57,23 @@ internal sealed class McpCallProjection
     internal static string SanitizeOutput(string text) => TryProjectJson(text, out var projected, out var sensitive) && sensitive ? projected : text;
 
     public string ErrorForModel(string text) => _sensitive ? "MCP tool failed; details withheld." : Output(text);
+
+    public McpToolResult Result(McpToolResult result)
+    {
+        var safe = Output(result.Payload.GetRawText());
+        if (safe == Redacted)
+            return McpToolResult.Text(result.IsError ? ErrorForModel(result.Output) : Redacted, result.IsError);
+
+        var payload = JsonNode.Parse(safe)!.AsObject();
+        payload.Remove("_meta");
+        if (payload["content"] is JsonArray content)
+        {
+            foreach (var item in content)
+                if (item is JsonObject part && part["text"] is JsonValue value && value.TryGetValue<string>(out var text))
+                    part["text"] = Output(text);
+        }
+        return new McpToolResult(JsonSerializer.SerializeToElement(payload));
+    }
 
     private static void WriteRedacted(Utf8JsonWriter writer, JsonElement value, Func<string, string> redact)
     {

@@ -4,7 +4,7 @@ Phase 1 connects static Rules and global/workspace MCP files to Host trust decis
 
 Phase 2 adds progressive Skill loading, global and workspace Markdown Memory, and path-dependent Rules. The Host owns discovery and filesystem capabilities; the built-in Runtime consumes a per-Turn snapshot. The desktop and attached AHP clients query metadata rather than scanning files or holding document bodies in shared state.
 
-Phase 3 adds executable Hooks to the built-in MEAI Runtime and lets trusted `BeforeCompact` Hooks propose new Memory notes.
+Phase 3 adds executable Hooks to the built-in MEAI Runtime and lets trusted `BeforeCompact` Hooks propose new Memory notes. It also connects remote MCP servers and forwards eligible MCP tools to External ACP agents.
 
 ## Skills and progressive disclosure
 
@@ -61,7 +61,7 @@ Path patterns are anchored to the workspace root, support `*`, `?`, `**`, and `*
 
 ## Snapshots, budgets, and observability
 
-Skill bodies, Memory notes, and dynamic Rules are frozen at Turn start; queued Turns build their own snapshot when execution begins. Resource files are read on demand as described above. Editing configuration or reloading Settings affects future Turns. Local customizations are not forwarded to External agents; their metadata can still be inspected in Settings. Existing inbound editor ACP uses the Host's built-in Turn path.
+Skill bodies, Memory notes, and dynamic Rules are frozen at Turn start; queued Turns build their own snapshot when execution begins. Resource files are read on demand as described above. Editing configuration or reloading Settings affects future Turns. Skills, Memory, Rules and Hooks apply to the built-in Runtime, and their metadata can be inspected in Settings from an External Thread. Existing inbound editor ACP uses the Host's built-in Turn path.
 
 Each category in each scope accepts at most 128 entries; a larger category is skipped with a diagnostic. Each text document is limited to 64 KiB and metadata to 8,192 characters. Context budgets use an explicit approximation of UTF-8 bytes divided by four, rounded up:
 
@@ -126,17 +126,49 @@ Empty output proposes no notes. A compaction accepts up to four proposals. The R
 
 ## Configuration and lifetime
 
-Definitions live in `customizations/mcp/<name>.json` under the Host data directory and `.janus/mcp/<name>.json` under the workspace. Each file supplies `command`, optional `args`, optional `enabled`, optional `modes`, and optional `credentials`. See the [README](../README.md#mcp-definitions-and-customizations) for the format and precedence.
+Definitions live in `customizations/mcp/<name>.json` under the Host data directory and `.janus/mcp/<name>.json` under the workspace. Each file supplies a stdio `command` and optional `args`, or an HTTP/SSE `transport` and `url`. All transports accept `enabled`, `modes`, and `credentials`. See the [README](../README.md#mcp-definitions-and-customizations) for the format and precedence.
 
 The Host persists trust hashes, source enable decisions, and Thread overrides in `customizations/mcp-state.json`; it keeps commands and arguments out of that state file, AHP action notifications, and new rollout records. Full launch previews are explicit point-to-point requests. Trust for a workspace definition is independent of another workspace's definition. A global trust decision applies to that global definition, while executable connections are isolated by workspace.
 
-The Host acquires a connection lease for each selected MCP definition at Turn start. The configuration and resolved credential values are immutable for that lease, including for a connection that has not started yet. File/environment connections start when the built-in Runtime lists or calls tools. Thread bindings preserve their explicit-confirmation startup behavior, and all subsequent Turn use flows through the same pool. Untrusted, disabled, shadowed, unsupported-mode, Ask, Plan, and missing-credential definitions are excluded before connection acquisition. Source disable and ordinary configuration changes retire old connections after existing leases and calls finish. Explicit trust revocation invalidates every handle for that definition immediately, including leases retired by an earlier configuration update.
+The Host acquires a connection lease for each selected MCP definition at Turn start. The configuration and resolved credential values are immutable for that lease, including for a connection that has not started yet. File and environment connections open when the built-in Runtime or External relay lists or calls tools. Thread bindings preserve their explicit-confirmation startup behavior, and all subsequent Turn use flows through the same pool. Untrusted, disabled, shadowed, unsupported-mode, Ask, Plan, and missing-credential definitions are excluded before connection acquisition. Source disable and ordinary configuration changes retire old connections after existing leases and calls finish. Explicit trust revocation invalidates every handle for that definition immediately, including leases retired by an earlier configuration update.
 
 Thread binding pool identity includes the owning Thread and server name, so identical legacy definition IDs in different Threads cannot share trust or revoke each other. Replacement, detach, and clear are ordinary configuration changes; they preserve existing Turn leases. Explicit trust revocation reaches every generation of the logical Thread binding. Host recovery, Fork, and ACP load/resume leave historical bindings pending. ACP reconciliation and workspace changes revoke old Thread handles. The old immediate-disposal client map and `RevocableMcpClient` have been removed.
 
 The Host manages environment definitions through the same snapshot path. `TurnRequest.HostManagesMcp` prevents `ModelTurnEngine` from separately instantiating environment servers. Explicit standalone Runtime callers retain their existing environment-client behavior.
 
 The configuration parser remains bounded to 64 KiB per file and validates scope boundaries. Malformed files and startup/tool-discovery failures are isolated from valid siblings. The Settings projection contains only metadata, diagnostics, and rule character/truncation counts. Rules contents continue to go directly from the Host into Runtime snapshots.
+
+## Remote MCP transports
+
+Use `http` for a Streamable HTTP MCP endpoint. To connect to a legacy SSE server, set `transport` to `sse` and use its SSE URL.
+
+```json
+{
+  "transport": "http",
+  "url": "https://tools.example.com/mcp",
+  "modes": ["coding", "cowork", "external"],
+  "credentials": {
+    "Authorization": { "local": "account", "env": "ACME_MCP_AUTHORIZATION" }
+  }
+}
+```
+
+Use an absolute HTTP or HTTPS URL without user information or a fragment. Put credential values in the referenced store or environment variable. For `Authorization`, supply the full header value, such as `Bearer <token>`. Values for remote headers use printable ASCII. Redirects are disabled and legacy SSE POSTs stay within the reviewed endpoint's origin. Changing transport, URL, modes, or references changes the trust hash. Review and authorize the definition in Customizations before the next Turn.
+
+Streamable HTTP accepts JSON and SSE responses and propagates the negotiated protocol version and server-issued session ID. Remote discovery follows tool-list pagination and preserves object schemas. When a connection closes or its session expires, the next operation opens a new one. A failed tool call is never automatically replayed. The remote transports use the [official MCP C# SDK](https://github.com/modelcontextprotocol/csharp-sdk/releases/tag/v2.4.1).
+
+## External ACP MCP forwarding
+
+Set `JANUS_ACP_CLIENT_COMMAND` and optional `JANUS_ACP_CLIENT_ARGS` in the Host's environment before launching Janus. Use an absolute executable path or a name on `PATH`. The Host runs the ACP executable over stdio in the Turn's workspace. The agent uses its own credential configuration and receives standard process environment variables. With no command or in fake mode, Janus uses the scripted ACP loopback.
+
+```powershell
+$env:JANUS_ACP_CLIENT_COMMAND = 'C:\Tools\my-acp-agent.exe'
+$env:JANUS_ACP_CLIENT_ARGS = '["--stdio"]'
+```
+
+Janus reads `mcpCapabilities` during ACP `initialize`. It prefers Streamable HTTP and uses legacy SSE with SSE-only agents. When an Agent advertises neither, `session/new` carries an empty `mcpServers` list. The `janus` relay binds an ephemeral port on `127.0.0.1` and uses a per-Turn bearer token. `session/new` carries that URL and temporary token. Upstream commands, endpoints, and credentials stay on the Host side. Framework-dependent runs need the ASP.NET Core 11 runtime supplied with the .NET 11 SDK.
+
+The relay exposes the Turn's eligible stdio, HTTP, and SSE tools. The Agent can discover tools during `session/new` and call them during `session/prompt`. Janus applies its `McpTool` approval policy and projects results to the same AHP Items as built-in tool calls. Tool results retain content and structured data subject to credential redaction. Trust revocation prevents new calls from an existing lease, including calls waiting for approval. Completing or interrupting the Turn closes its relay. ACP transport negotiation is described in the [ACP session setup specification](https://agentclientprotocol.com/protocol/v1/session-setup#checking-transport-support).
 
 ## Independent MCP credentials
 
@@ -151,11 +183,11 @@ The configuration parser remains bounded to 64 KiB per file and validates scope 
 }
 ```
 
-There may be up to 32 bindings per definition. Target variable names and `env` references use ASCII letters, digits, and underscores, beginning with a letter or underscore. Target names must also be unique without regard to case, matching Windows process environment behavior. A `local` reference is a 1–64 character name beginning with an ASCII letter/digit and then containing letters, digits, dots, dashes, or underscores. References cannot contain secret literals or path traversal.
+There may be up to 32 bindings per definition. Stdio variable names and `env` references use ASCII letters, digits, and underscores, beginning with a letter or underscore. Remote targets use HTTP header names. Janus reserves transport headers such as `Host`, `Accept`, `Content-Type`, and `Mcp-Session-Id`. Target names are unique without regard to case. A `local` reference is a 1–64 character name beginning with an ASCII letter/digit and then containing letters, digits, dots, dashes, or underscores. References cannot contain secret literals or path traversal.
 
 The Host first tries the referenced local credential on Windows, then the declared `env` fallback. Local credentials are encrypted with `PilotKeyStore.TrySaveProtected` using a separate `Janus.McpCredential/v1` entropy domain and files under `<host-data>/credentials/mcp/`. Entropy binds the definition ID, configuration hash, target variable, and local reference. Ciphertext copied to another definition or variable cannot be decrypted there; provider-key ciphertext is incompatible. The shared encryption primitive retains provider-key validation by default; MCP values have their own nonempty, 16,384-character, no-NUL validation and may contain Unicode or newlines. Non-Windows Hosts do not save plaintext credentials.
 
-Resolved values are injected through the child process's environment dictionary without mutating Host environment variables. Connections are keyed by configuration, workspace, owner/trust scope, and a private credential fingerprint. Rotation starts a new connection for the next Turn and preserves the old Turn's values. The same rule applies to credential removal; use trust revocation when immediate disconnection is needed. A changed reference invalidates trust, and a changed executable configuration also invalidates the protected value's entropy binding. Definitions without references retain their previous configuration hashes.
+The Host injects resolved values into the MCP subprocess environment or the remote MCP request headers. Connections are keyed by configuration, workspace, owner/trust scope, and a private credential fingerprint. Rotation starts a new connection for the next Turn and preserves the old Turn's values. Removing a credential takes effect on the next Turn. Trust revocation disconnects immediately. A changed reference invalidates trust, and a changed executable configuration also invalidates the protected value's entropy binding. Existing stdio definitions retain their configuration hashes.
 
 Known resolved values are removed from tool argument projections, approval summaries, outputs, and errors, including JSON escapes and unlabeled occurrences. Raw arguments still reach the server. The UI uses a password input outside Shell state, disables undo history, clears it on save/failure/cancel/close, and never reads a stored secret back from the Host. AHP has no credential export method. Saving a credential does not grant trust.
 
@@ -187,6 +219,8 @@ All methods require the existing authenticated AHP connection and a current `thr
 
 `ScopedMcpTests` covers precedence, inert discovery/reload/trust, exact configuration review, persisted decisions, workspace isolation, cross-Thread reuse, deferred retirement, revocation of captured/retired/lazy handles, pending tool approvals, source enable switches, three-state overrides, modes, and error redaction. `ScopedMcpStdioTests` runs a real local stdio fixture through `CodingLiteTurnEngine` and MEAI with nested JSON Schema, approvals, tool failures, and process cleanup.
 
+`RemoteMcpTests` exercises JSON and SSE Streamable HTTP responses, legacy SSE, connection reuse, credentials, session expiry, origin checks, and revocation. `ExternalAcpMcpTests` covers negotiated forwarding, empty MCP lists for unsupported agents, approval, decline, interruption, revocation, result redaction, relay cleanup, and a separate ACP process calling a stdio MCP tool.
+
 `LocalAhpWebSocketTests` exercises the authenticated control plane and client notifications. `CustomizationsTests` mounts the Settings view and drives its review/trust/revoke buttons, source switch, override picker, reload action, stale-preview rejection, and support/empty states. It also patches an already-mounted view after a definition edit to verify that the source switch uses the new configuration hash. Environment-mutating Host test classes are isolated from other tests because each Host now resolves environment MCP definitions for its Turns.
 
 `McpCredentialsTests` checks encryption domain/scope binding, Unicode and multiline values, environment fallback, immutable rotation/removal, schema validation, missing-value isolation, and redaction of arguments/approvals/results/errors/history. `McpCredentialStdioTests` verifies actual process environment injection and revocation before a pending approval is accepted. `ThreadMcpPoolTests` covers replacement/detach/clear during active Turns, in-flight disposal, independent trust scopes, stale-generation revocation, and Ask/Plan filtering. Settings tests also exercise the password form and its failure/cancel/close clearing paths.
@@ -200,5 +234,3 @@ Run the complete local regression suite without live-model tests:
 ```powershell
 dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 ```
-
-The current MCP implementation uses stdio and existing inbound editor ACP bindings. Remote transports, External outgoing MCP forwarding, and Plugins are future ADR work.

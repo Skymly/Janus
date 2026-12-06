@@ -108,7 +108,10 @@ public sealed class McpStdioClient : IMcpClient
         return tools;
     }
 
-    public async Task<string> CallAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
+    public async Task<string> CallAsync(string name, JsonElement arguments, CancellationToken cancellationToken) =>
+        (await CallToolAsync(name, arguments, cancellationToken).ConfigureAwait(false)).TextOrThrow();
+
+    public async Task<McpToolResult> CallToolAsync(string name, JsonElement arguments, CancellationToken cancellationToken)
     {
         if (arguments.ValueKind != JsonValueKind.Object)
         {
@@ -123,44 +126,7 @@ public sealed class McpStdioClient : IMcpClient
             },
             cancellationToken).ConfigureAwait(false);
 
-        var parts = new List<string>();
-        bool isError;
-        string output;
-        try
-        {
-            if (result is not JsonObject resultObject)
-                throw new InvalidOperationException("Invalid MCP tools/call result.");
-            var content = resultObject["content"] as JsonArray;
-            if (content is null && resultObject["structuredContent"] is not JsonObject)
-                throw new InvalidOperationException("Invalid MCP tools/call result.");
-            isError = false;
-            if (resultObject.TryGetPropertyValue("isError", out var errorValue) &&
-                (errorValue is not JsonValue value || !value.TryGetValue<bool>(out isError)))
-                throw new InvalidOperationException("Invalid MCP tools/call result.");
-            if (content is not null)
-            {
-                foreach (var item in content)
-                {
-                    if (item is JsonObject contentItem && contentItem["text"] is JsonValue textValue &&
-                        textValue.TryGetValue<string>(out var text) && !string.IsNullOrEmpty(text))
-                    {
-                        parts.Add(text);
-                    }
-                }
-            }
-            output = parts.Count > 0 ? string.Join("", parts) : result.ToJsonString();
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
-        {
-            throw new InvalidOperationException("Invalid MCP tools/call result.");
-        }
-
-        if (isError)
-        {
-            throw new InvalidOperationException(parts.Count > 0 ? output : "MCP tool failed.");
-        }
-
-        return output;
+        return new McpToolResult(JsonSerializer.SerializeToElement(result));
     }
 
     public async ValueTask DisposeAsync()

@@ -11,12 +11,18 @@ public sealed class AcpClient : IAsyncDisposable
     private readonly SemaphoreSlim _send = new(1, 1);
     private readonly Dictionary<int, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly Channel<JsonObject> _updates = Channel.CreateUnbounded<JsonObject>();
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Func<ValueTask>? _disconnect;
     private int _nextId;
     private readonly Task _pump;
-    private bool _disposed;
+    private bool _inputClosed;
+    private int _disposed;
 
-    public AcpClient(Stream input, Stream output)
+    public AcpClient(Stream input, Stream output) : this(input, output, disconnect: null) { }
+
+    internal AcpClient(Stream input, Stream output, Func<ValueTask>? disconnect)
     {
+        _disconnect = disconnect;
         _input = new StreamReader(input, new UTF8Encoding(false), false, 1024, leaveOpen: true);
         _output = new StreamWriter(output, new UTF8Encoding(false), 1024, leaveOpen: true)
         {
@@ -33,11 +39,14 @@ public sealed class AcpClient : IAsyncDisposable
         return result?.AsObject() ?? [];
     }
 
-    public async Task<string> SessionNewAsync(string cwd, CancellationToken cancellationToken)
+    public Task<string> SessionNewAsync(string cwd, CancellationToken cancellationToken) =>
+        SessionNewAsync(cwd, new JsonArray(), cancellationToken);
+
+    internal async Task<string> SessionNewAsync(string cwd, JsonArray mcpServers, CancellationToken cancellationToken)
     {
         var result = await RequestAsync(
             AcpMethods.SessionNew,
-            new JsonObject { ["cwd"] = cwd, ["mcpServers"] = new JsonArray() },
+            new JsonObject { ["cwd"] = cwd, ["mcpServers"] = mcpServers },
             cancellationToken).ConfigureAwait(false);
         return result?["sessionId"]?.GetValue<string>()
             ?? throw new InvalidOperationException("session/new returned no sessionId.");
@@ -87,25 +96,20 @@ public sealed class AcpClient : IAsyncDisposable
 
     public async Task RespondAsync(JsonNode? id, object result, CancellationToken cancellationToken)
     {
-        await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var payload = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(result, JsonRpcNdjson.Options));
-            await _output.WriteLineAsync(JsonRpcNdjson.Encode(JsonRpcNdjson.Success(id?.DeepClone(), payload)))
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            _send.Release();
-        }
+        var payload = System.Text.Json.JsonSerializer.SerializeToNode(result, JsonRpcNdjson.Options);
+        await SendAsync(JsonRpcNdjson.Success(id, payload), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task NotifyAsync(string method, JsonNode? @params, CancellationToken cancellationToken)
+    private Task NotifyAsync(string method, JsonNode? @params, CancellationToken cancellationToken) =>
+        SendAsync(JsonRpcNdjson.Notification(method, @params), cancellationToken);
+
+    private async Task SendAsync(JsonObject message, CancellationToken cancellationToken)
     {
-        await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        await _send.WaitAsync(stop.Token).ConfigureAwait(false);
         try
         {
-            await _output.WriteLineAsync(JsonRpcNdjson.Encode(JsonRpcNdjson.Notification(method, @params)))
+            await _output.WriteLineAsync(JsonRpcNdjson.Encode(message).AsMemory(), stop.Token)
                 .ConfigureAwait(false);
         }
         finally
@@ -120,29 +124,26 @@ public sealed class AcpClient : IAsyncDisposable
         var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_pending)
         {
+            if (_inputClosed) throw new IOException("External ACP agent disconnected.");
             _pending[id] = tcs;
         }
 
-        await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _output.WriteLineAsync(JsonRpcNdjson.Encode(JsonRpcNdjson.Request(id, method, @params)))
-                .ConfigureAwait(false);
+            await SendAsync(JsonRpcNdjson.Request(id, method, @params), cancellationToken).ConfigureAwait(false);
+            return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _send.Release();
+            lock (_pending) _pending.Remove(id);
         }
-
-        using var reg = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
-        return await tcs.Task.ConfigureAwait(false);
     }
 
     private async Task PumpAsync()
     {
         try
         {
-            while (await _input.ReadLineAsync().ConfigureAwait(false) is { } line)
+            while (await _input.ReadLineAsync(_lifetime.Token).ConfigureAwait(false) is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line))
                 {
@@ -164,7 +165,9 @@ public sealed class AcpClient : IAsyncDisposable
                         _pending.Remove(id, out tcs);
                     }
 
-                    tcs?.TrySetResult(envelope.Message["result"]);
+                    if (envelope.Message["error"] is not null)
+                        tcs?.TrySetException(new InvalidOperationException("External ACP agent returned a request error."));
+                    else tcs?.TrySetResult(envelope.Message["result"]);
                 }
             }
         }
@@ -173,20 +176,29 @@ public sealed class AcpClient : IAsyncDisposable
         }
         finally
         {
+            lock (_pending)
+            {
+                _inputClosed = true;
+                foreach (var waiter in _pending.Values) waiter.TrySetException(new IOException("External ACP agent disconnected."));
+                _pending.Clear();
+            }
             _updates.Writer.TryComplete();
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await _lifetime.CancelAsync().ConfigureAwait(false);
+        if (_disconnect is not null) await _disconnect().ConfigureAwait(false);
+        await _pump.ConfigureAwait(false);
+        await _send.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return;
+            _input.Dispose();
+            try { _output.Dispose(); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+            _lifetime.Dispose();
         }
-
-        _disposed = true;
-        _input.Dispose();
-        _output.Dispose();
-        try { await _pump.ConfigureAwait(false); } catch { }
+        finally { _send.Release(); }
     }
 }

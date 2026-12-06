@@ -17,7 +17,12 @@ public static class LoopbackAcp
         var agentOut = new AnonymousPipeClientStream(PipeDirection.Out, fromAgent.ClientSafePipeHandle);
         var agent = new LoopbackAcpAgent(agentIn, agentOut);
         _ = agent.RunAsync(cancellationToken);
-        return Task.FromResult(new AcpClient(fromAgent, toAgent));
+        return Task.FromResult(new AcpClient(fromAgent, toAgent, () =>
+        {
+            fromAgent.Dispose();
+            toAgent.Dispose();
+            return ValueTask.CompletedTask;
+        }));
     }
 }
 

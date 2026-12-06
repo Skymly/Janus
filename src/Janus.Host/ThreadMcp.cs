@@ -5,7 +5,9 @@ using System.Collections.Concurrent;
 
 namespace Janus.Host;
 
-internal sealed record McpLaunch(string Command, string Arguments);
+internal abstract record McpTarget;
+internal sealed record McpLaunch(string Command, string Arguments) : McpTarget;
+internal sealed record McpRemoteTarget(string Transport, Uri Url) : McpTarget;
 
 internal sealed class ThreadMcpDefinitions(string dataDirectory)
 {

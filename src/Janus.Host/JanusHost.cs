@@ -24,7 +24,9 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     private int _disposed;
 
     public JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers = null)
-        : this(dataDirectory, engine, providers, request => ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
+        : this(dataDirectory, engine, providers, request => request.Remote is { } remote
+            ? new McpHttpClient(request.Name, remote.Url, remote.Transport == "sse", request.Environment)
+            : ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
             request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace))
     {
     }

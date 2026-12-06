@@ -11,22 +11,36 @@ public sealed record McpCredentialInfo(string Variable, string? Local, string? E
 
 internal sealed class McpStartRequest(McpDefinition definition, string workspace, ResolvedMcpCredentials credentials)
 {
-    internal string Command => definition.Launch.Command;
-    internal string Arguments => definition.Launch.Arguments;
+    internal string Command => ((McpLaunch)definition.Target).Command;
+    internal string Arguments => ((McpLaunch)definition.Target).Arguments;
+    internal McpRemoteTarget? Remote => definition.Target as McpRemoteTarget;
     internal string Name => definition.Info.Name;
     internal string Workspace => workspace;
     internal IReadOnlyDictionary<string, string> Environment => credentials.Environment;
 }
 
-internal sealed class ResolvedMcpCredentials(IReadOnlyDictionary<string, string> environment)
+internal sealed class ResolvedMcpCredentials(IReadOnlyDictionary<string, string> environment, bool httpHeaders = false)
 {
     internal static ResolvedMcpCredentials Empty { get; } = new(ImmutableDictionary<string, string>.Empty);
     internal IReadOnlyDictionary<string, string> Environment { get; } = environment.ToImmutableDictionary(StringComparer.Ordinal);
     internal string Fingerprint { get; } = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
         environment.OrderBy(pair => pair.Key, StringComparer.Ordinal))));
-    private readonly string[] _secrets = environment.Values.Where(value => value.Length > 0)
+    private readonly string[] _secrets = SecretValues(environment, httpHeaders).Where(value => value.Length > 0)
         .SelectMany(value => new[] { value, JsonSerializer.Serialize(value)[1..^1] }).Distinct(StringComparer.Ordinal)
         .OrderByDescending(value => value.Length).ToArray();
+
+    private static IEnumerable<string> SecretValues(IReadOnlyDictionary<string, string> values, bool httpHeaders)
+    {
+        foreach (var (key, value) in values)
+        {
+            yield return value;
+            if (httpHeaders && key.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                var separator = value.IndexOf(' ');
+                if (separator > 0) yield return value[(separator + 1)..].Trim();
+            }
+        }
+    }
 
     internal string Redact(string text)
     {
@@ -83,11 +97,22 @@ internal sealed class McpCredentialStore(string dataDirectory)
         {
             var identity = Identity(definition);
             return new McpCredentialInfo(pair.Key, pair.Value.Local, pair.Value.Env,
-                _store.Read(identity, pair.Key, pair.Value) is not null, _store.ReadLocal(identity, pair.Key, pair.Value) is not null);
+                _store.Read(identity, pair.Key, pair.Value) is { } value &&
+                    (definition.Target is not McpRemoteTarget || McpHttpClient.ValidHeaderValue(value)),
+                _store.ReadLocal(identity, pair.Key, pair.Value) is not null);
         }).ToImmutableArray();
 
-    internal bool TryResolve(McpDefinition definition, out ResolvedMcpCredentials credentials) => _store.TryResolve(Identity(definition), out credentials);
-    internal bool Save(McpDefinition definition, string variable, string secret, out string? error) => _store.Save(Identity(definition), variable, secret, out error);
+    internal bool TryResolve(McpDefinition definition, out ResolvedMcpCredentials credentials) =>
+        _store.TryResolve(Identity(definition), out credentials, httpHeaders: definition.Target is McpRemoteTarget);
+    internal bool Save(McpDefinition definition, string variable, string secret, out string? error)
+    {
+        if (definition.Target is McpRemoteTarget && !McpHttpClient.ValidHeaderValue(secret))
+        {
+            error = "MCP HTTP credential values must contain 1 to 16384 printable ASCII characters.";
+            return false;
+        }
+        return _store.Save(Identity(definition), variable, secret, out error);
+    }
     internal bool Forget(McpDefinition definition, string variable, out string? error) => _store.Forget(Identity(definition), variable, out error);
 
     private static CredentialBindings Identity(McpDefinition definition) => new(definition.Info.DefinitionId, definition.Info.ConfigHash, definition.Credentials);
@@ -107,16 +132,20 @@ internal sealed class CustomizationCredentialStore(string dataDirectory, string 
             reference.Local.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.')) &&
         (reference.Env is null || ValidVariable(reference.Env));
 
-    internal bool TryResolve(CredentialBindings definition, out ResolvedMcpCredentials credentials)
+    internal bool TryResolve(CredentialBindings definition, out ResolvedMcpCredentials credentials, bool httpHeaders = false)
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (variable, reference) in definition.References)
         {
             var value = Read(definition, variable, reference);
-            if (value is null) { credentials = ResolvedMcpCredentials.Empty; return false; }
+            if (value is null || httpHeaders && !McpHttpClient.ValidHeaderValue(value))
+            {
+                credentials = ResolvedMcpCredentials.Empty;
+                return false;
+            }
             environment.Add(variable, value);
         }
-        credentials = environment.Count == 0 ? ResolvedMcpCredentials.Empty : new(environment);
+        credentials = environment.Count == 0 ? ResolvedMcpCredentials.Empty : new(environment, httpHeaders);
         return true;
     }
 
