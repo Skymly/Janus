@@ -16,7 +16,7 @@ internal static class StaticRuleLoader
 
         // Spend the budget from highest priority down; the stack restores prompt order.
         ReadDirectory(workspace, Path.Combine(".janus", "rules"), global: false);
-        if (!truncated) ReadFile(workspace, "AGENTS.md");
+        if (!truncated) ReadFile(workspace, "AGENTS.md", rootRule: true);
         if (!truncated) ReadDirectory(dataDirectory, Path.Combine("customizations", "rules"), global: true);
         return parts.Count == 0 && !truncated ? StaticRulesSnapshot.Empty : new(string.Join("\n\n", parts), truncated);
 
@@ -61,7 +61,7 @@ internal static class StaticRuleLoader
             }
         }
 
-        void ReadFile(string root, string relativePath)
+        void ReadFile(string root, string relativePath, bool rootRule = false)
         {
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
             {
@@ -71,6 +71,7 @@ internal static class StaticRuleLoader
             try
             {
                 var path = Janus.Runtime.WorkspacePath.Resolve(root, relativePath);
+                if (!rootRule && CustomizationMarkdown.HasPaths(path)) return;
                 var file = new FileInfo(path);
                 if (!file.Exists || file.Length == 0)
                 {

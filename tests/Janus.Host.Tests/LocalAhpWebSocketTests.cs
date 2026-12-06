@@ -14,6 +14,31 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task KnowledgeDiscoveryRoundTripsMetadataOnlyOverAuthenticatedWebSocket()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-knowledge");
+        var skill = Path.Combine(workspace, ".janus/skills/review");
+        var memory = Path.Combine(data, "customizations/memory");
+        Directory.CreateDirectory(skill);
+        Directory.CreateDirectory(memory);
+        File.WriteAllText(Path.Combine(skill, "SKILL.md"), KnowledgeCatalogTests.Skill("review", "Review locally", "PRIVATE-SKILL-BODY"));
+        File.WriteAllText(Path.Combine(memory, "preferences.md"), "# Preferences\nPRIVATE-MEMORY-BODY");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var thread = owner.Client.CreateThread("Knowledge", workspace);
+        await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        Assert.True(attached.Client.TryDiscoverKnowledge(thread, out var discovery, out var error), error);
+        Assert.Equal("workspace/review", Assert.Single(discovery.Skills).Id);
+        Assert.Equal("global/preferences", Assert.Single(discovery.Memories).Id);
+        Assert.True(discovery.RuntimeSupported);
+        Assert.DoesNotContain("PRIVATE-", System.Text.Json.JsonSerializer.Serialize(discovery, AhpJson.Options));
+        Assert.True(attached.Client.TryGetCustomizationsDirectory(thread, true, out var directory, out error), error);
+        Assert.True(Directory.Exists(Path.Combine(directory, "memory")));
+        Assert.True(Directory.Exists(Path.Combine(directory, "skills")));
+        Assert.False(attached.Client.TryDiscoverKnowledge("missing", out _, out error));
+        Assert.Equal("Thread not found.", error);
+    }
+
+    [Fact]
     public async Task McpCredentialManagementIsPointToPointAndOnlyReferenceStatusFansOut()
     {
         var (data, workspace, port) = NewEndpoint("ws-mcp-credentials");

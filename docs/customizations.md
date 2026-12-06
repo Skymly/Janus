@@ -1,6 +1,80 @@
-# Customizations: Phase 1 MCP management
+# Customizations: local Rules, Skills, Memory, and MCP management
 
 Phase 1 connects static Rules and global/workspace MCP files to Host trust decisions, enable switches, per-Thread overrides, immutable Turn snapshots, independent protected credentials, a shared connection pool including legacy Thread bindings, and Settings. The accepted scope and later phases are defined in [ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md).
+
+Phase 2 adds progressive Skill loading, global and workspace Markdown Memory, and path-dependent Rules. The Host owns discovery and filesystem capabilities; the built-in Runtime consumes a per-Turn snapshot. The desktop and attached AHP clients query metadata rather than scanning files or holding document bodies in shared state.
+
+## Skills and progressive disclosure
+
+Use `<host-data>/customizations/skills/<folder>/SKILL.md` for global Skills and `<workspace>/.janus/skills/<folder>/SKILL.md` for workspace Skills. A package can contain optional `references/`, `scripts/`, and other text resources. Nothing in a Skill executes automatically.
+
+```markdown
+---
+name: review
+description: Review changes using this project's conventions
+modes: [coding, cowork]
+---
+Read references/checklist.md, then inspect the relevant changes.
+```
+
+`name` and `description` are required. Names and package directory names begin with an ASCII letter/digit, contain only letters/digits, dots, dashes, or underscores, and have at most 80 characters. `modes` is optional and accepts `coding` and `cowork`. The bounded frontmatter subset supports plain/quoted scalars, string lists (inline or `-` entries), and folded/literal multiline descriptions. Unknown/duplicate fields, invalid UTF-8, invalid modes, missing metadata, oversized files, and scope escapes produce isolated diagnostics. This is a documented subset, not a general YAML loader.
+
+At Turn start, the Host privately captures Skill bodies but gives the model only a bounded ID/name/description index. `LoadSkill(skill)` discloses the selected body; `ReadSkillResource(skill, path)` reads a bounded UTF-8 resource only after that Skill has been loaded. Resource paths must remain inside the package, including through symbolic links/junctions. Resources are read on demand from the filesystem and carry their own content hash. Reading a script returns text and grants no execution permission.
+
+IDs use `global/<folder>` or `workspace/<folder>`. Both layers remain available. A plain Skill name prefers the workspace layer; duplicate names in that layer require a qualified ID. Use `/skill <id-or-name> [prompt]` to load one explicitly before the first model sample, or send it as Steer to load from the active Turn's snapshot before the next sample. An invalid selection is rejected before a Turn is started or a Steer is recorded. Composer suggestions and the Settings **使用 Skill** button insert this command while preserving an existing prompt. Metadata omitted from the model's index remains selectable by qualified ID.
+
+## Two-layer Memory
+
+Memory notes are transparent UTF-8 Markdown files at `<host-data>/customizations/memory/<name>.md` and `<workspace>/.janus/memory/<name>.md`. Both layers are additive: global preferences and workspace lessons can be read together across Threads. A note's title comes from its first `# ` heading or filename; only ID/title metadata enters the initial index.
+
+The Runtime exposes:
+
+| Tool | Behavior |
+| --- | --- |
+| `ReadMemory(id)` | Read a qualified note ID and its version hash. |
+| `SearchMemory(query, scope)` | Case-insensitive substring search in the current snapshot; `all`, `global`, or `workspace`; at most ten bounded excerpts. |
+| `WriteMemory(scope, name, contents, expectedVersion?)` | Create or replace a note. `name` excludes `.md`; optional version protects a previously read note. |
+
+Memory writes use the separate `WriteMemory` approval kind, so a `WriteFile` grant (including CoWork's default grant) does not authorize them. Auto policy asks for Memory approval; other policies and explicit grants follow the existing approval system. Ask and Plan expose only reading/searching and reject direct Memory writes at both Runtime and Host boundaries. The model is instructed to persist a preference or lesson only when the user asks to remember it. Automatic extraction/learning remains a later phase.
+
+Writes reject recognized credential material, sensitive JSON fields, credential assignments, active provider keys, and known MCP credentials. Memory is not a credential store. Writes use a same-directory temporary file and atomic replacement, check cancellation before committing, serialize Janus writers with a per-note lock, and reject external changes since the Turn snapshot. A write updates its own Turn's readable snapshot; other Turns see it when they start. Plain Markdown files remain editable outside Janus. Lock files are local coordination artifacts and never enter the note index.
+
+## Path-dependent Rules
+
+Add `paths` frontmatter to a top-level `rules/*.md` file in either scope:
+
+```markdown
+---
+paths:
+  - "src/**/*.fs"
+  - "tests/**/*.fs"
+modes: [coding]
+---
+Follow the existing F# indentation and domain terminology.
+```
+
+Path patterns are anchored to the workspace root, support `*`, `?`, `**`, and `**/`, and use platform path case rules. Rooted paths, traversal, negation, brace expansion, and character classes are rejected. Dynamic Rules are excluded from static injection, including malformed/oversized path metadata. Root `AGENTS.md` remains a static Rule.
+
+`ReadFile` loads matching Rules with the file content. `WriteFile` first loads any newly applicable Rules and returns without writing or requesting write approval; the model must review them and retry. `LoadPathRules(path)` lets the model load Rules before commands accessing known files. Janus does not infer arbitrary shell command file accesses. Loaded Rules stay in the Turn context, apply in global-then-workspace/ordinal filename order, and cannot change tool permissions.
+
+## Snapshots, budgets, and observability
+
+Skill bodies, Memory notes, and dynamic Rules are frozen at Turn start; queued Turns build their own snapshot when execution begins. Resource files are read on demand as described above. Editing configuration or reloading Settings affects future Turns. Local customizations are not forwarded to External agents; their metadata can still be inspected in Settings. Existing inbound editor ACP uses the Host's built-in Turn path.
+
+Each category in each scope accepts at most 128 entries; a larger category is skipped with a diagnostic. Each text document is limited to 64 KiB and metadata to 8,192 characters. Context budgets use an explicit approximation of UTF-8 bytes divided by four, rounded up:
+
+| Content | Approximate token budget |
+| --- | ---: |
+| Initial Skills + Memory index | 2,048, split evenly |
+| One Skill body/resource | 4,096 |
+| Loaded Skills/resources per Turn | 8,192 |
+| One Memory note | 2,048 |
+| Loaded Memory per Turn | 4,096 |
+| Active dynamic Rules per Turn | 2,048 |
+
+Workspace entries have priority in the initial index and dynamic Rules budgets. On-demand Skill/Memory loads consume their category budget in request order. Truncation respects Unicode code points and is reported to the model/UI. Already loaded versions do not duplicate content. Loaded context is retained in Turn instructions and counted again before every model sample, so in-loop compaction cannot silently discard it. These content caps are estimates rather than a guarantee that all possible model context windows can hold the maximum combined budget.
+
+Knowledge operations emit `CustomizationEvent` through the Runtime/Host boundary into lightweight AHP `ToolCall` Items under server `customizations`. These contain operation, ID, scope, version, status, and bounded counts; Skill/Memory/Rule bodies and search queries are not copied into those Items or `rollout.jsonl`. A completed Memory write is observable even if cancellation immediately follows the filesystem commit. Model-authored replies retain their existing behavior.
 
 ## Configuration and lifetime
 
@@ -44,6 +118,7 @@ All methods require the existing authenticated AHP connection and a current `thr
 | Method | Additional arguments | Result / effect |
 | --- | --- | --- |
 | `thread/mcp-discover` | None | Source, stable definition ID, configuration hash, trust, enabled/override state, availability reason, connection state, rules budget, directories, diagnostics. No startup. |
+| `customizations/knowledge` | None | Skill ID/name/description, Memory ID/title, path Rule patterns, applicability, versions, and diagnostics. No document bodies or script execution. |
 | `customizations/mcp-describe` | `definitionId`, `configHash` | Launch preview for exactly the reviewed configuration. No startup. |
 | `customizations/mcp-set-trust` | `definitionId`, `configHash`, boolean `trusted` | Persist a trust grant or revoke all handles for the definition. A stale grant is rejected. |
 | `customizations/mcp-set-enabled` | `definitionId`, `configHash`, boolean `enabled` | Persist source enable state; next Turn. |
@@ -51,7 +126,7 @@ All methods require the existing authenticated AHP connection and a current `thr
 | `customizations/mcp-credential-forget` | `definitionId`, `configHash`, `variable` | Remove the local value; next Turn. |
 | `customizations/mcp-set-override` | `name`, `value`: `Inherit`, `Disable`, or `Enable` | Persist the current Thread's override; next Turn. Fork copies these overrides. |
 | `customizations/reload` | None | Read definitions and refresh all connected clients. No startup. |
-| `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp` and `rules` directories for opening by the desktop client. |
+| `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp`, `rules`, `skills`, and `memory` directories for opening by the desktop client. |
 
 `CustomizationsChanged` is a lightweight AHP notification action with no executable configuration. The pure Reducer leaves Session state unchanged; clients re-query the Host view. Durable decisions live in the Host state file, and the notification is not appended to the rollout. Existing Thread binding method signatures and legacy pending-trust recovery remain compatible.
 
@@ -63,10 +138,12 @@ All methods require the existing authenticated AHP connection and a current `thr
 
 `McpCredentialsTests` checks encryption domain/scope binding, Unicode and multiline values, environment fallback, immutable rotation/removal, schema validation, missing-value isolation, and redaction of arguments/approvals/results/errors/history. `McpCredentialStdioTests` verifies actual process environment injection and revocation before a pending approval is accepted. `ThreadMcpPoolTests` covers replacement/detach/clear during active Turns, in-flight disposal, independent trust scopes, stale-generation revocation, and Ask/Plan filtering. Settings tests also exercise the password form and its failure/cancel/close clearing paths.
 
+`KnowledgeCatalogTests` covers discovery, duplicate names, metadata validation, Unicode/size/index limits, symlink and junction containment, scoped search, version conflicts, atomic writes, readonly modes, and path patterns. `KnowledgeToolsTests` exercises the real MEAI tool loop, progressive disclosure, retained context under compaction, approval isolation, decline/cancellation, credential rejection, write preflight, and lightweight events. `KnowledgeTurnTests` verifies Host/queued snapshots, slash selection, cross-Thread/restart persistence, scripted mode, and rollout privacy. WebSocket and mounted Settings/Composer tests cover the corresponding client entry points.
+
 Run the complete local regression suite without live-model tests:
 
 ```powershell
 dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 ```
 
-Remote transports, external ACP forwarding, Skills, Memory, Hooks, and Plugins remain scheduled for later ADR phases. Phase 1 is limited to stdio, the built-in Runtime, and existing inbound editor ACP bindings.
+Remote transports, external ACP forwarding, Hooks, automatic Memory extraction, and Plugins remain scheduled for later ADR phases. The current implementation uses stdio, the built-in Runtime, and existing inbound editor ACP bindings.

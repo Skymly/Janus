@@ -1,4 +1,5 @@
 using Janus.Ahp;
+using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
 using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
@@ -76,6 +77,8 @@ public interface IAhpClient
     bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error);
 
     bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error);
+
+    bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error);
 
     bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error);
 

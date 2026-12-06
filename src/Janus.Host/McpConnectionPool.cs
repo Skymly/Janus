@@ -106,6 +106,7 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
         internal Task Completion => _completion.Task;
         internal bool IsRevoked { get { lock (_gate) return _revoked; } }
         internal string Redact(string text) => credentials.Redact(text);
+        internal bool ContainsSecret(string text) => credentials.ContainsSecret(text);
         internal Task ImmediateCleanup { get { lock (_gate) return _disposing ? Completion : Task.CompletedTask; } }
         internal McpConnectionState State
         {
@@ -208,6 +209,7 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
             private int _released;
             public string ServerName => name;
             public string Redact(string text) => connection.Redact(text);
+            public bool ContainsSecret(string text) => connection.ContainsSecret(text);
             public async Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken)
             {
                 Check(cancellationToken);

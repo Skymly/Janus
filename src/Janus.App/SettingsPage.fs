@@ -37,6 +37,7 @@ type Action =
     | RefreshModels
     | SetModelRoute of role: string * id: string option
     | RefreshCustomizations
+    | UseSkill of id: string
     | ReviewMcp of McpDefinitionInfo
     | TrustMcp of McpDefinitionInfo * bool
     | EnableMcp of McpDefinitionInfo * bool
@@ -57,6 +58,8 @@ type State =
       Routes: ModelRoutes option
       ModelError: string option
       Customizations: McpDiscoveryResult option
+      Knowledge: KnowledgeDiscovery option
+      KnowledgeError: string option
       CustomizationsError: string option
       CustomizationReview: CustomizationReview option
       Status: string }
@@ -372,10 +375,10 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
               text discovery.WorkspaceDirectory p.Muted
           ]
           if not discovery.RuntimeSupported then
-              text "当前为 External 模式。本地 Rules 和 MCP 仅接入 Janus 内置 Runtime，尚未转发给外部 Agent。" p.Warning
+              text "当前为 External 模式。本地 Skills、Memory、Rules 和 MCP 仅接入 Janus 内置 Runtime，尚未转发给外部 Agent。" p.Warning
           elif not discovery.WorkModeAllowsMcp then
               text "当前为 Ask / Plan 工作模式，Turn 不会连接或调用 MCP。" p.Warning
-          group p "Rules" "按全局 rules/*.md → 工作区 AGENTS.md → .janus/rules/*.md 的顺序静态注入。" [
+          group p "Rules" "无 paths 的规则按全局 rules/*.md → 工作区 AGENTS.md → .janus/rules/*.md 的顺序注入；含 paths 的规则按文件路径加载。" [
               text (if not discovery.RuntimeSupported then "当前模式不注入本地 Rules。"
                     elif discovery.RuleCharacters = 0 then "尚未发现可注入的规则。"
                     else $"当前规则快照：{discovery.RuleCharacters} 个字符。") p.TextSecondary
@@ -447,7 +450,37 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                   for diagnostic in discovery.Diagnostics do
                       text (sourceLabel diagnostic.Source + " · " + diagnostic.Location + "\n" + diagnostic.Message) p.Warning
               ]
-          group p "后续能力" "Skills、Memory、Hooks 和声明式 Plugins 将在后续阶段接入。" [] ]
+      match state.KnowledgeError with
+      | Some error -> text error p.Danger
+      | None -> ()
+      match state.Knowledge with
+      | None -> ()
+      | Some knowledge ->
+          let scopeLabel = function KnowledgeScope.Global -> "全局" | _ -> "工作区"
+          group p "Skills" "启动时仅提供名称和描述，正文与引用资源按需读取。也可在输入区使用 /skill <id>。" [
+              if knowledge.Skills.IsEmpty then text "在 skills/<name>/SKILL.md 中添加名称、描述和正文。" p.Muted
+              for skill in knowledge.Skills do
+                  settingRow p (skill.Name + " · " + scopeLabel skill.Scope)
+                      (skill.Description + "\n" + skill.Location + (if skill.Applicable then "" else "\n不适用于当前模式"))
+                      (button ("使用 Skill · " + skill.Id) skill.Applicable (UseSkill skill.Id))
+              if knowledge.IndexTruncated then text "索引超过预算，部分条目未提供给模型；可用 /skill 指定。" p.Warning
+          ]
+          group p "Memory" "全局与工作区 Markdown 笔记共同提供上下文，正文按需读取或搜索；持久写入单独审批，Ask / Plan 只读。" [
+              if knowledge.Memories.IsEmpty then text "尚无 Memory 笔记，可让 Janus 记住偏好或项目经验。" p.Muted
+              for memory in knowledge.Memories do
+                  text (memory.Title + " · " + scopeLabel memory.Scope + "\n" + memory.Id + " · " + memory.Location) p.TextSecondary
+          ]
+          group p "路径 Rules" "读取文件时自动加载；写入前先披露并重试。访问文件的命令可先调用 LoadPathRules。" [
+              if knowledge.PathRules.IsEmpty then text "在 rules/*.md 的元数据中添加 paths 列表以按路径加载。" p.Muted
+              for rule in knowledge.PathRules do
+                  text (scopeLabel rule.Scope + " · " + rule.Location + "\n" + System.String.Join(", ", rule.Paths) +
+                      (if rule.Applicable then "" else " · 不适用于当前模式")) p.TextSecondary
+          ]
+          if not knowledge.Diagnostics.IsEmpty then
+              group p "知识配置诊断" "无效或越界的文件会跳过，其他条目仍可使用。" [
+                  for diagnostic in knowledge.Diagnostics do
+                      text (scopeLabel diagnostic.Scope + " · " + diagnostic.Location + "\n" + diagnostic.Message) p.Warning
+              ] ]
 
 let private shortcuts (state: State) p =
     let send = if state.EnterToSend then "Enter" else "Ctrl+Enter"

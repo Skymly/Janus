@@ -258,6 +258,16 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         return ok;
     }
 
+    public bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error)
+    {
+        var result = SendRequest(AhpMethods.CustomizationsKnowledge, new { threadId });
+        var ok = ReadOk(result, out error);
+        var received = ok ? result?["discovery"]?.Deserialize<KnowledgeDiscovery>(AhpJson.Options) : null;
+        discovery = received ?? KnowledgeDiscovery.Empty;
+        if (ok && received is null) { error = "Knowledge discovery result is missing."; return false; }
+        return ok;
+    }
+
     public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
     {
         var result = SendRequest(AhpMethods.ThreadMcpDescribe, new { threadId, name, definitionId });

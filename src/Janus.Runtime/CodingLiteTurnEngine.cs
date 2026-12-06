@@ -49,7 +49,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         var ctx = new WorkspaceTools(
             request,
             approvals,
-            ev => channel.Writer.WriteAsync(ev, cancellationToken).AsTask(),
+            ev => channel.Writer.WriteAsync(ev, ev is CustomizationEvent ? CancellationToken.None : cancellationToken).AsTask(),
             cancellationToken,
             mcp,
             _tools,
@@ -80,7 +80,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 : null;
             var tools = new List<AITool>
             {
-                AIFunctionFactory.Create(ctx.ReadFile)
+                AIFunctionFactory.Create(ctx.ReadFileAsync, "ReadFile", "Read a workspace file and load any matching path Rules.")
             };
             if (workMode is null || workMode.AllowWriteFile)
             {
@@ -95,6 +95,17 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             if (workMode is null || workMode.AllowUpdatePlan)
             {
                 tools.Add(AIFunctionFactory.Create(ctx.UpdatePlanAsync));
+            }
+
+            if (request.Customizations.Access is not null)
+            {
+                tools.Add(AIFunctionFactory.Create(ctx.LoadSkillAsync));
+                tools.Add(AIFunctionFactory.Create(ctx.ReadSkillResourceAsync));
+                tools.Add(AIFunctionFactory.Create(ctx.ReadMemoryAsync));
+                tools.Add(AIFunctionFactory.Create(ctx.SearchMemoryAsync));
+                tools.Add(AIFunctionFactory.Create(ctx.LoadPathRulesAsync));
+                if (workMode is null || workMode.AllowWriteFile) tools.Add(AIFunctionFactory.Create(ctx.WriteMemoryAsync));
+                if (request.Customizations.RequestedSkill is { } selected) await ctx.LoadSkillAsync(selected).ConfigureAwait(false);
             }
 
             if (workMode is null || workMode.AllowMcpTools)
@@ -140,7 +151,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 : null;
             var chatOptions = new ChatOptions
             {
-                Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules),
+                Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText),
                 Tools = tools
             };
             if (effectiveOptions is { ThinkingLevel: { Length: > 0 } level, ThinkingWire: ThinkingWireKind.ReasoningEffort })
@@ -165,7 +177,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var contextWindow = _harness.ContextWindowTokens ?? effectiveOptions?.ContextWindowTokens;
             var maxOutput = _harness.MaxOutputTokens ?? effectiveOptions?.MaxOutputTokens;
             var inputBudget = contextWindow is > 0 && maxOutput is > 0 && contextWindow > maxOutput ? contextWindow.Value - maxOutput.Value : 0;
-            var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
             var turnPrompt = messages[^1];
             while (iteration < maxIterations)
             {
@@ -173,8 +184,15 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 foreach (var text in mailbox.Drain())
                 {
+                    if (request.Customizations.Access is not null && SkillCommand.TryRead(text, out var skill) && skill is not null)
+                        await ctx.LoadSkillAsync(skill).ConfigureAwait(false);
                     messages.Add(new ChatMessage(ChatRole.User, text));
                 }
+
+                // Loaded knowledge belongs to this Turn even when earlier tool messages are compacted.
+                chatOptions.Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText);
+                var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
 
                 if (inputBudget > 0 && LoopCompaction.Trim(messages, turnPrompt, inputBudget - fixedTokens) is { } summary)
                 {

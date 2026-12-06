@@ -115,6 +115,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error) =>
         _host.TryDiscoverThreadMcp(threadId, out discovery, out error);
 
+    public bool TryDiscoverKnowledge(string threadId, out Janus.Runtime.KnowledgeDiscovery discovery, out string? error) =>
+        _host.TryDiscoverKnowledge(threadId, out discovery, out error);
+
     public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
         _host.TryDescribeMcpDefinition(threadId, definitionId, configHash, out preview, out error);
 

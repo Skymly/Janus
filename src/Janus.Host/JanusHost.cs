@@ -805,6 +805,16 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         return _scopedMcp.Describe(thread, definitionId, configHash, out preview, out error);
     }
 
+    public bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error)
+    {
+        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
+        if (thread is null) { discovery = KnowledgeDiscovery.Empty; error = "Thread not found."; return false; }
+        var workspace = string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
+        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull).Discovery;
+        error = null;
+        return true;
+    }
+
     public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
         ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
             _scopedMcp.SetTrust(thread, definitionId, configHash, trusted, out failure), out error);
@@ -828,6 +838,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
         {
             _scopedMcp.Discover(thread);
+            TryDiscoverKnowledge(thread.Id, out _, out _);
             failure = null;
             return true;
         }, out error);
@@ -843,6 +854,8 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             var directory = Janus.Runtime.WorkspacePath.Resolve(root, workspace ? ".janus" : "customizations");
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "mcp"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "rules"))));
+            Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "skills"))));
+            Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "memory"))));
             path = directory;
             error = null;
             return true;

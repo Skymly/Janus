@@ -14,6 +14,7 @@ public interface IMcpClient : IAsyncDisposable
     string ServerName { get; }
 
     string Redact(string text) => text;
+    bool ContainsSecret(string text) => false;
 
     Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken);
 

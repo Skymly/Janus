@@ -4,7 +4,8 @@ public enum ApprovalKind
 {
     WriteFile,
     RunCommand,
-    McpTool
+    McpTool,
+    WriteMemory
 }
 
 public enum ApprovalOutcomeStatus
@@ -104,6 +105,9 @@ public sealed record ToolCallEvent(
     string Arguments,
     CommandExecutionStatus Status,
     string Output) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record CustomizationEvent(string ThreadId, string TurnId, string ItemId, string Operation, string Metadata,
+    CommandExecutionStatus Status, string Summary) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record PlanStepState(string Id, string Label, PlanStepStatus Status);
 

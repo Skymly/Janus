@@ -69,6 +69,8 @@ internal sealed class ResolvedMcpCredentials(IReadOnlyDictionary<string, string>
             else element.WriteTo(writer);
         }
     }
+
+    internal bool ContainsSecret(string text) => _secrets.Any(secret => text.Contains(secret, StringComparison.Ordinal));
 }
 
 internal sealed class McpCredentialStore(string dataDirectory)

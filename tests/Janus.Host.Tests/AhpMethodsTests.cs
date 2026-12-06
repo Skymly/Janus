@@ -107,6 +107,7 @@ public class AhpMethodsTests
                 AhpMethods.McpDefinitionSetEnabled,
                 AhpMethods.McpSetOverride,
                 AhpMethods.CustomizationsReload,
+                AhpMethods.CustomizationsKnowledge,
                 AhpMethods.CustomizationsDirectory,
                 AhpMethods.McpCredentialSave,
                 AhpMethods.McpCredentialForget,

@@ -22,6 +22,34 @@ let workModeChoices =
 
 let private defaultWorkMode = List.head workModeChoices
 
+let skillQuery (text: string) =
+    if text = "/skill" then Some ""
+    elif text.StartsWith("/skill ", StringComparison.Ordinal) then
+        let query = text[7..]
+        if query |> Seq.exists Char.IsWhiteSpace then None else Some query
+    else None
+
+let skillSuggestions text (discovery: KnowledgeDiscovery option) =
+    match skillQuery text, discovery with
+    | Some query, Some catalog when catalog.RuntimeSupported ->
+        catalog.Skills
+        |> Seq.filter (fun skill ->
+            skill.Applicable && (skill.Id.Contains(query, StringComparison.OrdinalIgnoreCase) || skill.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
+        |> Seq.sortBy (fun skill -> skill.Name, skill.Id)
+        |> Seq.truncate 8
+        |> Seq.toList
+    | _ -> []
+
+let selectSkill id (text: string) =
+    let prompt =
+        if text = "/skill" then ""
+        elif text.StartsWith("/skill ", StringComparison.Ordinal) then
+            let rest = text[7..].TrimStart()
+            let ending = rest.IndexOfAny [| ' '; '\t'; '\r'; '\n' |]
+            if ending < 0 then "" else rest[(ending + 1)..].TrimStart('\r', '\n')
+        else text
+    "/skill " + id + "\n" + prompt
+
 let effectiveWorkMode (thread: Thread) =
     match thread.WorkMode with
     | None -> defaultWorkMode

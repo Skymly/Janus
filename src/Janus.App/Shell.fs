@@ -63,6 +63,8 @@ type Model =
       ModelRoutes: Janus.Runtime.ModelRoutes option
       ModelSettingsError: string option
       Customizations: McpDiscoveryResult option
+      Knowledge: Janus.Runtime.KnowledgeDiscovery option
+      KnowledgeError: string option
       CustomizationsError: string option
       CustomizationReview: SettingsPage.CustomizationReview option
       ShowArchived: bool
@@ -214,7 +216,18 @@ let private refreshModelCatalog (model: Model) =
     else
         { model with ModelSettingsError = Some ("读取模型目录失败。" + string error) }
 
+let private refreshKnowledge (model: Model) =
+    match model.SelectedThreadId with
+    | None -> { model with Knowledge = None; KnowledgeError = None }
+    | Some threadId ->
+        let mutable discovery = Janus.Runtime.KnowledgeDiscovery.Empty
+        let mutable error = null
+        if model.Client.TryDiscoverKnowledge(threadId, &discovery, &error) then
+            { model with Knowledge = Some discovery; KnowledgeError = None }
+        else { model with Knowledge = None; KnowledgeError = Some ("读取 Skills / Memory 失败。" + string error) }
+
 let private refreshCustomizations (model: Model) =
+    let model = refreshKnowledge model
     match model.SelectedThreadId with
     | None -> { model with Customizations = None; CustomizationsError = None; CustomizationReview = None }
     | Some threadId ->
@@ -242,12 +255,21 @@ let private activeMainWindow () : Window option =
             | win -> Some win
         | _ -> None
 
-let private focusInput className =
+let private withInput className action =
     Dispatcher.UIThread.Post((fun () ->
         activeMainWindow () |> Option.iter (fun window ->
             window.GetVisualDescendants()
             |> Seq.tryPick (function :? TextBox as box when box.IsEffectivelyVisible && box.Classes.Contains className -> Some box | _ -> None)
-            |> Option.iter (fun box -> box.Focus() |> ignore))), DispatcherPriority.Input)
+            |> Option.iter action)), DispatcherPriority.Input)
+
+let private focusInput className = withInput className (fun box -> box.Focus() |> ignore)
+
+let private focusComposerEnd () =
+    withInput "composerInput" (fun box ->
+        box.Focus() |> ignore
+        box.CaretIndex <- (string box.Text).Length
+        box.SelectionStart <- box.CaretIndex
+        box.SelectionEnd <- box.CaretIndex)
 
 let private focusOnLoad selectText =
     TextBox.onLoaded (fun args ->
@@ -339,6 +361,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       ModelRoutes = None
       ModelSettingsError = None
       Customizations = None
+      Knowledge = None
+      KnowledgeError = None
       CustomizationsError = None
       CustomizationReview = None
       ShowArchived = false
@@ -495,6 +519,8 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
             { model with
                 CompactRailOpen = false
                 SelectedThreadId = Some id
+                Knowledge = None
+                KnowledgeError = None
                 McpReview = None
                 TitleDraft = title
                 RenamingId = None
@@ -517,6 +543,8 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
                     Workspace = accepted
                     CompactRailOpen = false
                     SelectedThreadId = Some id
+                    Knowledge = None
+                    KnowledgeError = None
                     McpReview = None
                     TitleDraft = title
                     RenamingId = None
@@ -538,13 +566,17 @@ let rec update (msg: Msg) (model: Model) =
         let next = { model with Revision = model.Revision + 1; NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); McpReview = currentMcpReview model }
         (if model.SettingsOpen && model.SettingsSection = SettingsPage.Customizations then refreshCustomizations next else next), Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
-    | ComposerChanged text -> { model with Composer = text }, Cmd.none
+    | ComposerChanged text ->
+        let next = { model with Composer = text }
+        (if (ComposerBar.skillQuery text).IsSome && ((ComposerBar.skillQuery model.Composer).IsNone || model.Knowledge.IsNone)
+         then refreshKnowledge next else next), Cmd.none
     | SelectThread id ->
         let title =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-        { model with CompactRailOpen = false; SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false; McpReview = None; CustomizationReview = None }, Cmd.none
+        let next = { model with CompactRailOpen = false; SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false; McpReview = None; CustomizationReview = None; Knowledge = None; KnowledgeError = None }
+        (if (ComposerBar.skillQuery next.Composer).IsSome then refreshKnowledge next else next), Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
     | McpNameChanged text -> { model with McpName = text; McpReview = None }, Cmd.none
     | McpCommandChanged text -> { model with McpCommand = text; McpReview = None }, Cmd.none
@@ -574,6 +606,10 @@ let rec update (msg: Msg) (model: Model) =
                         { current with CustomizationReview = Some review }, Cmd.none
                 else finish false ""
             match action with
+            | SettingsPage.UseSkill id ->
+                if current.Knowledge |> Option.exists (fun catalog -> catalog.Skills |> Seq.exists (fun skill -> skill.Id = id && skill.Applicable)) then
+                    { current with Composer = ComposerBar.selectSkill id current.Composer; SettingsOpen = false; CustomizationReview = None }, Cmd.ofEffect (fun _ -> focusComposerEnd ())
+                else notifyFailure "此 Skill 已不可用，请重载配置。" current, Cmd.none
             | SettingsPage.RefreshCustomizations ->
                 finish (current.Client.ReloadCustomizations(threadId, &error)) "已重载 Customizations。"
             | SettingsPage.ReviewMcp row -> describe row
@@ -649,7 +685,7 @@ let rec update (msg: Msg) (model: Model) =
         | None -> notify "Create a thread first." model, Cmd.none
         | Some threadId ->
             let ok, status = HostCommand.clearMcp model.Client threadId
-            reportResult ok status (if ok then { model with McpReview = None } else model), Cmd.none
+            reportResult ok status (if ok then refreshKnowledge { model with McpReview = None } else model), Cmd.none
     | Detach ->
         match model.SelectedThreadId with
         | None -> notify "Create a thread first." model, Cmd.none
@@ -745,7 +781,7 @@ let rec update (msg: Msg) (model: Model) =
             | null -> updated, Cmd.none
             | thread when thread.ActiveTurn.IsNone ->
                 let ok, status = HostCommand.setWorkspace updated.Client threadId path
-                reportResult ok status updated, Cmd.none
+                reportResult ok status (if ok then refreshKnowledge updated else updated), Cmd.none
             | _ -> updated, Cmd.none
         | None -> updated, Cmd.none
     | Delete threadId ->
@@ -764,6 +800,8 @@ let rec update (msg: Msg) (model: Model) =
                     | None -> List.tryLast remaining
                 { deleted with
                     SelectedThreadId = nextThread |> Option.map (fun thread -> thread.Id)
+                    Knowledge = None
+                    KnowledgeError = None
                     McpReview = None
                     TitleDraft = nextThread |> Option.map (fun thread -> thread.Title) |> Option.defaultValue ""
                     RenamingId = None
@@ -873,6 +911,8 @@ let rec update (msg: Msg) (model: Model) =
         | forkedId ->
             { model with
                 SelectedThreadId = Some forkedId
+                Knowledge = None
+                KnowledgeError = None
                 McpReview = None
                 Revision = model.Revision + 1 } |> notify "Thread forked.",
             Cmd.none
@@ -930,7 +970,7 @@ let rec update (msg: Msg) (model: Model) =
             match model.Client.FindThread threadId with
             | null -> ""
             | thread -> thread.Title
-        { model with SelectedThreadId = Some threadId; TitleDraft = title; RenamingId = Some threadId; McpReview = None }, Cmd.none
+        { model with SelectedThreadId = Some threadId; TitleDraft = title; RenamingId = Some threadId; McpReview = None; Knowledge = None; KnowledgeError = None }, Cmd.none
     | CancelRename ->
         let title =
             match model.SelectedThreadId with
@@ -2932,6 +2972,30 @@ let view (model: Model) dispatch =
                         | None -> ()), SubPatchOptions.OnChangeOf (model.EnterToSend, canQueue, empty))
             ]
             |> iview
+        let skillPicker =
+            if (ComposerBar.skillQuery model.Composer).IsNone then []
+            else
+                [ StackPanel.create [
+                      StackPanel.spacing 3.
+                      StackPanel.children [
+                          for skill in ComposerBar.skillSuggestions model.Composer model.Knowledge do
+                              Button.create [
+                                  Button.classes [ "subtle" ]
+                                  Button.horizontalContentAlignment HorizontalAlignment.Left
+                                  Button.content (
+                                      TextBlock.create [
+                                          TextBlock.text (skill.Id + " · " + skill.Description)
+                                          TextBlock.textWrapping TextWrapping.Wrap
+                                          TextBlock.maxHeight 42.
+                                      ])
+                                  Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(Avalonia.Automation.AutomationProperties.NameProperty, "选择 Skill · " + skill.Id, ValueNone)
+                                  Button.onClick ((fun _ -> dispatch (ComposerChanged (ComposerBar.selectSkill skill.Id model.Composer)); focusComposerEnd ()), SubPatchOptions.OnChangeOf (skill.Id, model.Composer))
+                              ] |> iview
+                          if (ComposerBar.skillSuggestions model.Composer model.Knowledge).IsEmpty then
+                              TextBlock.create [ TextBlock.text (model.KnowledgeError |> Option.defaultValue "没有匹配的 Skill，可在 Customizations 中添加或重载。")
+                                                 TextBlock.foreground p.Muted; TextBlock.textWrapping TextWrapping.Wrap ] |> iview
+                      ]
+                  ] |> iview ]
         let composerFlyout =
             MenuFlyout.create [
                 MenuFlyout.viewItems [
@@ -3059,7 +3123,7 @@ let view (model: Model) dispatch =
                             StackPanel.create [
                                 StackPanel.spacing 8.
                                 StackPanel.children (
-                                    contextStrip @ [ input; footer ])
+                                    contextStrip @ skillPicker @ [ input; footer ])
                             ]
                         )
                     ]
@@ -3930,6 +3994,8 @@ let view (model: Model) dispatch =
           Routes = model.ModelRoutes
           ModelError = model.ModelSettingsError
           Customizations = model.Customizations
+          Knowledge = model.Knowledge
+          KnowledgeError = model.KnowledgeError
           CustomizationsError = model.CustomizationsError
           CustomizationReview = model.CustomizationReview
           Status = model.Status }
@@ -3951,6 +4017,7 @@ let view (model: Model) dispatch =
         | SettingsPage.RefreshModels -> dispatch RefreshModelCatalog
         | SettingsPage.SetModelRoute(role, id) -> dispatch (SetModelRoute(role, id))
         | SettingsPage.RefreshCustomizations
+        | SettingsPage.UseSkill _
         | SettingsPage.ReviewMcp _
         | SettingsPage.TrustMcp _
         | SettingsPage.EnableMcp _

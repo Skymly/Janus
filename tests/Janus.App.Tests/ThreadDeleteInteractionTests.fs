@@ -518,6 +518,7 @@ module ThreadDeleteInteractionTests =
             member _.ReconcileThreadMcp(threadId, declarations, error) = inner.ReconcileThreadMcp(threadId, declarations, &error)
             member _.TryDescribeThreadMcp(threadId, name, definitionId, preview, error) = inner.TryDescribeThreadMcp(threadId, name, definitionId, &preview, &error)
             member _.TryDiscoverThreadMcp(threadId, discovery, error) = inner.TryDiscoverThreadMcp(threadId, &discovery, &error)
+            member _.TryDiscoverKnowledge(threadId, discovery, error) = inner.TryDiscoverKnowledge(threadId, &discovery, &error)
             member _.TryDescribeMcpDefinition(threadId, definitionId, configHash, preview, error) = inner.TryDescribeMcpDefinition(threadId, definitionId, configHash, &preview, &error)
             member _.SetMcpDefinitionTrust(threadId, definitionId, configHash, trusted, error) = inner.SetMcpDefinitionTrust(threadId, definitionId, configHash, trusted, &error)
             member _.SetMcpDefinitionEnabled(threadId, definitionId, configHash, enabled, error) = inner.SetMcpDefinitionEnabled(threadId, definitionId, configHash, enabled, &error)

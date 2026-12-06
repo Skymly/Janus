@@ -176,6 +176,9 @@ public static class ApprovalRules
             case ApprovalKind.McpTool:
                 return new ApprovalEvaluation(ApprovalVerdictKind.Ask, "MCP tool calls require confirmation in auto mode.");
 
+            case ApprovalKind.WriteMemory:
+                return new ApprovalEvaluation(ApprovalVerdictKind.Ask, "Persistent Memory writes require their own approval.");
+
             default:
                 return new ApprovalEvaluation(ApprovalVerdictKind.Ask, "Unknown approval kind.");
         }

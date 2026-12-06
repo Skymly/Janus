@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace Janus.Runtime;
 
-public sealed class WorkspaceTools
+public sealed partial class WorkspaceTools
 {
     private readonly TurnRequest _request;
     private readonly ApprovalGate _approvals;
@@ -120,6 +120,10 @@ public sealed class WorkspaceTools
 
     public async Task<string> WriteFileAsync(string path, string contents)
     {
+        if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowWriteFile: false }) return "File writes are unavailable in this work mode.";
+        WorkspacePath.Resolve(_request.Workspace, path);
+        var rules = await ApplyPathRulesAsync(path);
+        if (rules.Added) return "Path Rules were loaded. Review them before retrying WriteFile; no file was written.\n" + rules.Text;
         var approvalId = Guid.NewGuid().ToString("N");
         var ctx = new ApprovalContext(
             ApprovalKind.WriteFile,

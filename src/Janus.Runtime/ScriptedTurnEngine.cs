@@ -29,6 +29,14 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         var planId = request.TurnId + ":plan";
 
         yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        if (request.Customizations.Access is not null)
+        {
+            var knowledgeEvents = new List<RuntimeEvent>();
+            var tools = new WorkspaceTools(request, approvals, ev => { knowledgeEvents.Add(ev); return Task.CompletedTask; }, cancellationToken);
+            if (request.Customizations.RequestedSkill is { } selected) await tools.LoadSkillAsync(selected);
+            await tools.LoadPathRulesAsync(relativePath);
+            foreach (var ev in knowledgeEvents) yield return ev;
+        }
         var (_, compaction) = ModelContext.Build(request, compact: _compact);
         if (compaction is not null)
         {

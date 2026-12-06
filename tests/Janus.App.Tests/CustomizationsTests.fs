@@ -36,6 +36,87 @@ let private texts model =
         |> Seq.toList))
 
 [<Fact>]
+let knowledgePanelShowsScopedMetadataAndSelectsSkillsWithoutExposingBodies () =
+    task {
+        use harness = new Harness("janus-settings-knowledge-", ScriptedTurnEngine())
+        let write (path: string) (content: string) =
+            match Path.GetDirectoryName path with
+            | null -> invalidArg "path" "Expected a parent directory."
+            | directory -> Directory.CreateDirectory directory |> ignore
+            File.WriteAllText(path, content)
+        write (Path.Combine(harness.Workspace, ".janus/skills/review/SKILL.md")) "---\nname: review\ndescription: Review project conventions\n---\nPRIVATE-SKILL-BODY"
+        write (Path.Combine(harness.Root, "customizations/memory/preferences.md")) "# Personal preferences\nPRIVATE-MEMORY-BODY"
+        write (Path.Combine(harness.Workspace, ".janus/memory/lesson.md")) "# Project lesson\nPRIVATE-LESSON-BODY"
+        write (Path.Combine(harness.Workspace, ".janus/rules/source.md")) "---\npaths: [\"src/**/*.fs\"]\n---\nPRIVATE-PATH-RULE"
+        write (Path.Combine(harness.Workspace, ".janus/skills/broken/SKILL.md")) "missing metadata"
+        let thread = harness.Host.CreateThread("Knowledge", harness.Workspace)
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let visible = texts opened
+        Assert.Contains("Skills", visible)
+        Assert.Contains("Memory", visible)
+        Assert.Contains("路径 Rules", visible)
+        Assert.Contains(visible, fun text -> text.Contains("Review project conventions"))
+        Assert.Contains(visible, fun text -> text.Contains("Personal preferences · 全局"))
+        Assert.Contains(visible, fun text -> text.Contains("Project lesson · 工作区"))
+        Assert.Contains(visible, fun text -> text.Contains("src/**/*.fs"))
+        Assert.Contains(visible, fun text -> text.Contains("broken/SKILL.md"))
+        Assert.DoesNotContain(visible, fun text -> text.Contains("PRIVATE-"))
+        let selected = click "使用 Skill · workspace/review" opened
+        Assert.False(selected.SettingsOpen)
+        Assert.Equal("/skill workspace/review\n", selected.Composer)
+        let withDraft = click "使用 Skill · workspace/review" { opened with Composer = "Keep this unsent draft" }
+        Assert.Equal("/skill workspace/review\nKeep this unsent draft", withDraft.Composer)
+        let mutable error = null
+        Assert.True(harness.Host.SetThreadWorkMode(thread, "ask", &error), error)
+        let ask = fst (update (OpenSettings SettingsPage.Customizations) selected)
+        Assert.True(Assert.Single(ask.Knowledge.Value.Skills).Applicable)
+        Assert.Contains(texts ask, fun text -> text.Contains("Ask / Plan 只读"))
+    }
+
+[<Fact>]
+let composerDiscoversAndFiltersSkillSuggestionsThenInsertsAnExplicitSelection () =
+    task {
+        use harness = new Harness("janus-composer-skills-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus/skills/review")
+        Directory.CreateDirectory directory |> ignore
+        File.WriteAllText(Path.Combine(directory, "SKILL.md"), "---\nname: review\ndescription: Review project conventions\n---\nPRIVATE-BODY")
+        harness.Host.CreateThread("Skills", harness.Workspace) |> ignore
+        let initial = fst (init harness.Host harness.Workspace)
+        let typing = fst (update (ComposerChanged "/skill rev") initial)
+        Assert.Equal("workspace/review", Assert.Single(ComposerBar.skillSuggestions typing.Composer typing.Knowledge).Id)
+        let selected = click "选择 Skill · workspace/review" typing
+        Assert.Equal("/skill workspace/review\n", selected.Composer)
+        Assert.True((ComposerBar.skillQuery selected.Composer).IsNone)
+        Assert.Empty(ComposerBar.skillSuggestions "/skill missing" typing.Knowledge)
+        Assert.Empty(ComposerBar.skillSuggestions "/skill review prompt" typing.Knowledge)
+        Assert.True((ComposerBar.skillQuery "/skills").IsNone)
+        Assert.DoesNotContain(texts typing, fun text -> text.Contains("PRIVATE-BODY"))
+        let externalThread = harness.Host.CreateThread("External", harness.Workspace, "external")
+        let externalModel = fst (update (SelectThread externalThread) typing)
+        Assert.Empty(ComposerBar.skillSuggestions externalModel.Composer externalModel.Knowledge)
+    }
+
+[<Fact>]
+let reloadingKnowledgeUpdatesMetadataAndStaleSkillSelectionIsRejected () =
+    task {
+        use harness = new Harness("janus-settings-knowledge-reload-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus/skills/review")
+        Directory.CreateDirectory directory |> ignore
+        let path = Path.Combine(directory, "SKILL.md")
+        File.WriteAllText(path, "---\nname: review\ndescription: Before\n---\nBODY")
+        harness.Host.CreateThread("Skills", harness.Workspace) |> ignore
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        File.WriteAllText(path, "---\nname: review\ndescription: After\n---\nBODY")
+        let reloaded = click "重载 Customizations" opened
+        Assert.Equal("After", Assert.Single(reloaded.Knowledge.Value.Skills).Description)
+        File.Delete path
+        let stale = fst (update (CustomizationAction(SettingsPage.UseSkill "workspace/review")) reloaded)
+        Assert.Contains("已不可用", stale.Status)
+        Assert.Equal("", stale.Composer)
+        Assert.True(stale.SettingsOpen)
+    }
+
+[<Fact>]
 let trustRequiresCurrentLaunchReviewAndSynchronizesWithAnotherClient () =
     task {
         use harness = new Harness("janus-settings-customizations-", ScriptedTurnEngine())

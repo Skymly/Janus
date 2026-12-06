@@ -49,6 +49,8 @@ internal static class ActionMapper
                 approval.Kind.ToString(),
                 approval.Summary,
                 ApprovalStatus.Pending)),
+        CustomizationEvent customization => AhpAction.NewItemUpserted(customization.ThreadId, customization.TurnId,
+            Item.NewToolCall(customization.ItemId, "customizations", customization.Operation, customization.Metadata, ToAhp(customization.Status), customization.Summary)),
         ToolCallEvent call => AhpAction.NewItemUpserted(
             call.ThreadId,
             call.TurnId,

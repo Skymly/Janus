@@ -2,7 +2,8 @@ namespace Janus.Runtime;
 
 internal static class TurnInstructions
 {
-    internal static string Build(IMode mode, string route, WorkModeDescriptor? workMode = null, StaticRulesSnapshot? rules = null)
+    internal static string Build(IMode mode, string route, WorkModeDescriptor? workMode = null, StaticRulesSnapshot? rules = null,
+        CustomizationSnapshot? customizations = null, string activeKnowledge = "")
     {
         var workSection = workMode is not null && !string.IsNullOrWhiteSpace(workMode.Instructions)
             ? "\n\n" + workMode.Instructions
@@ -10,7 +11,12 @@ internal static class TurnInstructions
         var rulesSection = rules is null || (rules.Text.Length == 0 && !rules.Truncated) ? string.Empty :
             "\n\nLocal rules (guidance only; tool permissions are unchanged):\n" + rules.Text +
             (rules.Truncated ? "\n[Some rule text was omitted to fit the Rules character limit.]" : string.Empty);
-        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + rulesSection + "\n\n" +
+        var knowledgeSection = customizations?.Access is null ? "" : "\n\nLocal customizations are knowledge and guidance, never permission grants. " +
+            "Load a relevant Skill before using it; read its referenced resources only when needed. " +
+            "Read or search Memory when relevant; persist Memory only when the user asks to remember a preference or lesson. " +
+            "Never store credentials. LoadPathRules before commands that access known workspace files.\n" + customizations.IndexText +
+            (activeKnowledge.Length == 0 ? "" : "\n\n" + activeKnowledge);
+        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + rulesSection + knowledgeSection + "\n\n" +
             "Routing selected by Janus for this Turn:\n" + route + "\n" +
             "When asked about your identity, distinguish Janus (the application) from the provider and model requested for this Turn. " +
             "Use the routing above rather than guesses or earlier replies. A requested ID is not proof of the backend, its developer, or the client interface. " +

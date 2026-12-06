@@ -14,6 +14,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Func<RuntimeEvent, Task> _onEvent;
     private readonly string _dataDirectory;
     private readonly ScopedMcpRegistry _scopedMcp;
+    private readonly KnowledgeCatalog _knowledge;
     private readonly Dictionary<string, TurnSession> _active = new();
 
     public TurnDirector(
@@ -32,6 +33,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         _onEvent = onEvent;
         _dataDirectory = Path.GetFullPath(dataDirectory);
         _scopedMcp = scopedMcp;
+        _knowledge = new KnowledgeCatalog(_dataDirectory);
     }
 
     public bool TryStart(string threadId, string text, out string? error) =>
@@ -74,10 +76,20 @@ internal sealed class TurnDirector : IAsyncDisposable
         var pack = Modes.Resolve(thread.Mode);
         var workspace = string.IsNullOrWhiteSpace(thread.Workspace) ? pack.DefaultWorkspace : thread.Workspace;
         var rules = pack.Name is "coding" or "cowork" ? StaticRuleLoader.Load(_dataDirectory, workspace) : StaticRulesSnapshot.Empty;
-        _apply(started);
         var workMode = string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase)
             ? WorkModes.Resolve(thread.WorkModeOrNull)
             : null;
+        var (_, knowledge) = _knowledge.Build(workspace, pack.Name, workMode?.Id);
+        if (!external && SkillCommand.TryRead(text, out var skill))
+        {
+            try
+            {
+                if (skill is null || knowledge.Access is null) throw new InvalidOperationException("Use /skill <qualified-id or name> [prompt] with an available Skill.");
+                knowledge = knowledge with { RequestedSkill = knowledge.Access.LoadSkill(skill).Id };
+            }
+            catch (InvalidOperationException ex) { error = ex.Message; return false; }
+        }
+        _apply(started);
         var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
         var capabilities = external || resolution is null ? null :
             ChatClientFactory.ResolveCapabilities(resolution, thread.ModelOrNull);
@@ -108,6 +120,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             ModelCapabilities: capabilities)
         {
             Rules = rules,
+            Customizations = knowledge,
             HostManagesMcp = true,
             CreateCompactionClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
@@ -163,6 +176,16 @@ internal sealed class TurnDirector : IAsyncDisposable
         {
             error = "No active turn.";
             return false;
+        }
+
+        if (live.Request.Customizations.Access is { } access && SkillCommand.TryRead(text, out var skill))
+        {
+            try
+            {
+                if (skill is null) throw new InvalidOperationException("Use /skill <qualified-id or name> [prompt].");
+                access.LoadSkill(skill);
+            }
+            catch (InvalidOperationException ex) { error = ex.Message; return false; }
         }
 
         var itemId = turn.Id + ":user:" + Guid.NewGuid().ToString("N");

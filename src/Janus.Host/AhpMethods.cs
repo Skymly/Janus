@@ -40,6 +40,7 @@ internal static class AhpMethods
     public const string McpDefinitionSetEnabled = "customizations/mcp-set-enabled";
     public const string McpSetOverride = "customizations/mcp-set-override";
     public const string CustomizationsReload = "customizations/reload";
+    public const string CustomizationsKnowledge = "customizations/knowledge";
     public const string CustomizationsDirectory = "customizations/directory";
     public const string McpCredentialSave = "customizations/mcp-credential-save";
     public const string McpCredentialForget = "customizations/mcp-credential-forget";
@@ -82,6 +83,7 @@ internal static class AhpMethods
         McpDefinitionSetEnabled,
         McpSetOverride,
         CustomizationsReload,
+        CustomizationsKnowledge,
         CustomizationsDirectory,
         McpCredentialSave,
         McpCredentialForget,
@@ -171,6 +173,9 @@ internal static class AhpMethods
             ThreadMcpDiscover => host.TryDiscoverThreadMcp(ReadString(@params, "threadId"), out var discovery, out var discoveryError)
                 ? new { Ok = true, Discovery = discovery }
                 : OkResult.Fail(discoveryError),
+            CustomizationsKnowledge => host.TryDiscoverKnowledge(ReadString(@params, "threadId"), out var knowledge, out var knowledgeError)
+                ? new { Ok = true, Discovery = knowledge }
+                : OkResult.Fail(knowledgeError),
             McpCredentialSave or McpCredentialForget => ChangeCredential(host, method, @params),
             McpDefinitionDescribe => DescribeDefinition(host, @params),
             McpDefinitionSetTrust when TryReadBoolean(@params, "trusted", out var definitionTrusted) =>
