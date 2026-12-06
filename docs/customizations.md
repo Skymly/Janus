@@ -1,8 +1,10 @@
-# Customizations: local Rules, Skills, Memory, and MCP management
+# Local Rules, Skills, Memory, MCP, and Hooks
 
 Phase 1 connects static Rules and global/workspace MCP files to Host trust decisions, enable switches, per-Thread overrides, immutable Turn snapshots, independent protected credentials, a shared connection pool including legacy Thread bindings, and Settings. The accepted scope and later phases are defined in [ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md).
 
 Phase 2 adds progressive Skill loading, global and workspace Markdown Memory, and path-dependent Rules. The Host owns discovery and filesystem capabilities; the built-in Runtime consumes a per-Turn snapshot. The desktop and attached AHP clients query metadata rather than scanning files or holding document bodies in shared state.
+
+Phase 3 adds executable Hooks to the built-in MEAI Runtime and lets trusted `BeforeCompact` Hooks propose new Memory notes.
 
 ## Skills and progressive disclosure
 
@@ -35,7 +37,7 @@ The Runtime exposes:
 | `SearchMemory(query, scope)` | Case-insensitive substring search in the current snapshot; `all`, `global`, or `workspace`; at most ten bounded excerpts. |
 | `WriteMemory(scope, name, contents, expectedVersion?)` | Create or replace a note. `name` excludes `.md`; optional version protects a previously read note. |
 
-Memory writes use the separate `WriteMemory` approval kind, so a `WriteFile` grant (including CoWork's default grant) does not authorize them. Auto policy asks for Memory approval; other policies and explicit grants follow the existing approval system. Ask and Plan expose only reading/searching and reject direct Memory writes at both Runtime and Host boundaries. The model is instructed to persist a preference or lesson only when the user asks to remember it. Automatic extraction/learning remains a later phase.
+Memory writes use the separate `WriteMemory` approval kind, so a `WriteFile` grant (including CoWork's default grant) does not authorize them. Auto policy asks for Memory approval; other policies and explicit grants follow the existing approval system. Ask and Plan expose only reading/searching and reject direct Memory writes at both Runtime and Host boundaries. The model is instructed to persist a preference or lesson only when the user asks to remember it. Configured `BeforeCompact` Hooks can propose notes through the same write path.
 
 Writes reject recognized credential material, sensitive JSON fields, credential assignments, active provider keys, and known MCP credentials. Memory is not a credential store. Writes use a same-directory temporary file and atomic replacement, check cancellation before committing, serialize Janus writers with a per-note lock, and reject external changes since the Turn snapshot. A write updates its own Turn's readable snapshot; other Turns see it when they start. Plain Markdown files remain editable outside Janus. Lock files are local coordination artifacts and never enter the note index.
 
@@ -75,6 +77,52 @@ Each category in each scope accepts at most 128 entries; a larger category is sk
 Workspace entries have priority in the initial index and dynamic Rules budgets. On-demand Skill/Memory loads consume their category budget in request order. Truncation respects Unicode code points and is reported to the model/UI. Already loaded versions do not duplicate content. Loaded context is retained in Turn instructions and counted again before every model sample, so in-loop compaction cannot silently discard it. These content caps are estimates rather than a guarantee that all possible model context windows can hold the maximum combined budget.
 
 Knowledge operations emit `CustomizationEvent` through the Runtime/Host boundary into lightweight AHP `ToolCall` Items under server `customizations`. These contain operation, ID, scope, version, status, and bounded counts; Skill/Memory/Rule bodies and search queries are not copied into those Items or `rollout.jsonl`. A completed Memory write is observable even if cancellation immediately follows the filesystem commit. Model-authored replies retain their existing behavior.
+
+## Lifecycle Hooks
+
+Define a Hook in `<host-data>/customizations/hooks/<name>.json` or `<workspace>/.janus/hooks/<name>.json`. Review its launch definition in Settings under Customizations and confirm trust for that configuration hash. For example, this Hook checks Git status after a `WriteFile` invocation.
+
+```json
+{
+  "event": "PostToolUse",
+  "tool": "WriteFile",
+  "command": "git",
+  "args": ["status", "--short"],
+  "modes": ["coding"],
+  "timeoutMs": 3000,
+  "outputChars": 4096
+}
+```
+
+The Hook name comes from the filename. A workspace definition takes precedence over a global definition of the same name. Hooks at each stage run in ordinal name order. `enabled` defaults to `true`, and `modes` defaults to both Coding and CoWork. `tool` is an optional exact function name for `PreToolUse` or `PostToolUse`. The Thread override in Settings selects `Inherit`, `Disable`, or `Enable`. A Fork copies the override. Ordinary edits and enable changes take effect on the next Turn. Changing the launch configuration requires new trust. Revoking trust immediately prevents further launches from snapshots that already captured the definition.
+
+The Host starts each command directly in the Turn workspace using the argument array. Executable names resolve against absolute `PATH` entries. Absolute executable paths and paths relative to the definition's scope root are also supported. Scripts can use an interpreter as their command. The child environment contains standard process variables and resolved credential bindings. The `credentials` object uses the same `local` and `env` references as MCP. Windows local Hook credentials use their own protected storage under `credentials/hook` and bind to the reviewed configuration. Ask, Plan, and External disable local Hook execution.
+
+| Stage | Trigger |
+| --- | --- |
+| `BeforeTurnStart` | Before Skill loading, MCP discovery, and the first model sample. |
+| `PreToolUse` | Before invoking a recognized, parsed model tool call. |
+| `PostToolUse` | After an invoked tool returns or fails. The payload reports `Completed`, `Skipped`, `Declined`, or `Failed`. |
+| `BeforeCompact` | Before applying successful history compaction or discarding messages during in-loop compaction. |
+| `AfterTurnComplete` | After a successful model loop and before AHP closes the Turn. |
+
+Each invocation takes one UTF-8 JSON object on standard input. The payload includes `stage`, an eligible `tool` name, and a scoped `path` for file tools when available. `PostToolUse` adds `outcome`. Tool contents, arbitrary command arguments, and tool results stay inside the Runtime. An exit code of `2` blocks the operation at `BeforeTurnStart` or `PreToolUse`. A blocked tool returns a result to the model and skips `PostToolUse`. Other nonzero exits, declined approvals, timeouts, and output limit violations are reported and the pipeline continues.
+
+Hook launches have a separate `RunHook` approval kind. Auto and Assist request manual approval, and Bypass or an existing `RunHook` grant can satisfy the per-call gate. The default deadline is five seconds. `timeoutMs` and `outputChars` can tighten the ceilings supplied by `WorkspaceToolLimits` (`JANUS_COMMAND_TIMEOUT_MS` and `JANUS_COMMAND_OUTPUT_CHARS`). Standard output and standard error share one character budget. Timeout, output overflow, and Turn interruption stop the process tree when possible. AHP and rollout Items keep the Hook ID, stage, outcome, and safe metadata. Command arguments, credential values, and process streams stay out of those Items. The ACP adapter reports Hook progress with the same tool-call ID. [ACP Tool Calls](https://agentclientprotocol.com/protocol/v1/tool-calls#updating)
+
+### Memory extraction during compaction
+
+`BeforeCompact` receives `compaction` (`history` or `loop`) and a `messages` array with bounded user and assistant text from the portion being discarded. Credential-bearing text, reasoning, tool payloads, and the active prompt are excluded. The extractor runs only when compaction will be applied. A successful Hook can print one JSON object on standard output.
+
+```json
+{
+  "memories": [
+    {"scope": "workspace", "name": "build-convention", "contents": "Use the slnx file for local regression tests."}
+  ]
+}
+```
+
+Empty output proposes no notes. A compaction accepts up to four proposals. The Runtime validates names, scope, size, and credential material, then applies the existing `WriteMemory` approval and atomic, version-checked write. Existing notes keep their contents, and repeats of identical notes skip the write. The saved Markdown is available to subsequent Turns. The AHP Item carries safe write metadata and the source Hook ID.
 
 ## Configuration and lifetime
 
@@ -118,15 +166,20 @@ All methods require the existing authenticated AHP connection and a current `thr
 | Method | Additional arguments | Result / effect |
 | --- | --- | --- |
 | `thread/mcp-discover` | None | Source, stable definition ID, configuration hash, trust, enabled/override state, availability reason, connection state, rules budget, directories, diagnostics. No startup. |
-| `customizations/knowledge` | None | Skill ID/name/description, Memory ID/title, path Rule patterns, applicability, versions, and diagnostics. No document bodies or script execution. |
+| `customizations/knowledge` | None | Skill, Memory, path Rule, and Hook metadata, applicability, versions, and diagnostics. |
 | `customizations/mcp-describe` | `definitionId`, `configHash` | Launch preview for exactly the reviewed configuration. No startup. |
 | `customizations/mcp-set-trust` | `definitionId`, `configHash`, boolean `trusted` | Persist a trust grant or revoke all handles for the definition. A stale grant is rejected. |
 | `customizations/mcp-set-enabled` | `definitionId`, `configHash`, boolean `enabled` | Persist source enable state; next Turn. |
 | `customizations/mcp-credential-save` | `definitionId`, `configHash`, `variable`, `secret` | Point-to-point secret input; save encrypted on Windows. No secret in result or notification. |
 | `customizations/mcp-credential-forget` | `definitionId`, `configHash`, `variable` | Remove the local value; next Turn. |
 | `customizations/mcp-set-override` | `name`, `value`: `Inherit`, `Disable`, or `Enable` | Persist the current Thread's override; next Turn. Fork copies these overrides. |
+| `customizations/hook-describe` | `definitionId`, `configHash` | Point-to-point launch preview for the exact Hook configuration. |
+| `customizations/hook-set-trust` | `definitionId`, `configHash`, boolean `trusted` | Persist exact-configuration trust or revoke further launches. |
+| `customizations/hook-set-override` | `name`, `value` (`Inherit`, `Disable`, `Enable`) | Set the Hook override for the current Thread starting next Turn. |
+| `customizations/hook-credential-save` | `definitionId`, `configHash`, `variable`, `secret` | Save the scoped credential with Windows protection. |
+| `customizations/hook-credential-forget` | `definitionId`, `configHash`, `variable` | Remove the scoped credential for future Turns. |
 | `customizations/reload` | None | Read definitions and refresh all connected clients. No startup. |
-| `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp`, `rules`, `skills`, and `memory` directories for opening by the desktop client. |
+| `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp`, `rules`, `skills`, `memory`, and `hooks` directories for opening by the desktop client. |
 
 `CustomizationsChanged` is a lightweight AHP notification action with no executable configuration. The pure Reducer leaves Session state unchanged; clients re-query the Host view. Durable decisions live in the Host state file, and the notification is not appended to the rollout. Existing Thread binding method signatures and legacy pending-trust recovery remain compatible.
 
@@ -140,10 +193,12 @@ All methods require the existing authenticated AHP connection and a current `thr
 
 `KnowledgeCatalogTests` covers discovery, duplicate names, metadata validation, Unicode/size/index limits, symlink and junction containment, scoped search, version conflicts, atomic writes, readonly modes, and path patterns. `KnowledgeToolsTests` exercises the real MEAI tool loop, progressive disclosure, retained context under compaction, approval isolation, decline/cancellation, credential rejection, write preflight, and lightweight events. `KnowledgeTurnTests` verifies Host/queued snapshots, slash selection, cross-Thread/restart persistence, scripted mode, and rollout privacy. WebSocket and mounted Settings/Composer tests cover the corresponding client entry points.
 
+`HookRegistryTests` and `HookTurnTests` cover scope precedence, exact trust, overrides, revocation during approval, lifecycle order, blocking, process limits, and Memory extraction during both history and in-loop compaction. WebSocket, mounted Settings, and ACP pipe tests verify the corresponding client paths.
+
 Run the complete local regression suite without live-model tests:
 
 ```powershell
 dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 ```
 
-Remote transports, external ACP forwarding, Hooks, automatic Memory extraction, and Plugins remain scheduled for later ADR phases. The current implementation uses stdio, the built-in Runtime, and existing inbound editor ACP bindings.
+The current MCP implementation uses stdio and existing inbound editor ACP bindings. Remote transports, External outgoing MCP forwarding, and Plugins are future ADR work.

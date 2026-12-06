@@ -179,6 +179,9 @@ public static class ApprovalRules
             case ApprovalKind.WriteMemory:
                 return new ApprovalEvaluation(ApprovalVerdictKind.Ask, "Persistent Memory writes require their own approval.");
 
+            case ApprovalKind.RunHook:
+                return new ApprovalEvaluation(ApprovalVerdictKind.Ask, "Hook processes require their own approval.");
+
             default:
                 return new ApprovalEvaluation(ApprovalVerdictKind.Ask, "Unknown approval kind.");
         }

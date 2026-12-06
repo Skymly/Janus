@@ -49,7 +49,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         var ctx = new WorkspaceTools(
             request,
             approvals,
-            ev => channel.Writer.WriteAsync(ev, ev is CustomizationEvent ? CancellationToken.None : cancellationToken).AsTask(),
+            ev => channel.Writer.WriteAsync(ev, ev is CustomizationEvent or HookRunEvent ? CancellationToken.None : cancellationToken).AsTask(),
             cancellationToken,
             mcp,
             _tools,
@@ -75,6 +75,12 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!await ctx.RunLifecycleHookAsync(HookStage.BeforeTurnStart).ConfigureAwait(false))
+            {
+                await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId, "Turn blocked by a BeforeTurnStart Hook."),
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
             var workMode = request.Mode.Name.Equals("coding", StringComparison.OrdinalIgnoreCase)
                 ? (request.WorkMode ?? WorkModes.Default)
                 : null;
@@ -116,7 +122,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
             }
 
-            var (messages, compaction) = ModelContext.Build(request, compact: _compact);
+            var priorDialogue = ctx.HasHook(HookStage.BeforeCompact) ? new List<ChatMessage>() : null;
+            var (messages, compaction) = ModelContext.Build(request, null, _compact, priorDialogue);
             if (compaction is null && ModelContext.ShouldAttemptModelSummary(request, _compact))
             {
                 try
@@ -129,7 +136,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     var summary = summarized.Text;
                     if (!string.IsNullOrWhiteSpace(summary))
                     {
-                        (messages, compaction) = ModelContext.Build(request, summary, _compact);
+                        (messages, compaction) = ModelContext.Build(request, summary, _compact, priorDialogue);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -140,6 +147,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             if (compaction is not null)
             {
+                if (priorDialogue is not null)
+                {
+                    await ctx.BeforeCompactAsync("history", priorDialogue).ConfigureAwait(false);
+                    priorDialogue.Clear();
+                }
                 await writer.WriteAsync(compaction, cancellationToken).ConfigureAwait(false);
             }
 
@@ -178,6 +190,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var maxOutput = _harness.MaxOutputTokens ?? effectiveOptions?.MaxOutputTokens;
             var inputBudget = contextWindow is > 0 && maxOutput is > 0 && contextWindow > maxOutput ? contextWindow.Value - maxOutput.Value : 0;
             var turnPrompt = messages[^1];
+            var dialogue = priorDialogue is null ? null : new HashSet<ChatMessage>(priorDialogue, ReferenceEqualityComparer.Instance);
             while (iteration < maxIterations)
             {
                 iteration++;
@@ -194,10 +207,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     ctx.SafeCustomizations, ctx.ActiveCustomizationText);
                 var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
 
-                if (inputBudget > 0 && LoopCompaction.Trim(messages, turnPrompt, inputBudget - fixedTokens) is { } summary)
+                if (inputBudget > 0 && LoopCompaction.PlanTrim(messages, turnPrompt, inputBudget - fixedTokens, dialogue) is { } trim)
                 {
+                    if (dialogue is not null)
+                    {
+                        await ctx.BeforeCompactAsync("loop", trim.RemovedDialogue).ConfigureAwait(false);
+                        dialogue.ExceptWith(trim.RemovedDialogue);
+                    }
+                    messages = trim.Kept;
                     await writer.WriteAsync(
-                        new CompactionEvent(request.ThreadId, request.TurnId, request.TurnId + ":compaction-loop", summary, request.TurnId),
+                        new CompactionEvent(request.ThreadId, request.TurnId, request.TurnId + ":compaction-loop", trim.Summary, request.TurnId),
                         cancellationToken).ConfigureAwait(false);
                 }
 
@@ -239,6 +258,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             cancellationToken).ConfigureAwait(false);
                     }
 
+                    await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     await writer.WriteAsync(new TurnCompletedEvent(request.ThreadId, request.TurnId), cancellationToken).ConfigureAwait(false);
                     return;
                 }
@@ -251,10 +271,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 foreach (var message in response.Messages)
                 {
                     messages.Add(message);
+                    if (dialogue is not null && message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(message.Text)) dialogue.Add(message);
                     foreach (var call in message.Contents.OfType<FunctionCallContent>())
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        var result = await InvokeToolAsync(functions, call, cancellationToken).ConfigureAwait(false);
+                        var result = await ctx.InvokeToolAsync(functions, call).ConfigureAwait(false);
                         cancellationToken.ThrowIfCancellationRequested();
                         messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent(call.CallId, result)]));
                     }
@@ -321,33 +342,4 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         _ => ReasoningEffort.Medium
     };
 
-    private static async ValueTask<object?> InvokeToolAsync(
-        IReadOnlyDictionary<string, AIFunction> functions,
-        FunctionCallContent call,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (!functions.TryGetValue(call.Name, out var function))
-            {
-                return $"Error calling {call.Name}: Unknown function.";
-            }
-
-            if (call.Exception is not null)
-            {
-                if (function is McpFunction)
-                {
-                    return McpFunction.Error("Invalid MCP tool arguments.");
-                }
-                throw call.Exception;
-            }
-
-            var arguments = call.Arguments is null ? new AIFunctionArguments() : new AIFunctionArguments(call.Arguments);
-            return await function.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            return $"Error calling {call.Name}: {ex.Message}";
-        }
-    }
 }

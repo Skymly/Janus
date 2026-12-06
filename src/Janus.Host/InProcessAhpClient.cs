@@ -118,6 +118,18 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryDiscoverKnowledge(string threadId, out Janus.Runtime.KnowledgeDiscovery discovery, out string? error) =>
         _host.TryDiscoverKnowledge(threadId, out discovery, out error);
 
+    public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
+        _host.TryDescribeHook(threadId, definitionId, configHash, out preview, out error);
+
+    public bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
+        _host.SetHookTrust(threadId, definitionId, configHash, trusted, out error);
+
+    public bool SetHookOverride(string threadId, string name, Janus.Runtime.HookOverride value, out string? error) =>
+        _host.SetHookOverride(threadId, name, value, out error);
+
+    public bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
+        _host.ChangeHookCredential(threadId, definitionId, configHash, variable, secret, out error);
+
     public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
         _host.TryDescribeMcpDefinition(threadId, definitionId, configHash, out preview, out error);
 

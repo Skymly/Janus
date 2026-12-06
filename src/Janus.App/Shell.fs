@@ -224,7 +224,7 @@ let private refreshKnowledge (model: Model) =
         let mutable error = null
         if model.Client.TryDiscoverKnowledge(threadId, &discovery, &error) then
             { model with Knowledge = Some discovery; KnowledgeError = None }
-        else { model with Knowledge = None; KnowledgeError = Some ("读取 Skills / Memory 失败。" + string error) }
+        else { model with Knowledge = None; KnowledgeError = Some ("读取本地 Customizations 失败。" + string error) }
 
 let private refreshCustomizations (model: Model) =
     let model = refreshKnowledge model
@@ -237,9 +237,12 @@ let private refreshCustomizations (model: Model) =
             let review =
                 model.CustomizationReview
                 |> Option.filter (fun review ->
+                    let matches id hash trusted = id = review.DefinitionId && hash = review.ConfigHash && not trusted
                     review.ThreadId = threadId
                     && (match model.Client.FindThread threadId with null -> false | thread -> review.Workspace = thread.Workspace)
-                    && (discovery.Definitions |> Seq.exists (fun row -> row.DefinitionId = review.DefinitionId && row.ConfigHash = review.ConfigHash && not row.Trusted)))
+                    && ((discovery.Definitions |> Seq.exists (fun row -> matches row.DefinitionId row.ConfigHash row.Trusted))
+                        || (model.Knowledge |> Option.exists (fun knowledge ->
+                            knowledge.Hooks.Definitions |> Seq.exists (fun row -> matches row.DefinitionId row.ConfigHash row.Trusted)))))
             { model with Customizations = Some discovery; CustomizationsError = None; CustomizationReview = review }
         else
             { model with Customizations = None; CustomizationsError = Some ("读取 Customizations 失败。" + string error); CustomizationReview = None }
@@ -590,21 +593,24 @@ let rec update (msg: Msg) (model: Model) =
             let finish ok success =
                 let next = refreshCustomizations { current with CustomizationReview = None }
                 reportResult ok (if ok then "设置已应用：" + success else "设置失败：" + string error) next, Cmd.none
+            let storeReview definitionId configHash preview =
+                match current.Client.FindThread threadId with
+                | null -> finish false ""
+                | thread ->
+                    let review : SettingsPage.CustomizationReview =
+                        { ThreadId = threadId; Workspace = thread.Workspace; DefinitionId = definitionId
+                          ConfigHash = configHash; Preview = preview }
+                    { current with CustomizationReview = Some review }, Cmd.none
             let describe (row: McpDefinitionInfo) =
                 let mutable preview = ""
                 let ok =
                     if row.Source = McpDefinitionSource.ThreadOverride then
                         current.Client.TryDescribeThreadMcp(threadId, row.Name, row.DefinitionId, &preview, &error)
                     else current.Client.TryDescribeMcpDefinition(threadId, row.DefinitionId, row.ConfigHash, &preview, &error)
-                if ok then
-                    match current.Client.FindThread threadId with
-                    | null -> finish false ""
-                    | thread ->
-                        let review : SettingsPage.CustomizationReview =
-                            { ThreadId = threadId; Workspace = thread.Workspace; DefinitionId = row.DefinitionId
-                              ConfigHash = row.ConfigHash; Preview = preview }
-                        { current with CustomizationReview = Some review }, Cmd.none
-                else finish false ""
+                if ok then storeReview row.DefinitionId row.ConfigHash preview else finish false ""
+            let hasReview definitionId configHash =
+                current.CustomizationReview |> Option.exists (fun review ->
+                    review.ThreadId = threadId && review.DefinitionId = definitionId && review.ConfigHash = configHash)
             match action with
             | SettingsPage.UseSkill id ->
                 if current.Knowledge |> Option.exists (fun catalog -> catalog.Skills |> Seq.exists (fun skill -> skill.Id = id && skill.Applicable)) then
@@ -614,9 +620,7 @@ let rec update (msg: Msg) (model: Model) =
                 finish (current.Client.ReloadCustomizations(threadId, &error)) "已重载 Customizations。"
             | SettingsPage.ReviewMcp row -> describe row
             | SettingsPage.TrustMcp(row, trusted) ->
-                let reviewed = current.CustomizationReview |> Option.exists (fun review ->
-                    review.ThreadId = threadId && review.DefinitionId = row.DefinitionId && review.ConfigHash = row.ConfigHash)
-                if trusted && not reviewed then
+                if trusted && not (hasReview row.DefinitionId row.ConfigHash) then
                     notifyFailure "设置失败：请先查看当前 MCP 启动定义。" current, Cmd.none
                 else
                     let ok =
@@ -628,6 +632,18 @@ let rec update (msg: Msg) (model: Model) =
                 finish (current.Client.SetMcpDefinitionEnabled(threadId, row.DefinitionId, row.ConfigHash, enabled, &error)) "MCP 启用状态将在下一轮生效。"
             | SettingsPage.OverrideMcp(name, value) ->
                 finish (current.Client.SetMcpOverride(threadId, name, value, &error)) "当前对话的 MCP 覆盖将在下一轮生效。"
+            | SettingsPage.ReviewHook hook ->
+                let mutable preview = ""
+                if current.Client.TryDescribeHook(threadId, hook.DefinitionId, hook.ConfigHash, &preview, &error) then
+                    storeReview hook.DefinitionId hook.ConfigHash preview
+                else finish false ""
+            | SettingsPage.TrustHook(hook, trusted) ->
+                if trusted && not (hasReview hook.DefinitionId hook.ConfigHash) then
+                    notifyFailure "设置失败：请先查看当前 Hook 定义。" current, Cmd.none
+                else finish (current.Client.SetHookTrust(threadId, hook.DefinitionId, hook.ConfigHash, trusted, &error))
+                         (if trusted then "Hook 定义已信任。" else "Hook 信任已撤销，新调用已阻止。")
+            | SettingsPage.OverrideHook(name, value) ->
+                finish (current.Client.SetHookOverride(threadId, name, value, &error)) "当前对话的 Hook 覆盖将在下一轮生效。"
             | SettingsPage.EditMcpCredential(row, variable) ->
                 current, Cmd.ofEffect (fun dispatch ->
                     match activeMainWindow () with
@@ -4024,6 +4040,9 @@ let view (model: Model) dispatch =
         | SettingsPage.OverrideMcp _
         | SettingsPage.EditMcpCredential _
         | SettingsPage.ForgetMcpCredential _
+        | SettingsPage.ReviewHook _
+        | SettingsPage.TrustHook _
+        | SettingsPage.OverrideHook _
         | SettingsPage.OpenCustomizationsDirectory _ -> dispatch (CustomizationAction action)
 
     let shell =

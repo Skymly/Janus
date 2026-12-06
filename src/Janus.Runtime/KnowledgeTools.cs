@@ -48,7 +48,10 @@ public sealed partial class WorkspaceTools
     }
 
     [Description("Persist a user-requested preference or project lesson as a Markdown Memory note. Scope is global or workspace. Requires separate approval; name excludes .md. Do not store credentials. Use the version returned by ReadMemory when replacing a note.")]
-    public async Task<string> WriteMemoryAsync(string scope, string name, string contents, string? expectedVersion = null)
+    public Task<string> WriteMemoryAsync(string scope, string name, string contents, string? expectedVersion = null) =>
+        WriteMemoryCoreAsync(scope, name, contents, expectedVersion);
+
+    private async Task<string> WriteMemoryCoreAsync(string scope, string name, string contents, string? expectedVersion, string? sourceHook = null)
     {
         try
         {
@@ -56,29 +59,40 @@ public sealed partial class WorkspaceTools
             _ = Access;
             if (scope is not ("global" or "workspace") || !CustomizationText.ValidMemoryName(name))
                 throw new InvalidOperationException("Use global or workspace scope and a simple Memory name without .md.");
-            if (Safe(name) != name || !CustomizationText.MayStoreMemory(name)) throw new InvalidOperationException("Memory names cannot contain credential material.");
-            if (!CustomizationText.MayStoreMemory(contents) || _mcp.Any(client => client.ContainsSecret(contents)) ||
-                _request.Model?.ApiKey is { Length: >= 8 } key && contents.Contains(key, StringComparison.Ordinal))
+            if (Safe(name) != name || !MayStoreCustomizationText(name)) throw new InvalidOperationException("Memory names cannot contain credential material.");
+            if (!MayStoreCustomizationText(contents))
                 throw new InvalidOperationException("Memory text exceeds its limit or contains credential material.");
+            if (sourceHook is not null && TryFindExistingMemory(scope + "/" + name) is { } existing)
+            {
+                if (existing.Text != contents) throw new InvalidOperationException("Extracted Memory cannot replace an existing note.");
+                return JsonSerializer.Serialize(new { existing.Id, existing.Version, alreadyStored = true });
+            }
             var approvalId = Guid.NewGuid().ToString("N");
             var hash = CustomizationText.Hash(contents);
-            var metadata = new { scope, name, characters = contents.Length, version = hash };
+            var metadata = new { scope, name, characters = contents.Length, version = hash, sourceHook };
             var approval = new ApprovalContext(ApprovalKind.WriteMemory,
-                $"Write {scope} Memory '{Safe(name)}' ({contents.Length} characters; version {hash[..12]})", _request.Workspace,
+                $"{(sourceHook is null ? "Write" : "Save BeforeCompact")} {scope} Memory '{Safe(name)}' ({contents.Length} characters; version {hash[..12]})", _request.Workspace,
                 Path: Safe(scope + "/" + name), Arguments: Safe(JsonSerializer.Serialize(metadata)));
             var (allowed, denial) = await ApproveAsync(approval, approvalId);
             if (!allowed)
             {
+                _toolOutcome = ToolOutcome.Declined;
                 await Observe("WriteMemory", metadata, CommandExecutionStatus.Declined, "Memory write declined.");
                 return CustomizationText.JsonError(Safe(denial ?? "Memory write declined."));
             }
             _cancellationToken.ThrowIfCancellationRequested();
             var result = Access.WriteMemory(scope, name, contents, expectedVersion, _cancellationToken);
             _loadedMemory.Remove(result.Id);
-            await Observe("WriteMemory", new { result.Id, result.Scope, result.Version, result.Characters }, CommandExecutionStatus.Completed, "Wrote Memory " + result.Id + ".");
+            await Observe("WriteMemory", new { result.Id, result.Scope, result.Version, result.Characters, sourceHook }, CommandExecutionStatus.Completed, "Wrote Memory " + result.Id + ".");
             return JsonSerializer.Serialize(result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { return await Failure("WriteMemory", scope is "global" or "workspace" ? scope : "", ex); }
+    }
+
+    private KnowledgeDocument? TryFindExistingMemory(string id)
+    {
+        try { return Access.ReadMemory(id); }
+        catch (InvalidOperationException) { return null; }
     }
 
     [Description("Load Rules matching a workspace file before operating on it. ReadFile and WriteFile apply these automatically; use this before commands that access known files.")]
@@ -163,11 +177,17 @@ public sealed partial class WorkspaceTools
         return text;
     }
 
+    private bool MayStoreCustomizationText(string text) => CustomizationText.MayStoreMemory(text) &&
+        !_request.Customizations.Hooks.Any(hook => hook.ContainsSecret(text)) &&
+        !_mcp.Any(client => client.ContainsSecret(text)) &&
+        !(_request.Model?.ApiKey is { Length: >= 8 } key && text.Contains(key, StringComparison.Ordinal));
+
     private Task Observe(string operation, object metadata, CommandExecutionStatus status, string summary) =>
         _emit(new CustomizationEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N"), operation, Safe(JsonSerializer.Serialize(metadata)), status, Safe(summary)));
 
     private async Task<string> Failure(string operation, string target, Exception exception)
     {
+        _toolOutcome = ToolOutcome.Failed;
         var message = exception is InvalidOperationException ? Safe(exception.Message) : "Customization is unavailable, invalid, or outside its scope.";
         await Observe(operation, new { target = CustomizationText.Limit(Safe(target), 80, out _) }, CommandExecutionStatus.Failed, message);
         return CustomizationText.JsonError(message);

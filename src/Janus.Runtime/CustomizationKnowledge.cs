@@ -17,6 +17,7 @@ public sealed record KnowledgeDiscovery(ImmutableArray<SkillInfo> Skills, Immuta
     public static KnowledgeDiscovery Empty { get; } = new([], [], [], []);
     public bool RuntimeSupported { get; init; }
     public bool IndexTruncated { get; init; }
+    public HookDiscovery Hooks { get; init; } = HookDiscovery.Empty;
 }
 
 public sealed record KnowledgeDocument(string Id, KnowledgeScope Scope, string Version, string Text);
@@ -38,6 +39,7 @@ public sealed record CustomizationSnapshot(string IndexText, ICustomizationAcces
 {
     public static CustomizationSnapshot Empty { get; } = new("", null);
     public string? RequestedSkill { get; init; }
+    internal ImmutableArray<TurnHook> Hooks { get; init; } = [];
 }
 
 internal static class SkillCommand

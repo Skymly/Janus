@@ -5,7 +5,8 @@ public enum ApprovalKind
     WriteFile,
     RunCommand,
     McpTool,
-    WriteMemory
+    WriteMemory,
+    RunHook
 }
 
 public enum ApprovalOutcomeStatus

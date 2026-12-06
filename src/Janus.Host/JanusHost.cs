@@ -18,6 +18,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     private readonly TurnDirector _turns;
     private readonly ThreadMcpDefinitions _mcpDefinitions;
     private readonly ScopedMcpRegistry _scopedMcp;
+    private readonly HookRegistry _hooks;
     private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
     private int _disposed;
@@ -41,6 +42,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _models = new HostModelCatalog(providers);
         _mcpDefinitions = new ThreadMcpDefinitions(dataDirectory);
         _scopedMcp = new ScopedMcpRegistry(_dataDirectory, _mcpDefinitions, startMcp);
+        _hooks = new HookRegistry(_dataDirectory);
         var entries = _rollout.ReadAllStamped();
         foreach (var entry in entries)
         {
@@ -66,7 +68,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 }
             }
         }
-        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp);
+        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);
@@ -202,6 +204,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             }
 
             if (!_scopedMcp.ForkOverrides(threadId, id, out error)) return null;
+            if (!_hooks.ForkOverrides(threadId, id, out error)) return null;
             Apply(forked);
             error = null;
             forkedThreadId = id;
@@ -809,11 +812,34 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     {
         var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
         if (thread is null) { discovery = KnowledgeDiscovery.Empty; error = "Thread not found."; return false; }
-        var workspace = string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
-        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull).Discovery;
+        var workspace = CustomizationsWorkspace(thread);
+        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull).Discovery
+            with { Hooks = _hooks.Discover(thread, workspace) };
         error = null;
         return true;
     }
+
+    public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error)
+    {
+        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
+        if (thread is null) { preview = ""; error = "Thread not found."; return false; }
+        return _hooks.Describe(CustomizationsWorkspace(thread), definitionId, configHash, out preview, out error);
+    }
+
+    public bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _hooks.SetTrust(CustomizationsWorkspace(thread), definitionId, configHash, trusted, out failure), out error);
+
+    public bool SetHookOverride(string threadId, string name, HookOverride value, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _hooks.SetOverride(thread.Id, CustomizationsWorkspace(thread), name, value, out failure), out error);
+
+    public bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _hooks.ChangeCredential(CustomizationsWorkspace(thread), definitionId, configHash, variable, secret, out failure), out error);
+
+    private static string CustomizationsWorkspace(AhpThread thread) =>
+        string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
 
     public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
         ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
@@ -850,12 +876,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         if (thread is null) { error = "Thread not found."; return false; }
         try
         {
-            var root = workspace ? (string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace) : _dataDirectory;
+            var root = workspace ? CustomizationsWorkspace(thread) : _dataDirectory;
             var directory = Janus.Runtime.WorkspacePath.Resolve(root, workspace ? ".janus" : "customizations");
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "mcp"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "rules"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "skills"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "memory"))));
+            Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "hooks"))));
             path = directory;
             error = null;
             return true;

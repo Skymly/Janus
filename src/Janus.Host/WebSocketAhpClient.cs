@@ -284,6 +284,24 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         return ok;
     }
 
+    public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error)
+    {
+        var result = SendRequest(AhpMethods.HookDescribe, new { threadId, definitionId, configHash });
+        var ok = ReadOk(result, out error);
+        preview = ok ? result?["preview"]?.GetValue<string>() ?? "" : "";
+        return ok;
+    }
+
+    public bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.HookSetTrust, new { threadId, definitionId, configHash, trusted }), out error);
+
+    public bool SetHookOverride(string threadId, string name, HookOverride value, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.HookSetOverride, new { threadId, name, value = value.ToString() }), out error);
+
+    public bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
+        ReadOk(SendRequest(secret is null ? AhpMethods.HookCredentialForget : AhpMethods.HookCredentialSave,
+            new { threadId, definitionId, configHash, variable, secret }), out error);
+
     public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
         ReadOk(SendRequest(AhpMethods.McpDefinitionSetTrust, new { threadId, definitionId, configHash, trusted }), out error);
 

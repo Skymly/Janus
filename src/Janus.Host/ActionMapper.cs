@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Janus.Ahp;
 using Microsoft.FSharp.Collections;
 using Janus.Runtime;
@@ -51,6 +52,7 @@ internal static class ActionMapper
                 ApprovalStatus.Pending)),
         CustomizationEvent customization => AhpAction.NewItemUpserted(customization.ThreadId, customization.TurnId,
             Item.NewToolCall(customization.ItemId, "customizations", customization.Operation, customization.Metadata, ToAhp(customization.Status), customization.Summary)),
+        HookRunEvent hook => ProjectHook(hook),
         ToolCallEvent call => AhpAction.NewItemUpserted(
             call.ThreadId,
             call.TurnId,
@@ -91,6 +93,32 @@ internal static class ActionMapper
             Item.NewCompaction(compaction.ItemId, compaction.Summary, compaction.CompactedThroughTurnId)),
         _ => null
     };
+
+    private static AhpAction ProjectHook(HookRunEvent hook)
+    {
+        var status = hook.Outcome switch
+        {
+            HookOutcome.Running => AhpCommandStatus.Running,
+            HookOutcome.Completed => AhpCommandStatus.Completed,
+            HookOutcome.Blocked or HookOutcome.Declined or HookOutcome.Revoked => AhpCommandStatus.Declined,
+            _ => AhpCommandStatus.Failed
+        };
+        var summary = hook.Outcome switch
+        {
+            HookOutcome.Running => "Hook is running.",
+            HookOutcome.Completed => "Hook completed.",
+            HookOutcome.Blocked => "Hook blocked the operation.",
+            HookOutcome.TimedOut => "Hook timed out.",
+            HookOutcome.OutputLimitExceeded => "Hook exceeded its output limit.",
+            HookOutcome.Declined => "Hook approval declined.",
+            HookOutcome.Revoked => "Hook trust was revoked.",
+            HookOutcome.Cancelled => "Hook cancelled.",
+            _ => hook.ExitCode is int code ? $"Hook exited with code {code}." : "Hook could not run."
+        };
+        var metadata = JsonSerializer.Serialize(new { hook.DefinitionId, hook.Stage, hook.Tool, hook.Outcome, hook.ExitCode }, AhpJson.Options);
+        return AhpAction.NewItemUpserted(hook.ThreadId, hook.TurnId,
+            Item.NewToolCall(hook.ItemId, HookRunEvent.ItemServer, hook.Name, metadata, status, hook.Stage + " · " + summary));
+    }
 
     internal static AhpDecision ToAhp(Janus.Runtime.ApprovalDecision decision) => decision switch
     {

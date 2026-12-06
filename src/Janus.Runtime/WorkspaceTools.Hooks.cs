@@ -1,0 +1,182 @@
+using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Extensions.AI;
+
+namespace Janus.Runtime;
+
+public sealed partial class WorkspaceTools
+{
+    private const int MaxExtractedNotes = 4;
+    private const int CompactionExcerptTokens = 2048;
+    private static readonly JsonSerializerOptions HookJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false
+    };
+
+    private enum ToolOutcome { Completed, Skipped, Declined, Failed }
+    private ToolOutcome _toolOutcome;
+
+    private sealed record HookPayload(string Stage, string? Tool = null, string? Path = null, string? Outcome = null,
+        string? Compaction = null, IReadOnlyList<Excerpt>? Messages = null);
+    private sealed record Excerpt(string Role, string Text);
+    private sealed record MemoryCandidate(string Scope, string Name, string Contents);
+    private sealed record MemoryOutput(MemoryCandidate[] Memories);
+
+    private bool HooksAllowed => _request.Mode.Name == "cowork" ||
+        _request.Mode.Name == "coding" && (_request.WorkMode ?? WorkModes.Default).AllowRunCommand;
+
+    internal bool HasHook(HookStage stage) => HooksAllowed && _request.Customizations.Hooks.Any(hook => hook.Stage == stage);
+
+    internal Task<bool> RunLifecycleHookAsync(HookStage stage) => RunHooksAsync(stage, new(stage.ToString()));
+
+    internal Task BeforeCompactAsync(string kind, IEnumerable<ChatMessage> messages)
+    {
+        if (!HasHook(HookStage.BeforeCompact)) return Task.CompletedTask;
+
+        var excerpts = new Stack<Excerpt>();
+        var budget = CompactionExcerptTokens;
+        foreach (var message in messages.Reverse())
+        {
+            if (excerpts.Count == 12 || budget <= 0) break;
+            var text = message.Text;
+            if (string.IsNullOrWhiteSpace(text) || !MayStoreCustomizationText(text)) continue;
+            text = CustomizationText.Limit(text, Math.Min(budget, CompactionExcerptTokens / 2), out _);
+            excerpts.Push(new(message.Role == ChatRole.User ? "user" : "assistant", text));
+            budget -= CustomizationText.Tokens(text);
+        }
+        return RunHooksAsync(HookStage.BeforeCompact, new(HookStage.BeforeCompact.ToString(), Compaction: kind, Messages: excerpts.ToArray()));
+    }
+
+    internal async ValueTask<object?> InvokeToolAsync(IReadOnlyDictionary<string, AIFunction> functions, FunctionCallContent call)
+    {
+        if (!functions.TryGetValue(call.Name, out var function)) return $"Error calling {call.Name}: Unknown function.";
+        if (call.Exception is not null && function is McpFunction) return McpFunction.Error("Invalid MCP tool arguments.");
+
+        var path = HasHook(HookStage.PreToolUse) || HasHook(HookStage.PostToolUse) ? HookPath(call) : null;
+        if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
+            return "Tool call blocked by a PreToolUse Hook.";
+
+        object? result;
+        _toolOutcome = ToolOutcome.Completed;
+        try
+        {
+            if (call.Exception is not null) throw call.Exception;
+            var arguments = call.Arguments is null ? new AIFunctionArguments() : new AIFunctionArguments(call.Arguments);
+            result = await function.InvokeAsync(arguments, _cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
+        {
+            _toolOutcome = ToolOutcome.Failed;
+            result = $"Error calling {call.Name}: {ex.Message}";
+        }
+
+        if (call.Exception is null)
+            await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, _toolOutcome.ToString()));
+        return result;
+    }
+
+    private async Task<bool> RunHooksAsync(HookStage stage, HookPayload payload)
+    {
+        if (!HasHook(stage)) return true;
+        var remainingNotes = MaxExtractedNotes;
+        var safeTool = SafeHookField(payload.Tool);
+        var input = JsonSerializer.SerializeToUtf8Bytes(payload with { Tool = safeTool }, HookJson);
+        foreach (var hook in _request.Customizations.Hooks)
+        {
+            if (hook.Stage != stage || hook.Tool is not null && hook.Tool != payload.Tool) continue;
+            _cancellationToken.ThrowIfCancellationRequested();
+            var itemId = HookRunEvent.ItemPrefix + Guid.NewGuid().ToString("N");
+            var name = SafeHookField(hook.Name) ?? "Hook";
+            Task Publish(HookOutcome outcome, int? exitCode = null) => _emit(new HookRunEvent(_request.ThreadId, _request.TurnId,
+                itemId, hook.DefinitionId, name, stage, safeTool, outcome, exitCode));
+
+            if (!hook.IsTrusted())
+            {
+                await Publish(HookOutcome.Revoked);
+                continue;
+            }
+
+            var approval = new ApprovalContext(ApprovalKind.RunHook, $"Run Hook '{name}' ({stage}, {hook.DefinitionId[..12]})", _request.Workspace);
+            var (allowed, _) = await ApproveAsync(approval, itemId + ":approval");
+            if (!allowed)
+            {
+                await Publish(HookOutcome.Declined);
+                continue;
+            }
+
+            HookResult result;
+            try
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                using var process = hook.Start(_cancellationToken);
+                if (process is null) result = new(HookOutcome.Revoked);
+                else
+                {
+                    await Publish(HookOutcome.Running);
+                    var timeout = Math.Min(hook.TimeoutMs ?? HookProcess.DefaultTimeoutMs, _limits.CommandTimeoutMs);
+                    var output = Math.Min(hook.OutputChars ?? _limits.CommandOutputChars, _limits.CommandOutputChars);
+                    result = await HookProcess.RunAsync(process, stage, input, timeout, output, _cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
+            {
+                await Publish(HookOutcome.Cancelled);
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException or ArgumentException or NotSupportedException)
+            {
+                result = new(HookOutcome.Failed);
+            }
+
+            await Publish(result.Outcome, result.ExitCode);
+            if (result.Outcome == HookOutcome.Blocked) return false;
+            if (result.Output is { } outputText && remainingNotes > 0 && _request.Customizations.Access is not null)
+                remainingNotes -= await PersistHookMemoryAsync(hook.DefinitionId, outputText, remainingNotes);
+        }
+        return true;
+    }
+
+    private async Task<int> PersistHookMemoryAsync(string definitionId, string output, int remaining)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return 0;
+        MemoryCandidate[] candidates;
+        try
+        {
+            candidates = JsonSerializer.Deserialize<MemoryOutput>(output, HookJson)?.Memories ?? throw new JsonException();
+            if (candidates.Length > remaining || candidates.Any(candidate => candidate is null || candidate.Scope is null ||
+                candidate.Name is null || string.IsNullOrWhiteSpace(candidate.Contents))) throw new JsonException();
+        }
+        catch (JsonException)
+        {
+            await Observe("ExtractMemory", new { definitionId }, CommandExecutionStatus.Failed, "Invalid BeforeCompact Memory output.");
+            return 0;
+        }
+
+        foreach (var candidate in candidates)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            await WriteMemoryCoreAsync(candidate.Scope, candidate.Name, candidate.Contents, expectedVersion: null, sourceHook: definitionId);
+        }
+        return candidates.Length;
+    }
+
+    private string? HookPath(FunctionCallContent call)
+    {
+        if (call.Name is not ("ReadFile" or "WriteFile" or "LoadPathRules") ||
+            call.Arguments?.TryGetValue("path", out var value) != true) return null;
+        var path = value switch { string text => text, JsonElement { ValueKind: JsonValueKind.String } json => json.GetString(), _ => null };
+        if (path is null) return null;
+        try
+        {
+            var full = WorkspacePath.Resolve(_request.Workspace, path);
+            return SafeHookField(Path.GetRelativePath(WorkspacePath.CanonicalDirectory(_request.Workspace), full).Replace('\\', '/'));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    private string? SafeHookField(string? text) => text is { Length: <= 512 } && MayStoreCustomizationText(text) ? text : null;
+}

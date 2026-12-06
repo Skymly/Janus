@@ -75,6 +75,28 @@ internal sealed class ResolvedMcpCredentials(IReadOnlyDictionary<string, string>
 
 internal sealed class McpCredentialStore(string dataDirectory)
 {
+    private readonly CustomizationCredentialStore _store = new(dataDirectory, "Mcp");
+
+    internal ImmutableArray<McpCredentialInfo> Describe(McpDefinition definition) => definition.Credentials
+        .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+        .Select(pair =>
+        {
+            var identity = Identity(definition);
+            return new McpCredentialInfo(pair.Key, pair.Value.Local, pair.Value.Env,
+                _store.Read(identity, pair.Key, pair.Value) is not null, _store.ReadLocal(identity, pair.Key, pair.Value) is not null);
+        }).ToImmutableArray();
+
+    internal bool TryResolve(McpDefinition definition, out ResolvedMcpCredentials credentials) => _store.TryResolve(Identity(definition), out credentials);
+    internal bool Save(McpDefinition definition, string variable, string secret, out string? error) => _store.Save(Identity(definition), variable, secret, out error);
+    internal bool Forget(McpDefinition definition, string variable, out string? error) => _store.Forget(Identity(definition), variable, out error);
+
+    private static CredentialBindings Identity(McpDefinition definition) => new(definition.Info.DefinitionId, definition.Info.ConfigHash, definition.Credentials);
+}
+
+internal sealed record CredentialBindings(string DefinitionId, string ConfigHash, IReadOnlyDictionary<string, McpCredentialReference> References);
+
+internal sealed class CustomizationCredentialStore(string dataDirectory, string kind)
+{
     private static bool ValidSecret(string? value) => value is { Length: > 0 and <= 16 * 1024 } && !value.Contains('\0');
     internal static bool ValidVariable(string name) => name.Length is > 0 and <= 128 &&
         (char.IsAsciiLetter(name[0]) || name[0] == '_') && name.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
@@ -85,15 +107,10 @@ internal sealed class McpCredentialStore(string dataDirectory)
             reference.Local.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.')) &&
         (reference.Env is null || ValidVariable(reference.Env));
 
-    internal ImmutableArray<McpCredentialInfo> Describe(McpDefinition definition) => definition.Credentials
-        .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-        .Select(pair => new McpCredentialInfo(pair.Key, pair.Value.Local, pair.Value.Env,
-            Read(definition, pair.Key, pair.Value) is not null, ReadLocal(definition, pair.Key, pair.Value) is not null)).ToImmutableArray();
-
-    internal bool TryResolve(McpDefinition definition, out ResolvedMcpCredentials credentials)
+    internal bool TryResolve(CredentialBindings definition, out ResolvedMcpCredentials credentials)
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (variable, reference) in definition.Credentials)
+        foreach (var (variable, reference) in definition.References)
         {
             var value = Read(definition, variable, reference);
             if (value is null) { credentials = ResolvedMcpCredentials.Empty; return false; }
@@ -103,11 +120,11 @@ internal sealed class McpCredentialStore(string dataDirectory)
         return true;
     }
 
-    internal bool Save(McpDefinition definition, string variable, string secret, out string? error)
+    internal bool Save(CredentialBindings definition, string variable, string secret, out string? error)
     {
-        if (!definition.Credentials.TryGetValue(variable, out var reference) || reference.Local is null)
+        if (!definition.References.TryGetValue(variable, out var reference) || reference.Local is null)
         {
-            error = "This MCP variable has no local credential reference.";
+            error = $"This {Label} variable has no local credential reference.";
             return false;
         }
         try
@@ -116,27 +133,27 @@ internal sealed class McpCredentialStore(string dataDirectory)
         }
         catch (Exception ex) when (Unavailable(ex))
         {
-            error = "Could not securely save MCP credential.";
+            error = $"Could not securely save {Label} credential.";
             return false;
         }
     }
 
-    internal bool Forget(McpDefinition definition, string variable, out string? error)
+    internal bool Forget(CredentialBindings definition, string variable, out string? error)
     {
-        if (!definition.Credentials.TryGetValue(variable, out var reference) || reference.Local is null)
+        if (!definition.References.TryGetValue(variable, out var reference) || reference.Local is null)
         {
-            error = "This MCP variable has no local credential reference.";
+            error = $"This {Label} variable has no local credential reference.";
             return false;
         }
         try { return PilotKeyStore.TryForgetProtected(PathFor(definition, variable, reference), out error); }
-        catch (Exception ex) when (Unavailable(ex)) { error = "Could not remove MCP credential."; return false; }
+        catch (Exception ex) when (Unavailable(ex)) { error = $"Could not remove {Label} credential."; return false; }
     }
 
-    private string? Read(McpDefinition definition, string variable, McpCredentialReference reference) =>
+    internal string? Read(CredentialBindings definition, string variable, McpCredentialReference reference) =>
         ReadLocal(definition, variable, reference) ??
         (reference.Env is null ? null : Environment.GetEnvironmentVariable(reference.Env) is { Length: > 0 } value && !value.Contains('\0') ? value : null);
 
-    private string? ReadLocal(McpDefinition definition, string variable, McpCredentialReference reference)
+    internal string? ReadLocal(CredentialBindings definition, string variable, McpCredentialReference reference)
     {
         if (reference.Local is null || !OperatingSystem.IsWindows()) return null;
         try
@@ -148,16 +165,18 @@ internal sealed class McpCredentialStore(string dataDirectory)
         catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
 
-    private string PathFor(McpDefinition definition, string variable, McpCredentialReference reference)
+    private string PathFor(CredentialBindings definition, string variable, McpCredentialReference reference)
     {
-        var slot = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { definition.Info.DefinitionId, variable, reference.Local! })));
-        return Janus.Runtime.WorkspacePath.Resolve(dataDirectory, "credentials/mcp/" + slot + ".bin");
+        var slot = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { definition.DefinitionId, variable, reference.Local! })));
+        return Janus.Runtime.WorkspacePath.Resolve(dataDirectory, $"credentials/{kind.ToLowerInvariant()}/{slot}.bin");
     }
 
     // Bind secrets to the reviewed executable configuration as well as the reference and target variable.
-    private static byte[] Entropy(McpDefinition definition, string variable, McpCredentialReference reference) =>
-        Encoding.UTF8.GetBytes("Janus.McpCredential/v1/" + JsonSerializer.Serialize(new[]
-        { definition.Info.DefinitionId, definition.Info.ConfigHash, variable, reference.Local! }));
+    private byte[] Entropy(CredentialBindings definition, string variable, McpCredentialReference reference) =>
+        Encoding.UTF8.GetBytes($"Janus.{kind}Credential/v1/" + JsonSerializer.Serialize(new[]
+        { definition.DefinitionId, definition.ConfigHash, variable, reference.Local! }));
+
+    private string Label => kind == "Mcp" ? "MCP" : kind;
 
     private static bool Unavailable(Exception ex) => ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException;
 }

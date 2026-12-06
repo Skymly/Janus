@@ -10,10 +10,13 @@ public static class ModelContext
     public static (List<ChatMessage> Messages, CompactionEvent? Compaction) Build(
         TurnRequest request,
         string? summaryOverride = null,
-        CompactSettings? compact = null)
+        CompactSettings? compact = null) => Build(request, summaryOverride, compact ?? CompactSettings.FromEnvironment(), null);
+
+    internal static (List<ChatMessage> Messages, CompactionEvent? Compaction) Build(
+        TurnRequest request, string? summaryOverride, CompactSettings compact, List<ChatMessage>? dialogue)
     {
-        compact ??= CompactSettings.FromEnvironment();
-        var prefix = PrefixMessages(request);
+        dialogue?.Clear();
+        var prefix = PrefixMessages(request, dialogue);
         var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
         CompactionEvent? compaction = null;
         var summary = compact.Summary ?? summaryOverride;
@@ -63,7 +66,9 @@ public static class ModelContext
         return [new ChatMessage(ChatRole.User, SummarizeMarker + "\n" + body)];
     }
 
-    public static List<ChatMessage> PrefixMessages(TurnRequest request)
+    public static List<ChatMessage> PrefixMessages(TurnRequest request) => PrefixMessages(request, null);
+
+    private static List<ChatMessage> PrefixMessages(TurnRequest request, List<ChatMessage>? dialogue)
     {
         var history = request.Prior;
         var lastCompact = -1;
@@ -87,6 +92,7 @@ public static class ModelContext
             if (mapped is not null)
             {
                 messages.Add(mapped);
+                if (history[i] is UserMessageHistory or AgentMessageHistory) dialogue?.Add(mapped);
             }
         }
 

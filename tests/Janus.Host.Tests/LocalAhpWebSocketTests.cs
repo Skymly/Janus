@@ -14,6 +14,54 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task HookTrustCredentialsAndExecutionRoundTripWithoutPublishingLaunchData()
+    {
+        using var files = new KnowledgeFixture();
+        const string secret = "PRIVATE-HOOK-CREDENTIAL-TEST";
+        var variable = "JANUS_TEST_HOOK_" + Guid.NewGuid().ToString("N");
+        HookTestFiles.Add(files, "verify", HookStage.BeforeTurnStart,
+            $"if ($env:HOOK_TOKEN -ne '{secret}' -or [Environment]::GetEnvironmentVariable('{variable}')) {{ exit 3 }}\n[Console]::Out.Write($env:HOOK_TOKEN)",
+            "PRIVATE-HOOK-ARG", credentials: new { HOOK_TOKEN = new { local = "verify", env = variable } });
+        var port = FreePort();
+        Environment.SetEnvironmentVariable(variable, secret);
+        try
+        {
+            await using var owner = await LocalAhp.ListenAsync(files.Data, new CodingLiteTurnEngine(new HookTurnTests.HookModel()), port);
+            var thread = owner.Client.CreateThread("Hooks", files.Workspace);
+            await using var attached = await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port);
+            var client = attached.Client;
+            var notices = new ConcurrentQueue<string>();
+            client.ActionApplied += (_, action) => notices.Enqueue(System.Text.Json.JsonSerializer.Serialize(Codec.toDto(action)));
+            Assert.True(client.TryDiscoverKnowledge(thread, out var discovery, out var error), error);
+            var hook = Assert.Single(discovery.Hooks.Definitions);
+            Assert.False(hook.Trusted);
+            Assert.True(client.TryDescribeHook(thread, hook.DefinitionId, hook.ConfigHash, out var preview, out error), error);
+            Assert.Contains("PRIVATE-HOOK-ARG", preview);
+            Assert.DoesNotContain(secret, preview);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.True(client.ChangeHookCredential(thread, hook.DefinitionId, hook.ConfigHash, "HOOK_TOKEN", secret, out error), error);
+                Environment.SetEnvironmentVariable(variable, "different-fallback-value");
+            }
+            Assert.True(client.SetHookTrust(thread, hook.DefinitionId, hook.ConfigHash, true, out error), error);
+            Assert.True(client.SetHookOverride(thread, hook.Name, HookOverride.Enable, out error), error);
+            Assert.True(client.SetThreadApprovalPolicy(thread, "bypass", out error), error);
+            Assert.True(client.TryStartTurn(thread, "verify", out error), error);
+            await WaitFor(() => client.FindThread(thread)!.Turns.Any(turn => turn.Status.IsCompleted));
+            var item = Assert.Single(HookTurnTests.HookItems(client.FindThread(thread)!.Turns.Single()));
+            Assert.Equal("Completed", HookTurnTests.Outcome(item));
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.True(client.ChangeHookCredential(thread, hook.DefinitionId, hook.ConfigHash, "HOOK_TOKEN", null, out error), error);
+                Assert.Empty(Directory.GetFiles(Path.Combine(files.Data, "credentials/hook"), "*.bin"));
+            }
+            Assert.All(notices, notice => Assert.DoesNotContain("PRIVATE-HOOK-", notice));
+            Assert.DoesNotContain("PRIVATE-HOOK-", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(client.Snapshot)));
+        }
+        finally { Environment.SetEnvironmentVariable(variable, null); }
+    }
+
+    [Fact]
     public async Task KnowledgeDiscoveryRoundTripsMetadataOnlyOverAuthenticatedWebSocket()
     {
         var (data, workspace, port) = NewEndpoint("ws-knowledge");

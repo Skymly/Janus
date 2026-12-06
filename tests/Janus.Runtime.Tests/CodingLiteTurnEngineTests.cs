@@ -362,7 +362,7 @@ public class CodingLiteTurnEngineTests
         var result = new ChatMessage(ChatRole.Tool, [new FunctionResultContent("a", new string('x', 6000))]);
 
         var messages = new List<ChatMessage> { system, prompt, call, result, steer };
-        Assert.NotNull(LoopCompaction.Trim(messages, prompt, 80));
+        messages = Assert.IsType<LoopCompaction.TrimPlan>(LoopCompaction.PlanTrim(messages, prompt, 80)).Kept;
         Assert.Equal(4, messages.Count);
         Assert.Same(system, messages[0]);
         Assert.Same(prompt, messages[1]);
@@ -374,12 +374,12 @@ public class CodingLiteTurnEngineTests
         Assert.Same(steer, messages[3]);
 
         messages = [system, prompt, call, result, steer];
-        Assert.NotNull(LoopCompaction.Trim(messages, prompt, 0));
+        messages = Assert.IsType<LoopCompaction.TrimPlan>(LoopCompaction.PlanTrim(messages, prompt, 0)).Kept;
         Assert.Equal(new[] { system, prompt, steer }, messages);
-        Assert.Null(LoopCompaction.Trim(messages, prompt, 0));
+        Assert.Null(LoopCompaction.PlanTrim(messages, prompt, 0));
 
         messages = [system, call, result, prompt, steer];
-        Assert.NotNull(LoopCompaction.Trim(messages, prompt, 80));
+        messages = Assert.IsType<LoopCompaction.TrimPlan>(LoopCompaction.PlanTrim(messages, prompt, 80)).Kept;
         Assert.Equal(new[] { system, prompt, steer }, messages);
     }
 

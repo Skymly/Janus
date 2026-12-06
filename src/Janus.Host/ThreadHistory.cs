@@ -36,6 +36,7 @@ internal static class ThreadHistory
         Item.Reasoning reasoning => HistoryItem.Reasoning(turnId, reasoning.text),
         Item.CommandExecution command => HistoryItem.Command(turnId, command.command + " " + command.output),
         Item.FileChange change => HistoryItem.FileChange(turnId, change.path + " " + change.patch),
+        Item.ToolCall call when call.server == HookRunEvent.ItemServer && call.id.StartsWith(HookRunEvent.ItemPrefix, StringComparison.Ordinal) => null,
         Item.ToolCall call => HistoryItem.ToolCall(turnId, call.name + " " + call.arguments),
         Item.Plan plan => HistoryItem.Plan(turnId, plan.title),
         Item.Compaction compaction => HistoryItem.Compaction(turnId, compaction.summary, compaction.compactedThroughTurnId),

@@ -12,6 +12,42 @@ namespace Janus.Protocols.Acp.Tests;
 public class AcpAgentPipeTests
 {
     [Fact]
+    public async Task HookCompletionUpdatesItsOriginalToolCall()
+    {
+        await using var fixture = await AcpPipeFixture.StartAsync(engine: new HookEventEngine());
+        await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
+        var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
+        var sessionId = created["sessionId"]!.GetValue<string>();
+        var prompt = fixture.RequestAsync("session/prompt", new { sessionId, prompt = new[] { new { type = "text", text = "check" } } });
+        var first = await fixture.WaitForAsync(message => Update(message)?["status"]?.GetValue<string>() == "in_progress");
+        var final = await fixture.WaitForAsync(message => Update(message)?["status"]?.GetValue<string>() == "completed");
+        Assert.Equal("tool_call", Update(first)!["sessionUpdate"]!.GetValue<string>());
+        Assert.Equal("tool_call_update", Update(final)!["sessionUpdate"]!.GetValue<string>());
+        Assert.Equal(HookRunEvent.ItemPrefix + "fixture", Update(final)!["toolCallId"]!.GetValue<string>());
+        Assert.Equal("end_turn", (await prompt)["stopReason"]!.GetValue<string>());
+
+        static JsonNode? Update(JsonObject message)
+        {
+            var update = message["params"]?["update"];
+            return update?["toolCallId"]?.GetValue<string>() == HookRunEvent.ItemPrefix + "fixture" ? update : null;
+        }
+    }
+
+    private sealed class HookEventEngine : ITurnEngine
+    {
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals, SteerMailbox mailbox,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var hook = new HookRunEvent(request.ThreadId, request.TurnId, HookRunEvent.ItemPrefix + "fixture", "definition", "check",
+                HookStage.BeforeTurnStart, null, HookOutcome.Running);
+            yield return hook;
+            yield return hook with { Outcome = HookOutcome.Completed, ExitCode = 0 };
+            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            await Task.CompletedTask;
+        }
+    }
+
+    [Fact]
     public async Task InitializeDeclaresProtocolV1TextOnlyAndLoadSession()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();

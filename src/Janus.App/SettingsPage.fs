@@ -45,6 +45,9 @@ type Action =
     | OpenCustomizationsDirectory of workspace: bool
     | EditMcpCredential of McpDefinitionInfo * variable: string
     | ForgetMcpCredential of McpDefinitionInfo * variable: string
+    | ReviewHook of HookInfo
+    | TrustHook of HookInfo * bool
+    | OverrideHook of name: string * HookOverride
 
 type State =
     { Section: Section
@@ -457,6 +460,47 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
       | None -> ()
       | Some knowledge ->
           let scopeLabel = function KnowledgeScope.Global -> "全局" | _ -> "工作区"
+          group p "Hooks" "在全局 customizations/hooks 或工作区 .janus/hooks 中添加 <name>.json。执行前需确认信任和审批，Ask / Plan 禁用 Hooks。" [
+              for hook in knowledge.Hooks.Definitions do
+                  let availability =
+                      match hook.Availability with
+                      | HookAvailability.Overridden -> "被工作区定义覆盖"
+                      | HookAvailability.UnsupportedRuntime -> "仅内置 Coding / CoWork 可用"
+                      | HookAvailability.ReadOnlyWorkMode -> "Ask / Plan 禁用"
+                      | HookAvailability.ModeExcluded -> "不适用于当前模式"
+                      | HookAvailability.Disabled -> "已禁用"
+                      | HookAvailability.TrustRequired -> "等待信任确认"
+                      | HookAvailability.WorkspaceMissing -> "需要可用的工作区目录"
+                      | HookAvailability.CommandMissing -> "找不到可执行文件"
+                      | HookAvailability.CredentialMissing -> "缺少凭据"
+                      | _ -> "下一轮可用"
+                  let stage = string hook.Stage + (if isNull hook.Tool then "" else " · " + hook.Tool)
+                  let label value = match value with HookOverride.Disable -> "禁用" | HookOverride.Enable -> "启用" | _ -> "继承"
+                  settingRow p (hook.Name + " · " + scopeLabel hook.Scope) (hook.Location + "\n" + stage + " · " + availability) (
+                      if hook.Availability = HookAvailability.Overridden then text "" p.Muted
+                      else picker p (hook.Name + " · 当前对话") (label hook.Override)
+                               [ for value in [ HookOverride.Inherit; HookOverride.Disable; HookOverride.Enable ] ->
+                                   label value, hook.Override = value, OverrideHook(hook.Name, value) ] dispatch)
+                  if hook.CanRevokeTrust then
+                      button ("撤销 Hook 信任 · " + hook.Name) true (TrustHook(hook, false))
+                  if not hook.Trusted then
+                      button ("查看 Hook 定义 · " + hook.Name) true (ReviewHook hook)
+                      match state.CustomizationReview with
+                      | Some review when review.DefinitionId = hook.DefinitionId && review.ConfigHash = hook.ConfigHash ->
+                          TextBox.create [
+                              TextBox.text review.Preview
+                              TextBox.isReadOnly true
+                              TextBox.acceptsReturn true
+                              TextBox.textWrapping TextWrapping.Wrap
+                              TextBox.fontFamily Theme.mono
+                              TextBox.maxHeight 180.
+                              Avalonia.FuncUI.Builder.AttrBuilder<TextBox>.CreateProperty(AutomationProperties.NameProperty, "Hook 启动定义", ValueNone)
+                          ] |> iview
+                          button ("信任此 Hook · " + hook.Name) true (TrustHook(hook, true))
+                      | _ -> ()
+              for diagnostic in knowledge.Hooks.Diagnostics do
+                  text (scopeLabel diagnostic.Scope + " · " + diagnostic.Location + "\n" + diagnostic.Message) p.Warning
+          ]
           group p "Skills" "启动时仅提供名称和描述，正文与引用资源按需读取。也可在输入区使用 /skill <id>。" [
               if knowledge.Skills.IsEmpty then text "在 skills/<name>/SKILL.md 中添加名称、描述和正文。" p.Muted
               for skill in knowledge.Skills do
@@ -586,7 +630,7 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
         | General -> sectionContent "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。" (general state p dispatch)
         | Sidebar -> sectionContent "调整对话列表的排列和显示内容。" (sidebar state p dispatch)
         | Models -> sectionContent "查看当前 Host 的模型目录，为对话和辅助任务选择模型。" (models state p dispatch)
-        | Customizations -> sectionContent "查看当前对话的规则与外部工具，管理来源、信任和启用状态。" (customizations state p dispatch)
+        | Customizations -> sectionContent "查看当前对话的 Customizations，管理来源、信任和启用状态。" (customizations state p dispatch)
         | Providers ->
             Border.create [
                 Border.maxWidth 1000.

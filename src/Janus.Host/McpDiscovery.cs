@@ -193,7 +193,7 @@ internal static class McpDiscovery
                 definition.Args is not null && definition.Args.All(arg => arg is not null) &&
                 definition.Modes is not null && definition.Modes.All(mode => mode is "coding" or "cowork") &&
                 definition.Credentials is not null && definition.Credentials.Count <= 32 &&
-                definition.Credentials.All(pair => McpCredentialStore.ValidVariable(pair.Key) && McpCredentialStore.ValidReference(pair.Value)) &&
+                definition.Credentials.All(pair => CustomizationCredentialStore.ValidVariable(pair.Key) && CustomizationCredentialStore.ValidReference(pair.Value)) &&
                 definition.Credentials.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == definition.Credentials.Count
                 ? definition : null;
         }

@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Janus.Ahp;
 
+using Janus.Runtime;
+
 namespace Janus.Host;
 
 internal static class AhpMethods
@@ -41,6 +43,11 @@ internal static class AhpMethods
     public const string McpSetOverride = "customizations/mcp-set-override";
     public const string CustomizationsReload = "customizations/reload";
     public const string CustomizationsKnowledge = "customizations/knowledge";
+    public const string HookDescribe = "customizations/hook-describe";
+    public const string HookSetTrust = "customizations/hook-set-trust";
+    public const string HookSetOverride = "customizations/hook-set-override";
+    public const string HookCredentialSave = "customizations/hook-credential-save";
+    public const string HookCredentialForget = "customizations/hook-credential-forget";
     public const string CustomizationsDirectory = "customizations/directory";
     public const string McpCredentialSave = "customizations/mcp-credential-save";
     public const string McpCredentialForget = "customizations/mcp-credential-forget";
@@ -84,6 +91,11 @@ internal static class AhpMethods
         McpSetOverride,
         CustomizationsReload,
         CustomizationsKnowledge,
+        HookDescribe,
+        HookSetTrust,
+        HookSetOverride,
+        HookCredentialSave,
+        HookCredentialForget,
         CustomizationsDirectory,
         McpCredentialSave,
         McpCredentialForget,
@@ -176,7 +188,14 @@ internal static class AhpMethods
             CustomizationsKnowledge => host.TryDiscoverKnowledge(ReadString(@params, "threadId"), out var knowledge, out var knowledgeError)
                 ? new { Ok = true, Discovery = knowledge }
                 : OkResult.Fail(knowledgeError),
-            McpCredentialSave or McpCredentialForget => ChangeCredential(host, method, @params),
+            HookDescribe => DescribeHook(host, @params),
+            HookSetTrust when TryReadBoolean(@params, "trusted", out var hookTrusted) =>
+                host.SetHookTrust(ReadString(@params, "threadId"), ReadString(@params, "definitionId"),
+                    ReadString(@params, "configHash"), hookTrusted, out var hookTrustError)
+                    ? OkResult.Success() : OkResult.Fail(hookTrustError),
+            HookSetTrust => OkResult.Fail("trusted must be a boolean."),
+            HookSetOverride => SetHookOverride(host, @params),
+            McpCredentialSave or McpCredentialForget or HookCredentialSave or HookCredentialForget => ChangeCredential(host, method, @params),
             McpDefinitionDescribe => DescribeDefinition(host, @params),
             McpDefinitionSetTrust when TryReadBoolean(@params, "trusted", out var definitionTrusted) =>
                 host.SetMcpDefinitionTrust(ReadString(@params, "threadId"), ReadString(@params, "definitionId"),
@@ -264,20 +283,42 @@ internal static class AhpMethods
         return new { Ok = ok, Preview = preview, Error = error };
     }
 
+    private static object DescribeHook(IAhpClient host, JsonNode? args)
+    {
+        var ok = host.TryDescribeHook(ReadString(args, "threadId"), ReadString(args, "definitionId"),
+            ReadString(args, "configHash"), out var preview, out var error);
+        return new { Ok = ok, Preview = preview, Error = error };
+    }
+
     private static OkResult ChangeCredential(IAhpClient host, string method, JsonNode? args)
     {
+        var hook = method is HookCredentialSave or HookCredentialForget;
+        var save = method is McpCredentialSave or HookCredentialSave;
+        var invalid = hook ? "Invalid Hook credential request." : "Invalid MCP credential request.";
         foreach (var name in new[] { "threadId", "definitionId", "configHash", "variable" })
             if (args?[name] is not JsonValue value || !value.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
-                return OkResult.Fail("Invalid MCP credential request.");
+                return OkResult.Fail(invalid);
         var secret = "";
-        if (method == McpCredentialSave &&
+        if (save &&
             (args?["secret"] is not JsonValue rawSecret || !rawSecret.TryGetValue(out secret) || secret is null))
-            return OkResult.Fail("Invalid MCP credential request.");
+            return OkResult.Fail(invalid);
         string? error;
-        var ok = method == McpCredentialSave
-            ? host.SaveMcpCredential(ReadString(args, "threadId"), ReadString(args, "definitionId"), ReadString(args, "configHash"), ReadString(args, "variable"), secret, out error)
-            : host.ForgetMcpCredential(ReadString(args, "threadId"), ReadString(args, "definitionId"), ReadString(args, "configHash"), ReadString(args, "variable"), out error);
+        var threadId = ReadString(args, "threadId");
+        var id = ReadString(args, "definitionId");
+        var configHash = ReadString(args, "configHash");
+        var variable = ReadString(args, "variable");
+        var ok = hook ? host.ChangeHookCredential(threadId, id, configHash, variable, save ? secret : null, out error)
+            : save ? host.SaveMcpCredential(threadId, id, configHash, variable, secret, out error)
+            : host.ForgetMcpCredential(threadId, id, configHash, variable, out error);
         return ok ? OkResult.Success() : OkResult.Fail(error);
+    }
+
+    private static OkResult SetHookOverride(IAhpClient host, JsonNode? args)
+    {
+        var value = ReadString(args, "value");
+        if (value is not ("Inherit" or "Disable" or "Enable")) return OkResult.Fail("Invalid Hook override.");
+        return host.SetHookOverride(ReadString(args, "threadId"), ReadString(args, "name"), Enum.Parse<HookOverride>(value), out var error)
+            ? OkResult.Success() : OkResult.Fail(error);
     }
 
     private static OkResult SetMcpOverride(IAhpClient host, JsonNode? args)

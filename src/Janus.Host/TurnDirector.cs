@@ -15,6 +15,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly string _dataDirectory;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly KnowledgeCatalog _knowledge;
+    private readonly HookRegistry _hooks;
     private readonly Dictionary<string, TurnSession> _active = new();
 
     public TurnDirector(
@@ -24,7 +25,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         Action<AhpAction> apply,
         Func<RuntimeEvent, Task> onEvent,
         string dataDirectory,
-        ScopedMcpRegistry scopedMcp)
+        ScopedMcpRegistry scopedMcp,
+        HookRegistry hooks)
     {
         _engine = engine;
         _models = models;
@@ -34,6 +36,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         _dataDirectory = Path.GetFullPath(dataDirectory);
         _scopedMcp = scopedMcp;
         _knowledge = new KnowledgeCatalog(_dataDirectory);
+        _hooks = hooks;
     }
 
     public bool TryStart(string threadId, string text, out string? error) =>
@@ -89,6 +92,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             }
             catch (InvalidOperationException ex) { error = ex.Message; return false; }
         }
+        knowledge = knowledge with { Hooks = _hooks.Snapshot(thread, workspace) };
         _apply(started);
         var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
         var capabilities = external || resolution is null ? null :

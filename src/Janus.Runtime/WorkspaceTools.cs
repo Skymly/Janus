@@ -58,6 +58,7 @@ public sealed partial class WorkspaceTools
         var (allowed, denial) = await ApproveAsync(ctx, approvalId);
         if (!allowed)
         {
+            _toolOutcome = ToolOutcome.Declined;
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
             return denial ?? "User declined the MCP tool.";
@@ -74,6 +75,7 @@ public sealed partial class WorkspaceTools
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
         {
+            _toolOutcome = ToolOutcome.Failed;
             await _emit(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
             return McpFunction.Error(projection.ErrorForModel(ex.Message));
@@ -97,11 +99,13 @@ public sealed partial class WorkspaceTools
         var full = WorkspacePath.Resolve(_request.Workspace, path);
         if (Directory.Exists(full))
         {
+            _toolOutcome = ToolOutcome.Skipped;
             return "(is a directory: " + path + ")";
         }
 
         if (!File.Exists(full))
         {
+            _toolOutcome = ToolOutcome.Skipped;
             return "(missing file: " + path + ")";
         }
 
@@ -120,10 +124,18 @@ public sealed partial class WorkspaceTools
 
     public async Task<string> WriteFileAsync(string path, string contents)
     {
-        if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowWriteFile: false }) return "File writes are unavailable in this work mode.";
+        if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowWriteFile: false })
+        {
+            _toolOutcome = ToolOutcome.Skipped;
+            return "File writes are unavailable in this work mode.";
+        }
         WorkspacePath.Resolve(_request.Workspace, path);
         var rules = await ApplyPathRulesAsync(path);
-        if (rules.Added) return "Path Rules were loaded. Review them before retrying WriteFile; no file was written.\n" + rules.Text;
+        if (rules.Added)
+        {
+            _toolOutcome = ToolOutcome.Skipped;
+            return "Path Rules were loaded. Review them before retrying WriteFile; no file was written.\n" + rules.Text;
+        }
         var approvalId = Guid.NewGuid().ToString("N");
         var ctx = new ApprovalContext(
             ApprovalKind.WriteFile,
@@ -133,6 +145,7 @@ public sealed partial class WorkspaceTools
         var (allowed, denial) = await ApproveAsync(ctx, approvalId);
         if (!allowed)
         {
+            _toolOutcome = ToolOutcome.Declined;
             await _emit(new FileChangeEvent(
                 _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Declined));
             return denial ?? "User declined the write.";
@@ -162,6 +175,7 @@ public sealed partial class WorkspaceTools
         var (allowed, denial) = await ApproveAsync(ctx, approvalId);
         if (!allowed)
         {
+            _toolOutcome = ToolOutcome.Declined;
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Declined, denial ?? string.Empty));
             return denial ?? "User declined the command.";
@@ -190,6 +204,7 @@ public sealed partial class WorkspaceTools
         using var process = System.Diagnostics.Process.Start(start);
         if (process is null)
         {
+            _toolOutcome = ToolOutcome.Failed;
             return "Failed to start command.";
         }
 
@@ -203,6 +218,7 @@ public sealed partial class WorkspaceTools
         }
         catch (OperationCanceledException) when (!_cancellationToken.IsCancellationRequested)
         {
+            _toolOutcome = ToolOutcome.Failed;
             TryKill(process);
             var timedOut = Truncate(await ReadCompletedAsync(stdoutTask) + await ReadCompletedAsync(stderrTask), _limits.CommandOutputChars);
             var message = "Command timed out after " + _limits.CommandTimeoutMs + "ms."
@@ -221,6 +237,7 @@ public sealed partial class WorkspaceTools
             await stdoutTask.ConfigureAwait(false) + await stderrTask.ConfigureAwait(false),
             _limits.CommandOutputChars);
         var status = process.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
+        if (status == CommandExecutionStatus.Failed) _toolOutcome = ToolOutcome.Failed;
         await _emit(new CommandExecutionEvent(
             _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, status, output));
         return output.Length == 0 ? status.ToString() : output;
@@ -257,7 +274,7 @@ public sealed partial class WorkspaceTools
 
             promptSummary = $"{ctx.Summary}\n[自动审批] {evaluation.Reason}";
         }
-        else if (_request.ApprovalPolicy == ApprovalPolicyKind.Assist)
+        else if (_request.ApprovalPolicy == ApprovalPolicyKind.Assist && ctx.Kind != ApprovalKind.RunHook)
         {
             if (_judge is null)
             {
@@ -378,7 +395,7 @@ public sealed partial class WorkspaceTools
         }
     }
 
-    private static void TryKill(System.Diagnostics.Process process)
+    internal static void TryKill(System.Diagnostics.Process process)
     {
         try
         {

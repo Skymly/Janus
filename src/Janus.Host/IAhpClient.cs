@@ -80,6 +80,14 @@ public interface IAhpClient
 
     bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error);
 
+    bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error);
+
+    bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error);
+
+    bool SetHookOverride(string threadId, string name, HookOverride value, out string? error);
+
+    bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error);
+
     bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error);
 
     bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error);

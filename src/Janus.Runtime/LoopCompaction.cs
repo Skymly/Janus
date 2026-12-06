@@ -23,7 +23,9 @@ internal static class LoopCompaction
         return (bytes + 3) / 4;
     }
 
-    internal static string? Trim(List<ChatMessage> messages, ChatMessage turnPrompt, long budget)
+    internal sealed record TrimPlan(List<ChatMessage> Kept, IReadOnlyList<ChatMessage> RemovedDialogue, string Summary);
+
+    internal static TrimPlan? PlanTrim(List<ChatMessage> messages, ChatMessage turnPrompt, long budget, HashSet<ChatMessage>? dialogue = null)
     {
         var costs = messages.Select(EstimateMessage).ToArray();
         var total = costs.Sum();
@@ -44,6 +46,7 @@ internal static class LoopCompaction
         }
 
         var kept = new List<ChatMessage>();
+        var removedDialogue = new List<ChatMessage>();
         var removed = 0;
         var activeTurn = false;
         for (int i = 0, end; i < messages.Count; i = end)
@@ -66,6 +69,7 @@ internal static class LoopCompaction
                 for (var j = i; j < end; j++)
                 {
                     total -= costs[j];
+                    if (dialogue?.Contains(messages[j]) == true) removedDialogue.Add(messages[j]);
                 }
 
                 removed += end - i;
@@ -94,9 +98,7 @@ internal static class LoopCompaction
             return null;
         }
 
-        messages.Clear();
-        messages.AddRange(kept);
-        return $"Compacted {removed} earlier messages in this Turn's model context.";
+        return new(kept, removedDialogue, $"Compacted {removed} earlier messages in this Turn's model context.");
     }
 
     private static long EstimateMessage(ChatMessage message)

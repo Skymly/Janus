@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Janus.Ahp;
 using Janus.Host;
+using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
 
 namespace Janus.Protocols.Acp;
@@ -19,6 +20,7 @@ public sealed class AcpAgent : IDisposable
     private readonly Dictionary<string, bool> _pendingQueueStartOwnership = new();
     private readonly object _promptGate = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _clientReplies = new();
+    private readonly ConcurrentDictionary<string, string> _runningHooks = new();
     private StreamWriter? _output;
     private bool _initialized;
     private int _outboundId;
@@ -484,6 +486,13 @@ public sealed class AcpAgent : IDisposable
             var workspace = threadId is null ? string.Empty : _client.FindThread(threadId)?.Workspace ?? string.Empty;
             if (ActionProjector.ToSessionUpdate(action, workspace) is { } update)
             {
+                if (action is AhpAction.ItemUpserted { item: Item.ToolCall hook } item && hook.server == HookRunEvent.ItemServer &&
+                    hook.id.StartsWith(HookRunEvent.ItemPrefix, StringComparison.Ordinal))
+                {
+                    if (hook.status.IsRunning) _runningHooks[item.turnId] = hook.id;
+                    else if (_runningHooks.TryRemove(item.turnId, out var id) && id == hook.id)
+                        update["update"]!["sessionUpdate"] = "tool_call_update";
+                }
                 await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), CancellationToken.None)
                     .ConfigureAwait(false);
             }
@@ -673,6 +682,7 @@ public sealed class AcpAgent : IDisposable
 
     private async Task CompletePromptForTurnAsync(string sessionId, string turnId, string stopReason)
     {
+        _runningHooks.TryRemove(turnId, out _);
         PendingPrompt? pending;
         lock (_promptGate)
         {

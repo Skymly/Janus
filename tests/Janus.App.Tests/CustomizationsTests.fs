@@ -36,6 +36,37 @@ let private texts model =
         |> Seq.toList))
 
 [<Fact>]
+let hooksRequireAReviewOfTheCurrentDefinitionAndRefreshTrustAcrossClients () =
+    task {
+        use harness = new Harness("janus-settings-hooks-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus", "hooks")
+        Directory.CreateDirectory directory |> ignore
+        let definition = Path.Combine(directory, "check.json")
+        File.WriteAllText(definition, """{"event":"PreToolUse","tool":"WriteFile","command":"echo","args":["HOOK-LAUNCH-ORIGINAL"]}""")
+        harness.Host.CreateThread("Hooks", harness.Workspace) |> ignore
+        use other = harness.Host.Subscribe()
+        let openPanel client = fst (update (OpenSettings SettingsPage.Customizations) (fst (init client harness.Workspace)))
+        let row (model: Model) = Assert.Single(model.Knowledge.Value.Hooks.Definitions)
+        let opened = openPanel harness.Host
+        let otherOpened = openPanel other
+        Assert.Contains("Hooks", texts opened)
+        Assert.Contains(texts opened, fun text -> text.Contains("PreToolUse") && text.Contains("WriteFile"))
+        Assert.DoesNotContain(texts opened, fun text -> text.Contains("HOOK-LAUNCH-ORIGINAL"))
+        let premature = fst (update (CustomizationAction(SettingsPage.TrustHook(row opened, true))) opened)
+        Assert.False((row premature).Trusted)
+        let reviewed = click "查看 Hook 定义 · check" opened
+        Assert.Contains("HOOK-LAUNCH-ORIGINAL", reviewed.CustomizationReview.Value.Preview)
+        File.WriteAllText(definition, """{"event":"PreToolUse","tool":"WriteFile","command":"echo","args":["HOOK-LAUNCH-CHANGED"]}""")
+        let stale = fst (update (CustomizationAction(SettingsPage.TrustHook(row reviewed, true))) reviewed)
+        Assert.False((row stale).Trusted)
+        let trusted = click "信任此 Hook · check" (click "查看 Hook 定义 · check" stale)
+        Assert.True((row trusted).Trusted)
+        Assert.True((row (fst (update Snapshot otherOpened))).Trusted)
+        let revoked = click "撤销 Hook 信任 · check" trusted
+        Assert.False((row revoked).Trusted)
+    }
+
+[<Fact>]
 let knowledgePanelShowsScopedMetadataAndSelectsSkillsWithoutExposingBodies () =
     task {
         use harness = new Harness("janus-settings-knowledge-", ScriptedTurnEngine())
