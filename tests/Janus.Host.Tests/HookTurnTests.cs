@@ -16,6 +16,43 @@ public sealed class HookProcessCollection { }
 public class HookTurnTests
 {
     [Fact]
+    public async Task HookCanLoadAModuleFromTheInheritedPowerShellModulePath()
+    {
+        using var files = new KnowledgeFixture();
+        var moduleRoot = Path.Combine(files.Root, "PowerShell Modules");
+        var moduleName = "JanusHookTest" + Guid.NewGuid().ToString("N");
+        var moduleDirectory = Path.Combine(moduleRoot, moduleName);
+        Directory.CreateDirectory(moduleDirectory);
+        File.WriteAllText(Path.Combine(moduleDirectory, moduleName + ".psm1"),
+            "function Get-JanusHookFixtureMarker { 'MODULE-LOADED' }");
+        HookTestFiles.Add(files, "module", HookStage.BeforeTurnStart,
+            $"Import-Module {moduleName}; [IO.File]::WriteAllText('hook-module.txt', (Get-JanusHookFixtureMarker))");
+
+        const string variable = "PSModulePath";
+        var original = Environment.GetEnvironmentVariable(variable);
+        var modulePath = original;
+        if (string.IsNullOrEmpty(modulePath) && OperatingSystem.IsWindows())
+            modulePath = Path.Combine(Path.GetDirectoryName(HookTestFiles.PowerShell)!, "Modules");
+        modulePath = string.IsNullOrEmpty(modulePath) ? moduleRoot : moduleRoot + Path.PathSeparator + modulePath;
+        Environment.SetEnvironmentVariable(variable, modulePath);
+        try
+        {
+            await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(new HookModel()));
+            var thread = host.CreateThread("PowerShell module", files.Workspace);
+            HookTestFiles.TrustAll(host, thread);
+            Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+            Assert.True(host.TryStartTurn(thread, "load a Hook module", out error), error);
+            await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
+            Assert.Equal("Completed", Outcome(Assert.Single(HookItems(host.FindThread(thread)!.Turns.Single()))));
+            Assert.Equal("MODULE-LOADED", File.ReadAllText(Path.Combine(files.Workspace, "hook-module.txt")));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, original);
+        }
+    }
+
+    [Fact]
     public async Task LifecycleWrapsModelAndToolCallsAndProjectsSafeItems()
     {
         using var files = new KnowledgeFixture();

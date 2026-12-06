@@ -22,7 +22,7 @@ internal sealed class HookRegistry(string dataDirectory)
     [
         "PATH", "PATHEXT", "SystemRoot", "WINDIR", "ComSpec", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
         "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
-        "DOTNET_ROOT", "LANG", "LC_ALL"
+        "DOTNET_ROOT", "PSModulePath", "LANG", "LC_ALL"
     ];
 
     private readonly object _gate = new();
