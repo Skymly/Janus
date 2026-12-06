@@ -1,8 +1,9 @@
-param([switch]$InvalidList)
+param([switch]$InvalidList, [string]$PidFile)
 $ErrorActionPreference = "Stop"
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
+if ($PidFile) { [System.IO.File]::WriteAllText($PidFile, [string]$PID) }
 $schema = '{"type":"object","properties":{"payload":{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/item"}},"extra":{"type":"object"},"credentials":{"type":"object"}},"required":["items"],"additionalProperties":false},"flag":{"type":"boolean"},"note":{"type":["string","null"]}},"required":["payload","flag"],"additionalProperties":false,"$defs":{"item":{"type":"integer"}}}'
 function Send-Message($message) {
     [Console]::Out.WriteLine((ConvertTo-Json -InputObject $message -Depth 40 -Compress))

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -202,6 +203,8 @@ public class AcpEditorMcpTests
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-schema-" + Guid.NewGuid().ToString("N"));
         var chat = new EditorStructuredChatClient(withCredentials);
         var engine = new CodingLiteTurnEngine(chat);
+        var pidFile = Path.Combine(data, "mcp.pid");
+        Process? child = null;
         try
         {
             string sessionId;
@@ -218,12 +221,14 @@ public class AcpEditorMcpTests
                 var created = await fixture.RequestAsync("session/new", new
                 {
                     cwd = fixture.Workspace,
-                    mcpServers = new[] { new { name = "editor", command = powershell, args = new[] { "-NoProfile", "-NonInteractive", "-File", script } } }
+                    mcpServers = new[] { new { name = "editor", command = powershell, args = new[] { "-NoProfile", "-NonInteractive", "-File", script, "-PidFile", pidFile } } }
                 });
                 sessionId = created["sessionId"]!.GetValue<string>();
                 var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
                 Assert.Equal(McpTrust.Pending, binding.Trust);
                 Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
+                child = Process.GetProcessById(await McpHangCommand.WaitForPidAsync(pidFile));
+                Assert.False(child.WaitForExit(0), "The structured MCP fixture exited before the prompt.");
                 var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "structured call" }]);
                 Assert.True(prompt.Permissions > 0);
                 Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
@@ -238,6 +243,7 @@ public class AcpEditorMcpTests
                 else Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(call.output)));
                 Assert.DoesNotContain("ACP-SECRET", File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
             }
+            Assert.True(child.WaitForExit(TimeSpan.FromSeconds(2)), "The structured MCP fixture survived Host disposal.");
             await using (var resumed = new JanusHost(data, new ScriptedTurnEngine()))
             {
                 var call = Assert.Single(resumed.FindThread(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
@@ -248,7 +254,51 @@ public class AcpEditorMcpTests
         }
         finally
         {
-            if (Directory.Exists(data)) Directory.Delete(data, true);
+            child?.Dispose();
+            await DeleteStructuredMcpWorkspaceAsync(data);
+        }
+    }
+
+    [Fact]
+    public async Task StructuredMcpCleanupWaitsForWindowsSharingViolationToClear()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var workspace = Directory.CreateTempSubdirectory("janus-acp-cleanup-").FullName;
+        try
+        {
+            Task cleanup;
+            using (File.Open(Path.Combine(workspace, "held.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
+            {
+                cleanup = DeleteStructuredMcpWorkspaceAsync(workspace);
+                Assert.False(cleanup.IsCompleted);
+            }
+
+            await cleanup;
+            Assert.False(Directory.Exists(workspace));
+        }
+        finally
+        {
+            if (Directory.Exists(workspace)) Directory.Delete(workspace, true);
+        }
+    }
+
+    private static async Task DeleteStructuredMcpWorkspaceAsync(string path)
+    {
+        const int SharingViolation = unchecked((int)0x80070020);
+        var started = Stopwatch.GetTimestamp();
+        while (Directory.Exists(path))
+        {
+            try
+            {
+                Directory.Delete(path, true);
+                return;
+            }
+            catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == SharingViolation &&
+                Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(2))
+            {
+                await Task.Delay(50);
+            }
         }
     }
 
