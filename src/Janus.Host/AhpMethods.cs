@@ -35,6 +35,14 @@ internal static class AhpMethods
     public const string ThreadMcpReconcile = "thread/mcp-reconcile";
     public const string ThreadMcpDescribe = "thread/mcp-describe";
     public const string ThreadMcpDiscover = "thread/mcp-discover";
+    public const string McpDefinitionDescribe = "customizations/mcp-describe";
+    public const string McpDefinitionSetTrust = "customizations/mcp-set-trust";
+    public const string McpDefinitionSetEnabled = "customizations/mcp-set-enabled";
+    public const string McpSetOverride = "customizations/mcp-set-override";
+    public const string CustomizationsReload = "customizations/reload";
+    public const string CustomizationsDirectory = "customizations/directory";
+    public const string McpCredentialSave = "customizations/mcp-credential-save";
+    public const string McpCredentialForget = "customizations/mcp-credential-forget";
     public const string ThreadMcpSetTrust = "thread/mcp-set-trust";
     public const string ThreadMcpClear = "thread/mcp-clear";
     public const string ThreadMcpDetach = "thread/mcp-detach";
@@ -69,6 +77,14 @@ internal static class AhpMethods
         ThreadMcpReconcile,
         ThreadMcpDescribe,
         ThreadMcpDiscover,
+        McpDefinitionDescribe,
+        McpDefinitionSetTrust,
+        McpDefinitionSetEnabled,
+        McpSetOverride,
+        CustomizationsReload,
+        CustomizationsDirectory,
+        McpCredentialSave,
+        McpCredentialForget,
         ThreadMcpSetTrust,
         ThreadMcpClear,
         ThreadMcpDetach,
@@ -155,6 +171,25 @@ internal static class AhpMethods
             ThreadMcpDiscover => host.TryDiscoverThreadMcp(ReadString(@params, "threadId"), out var discovery, out var discoveryError)
                 ? new { Ok = true, Discovery = discovery }
                 : OkResult.Fail(discoveryError),
+            McpCredentialSave or McpCredentialForget => ChangeCredential(host, method, @params),
+            McpDefinitionDescribe => DescribeDefinition(host, @params),
+            McpDefinitionSetTrust when TryReadBoolean(@params, "trusted", out var definitionTrusted) =>
+                host.SetMcpDefinitionTrust(ReadString(@params, "threadId"), ReadString(@params, "definitionId"),
+                    ReadString(@params, "configHash"), definitionTrusted, out var definitionTrustError)
+                    ? OkResult.Success() : OkResult.Fail(definitionTrustError),
+            McpDefinitionSetTrust => OkResult.Fail("trusted must be a boolean."),
+            McpDefinitionSetEnabled when TryReadBoolean(@params, "enabled", out var enabled) =>
+                host.SetMcpDefinitionEnabled(ReadString(@params, "threadId"), ReadString(@params, "definitionId"),
+                    ReadString(@params, "configHash"), enabled, out var enabledError)
+                    ? OkResult.Success() : OkResult.Fail(enabledError),
+            McpDefinitionSetEnabled => OkResult.Fail("enabled must be a boolean."),
+            McpSetOverride => SetMcpOverride(host, @params),
+            CustomizationsDirectory when TryReadBoolean(@params, "workspace", out var workspaceDirectory) =>
+                host.TryGetCustomizationsDirectory(ReadString(@params, "threadId"), workspaceDirectory, out var directory, out var directoryError)
+                    ? new { Ok = true, Path = directory } : OkResult.Fail(directoryError),
+            CustomizationsDirectory => OkResult.Fail("workspace must be a boolean."),
+            CustomizationsReload => host.ReloadCustomizations(ReadString(@params, "threadId"), out var reloadError)
+                ? OkResult.Success() : OkResult.Fail(reloadError),
             ThreadMcpSetTrust when TryReadBoolean(@params, "trusted", out var trusted) =>
                 host.SetThreadMcpTrust(ReadString(@params, "threadId"), ReadString(@params, "name"),
                     ReadString(@params, "definitionId"), trusted, out var trustError)
@@ -215,6 +250,37 @@ internal static class AhpMethods
         var ok = host.TryDescribeThreadMcp(ReadString(args, "threadId"), ReadString(args, "name"),
             ReadString(args, "definitionId"), out var preview, out var error);
         return new { Ok = ok, Preview = preview, Error = error };
+    }
+
+    private static object DescribeDefinition(IAhpClient host, JsonNode? args)
+    {
+        var ok = host.TryDescribeMcpDefinition(ReadString(args, "threadId"), ReadString(args, "definitionId"),
+            ReadString(args, "configHash"), out var preview, out var error);
+        return new { Ok = ok, Preview = preview, Error = error };
+    }
+
+    private static OkResult ChangeCredential(IAhpClient host, string method, JsonNode? args)
+    {
+        foreach (var name in new[] { "threadId", "definitionId", "configHash", "variable" })
+            if (args?[name] is not JsonValue value || !value.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
+                return OkResult.Fail("Invalid MCP credential request.");
+        var secret = "";
+        if (method == McpCredentialSave &&
+            (args?["secret"] is not JsonValue rawSecret || !rawSecret.TryGetValue(out secret) || secret is null))
+            return OkResult.Fail("Invalid MCP credential request.");
+        string? error;
+        var ok = method == McpCredentialSave
+            ? host.SaveMcpCredential(ReadString(args, "threadId"), ReadString(args, "definitionId"), ReadString(args, "configHash"), ReadString(args, "variable"), secret, out error)
+            : host.ForgetMcpCredential(ReadString(args, "threadId"), ReadString(args, "definitionId"), ReadString(args, "configHash"), ReadString(args, "variable"), out error);
+        return ok ? OkResult.Success() : OkResult.Fail(error);
+    }
+
+    private static OkResult SetMcpOverride(IAhpClient host, JsonNode? args)
+    {
+        var value = ReadString(args, "value");
+        if (value is not ("Inherit" or "Disable" or "Enable")) return OkResult.Fail("Invalid MCP override.");
+        return host.SetMcpOverride(ReadString(args, "threadId"), ReadString(args, "name"), Enum.Parse<McpOverride>(value), out var error)
+            ? OkResult.Success() : OkResult.Fail(error);
     }
 
     private static OkResult SetModel(IAhpClient host, string method, JsonNode? @params)

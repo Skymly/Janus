@@ -13,6 +13,8 @@ public interface IMcpClient : IAsyncDisposable
 {
     string ServerName { get; }
 
+    string Redact(string text) => text;
+
     Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken);
 
     Task<string> CallAsync(string name, JsonElement arguments, CancellationToken cancellationToken);

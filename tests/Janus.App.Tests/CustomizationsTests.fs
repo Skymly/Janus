@@ -1,0 +1,228 @@
+module Janus.App.Tests.CustomizationsTests
+
+open System
+open System.IO
+open Avalonia.Automation
+open Avalonia.Controls
+open Avalonia.FuncUI.VirtualDom
+open Avalonia.Interactivity
+open Avalonia.LogicalTree
+open Avalonia.Threading
+open Xunit
+open Janus.App
+open Janus.App.Shell
+open Janus.Host
+open Janus.Runtime
+open Janus.App.Tests.WalkthroughHarness
+
+let private row (model: Model) = model.Customizations.Value.Definitions |> Seq.find (fun d -> d.Name = "desk")
+
+let private click label model =
+    let messages = ResizeArray<Msg>()
+    Dispatcher.UIThread.Invoke(fun () ->
+        let root = VirtualDom.create (view model messages.Add)
+        let button =
+            root.GetLogicalDescendants()
+            |> Seq.choose (function :? Button as b -> Some b | _ -> None)
+            |> Seq.find (fun b -> AutomationProperties.GetName(b) = label)
+        button.RaiseEvent(RoutedEventArgs(Button.ClickEvent)))
+    fst (update (Assert.Single messages) model)
+
+let private texts model =
+    Dispatcher.UIThread.Invoke(Func<string list>(fun () ->
+        let root = VirtualDom.create (view model ignore)
+        root.GetLogicalDescendants()
+        |> Seq.choose (function :? TextBlock as block -> Option.ofObj block.Text | _ -> None)
+        |> Seq.toList))
+
+[<Fact>]
+let trustRequiresCurrentLaunchReviewAndSynchronizesWithAnotherClient () =
+    task {
+        use harness = new Harness("janus-settings-customizations-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus", "mcp")
+        Directory.CreateDirectory directory |> ignore
+        let path = Path.Combine(directory, "desk.json")
+        File.WriteAllText(path, """{"command":"echo","args":["REVIEW-SECRET"]}""")
+        File.WriteAllText(Path.Combine(directory, "broken.json"), """{"command":""}""")
+        let thread = harness.Host.CreateThread("Customizations", harness.Workspace)
+        use otherClient = harness.Host.Subscribe()
+        let initial, _ = init harness.Host harness.Workspace
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) initial)
+        let second = fst (update (OpenSettings SettingsPage.Customizations) (fst (init otherClient harness.Workspace)))
+        let visible = texts opened
+        Assert.Contains("desk · 工作区", visible)
+        Assert.Contains(visible, fun text -> text.Contains("broken.json"))
+        Assert.DoesNotContain(visible, fun text -> text.Contains("REVIEW-SECRET"))
+        Assert.False((row opened).Trusted)
+        let blocked = fst (update (CustomizationAction(SettingsPage.TrustMcp(row opened, true))) opened)
+        Assert.Contains("请先查看", blocked.Status)
+        Assert.False((row blocked).Trusted)
+        let reviewed = click "查看启动定义 · desk" opened
+        Assert.Contains("REVIEW-SECRET", reviewed.CustomizationReview.Value.Preview)
+        File.WriteAllText(path, """{"command":"echo","args":["CHANGED-SECRET"]}""")
+        let refreshed = fst (update Snapshot reviewed)
+        Assert.True(refreshed.CustomizationReview.IsNone)
+        let stale = fst (update (CustomizationAction(SettingsPage.TrustMcp(row reviewed, true))) refreshed)
+        Assert.False((row stale).Trusted)
+        let trusted = click "信任此定义 · desk" (click "查看启动定义 · desk" refreshed)
+        Assert.True((row trusted).Trusted)
+        Assert.True(trusted.CustomizationReview.IsNone)
+        let second = fst (update Snapshot second)
+        Assert.True((row second).Trusted)
+        let revoked = click "撤销信任 · desk" second
+        Assert.False((row revoked).Trusted)
+        let firstAgain = fst (update Snapshot trusted)
+        Assert.False((row firstAgain).Trusted)
+        Assert.Equal(thread, initial.SelectedThreadId.Value)
+        Assert.DoesNotContain("REVIEW-SECRET", File.ReadAllText(Path.Combine(harness.Root, "rollout.jsonl")))
+        Assert.DoesNotContain("CHANGED-SECRET", File.ReadAllText(Path.Combine(harness.Root, "rollout.jsonl")))
+    }
+
+[<Fact>]
+let switchesAndOverridePickerChangeHostStateAndExplainReadOnlyModes () =
+    task {
+        use harness = new Harness("janus-settings-customizations-switch-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus", "mcp")
+        Directory.CreateDirectory directory |> ignore
+        File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"echo"}""")
+        let thread = harness.Host.CreateThread("Customizations", harness.Workspace)
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let trusted = click "信任此定义 · desk" (click "查看启动定义 · desk" opened)
+        let disabled = click "desk · 工作区，已开启" trusted
+        Assert.False((row disabled).Enabled)
+        Assert.False((row disabled).Effective)
+        let messages = ResizeArray<Msg>()
+        Dispatcher.UIThread.Invoke(fun () ->
+            let root = VirtualDom.create (view disabled messages.Add)
+            let picker =
+                root.GetLogicalDescendants()
+                |> Seq.choose (function :? Button as b -> Some b | _ -> None)
+                |> Seq.find (fun b -> AutomationProperties.GetName(b) = "desk · 当前对话：继承")
+            let flyout = Assert.IsType<MenuFlyout>(picker.Flyout)
+            let item = flyout.Items |> Seq.cast<MenuItem> |> Seq.find (fun item -> string item.Header = "启用")
+            item.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
+        let overridden = fst (update (Assert.Single messages) disabled)
+        Assert.Equal(McpOverride.Enable, (row overridden).Override)
+        Assert.True((row overridden).Effective)
+        let mutable error = null
+        Assert.True(harness.Host.SetThreadWorkMode(thread, "ask", &error), error)
+        let ask = fst (update Snapshot overridden)
+        Assert.False((row ask).Effective)
+        Assert.Contains(texts ask, fun text -> text.Contains("Turn 不会连接或调用 MCP"))
+        let reloaded = click "重载 Customizations" ask
+        Assert.Contains("已重载", reloaded.Status)
+        let reviewed = click "查看启动定义 · desk" (click "撤销信任 · desk" reloaded)
+        Assert.True(reviewed.CustomizationReview.IsSome)
+        let closed = fst (update CloseSettings reviewed)
+        Assert.True(closed.CustomizationReview.IsNone)
+    }
+
+[<Fact>]
+let panelShowsEmptyAndExternalSupportBoundaries () =
+    task {
+        use harness = new Harness("janus-settings-customizations-empty-", ScriptedTurnEngine())
+        let empty = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        Assert.Contains(texts empty, fun text -> text.Contains("选择一个对话"))
+        harness.Host.CreateThread("External", harness.Workspace, "external") |> ignore
+        let externalModel = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let visible = texts externalModel
+        Assert.Contains(visible, fun text -> text.Contains("尚未转发给外部 Agent"))
+        Assert.Contains("尚未发现 MCP 定义。定义包含 command 和 args，可选 enabled、modes、credentials。", visible)
+    }
+
+[<Fact>]
+let mountedSourceSwitchUsesTheReloadedDefinitionHash () =
+    task {
+        use harness = new Harness("janus-settings-customizations-mounted-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus", "mcp")
+        Directory.CreateDirectory directory |> ignore
+        let path = Path.Combine(directory, "desk.json")
+        File.WriteAllText(path, """{"command":"echo","args":["before"]}""")
+        harness.Host.CreateThread("Customizations", harness.Workspace) |> ignore
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let messages = ResizeArray<Msg>()
+        let previous = Dispatcher.UIThread.Invoke(Func<_>(fun () -> view opened messages.Add))
+        let root = Dispatcher.UIThread.Invoke(Func<Control>(fun () -> VirtualDom.create previous))
+        File.WriteAllText(path, """{"command":"echo","args":["after"]}""")
+        let refreshed = fst (update Snapshot opened)
+        Assert.NotEqual((row opened).ConfigHash, (row refreshed).ConfigHash)
+        Dispatcher.UIThread.Invoke(fun () ->
+            VirtualDom.update (root, previous, view refreshed messages.Add)
+            let sourceSwitch =
+                root.GetLogicalDescendants()
+                |> Seq.choose (function :? Button as button -> Some button | _ -> None)
+                |> Seq.find (fun button -> AutomationProperties.GetName(button) = "desk · 工作区，已开启")
+            sourceSwitch.RaiseEvent(RoutedEventArgs(Button.ClickEvent)))
+        let changed = fst (update (Assert.Single messages) refreshed)
+        Assert.False((row changed).Enabled, changed.Status)
+        Assert.DoesNotContain("设置失败", changed.Status)
+    }
+
+[<Fact>]
+let credentialPanelExposesReferencesAndCanForgetTheProtectedValue () =
+    task {
+        use harness = new Harness("janus-settings-mcp-credential-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus", "mcp")
+        Directory.CreateDirectory directory |> ignore
+        File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"echo","credentials":{"API_TOKEN":{"local":"account"}}}""")
+        let thread = harness.Host.CreateThread("Credentials", harness.Workspace)
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        Assert.Contains(texts opened, fun text -> text.Contains("本机引用：account"))
+        Assert.False((row opened).Credentials[0].Available)
+        if OperatingSystem.IsWindows() then
+            let mutable error = null
+            let definition = row opened
+            Assert.True(harness.Host.SaveMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "private-ui-credential", &error), error)
+            let refreshed = fst (update Snapshot opened)
+            Assert.True((row refreshed).Credentials[0].Stored)
+            Assert.DoesNotContain(texts refreshed, fun text -> text.Contains("private-ui-credential"))
+            let forgotten = click "移除本机凭据 · API_TOKEN" refreshed
+            Assert.False((row forgotten).Credentials[0].Stored)
+            Assert.Contains("已移除", forgotten.Status)
+    }
+
+[<Fact>]
+let passwordFormClearsInputOnSaveFailureAndCancelWithoutPuttingSecretInShellState () =
+    task {
+        use harness = new Harness("janus-settings-mcp-password-", ScriptedTurnEngine())
+        let directory = Path.Combine(harness.Workspace, ".janus", "mcp")
+        Directory.CreateDirectory directory |> ignore
+        let path = Path.Combine(directory, "desk.json")
+        File.WriteAllText(path, """{"command":"echo","credentials":{"API_TOKEN":{"local":"account"}}}""")
+        let thread = harness.Host.CreateThread("Credentials", harness.Workspace)
+        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let mutable saved = 0
+        let mutable closed = 0
+        Dispatcher.UIThread.Invoke(fun () ->
+            let form, clear = McpCredentialEditor.createForm harness.Host thread (row opened) "API_TOKEN" (fun () -> saved <- saved + 1) (fun () -> closed <- closed + 1)
+            let controls = form.GetLogicalDescendants() |> Seq.toList
+            let password = controls |> List.pick (function :? TextBox as box -> Some box | _ -> None)
+            let save = controls |> List.pick (function :? Button as button when AutomationProperties.GetName(button) = "保存 MCP 凭据" -> Some button | _ -> None)
+            Assert.Equal('*', password.PasswordChar)
+            password.Text <- "form-private-credential"
+            save.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal("", password.Text)
+            password.Undo()
+            Assert.Equal("", password.Text)
+            if OperatingSystem.IsWindows() then
+                Assert.Equal(1, saved)
+                Assert.Equal(1, closed)
+            File.WriteAllText(path, """{"command":"changed","credentials":{"API_TOKEN":{"local":"account"}}}""")
+            password.Text <- "stale-private-credential"
+            save.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal("", password.Text)
+            Assert.DoesNotContain(controls, fun control ->
+                match control with
+                | :? TextBlock as text -> (string text.Text).Contains("stale-private-credential")
+                | _ -> false)
+            password.Text <- "cancel-private-credential"
+            let cancel = controls |> List.pick (function :? Button as button when string button.Content = "取消" -> Some button | _ -> None)
+            cancel.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal("", password.Text)
+            password.Text <- "close-private-credential"
+            clear ()
+            password.Undo()
+            Assert.Equal("", password.Text))
+        Assert.DoesNotContain("form-private-credential", System.Text.Json.JsonSerializer.Serialize(Janus.Ahp.Codec.sessionToDto(harness.Host.Snapshot)))
+        Assert.True(opened.CustomizationReview.IsNone)
+    }

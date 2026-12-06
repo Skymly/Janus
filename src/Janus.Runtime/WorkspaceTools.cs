@@ -41,22 +41,25 @@ public sealed class WorkspaceTools
 
     private async Task<string> CallMcpAsync(string server, string name, JsonElement arguments, McpBinding? binding)
     {
-        var projection = McpCallProjection.Create(arguments);
+        var client = binding?.Client ?? _mcp.LastOrDefault(client => client.ServerName == server);
+        var projection = McpCallProjection.Create(arguments, client is null ? null : client.Redact);
+        var safeServer = client?.Redact(server) ?? server;
+        var safeName = client?.Redact(name) ?? name;
         var text = projection.Arguments;
         var approvalId = Guid.NewGuid().ToString("N");
         var itemId = approvalId + ":mcp";
         var ctx = new ApprovalContext(
             ApprovalKind.McpTool,
-            "MCP " + server + "/" + name,
+            "MCP " + safeServer + "/" + safeName,
             _request.Workspace,
-            Server: server,
-            ToolName: name,
+            Server: safeServer,
+            ToolName: safeName,
             Arguments: text);
         var (allowed, denial) = await ApproveAsync(ctx, approvalId);
         if (!allowed)
         {
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
+                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
             return denial ?? "User declined the MCP tool.";
         }
 
@@ -66,13 +69,13 @@ public sealed class WorkspaceTools
                 ? McpCatalog.CallAsync(_mcp, server, name, arguments, _cancellationToken)
                 : binding.Client.CallAsync(binding.Name, arguments, _cancellationToken));
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Completed, projection.Output(output)));
+                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Completed, projection.Output(output)));
             return output;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
         {
             await _emit(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, server, name, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
+                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
             return McpFunction.Error(projection.ErrorForModel(ex.Message));
         }
     }

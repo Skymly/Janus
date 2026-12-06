@@ -8,6 +8,7 @@ using Janus.Tests.Shared;
 
 namespace Janus.Host.Tests;
 
+[Collection("MCP environment")]
 public class McpDiscoveryTests
 {
     [Fact]

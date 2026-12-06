@@ -11,6 +11,7 @@
     <Compile Include="DesktopSurfaceTests.fs" />
     <Compile Include="ChromeTests.fs" />
     <Compile Include="UiEnhancementTests.fs" />
+    <Compile Include="CustomizationsTests.fs" />
     <Compile Include="ShellWalkthroughTests.fs" />
     <Compile Include="ThreadDeleteInteractionTests.fs" />
   </ItemGroup>

@@ -397,6 +397,8 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                         Changesets = session.Changesets |> List.filter (fun changeset -> changeset.ThreadId <> threadId)
                         FocusedThreadId = focus })
 
+    | CustomizationsChanged -> Ok session
+
     | ThreadMcpAttached(threadId, name, command, arguments) ->
         requireThread session threadId
         |> Result.map (fun thread ->

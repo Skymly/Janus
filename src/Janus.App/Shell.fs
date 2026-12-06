@@ -62,6 +62,9 @@ type Model =
       ModelDescriptors: Janus.Runtime.ModelDescriptor list
       ModelRoutes: Janus.Runtime.ModelRoutes option
       ModelSettingsError: string option
+      Customizations: McpDiscoveryResult option
+      CustomizationsError: string option
+      CustomizationReview: SettingsPage.CustomizationReview option
       ShowArchived: bool
       ThemeMode: Theme.Mode
       EnterToSend: bool
@@ -159,6 +162,7 @@ type Msg =
     | SetEnterToSend of bool
     | OpenSettings of SettingsPage.Section
     | CloseSettings
+    | CustomizationAction of SettingsPage.Action
     | ToggleGroupByWorkspace
     | SetWorkspaceGrouping of bool
     | SetSortOrder of ThreadRail.SortOrder
@@ -209,6 +213,23 @@ let private refreshModelCatalog (model: Model) =
                      ModelSettingsError = None }
     else
         { model with ModelSettingsError = Some ("读取模型目录失败。" + string error) }
+
+let private refreshCustomizations (model: Model) =
+    match model.SelectedThreadId with
+    | None -> { model with Customizations = None; CustomizationsError = None; CustomizationReview = None }
+    | Some threadId ->
+        let mutable discovery = McpDiscoveryResult.Empty
+        let mutable error = null
+        if model.Client.TryDiscoverThreadMcp(threadId, &discovery, &error) then
+            let review =
+                model.CustomizationReview
+                |> Option.filter (fun review ->
+                    review.ThreadId = threadId
+                    && (match model.Client.FindThread threadId with null -> false | thread -> review.Workspace = thread.Workspace)
+                    && (discovery.Definitions |> Seq.exists (fun row -> row.DefinitionId = review.DefinitionId && row.ConfigHash = review.ConfigHash && not row.Trusted)))
+            { model with Customizations = Some discovery; CustomizationsError = None; CustomizationReview = review }
+        else
+            { model with Customizations = None; CustomizationsError = Some ("读取 Customizations 失败。" + string error); CustomizationReview = None }
 
 let private activeMainWindow () : Window option =
     match Application.Current with
@@ -317,6 +338,9 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       ModelDescriptors = []
       ModelRoutes = None
       ModelSettingsError = None
+      Customizations = None
+      CustomizationsError = None
+      CustomizationReview = None
       ShowArchived = false
       ThemeMode = preferences.Theme
       EnterToSend = preferences.EnterToSend
@@ -510,7 +534,9 @@ let private createThreadInWorkspaceWithMode (model: Model) (modeOverride: string
 let rec update (msg: Msg) (model: Model) =
 
     match msg with
-    | Snapshot -> { model with Revision = model.Revision + 1; NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); McpReview = currentMcpReview model }, Cmd.none
+    | Snapshot ->
+        let next = { model with Revision = model.Revision + 1; NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); McpReview = currentMcpReview model }
+        (if model.SettingsOpen && model.SettingsSection = SettingsPage.Customizations then refreshCustomizations next else next), Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> { model with Composer = text }, Cmd.none
     | SelectThread id ->
@@ -518,11 +544,72 @@ let rec update (msg: Msg) (model: Model) =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-        { model with CompactRailOpen = false; SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false; McpReview = None }, Cmd.none
+        { model with CompactRailOpen = false; SelectedThreadId = Some id; TitleDraft = title; RenamingId = None; EditingTitle = false; HeaderMenuOpen = false; SettingsOpen = false; McpReview = None; CustomizationReview = None }, Cmd.none
     | TitleDraftChanged text -> { model with TitleDraft = text }, Cmd.none
     | McpNameChanged text -> { model with McpName = text; McpReview = None }, Cmd.none
     | McpCommandChanged text -> { model with McpCommand = text; McpReview = None }, Cmd.none
     | McpArgsChanged text -> { model with McpArgs = text; McpReview = None }, Cmd.none
+    | CustomizationAction action ->
+        let current = refreshCustomizations model
+        match current.SelectedThreadId with
+        | None -> notifyFailure "请先选择一个对话。" current, Cmd.none
+        | Some threadId ->
+            let mutable error: string | null = null
+            let finish ok success =
+                let next = refreshCustomizations { current with CustomizationReview = None }
+                reportResult ok (if ok then "设置已应用：" + success else "设置失败：" + string error) next, Cmd.none
+            let describe (row: McpDefinitionInfo) =
+                let mutable preview = ""
+                let ok =
+                    if row.Source = McpDefinitionSource.ThreadOverride then
+                        current.Client.TryDescribeThreadMcp(threadId, row.Name, row.DefinitionId, &preview, &error)
+                    else current.Client.TryDescribeMcpDefinition(threadId, row.DefinitionId, row.ConfigHash, &preview, &error)
+                if ok then
+                    match current.Client.FindThread threadId with
+                    | null -> finish false ""
+                    | thread ->
+                        let review : SettingsPage.CustomizationReview =
+                            { ThreadId = threadId; Workspace = thread.Workspace; DefinitionId = row.DefinitionId
+                              ConfigHash = row.ConfigHash; Preview = preview }
+                        { current with CustomizationReview = Some review }, Cmd.none
+                else finish false ""
+            match action with
+            | SettingsPage.RefreshCustomizations ->
+                finish (current.Client.ReloadCustomizations(threadId, &error)) "已重载 Customizations。"
+            | SettingsPage.ReviewMcp row -> describe row
+            | SettingsPage.TrustMcp(row, trusted) ->
+                let reviewed = current.CustomizationReview |> Option.exists (fun review ->
+                    review.ThreadId = threadId && review.DefinitionId = row.DefinitionId && review.ConfigHash = row.ConfigHash)
+                if trusted && not reviewed then
+                    notifyFailure "设置失败：请先查看当前 MCP 启动定义。" current, Cmd.none
+                else
+                    let ok =
+                        if row.Source = McpDefinitionSource.ThreadOverride then
+                            current.Client.SetThreadMcpTrust(threadId, row.Name, row.DefinitionId, trusted, &error)
+                        else current.Client.SetMcpDefinitionTrust(threadId, row.DefinitionId, row.ConfigHash, trusted, &error)
+                    finish ok (if trusted then "MCP 定义已信任。" else "MCP 信任已撤销，新调用已阻止。")
+            | SettingsPage.EnableMcp(row, enabled) ->
+                finish (current.Client.SetMcpDefinitionEnabled(threadId, row.DefinitionId, row.ConfigHash, enabled, &error)) "MCP 启用状态将在下一轮生效。"
+            | SettingsPage.OverrideMcp(name, value) ->
+                finish (current.Client.SetMcpOverride(threadId, name, value, &error)) "当前对话的 MCP 覆盖将在下一轮生效。"
+            | SettingsPage.EditMcpCredential(row, variable) ->
+                current, Cmd.ofEffect (fun dispatch ->
+                    match activeMainWindow () with
+                    | Some owner ->
+                        let dialog = McpCredentialEditor.create current.Client threadId row variable (fun () -> dispatch Snapshot)
+                        dialog.ShowDialog<unit>(owner) |> ignore
+                    | None -> ())
+            | SettingsPage.ForgetMcpCredential(row, variable) ->
+                finish (current.Client.ForgetMcpCredential(threadId, row.DefinitionId, row.ConfigHash, variable, &error)) "本机 MCP 凭据已移除，下一轮生效。"
+            | SettingsPage.OpenCustomizationsDirectory workspace ->
+                let mutable path = ""
+                if current.Client.TryGetCustomizationsDirectory(threadId, workspace, &path, &error) then
+                    try
+                        System.Diagnostics.Process.Start(System.Diagnostics.ProcessStartInfo(FileName = path, UseShellExecute = true)) |> ignore
+                        current, Cmd.none
+                    with _ -> notifyFailure "设置失败：无法打开配置目录。" current, Cmd.none
+                else finish false ""
+            | _ -> current, Cmd.none
     | ReviewThreadMcp(threadId, name, definitionId) ->
         let mutable preview = ""
         let mutable error: string | null = null
@@ -935,6 +1022,7 @@ let rec update (msg: Msg) (model: Model) =
         changeSettings { model with EnterToSend = value }
     | OpenSettings section ->
         let model = if section = SettingsPage.Models then refreshModelCatalog model else model
+        let model = if section = SettingsPage.Customizations then refreshCustomizations model else { model with CustomizationReview = None }
         { model with
             SettingsOpen = true
             SettingsSection = section
@@ -942,7 +1030,7 @@ let rec update (msg: Msg) (model: Model) =
             CommandQuery = ""
             HeaderMenuOpen = false
             ComposerMenuOpen = false }, Cmd.none
-    | CloseSettings -> { model with SettingsOpen = false }, Cmd.none
+    | CloseSettings -> { model with SettingsOpen = false; CustomizationReview = None }, Cmd.none
     | ToggleGroupByWorkspace -> update (SetWorkspaceGrouping (not model.Rail.GroupByWorkspace)) model
     | SetWorkspaceGrouping value -> changeRail model { model.Rail with GroupByWorkspace = value }
     | SetSortOrder order -> changeRail model { model.Rail with SortOrder = order }
@@ -3841,6 +3929,9 @@ let view (model: Model) dispatch =
           Descriptors = model.ModelDescriptors
           Routes = model.ModelRoutes
           ModelError = model.ModelSettingsError
+          Customizations = model.Customizations
+          CustomizationsError = model.CustomizationsError
+          CustomizationReview = model.CustomizationReview
           Status = model.Status }
     let onSettingsAction (action: SettingsPage.Action) =
         match action with
@@ -3859,6 +3950,14 @@ let view (model: Model) dispatch =
         | SettingsPage.ResetRailView -> dispatch ResetRailView
         | SettingsPage.RefreshModels -> dispatch RefreshModelCatalog
         | SettingsPage.SetModelRoute(role, id) -> dispatch (SetModelRoute(role, id))
+        | SettingsPage.RefreshCustomizations
+        | SettingsPage.ReviewMcp _
+        | SettingsPage.TrustMcp _
+        | SettingsPage.EnableMcp _
+        | SettingsPage.OverrideMcp _
+        | SettingsPage.EditMcpCredential _
+        | SettingsPage.ForgetMcpCredential _
+        | SettingsPage.OpenCustomizationsDirectory _ -> dispatch (CustomizationAction action)
 
     let shell =
         DockPanel.create [

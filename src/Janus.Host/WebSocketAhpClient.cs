@@ -266,6 +266,40 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         return ok;
     }
 
+    public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error)
+    {
+        var result = SendRequest(AhpMethods.McpDefinitionDescribe, new { threadId, definitionId, configHash });
+        var ok = ReadOk(result, out error);
+        preview = ok ? result?["preview"]?.GetValue<string>() ?? "" : "";
+        return ok;
+    }
+
+    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.McpDefinitionSetTrust, new { threadId, definitionId, configHash, trusted }), out error);
+
+    public bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.McpDefinitionSetEnabled, new { threadId, definitionId, configHash, enabled }), out error);
+
+    public bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.McpCredentialSave, new { threadId, definitionId, configHash, variable, secret }), out error);
+
+    public bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.McpCredentialForget, new { threadId, definitionId, configHash, variable }), out error);
+
+    public bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.McpSetOverride, new { threadId, name, value = value.ToString() }), out error);
+
+    public bool ReloadCustomizations(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.CustomizationsReload, new { threadId }), out error);
+
+    public bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error)
+    {
+        var result = SendRequest(AhpMethods.CustomizationsDirectory, new { threadId, workspace });
+        var ok = ReadOk(result, out error);
+        path = ok ? result?["path"]?.GetValue<string>() ?? "" : "";
+        return ok;
+    }
+
     public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadMcpSetTrust, new { threadId, name, definitionId, trusted }), out error);
 

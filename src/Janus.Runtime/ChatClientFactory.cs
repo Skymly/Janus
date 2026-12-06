@@ -452,6 +452,10 @@ public static class ChatClientFactory
     }
 
     public static IMcpClient? TryCreateClient(string? command, string? arguments, string serverName)
+        => TryCreateClient(command, arguments, serverName, null, null);
+
+    internal static IMcpClient? TryCreateClient(string? command, string? arguments, string serverName,
+        IReadOnlyDictionary<string, string>? environment, string? workingDirectory)
     {
         var name = string.IsNullOrWhiteSpace(serverName) ? "acp" : serverName;
         if (string.IsNullOrWhiteSpace(command))
@@ -466,7 +470,7 @@ public static class ChatClientFactory
 
         try
         {
-            return McpStdioClient.Start(command, arguments, name);
+            return McpStdioClient.Start(command, arguments, name, environment, workingDirectory);
         }
         catch
         {

@@ -77,6 +77,22 @@ public interface IAhpClient
 
     bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error);
 
+    bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error);
+
+    bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error);
+
+    bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error);
+
+    bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error);
+
+    bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error);
+
+    bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error);
+
+    bool ReloadCustomizations(string threadId, out string? error);
+
+    bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error);
+
     bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error);
 
     bool ClearThreadMcp(string threadId, out string? error);

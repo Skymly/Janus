@@ -1,4 +1,5 @@
 using System.Net;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -12,6 +13,80 @@ namespace Janus.Host.Tests;
 
 public class LocalAhpWebSocketTests
 {
+    [Fact]
+    public async Task McpCredentialManagementIsPointToPointAndOnlyReferenceStatusFansOut()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-mcp-credentials");
+        var directory = Path.Combine(workspace, ".janus", "mcp");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "secure.json"), """{"command":"echo","credentials":{"API_TOKEN":{"local":"account"}}}""");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var thread = owner.Client.CreateThread("Credentials", workspace);
+        await using var client = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        await using var observer = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var notices = new ConcurrentQueue<string>();
+        observer.Client.ActionApplied += (_, action) => notices.Enqueue(System.Text.Json.JsonSerializer.Serialize(Codec.toDto(action)));
+        Assert.True(client.Client.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+        var definition = Assert.Single(discovery.Definitions);
+        var saved = client.Client.SaveMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "PRIVATE-SOCKET-CREDENTIAL", out error);
+        if (!OperatingSystem.IsWindows()) { Assert.False(saved); return; }
+        Assert.True(saved, error);
+        await WaitFor(() => notices.Count >= 1);
+        Assert.True(observer.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        var row = Assert.Single(discovery.Definitions);
+        Assert.True(Assert.Single(row.Credentials).Stored);
+        Assert.True(Assert.Single(row.Credentials).Available);
+        Assert.False(row.Trusted);
+        Assert.True(client.Client.TryDescribeMcpDefinition(thread, definition.DefinitionId, definition.ConfigHash, out var preview, out error), error);
+        Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", preview);
+        Assert.True(client.Client.ForgetMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", out error), error);
+        await WaitFor(() => notices.Count >= 2);
+        Assert.True(observer.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        Assert.False(Assert.Single(Assert.Single(discovery.Definitions).Credentials).Available);
+        Assert.All(notices, notice => Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", notice));
+        Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(observer.Client.Snapshot)));
+        Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
+    }
+
+    [Fact]
+    public async Task ScopedMcpControlPlaneRoundTripsAndNotifiesEveryClientWithoutPublishingLaunchData()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-customizations");
+        var directory = Path.Combine(workspace, ".janus", "mcp");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"echo","args":["SOCKET-PRIVATE"]}""");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var thread = owner.Client.CreateThread("MCP", workspace);
+        await using var one = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        await using var two = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        var notices = new ConcurrentQueue<string>();
+        two.Client.ActionApplied += (_, action) => notices.Enqueue(System.Text.Json.JsonSerializer.Serialize(Codec.toDto(action)));
+        Assert.True(one.Client.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+        var definition = Assert.Single(discovery.Definitions);
+        Assert.True(one.Client.TryDescribeMcpDefinition(thread, definition.DefinitionId, definition.ConfigHash, out var preview, out error), error);
+        Assert.Contains("SOCKET-PRIVATE", preview);
+        Assert.True(one.Client.SetMcpDefinitionTrust(thread, definition.DefinitionId, definition.ConfigHash, true, out error), error);
+        await WaitFor(() => notices.Count >= 1);
+        Assert.True(two.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        Assert.True(Assert.Single(discovery.Definitions).Trusted);
+        Assert.True(two.Client.SetMcpDefinitionEnabled(thread, definition.DefinitionId, definition.ConfigHash, false, out error), error);
+        Assert.True(one.Client.SetMcpOverride(thread, "desk", McpOverride.Enable, out error), error);
+        Assert.True(one.Client.ReloadCustomizations(thread, out error), error);
+        Assert.True(one.Client.TryGetCustomizationsDirectory(thread, true, out var path, out error), error);
+        Assert.Equal(Path.Combine(workspace, ".janus"), path);
+        await WaitFor(() => notices.Count >= 4);
+        Assert.True(two.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        var row = Assert.Single(discovery.Definitions);
+        Assert.False(row.Enabled);
+        Assert.Equal(McpOverride.Enable, row.Override);
+        Assert.True(row.Effective);
+        Assert.True(two.Client.SetMcpDefinitionTrust(thread, definition.DefinitionId, definition.ConfigHash, false, out error), error);
+        await WaitFor(() => notices.Count >= 5);
+        Assert.All(notices, notice => Assert.DoesNotContain("SOCKET-PRIVATE", notice));
+        Assert.DoesNotContain("SOCKET-PRIVATE", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(two.Client.Snapshot)));
+        Assert.DoesNotContain("SOCKET-PRIVATE", File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
+    }
+
     [Fact]
     public async Task McpDiscoveryRoundTripsOverAuthenticatedWebSocket()
     {

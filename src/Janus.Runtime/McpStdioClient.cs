@@ -31,7 +31,8 @@ public sealed class McpStdioClient : IMcpClient
         _drain = Task.Run(() => DrainAsync(_process.StandardError, _lifetime.Token));
     }
 
-    public static McpStdioClient Start(string command, string? arguments, string serverName)
+    public static McpStdioClient Start(string command, string? arguments, string serverName,
+        IReadOnlyDictionary<string, string>? environment = null, string? workingDirectory = null)
     {
         var utf8 = new UTF8Encoding(false);
         var start = new ProcessStartInfo
@@ -47,6 +48,9 @@ public sealed class McpStdioClient : IMcpClient
             StandardErrorEncoding = utf8
         };
         McpArguments.Apply(start, arguments);
+        if (!string.IsNullOrWhiteSpace(workingDirectory)) start.WorkingDirectory = workingDirectory;
+        if (environment is not null)
+            foreach (var (name, value) in environment) start.Environment[name] = value;
 
         var process = Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start MCP server: " + command);

@@ -7,43 +7,78 @@ internal sealed class McpCallProjection
 {
     private const string Redacted = "[redacted]";
     private readonly bool _sensitive;
+    private readonly Func<string, string> _redact;
 
-    private McpCallProjection(string arguments, bool sensitive)
+    private McpCallProjection(string arguments, bool sensitive, Func<string, string> redact)
     {
         Arguments = arguments;
         _sensitive = sensitive;
+        _redact = redact;
     }
 
     public string Arguments { get; }
 
-    public static McpCallProjection Create(JsonElement arguments)
+    public static McpCallProjection Create(JsonElement arguments, Func<string, string>? redact = null)
     {
         if (arguments.ValueKind != JsonValueKind.Object)
         {
             throw new ArgumentException("MCP tool arguments must be an object.", nameof(arguments));
         }
 
+        redact ??= text => text;
         var projected = Project(arguments, out var sensitive);
+        if (projected != Redacted)
+        {
+            using var safeArguments = new MemoryStream();
+            using var source = JsonDocument.Parse(projected);
+            using (var writer = new Utf8JsonWriter(safeArguments)) WriteRedacted(writer, source.RootElement, redact);
+            projected = Encoding.UTF8.GetString(safeArguments.ToArray());
+        }
         if (!sensitive && arguments.EnumerateObject().Count() == 1 &&
             arguments.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
         {
-            projected = text.GetString()!;
+            projected = redact(text.GetString()!);
             if (TryProjectJson(projected, out var safeText, out var textSensitive) && textSensitive)
             {
                 projected = safeText;
                 sensitive = true;
             }
         }
-        return new McpCallProjection(projected, sensitive);
+        return new McpCallProjection(projected, sensitive, redact);
     }
 
     public string Output(string text)
     {
         if (_sensitive) return Redacted;
-        return TryProjectJson(text, out var projected, out var sensitive) && sensitive ? projected : text;
+        return _redact(SanitizeOutput(text));
     }
 
+    internal static string SanitizeOutput(string text) => TryProjectJson(text, out var projected, out var sensitive) && sensitive ? projected : text;
+
     public string ErrorForModel(string text) => _sensitive ? "MCP tool failed; details withheld." : Output(text);
+
+    private static void WriteRedacted(Utf8JsonWriter writer, JsonElement value, Func<string, string> redact)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            writer.WriteStartObject();
+            foreach (var property in value.EnumerateObject())
+            {
+                writer.WritePropertyName(redact(property.Name));
+                WriteRedacted(writer, property.Value, redact);
+            }
+            writer.WriteEndObject();
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            writer.WriteStartArray();
+            foreach (var item in value.EnumerateArray()) WriteRedacted(writer, item, redact);
+            writer.WriteEndArray();
+        }
+        else if (value.ValueKind == JsonValueKind.String) writer.WriteStringValue(redact(value.GetString()!));
+        else if (redact(value.GetRawText()) != value.GetRawText()) writer.WriteStringValue(Redacted);
+        else value.WriteTo(writer);
+    }
 
     private static bool TryProjectJson(string text, out string projected, out bool sensitive)
     {

@@ -48,7 +48,7 @@ public static class PilotKeyStore
         return TryPath(root, id, out var path) ? ReadProtected(path, Entropy(id)) : null;
     }
 
-    internal static string? ReadProtected(string path, byte[] entropy)
+    internal static string? ReadProtected(string path, byte[] entropy, Func<string, bool>? isValid = null)
     {
         if (!OperatingSystem.IsWindows() || !File.Exists(path))
         {
@@ -62,7 +62,7 @@ public static class PilotKeyStore
             try
             {
                 var key = Encoding.UTF8.GetString(plain);
-                return IsValidKey(key) ? key : null;
+                return (isValid ?? IsValidKey)(key) ? key : null;
             }
             finally
             {
@@ -90,7 +90,7 @@ public static class PilotKeyStore
         return TrySaveProtected(path, Entropy(id), key, out error);
     }
 
-    internal static bool TrySaveProtected(string path, byte[] entropy, string key, out string? error)
+    internal static bool TrySaveProtected(string path, byte[] entropy, string key, out string? error, Func<string, bool>? isValid = null)
     {
         error = null;
         if (!OperatingSystem.IsWindows())
@@ -99,9 +99,9 @@ public static class PilotKeyStore
             return false;
         }
 
-        if (!IsValidKey(key))
+        if (!(isValid ?? IsValidKey)(key))
         {
-            error = "密钥格式无效：不能为空白、包含空白/控制字符或非 ASCII 字符，且长度不能超过 1024 字符。";
+            error = isValid is null ? "密钥格式无效：不能为空白、包含空白/控制字符或非 ASCII 字符，且长度不能超过 1024 字符。" : "凭据格式无效。";
             return false;
         }
 

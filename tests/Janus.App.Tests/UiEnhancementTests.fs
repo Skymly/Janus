@@ -568,7 +568,7 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             model <- fst (update (OpenSettings SettingsPage.Providers) model)
             Assert.True(model.SettingsOpen)
             Assert.Equal(SettingsPage.Providers, model.SettingsSection)
-            for section in [ SettingsPage.General; SettingsPage.Sidebar; SettingsPage.Models; SettingsPage.Providers; SettingsPage.Shortcuts ] do
+            for section in [ SettingsPage.General; SettingsPage.Sidebar; SettingsPage.Models; SettingsPage.Providers; SettingsPage.Customizations; SettingsPage.Shortcuts ] do
                 model <- fst (update (OpenSettings section) model)
                 view model ignore |> ignore
             model <- fst (update (SetTheme Theme.Light) model)

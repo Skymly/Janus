@@ -115,6 +115,29 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error) =>
         _host.TryDiscoverThreadMcp(threadId, out discovery, out error);
 
+    public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
+        _host.TryDescribeMcpDefinition(threadId, definitionId, configHash, out preview, out error);
+
+    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
+        _host.SetMcpDefinitionTrust(threadId, definitionId, configHash, trusted, out error);
+
+    public bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error) =>
+        _host.SetMcpDefinitionEnabled(threadId, definitionId, configHash, enabled, out error);
+
+    public bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error) =>
+        _host.SaveMcpCredential(threadId, definitionId, configHash, variable, secret, out error);
+
+    public bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error) =>
+        _host.ForgetMcpCredential(threadId, definitionId, configHash, variable, out error);
+
+    public bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error) =>
+        _host.SetMcpOverride(threadId, name, value, out error);
+
+    public bool ReloadCustomizations(string threadId, out string? error) => _host.ReloadCustomizations(threadId, out error);
+
+    public bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error) =>
+        _host.TryGetCustomizationsDirectory(threadId, workspace, out path, out error);
+
     public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
         _host.SetThreadMcpTrust(threadId, name, definitionId, trusted, out error);
 

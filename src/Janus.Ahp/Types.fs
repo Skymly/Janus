@@ -268,6 +268,7 @@ type Action =
     | ThreadMcpTrustChanged of threadId: string * name: string * definitionId: string * trust: McpTrust
     | ThreadMcpCleared of threadId: string
     | ThreadMcpDetached of threadId: string * name: string
+    | CustomizationsChanged
     | ThreadGrantRevoked of threadId: string * kind: string
 
 type ReduceError =

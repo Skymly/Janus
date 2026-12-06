@@ -376,6 +376,7 @@ let toDto action =
             Title = name
             DefinitionId = definitionId
             Status = match trust with McpTrust.Trusted -> "trusted" | McpTrust.Missing -> "missing" | _ -> "pending" }
+    | CustomizationsChanged -> { emptyDto with Type = "CustomizationsChanged" }
     | ThreadMcpCleared threadId ->
         { emptyDto with Type = "ThreadMcpCleared"; ThreadId = threadId }
     | ThreadMcpDetached(threadId, name) ->
@@ -428,6 +429,7 @@ let ofDto dto =
     | "ThreadMcpTrustChanged" ->
         let trust = match dto.Status with "trusted" -> McpTrust.Trusted | "missing" -> McpTrust.Missing | _ -> McpTrust.Pending
         ThreadMcpTrustChanged(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId, trust)
+    | "CustomizationsChanged" -> CustomizationsChanged
     | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
     | "ThreadMcpDetached" -> ThreadMcpDetached(dto.ThreadId, dto.Title)
     | "ThreadGrantRevoked" -> ThreadGrantRevoked(dto.ThreadId, dto.Kind)

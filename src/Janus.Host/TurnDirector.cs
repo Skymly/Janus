@@ -13,8 +13,8 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Action<AhpAction> _apply;
     private readonly Func<RuntimeEvent, Task> _onEvent;
     private readonly string _dataDirectory;
+    private readonly ScopedMcpRegistry _scopedMcp;
     private readonly Dictionary<string, TurnSession> _active = new();
-    private readonly Dictionary<string, List<RevocableMcpClient>> _threadMcp = new();
 
     public TurnDirector(
         ITurnEngine engine,
@@ -22,7 +22,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         Func<Session> session,
         Action<AhpAction> apply,
         Func<RuntimeEvent, Task> onEvent,
-        string dataDirectory)
+        string dataDirectory,
+        ScopedMcpRegistry scopedMcp)
     {
         _engine = engine;
         _models = models;
@@ -30,6 +31,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         _apply = apply;
         _onEvent = onEvent;
         _dataDirectory = Path.GetFullPath(dataDirectory);
+        _scopedMcp = scopedMcp;
     }
 
     public bool TryStart(string threadId, string text, out string? error) =>
@@ -88,6 +90,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             : null;
 
         var approvals = CreateGate(thread, pack);
+        var scoped = _scopedMcp.Snapshot(thread);
         var request = new TurnRequest(
             threadId,
             turnId,
@@ -96,7 +99,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             pack,
             ThreadHistory.FromCompleted(thread),
             forceCompact,
-            McpFor(threadId),
+            scoped,
             model,
             workMode,
             approvalPolicy,
@@ -105,13 +108,25 @@ internal sealed class TurnDirector : IAsyncDisposable
             ModelCapabilities: capabilities)
         {
             Rules = rules,
+            HostManagesMcp = true,
             CreateCompactionClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId)
         };
-        _active[threadId] = new TurnSession(_engine, request, approvals, _onEvent);
+        var liveTurn = new TurnSession(_engine, request, approvals, _onEvent);
+        _active[threadId] = liveTurn;
+        _ = ReleaseMcpAsync(liveTurn, scoped);
         return true;
+    }
+
+    private static async Task ReleaseMcpAsync(TurnSession turn, IReadOnlyList<IMcpClient> scoped)
+    {
+        try { await turn.Completion.ConfigureAwait(false); }
+        finally
+        {
+            foreach (var client in scoped) await client.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     public bool TryQueue(string threadId, string text, out string? error)
@@ -245,99 +260,6 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
-    /// <summary>Remove thread MCP clients from the map. Caller disposes outside the Host gate.</summary>
-    public IReadOnlyList<IMcpClient> TakeMcp(string threadId)
-    {
-        if (!_threadMcp.Remove(threadId, out var clients)) return [];
-        foreach (var client in clients) client.Revoke();
-        return clients;
-    }
-
-    public bool HasMcp(string threadId, string name) =>
-        _threadMcp.TryGetValue(threadId, out var clients) && clients.Any(client => client.ServerName == name);
-
-    /// <summary>Attach, replacing same-name clients. Caller disposes the returned list outside the Host gate.</summary>
-    public IReadOnlyList<IMcpClient> AttachReplacing(string threadId, RevocableMcpClient client)
-    {
-        if (!_threadMcp.TryGetValue(threadId, out var clients))
-        {
-            _threadMcp[threadId] = [client];
-            return [];
-        }
-
-        var replaced = new List<IMcpClient>();
-        var remaining = new List<RevocableMcpClient>();
-        foreach (var existing in clients)
-        {
-            if (existing.ServerName == client.ServerName)
-            {
-                existing.Revoke();
-                replaced.Add(existing);
-            }
-            else
-            {
-                remaining.Add(existing);
-            }
-        }
-
-        remaining.Add(client);
-        _threadMcp[threadId] = remaining;
-        return replaced;
-    }
-
-    /// <summary>Detach by server name. Caller disposes the returned list outside the Host gate.</summary>
-    public IReadOnlyList<IMcpClient> DetachByName(string threadId, string name)
-    {
-        if (!_threadMcp.TryGetValue(threadId, out var clients))
-        {
-            return [];
-        }
-
-        var detached = new List<IMcpClient>();
-        var remaining = new List<RevocableMcpClient>();
-        foreach (var client in clients)
-        {
-            if (client.ServerName == name)
-            {
-                client.Revoke();
-                detached.Add(client);
-            }
-            else
-            {
-                remaining.Add(client);
-            }
-        }
-
-        if (remaining.Count == 0)
-        {
-            _threadMcp.Remove(threadId);
-        }
-        else
-        {
-            _threadMcp[threadId] = remaining;
-        }
-
-        return detached;
-    }
-
-    public IReadOnlyList<IMcpClient> TakeAllMcp()
-    {
-        if (_threadMcp.Count == 0)
-        {
-            return [];
-        }
-
-        var all = new List<IMcpClient>();
-        foreach (var clients in _threadMcp.Values)
-        {
-            foreach (var client in clients) client.Revoke();
-            all.AddRange(clients);
-        }
-
-        _threadMcp.Clear();
-        return all;
-    }
-
     public async ValueTask DisposeAsync()
     {
         foreach (var session in _active.Values.ToArray())
@@ -346,19 +268,11 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         _active.Clear();
-        foreach (var client in TakeAllMcp())
-        {
-            await client.DisposeAsync().ConfigureAwait(false);
-        }
-
         if (_engine is IAsyncDisposable disposable)
         {
             await disposable.DisposeAsync().ConfigureAwait(false);
         }
     }
-
-    private IReadOnlyList<IMcpClient> McpFor(string threadId) =>
-        _threadMcp.TryGetValue(threadId, out var clients) ? clients : [];
 
     public void ClearQueue(string threadId)
     {

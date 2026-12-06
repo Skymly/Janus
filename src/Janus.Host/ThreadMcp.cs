@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Collections.Concurrent;
 
 namespace Janus.Host;
 
@@ -9,13 +10,13 @@ internal sealed record McpLaunch(string Command, string Arguments);
 internal sealed class ThreadMcpDefinitions(string dataDirectory)
 {
     private readonly string _directory = Path.Combine(Path.GetFullPath(dataDirectory), "customizations", "mcp-bindings");
-    private readonly Dictionary<string, McpLaunch> _definitions = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _protected = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, McpLaunch> _definitions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _protected = new(StringComparer.Ordinal);
 
     internal string RememberLegacy(string name, string command, string arguments)
     {
         var id = Janus.Ahp.ThreadMcp.definitionId(name, command, arguments);
-        if (!_protected.Contains(id))
+        if (!_protected.ContainsKey(id))
         {
             _definitions[id] = new McpLaunch(command, arguments);
         }
@@ -26,8 +27,8 @@ internal sealed class ThreadMcpDefinitions(string dataDirectory)
     {
         if (OperatingSystem.IsWindows())
         {
-            _protected.Add(id);
-            _definitions.Remove(id);
+            _protected.TryAdd(id, 0);
+            _definitions.TryRemove(id, out _);
         }
     }
 

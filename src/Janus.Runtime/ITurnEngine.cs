@@ -24,6 +24,7 @@ public sealed record TurnRequest(
     ModelCapabilities? ModelCapabilities = null)
 {
     public StaticRulesSnapshot Rules { get; init; } = StaticRulesSnapshot.Empty;
+    public bool HostManagesMcp { get; init; }
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }
 

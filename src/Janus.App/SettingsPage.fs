@@ -9,8 +9,16 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 open Janus.Runtime
+open Janus.Host
 
-type Section = General | Sidebar | Models | Providers | Shortcuts
+type Section = General | Sidebar | Models | Providers | Customizations | Shortcuts
+
+type CustomizationReview =
+    { ThreadId: string
+      Workspace: string
+      DefinitionId: string
+      ConfigHash: string
+      Preview: string }
 
 type Action =
     | SelectSection of Section
@@ -28,6 +36,14 @@ type Action =
     | ResetRailView
     | RefreshModels
     | SetModelRoute of role: string * id: string option
+    | RefreshCustomizations
+    | ReviewMcp of McpDefinitionInfo
+    | TrustMcp of McpDefinitionInfo * bool
+    | EnableMcp of McpDefinitionInfo * bool
+    | OverrideMcp of name: string * McpOverride
+    | OpenCustomizationsDirectory of workspace: bool
+    | EditMcpCredential of McpDefinitionInfo * variable: string
+    | ForgetMcpCredential of McpDefinitionInfo * variable: string
 
 type State =
     { Section: Section
@@ -40,6 +56,9 @@ type State =
       Descriptors: ModelDescriptor list
       Routes: ModelRoutes option
       ModelError: string option
+      Customizations: McpDiscoveryResult option
+      CustomizationsError: string option
+      CustomizationReview: CustomizationReview option
       Status: string }
 
 let private iview (view: IView) = view
@@ -50,6 +69,7 @@ let private title section =
     | Sidebar -> "侧栏"
     | Models -> "模型"
     | Providers -> "提供商"
+    | Customizations -> "Customizations"
     | Shortcuts -> "快捷键"
 
 let private settingRow (p: Theme.Palette) label help (control: IView) =
@@ -90,7 +110,7 @@ let private settingRow (p: Theme.Palette) label help (control: IView) =
             ])
     ] |> iview
 
-let private switch (p: Theme.Palette) label isOn enabled onClick =
+let private keyedSwitch (p: Theme.Palette) label isOn enabled key onClick =
     Button.create [
         Button.width 46.
         Button.height 25.
@@ -110,8 +130,10 @@ let private switch (p: Theme.Palette) label isOn enabled onClick =
             ])
         Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(
             AutomationProperties.NameProperty, label + (if isOn then "，已开启" else "，已关闭"), ValueNone)
-        Button.onClick ((fun _ -> onClick ()), SubPatchOptions.OnChangeOf isOn)
+        Button.onClick ((fun _ -> onClick ()), SubPatchOptions.OnChangeOf (isOn, key))
     ] |> iview
+
+let private switch p label isOn enabled onClick = keyedSwitch p label isOn enabled () onClick
 
 let private picker (p: Theme.Palette) label selected options dispatch =
     Button.create [
@@ -303,6 +325,130 @@ let private models (state: State) p dispatch =
           ] |> iview
       | None -> () ]
 
+let private customizations (state: State) (p: Theme.Palette) dispatch =
+    let text (content: string) (color: IBrush) =
+        TextBlock.create [ TextBlock.text content; TextBlock.foreground color
+                           TextBlock.fontSize 12.; TextBlock.textWrapping TextWrapping.Wrap ] |> iview
+    let button (label: string) enabled action =
+        Button.create [
+            Button.classes [ "subtle" ]
+            Button.content label
+            Button.isEnabled enabled
+            Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, label, ValueNone)
+            Button.onClick ((fun _ -> dispatch action), SubPatchOptions.OnChangeOf action)
+        ] |> iview
+    let sourceLabel = function
+        | McpDefinitionSource.Global -> "全局"
+        | McpDefinitionSource.Workspace -> "工作区"
+        | McpDefinitionSource.Environment -> "环境变量"
+        | _ -> "对话绑定"
+    let reasonLabel (row: McpDefinitionInfo) =
+        match row.Reason with
+        | McpAvailability.Overridden -> "被更高优先级的同名定义覆盖"
+        | McpAvailability.UnsupportedRuntime -> "仅内置 Coding / CoWork 可用"
+        | McpAvailability.ReadOnlyWorkMode -> "Ask / Plan 不提供 MCP 工具"
+        | McpAvailability.ModeExcluded -> "不适用于当前模式"
+        | McpAvailability.DisabledForThread -> "已在当前对话禁用"
+        | McpAvailability.DisabledAtSource -> "已在来源中禁用"
+        | McpAvailability.TrustRequired -> "等待信任确认"
+        | McpAvailability.Missing -> "定义缺失，请重新绑定"
+        | McpAvailability.CredentialMissing -> "缺少凭据，请保存本机凭据或设置引用的环境变量"
+        | _ -> "下一轮可用"
+    [ match state.CustomizationsError with
+      | Some error -> text error p.Danger
+      | None -> ()
+      match state.Customizations with
+      | None -> text "选择一个对话，以查看它的全局、工作区和对话配置。" p.Muted
+      | Some discovery ->
+          group p "本地配置" "配置由 Host 管理。修改文件后可重载；普通更改和启停从下一轮生效，撤销信任会立即阻止新调用。" [
+              WrapPanel.create [
+                  WrapPanel.children [
+                      button "重载 Customizations" true RefreshCustomizations
+                      button "打开全局配置目录" true (OpenCustomizationsDirectory false)
+                      button "打开工作区配置目录" (discovery.WorkspaceDirectory <> "") (OpenCustomizationsDirectory true)
+                  ]
+              ] |> iview
+              text discovery.GlobalDirectory p.Muted
+              text discovery.WorkspaceDirectory p.Muted
+          ]
+          if not discovery.RuntimeSupported then
+              text "当前为 External 模式。本地 Rules 和 MCP 仅接入 Janus 内置 Runtime，尚未转发给外部 Agent。" p.Warning
+          elif not discovery.WorkModeAllowsMcp then
+              text "当前为 Ask / Plan 工作模式，Turn 不会连接或调用 MCP。" p.Warning
+          group p "Rules" "按全局 rules/*.md → 工作区 AGENTS.md → .janus/rules/*.md 的顺序静态注入。" [
+              text (if not discovery.RuntimeSupported then "当前模式不注入本地 Rules。"
+                    elif discovery.RuleCharacters = 0 then "尚未发现可注入的规则。"
+                    else $"当前规则快照：{discovery.RuleCharacters} 个字符。") p.TextSecondary
+              if discovery.RulesTruncated then text "规则已超出预算，低优先级内容已截断。" p.Warning
+          ]
+          if discovery.Definitions.IsEmpty then
+              group p "MCP Servers" "在全局 customizations/mcp 或工作区 .janus/mcp 中添加 <name>.json。" [
+                  text "尚未发现 MCP 定义。定义包含 command 和 args，可选 enabled、modes、credentials。" p.Muted
+              ]
+          for row in discovery.Definitions do
+              let isBinding = row.Source = McpDefinitionSource.ThreadOverride
+              let reviewed = state.CustomizationReview |> Option.filter (fun review -> review.DefinitionId = row.DefinitionId && review.ConfigHash = row.ConfigHash)
+              let connection =
+                  match row.Connection with
+                  | McpConnectionState.Connected -> "已连接"
+                  | McpConnectionState.Failed -> "连接失败；下轮可重试"
+                  | _ -> "未连接"
+              group p (row.Name + " · " + sourceLabel row.Source)
+                  (row.Location + "\n" + reasonLabel row + " · " + connection) [
+                  for credential in row.Credentials do
+                      let reference =
+                          [ if not (isNull credential.Local) then "本机引用：" + credential.Local
+                            if not (isNull credential.Env) then "环境变量引用：" + credential.Env
+                            if credential.Available then "已就绪" else "未配置"
+                            if not discovery.CanStoreCredentials && not (isNull credential.Local) then "当前系统请使用环境变量引用" ]
+                          |> String.concat " · "
+                      settingRow p credential.Variable reference (
+                          StackPanel.create [
+                              StackPanel.orientation Orientation.Horizontal
+                              StackPanel.spacing 6.
+                              StackPanel.children [
+                                  if not (isNull credential.Local) then
+                                      button ("设置本机凭据 · " + credential.Variable) discovery.CanStoreCredentials (EditMcpCredential(row, credential.Variable))
+                                      button ("移除本机凭据 · " + credential.Variable) (discovery.CanStoreCredentials && credential.Stored) (ForgetMcpCredential(row, credential.Variable))
+                              ]
+                          ] |> iview)
+                  if not isBinding then
+                      settingRow p "来源启用状态" "适用于该来源的定义；启用不会代替信任确认。" (
+                          keyedSwitch p (row.Name + " · " + sourceLabel row.Source) row.Enabled true (row.DefinitionId, row.ConfigHash)
+                              (fun () -> dispatch (EnableMcp(row, not row.Enabled))))
+                      if row.IsPreferred then
+                          let label value = match value with McpOverride.Disable -> "禁用" | McpOverride.Enable -> "启用" | _ -> "继承"
+                          settingRow p "当前对话" "继承来源设置，或为当前对话覆盖启用状态。" (
+                              picker p (row.Name + " · 当前对话") (label row.Override)
+                                  [ for value in [ McpOverride.Inherit; McpOverride.Disable; McpOverride.Enable ] ->
+                                      label value, row.Override = value, OverrideMcp(row.Name, value) ] dispatch)
+                  if row.Trusted || row.CanRevokeTrust then
+                      button ("撤销信任 · " + row.Name) true (TrustMcp(row, false))
+                  if not row.Trusted && row.Status <> McpDefinitionStatus.Missing then
+                      button ("查看启动定义 · " + row.Name) true (ReviewMcp row)
+                      match reviewed with
+                      | Some review ->
+                          TextBox.create [
+                              TextBox.text review.Preview
+                              TextBox.isReadOnly true
+                              TextBox.acceptsReturn true
+                              TextBox.textWrapping TextWrapping.Wrap
+                              TextBox.fontFamily Theme.mono
+                              TextBox.minHeight 70.
+                              TextBox.maxHeight 180.
+                              Avalonia.FuncUI.Builder.AttrBuilder<TextBox>.CreateProperty(AutomationProperties.NameProperty, "MCP 启动定义", ValueNone)
+                          ] |> iview
+                          text "确认后允许 Host 在需要时启动此定义；工具调用仍按当前审批策略处理。" p.Muted
+                          button ("信任此定义 · " + row.Name) true (TrustMcp(row, true))
+                      | None -> ()
+              ]
+          if not discovery.Diagnostics.IsEmpty then
+              group p "诊断" "单个定义不可用时，其他可用工具仍可使用。" [
+                  for diagnostic in discovery.Diagnostics do
+                      text (sourceLabel diagnostic.Source + " · " + diagnostic.Location + "\n" + diagnostic.Message) p.Warning
+              ]
+          group p "后续能力" "Skills、Memory、Hooks 和声明式 Plugins 将在后续阶段接入。" [] ]
+
 let private shortcuts (state: State) p =
     let send = if state.EnterToSend then "Enter" else "Ctrl+Enter"
     let newline = if state.EnterToSend then "Shift+Enter" else "Enter"
@@ -400,13 +546,14 @@ let private settingsContent (state: State) (p: Theme.Palette) description conten
     ] |> iview
 
 let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
-    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Theme.modeGlyph; Providers, Theme.groupsGlyph; Shortcuts, Icons.keyboard ]
+    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Theme.modeGlyph; Providers, Theme.groupsGlyph; Customizations, Icons.settings; Shortcuts, Icons.keyboard ]
     let sectionContent = settingsContent state p
     let content =
         match state.Section with
         | General -> sectionContent "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。" (general state p dispatch)
         | Sidebar -> sectionContent "调整对话列表的排列和显示内容。" (sidebar state p dispatch)
         | Models -> sectionContent "查看当前 Host 的模型目录，为对话和辅助任务选择模型。" (models state p dispatch)
+        | Customizations -> sectionContent "查看当前对话的规则与外部工具，管理来源、信任和启用状态。" (customizations state p dispatch)
         | Providers ->
             Border.create [
                 Border.maxWidth 1000.

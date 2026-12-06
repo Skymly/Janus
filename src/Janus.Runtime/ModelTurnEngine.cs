@@ -31,7 +31,7 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
         var modelRequest = request with
         {
             ModelCapabilities = caps,
-            ExtraMcp = _mcp.Value.Concat(request.Extra).ToArray()
+            ExtraMcp = request.HostManagesMcp ? request.Extra : _mcp.Value.Concat(request.Extra).ToArray()
         };
         await foreach (var ev in engine.RunAsync(modelRequest, approvals, mailbox, cancellationToken).ConfigureAwait(false))
         {

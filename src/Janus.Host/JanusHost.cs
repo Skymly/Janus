@@ -17,24 +17,30 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly TurnDirector _turns;
     private readonly ThreadMcpDefinitions _mcpDefinitions;
-    private readonly Func<string, string?, string, IMcpClient?> _startMcp;
+    private readonly ScopedMcpRegistry _scopedMcp;
     private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
     private int _disposed;
 
     public JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers = null)
-        : this(dataDirectory, engine, providers, ChatClientFactory.TryCreateClient)
+        : this(dataDirectory, engine, providers, request => ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
+            request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace))
     {
     }
 
     internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<string, string?, string, IMcpClient?> startMcp)
+        : this(dataDirectory, engine, providers, request => startMcp(request.Command, request.Arguments, request.Name))
+    {
+    }
+
+    internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<McpStartRequest, IMcpClient?> startMcp)
     {
         _dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
         _models = new HostModelCatalog(providers);
         _mcpDefinitions = new ThreadMcpDefinitions(dataDirectory);
-        _startMcp = startMcp;
+        _scopedMcp = new ScopedMcpRegistry(_dataDirectory, _mcpDefinitions, startMcp);
         var entries = _rollout.ReadAllStamped();
         foreach (var entry in entries)
         {
@@ -60,7 +66,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 }
             }
         }
-        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory);
+        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);
@@ -195,6 +201,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return null;
             }
 
+            if (!_scopedMcp.ForkOverrides(threadId, id, out error)) return null;
             Apply(forked);
             error = null;
             forkedThreadId = id;
@@ -487,7 +494,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool SetThreadWorkspace(string threadId, string workspace, out string? error)
     {
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
@@ -513,7 +520,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
             if (accepted != thread.Workspace)
             {
-                doomed = _turns.TakeMcp(threadId);
+                doomed = _scopedMcp.RemoveThread(threadId);
             }
             Apply(setWorkspace);
             error = null;
@@ -522,13 +529,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         finally
         {
             _gate.Release();
-            DisposeClients(doomed);
+            FinishMcpCleanup(doomed);
         }
     }
 
     public bool DeleteThread(string threadId, out string? error)
     {
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         var ok = false;
         _gate.Wait();
         try
@@ -547,7 +554,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _turns.TakeMcp(threadId);
+            doomed = _scopedMcp.RemoveThread(threadId);
             Apply(deleted);
             error = null;
             ok = true;
@@ -557,7 +564,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             _gate.Release();
         }
 
-        DisposeClients(doomed);
+        FinishMcpCleanup(doomed);
         return ok;
     }
 
@@ -667,7 +674,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error)
     {
-        IReadOnlyList<IMcpClient> replaced = [];
+        IReadOnlyList<Task> replaced = [];
         _gate.Wait();
         try
         {
@@ -693,7 +700,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            replaced = _turns.DetachByName(threadId, name);
+            replaced = _scopedMcp.RemoveThread(threadId, name, revoke: false);
             Apply(AhpAction.NewThreadMcpRegistered(threadId, name, id));
             error = null;
             return true;
@@ -701,13 +708,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         finally
         {
             _gate.Release();
-            DisposeClients(replaced);
+            FinishMcpCleanup(replaced);
         }
     }
 
     public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error)
     {
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
@@ -730,7 +737,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _turns.TakeMcp(threadId);
+            doomed = _scopedMcp.RemoveThread(threadId);
             if (declarations.Length == 0)
             {
                 foreach (var binding in thread.McpBindings)
@@ -772,7 +779,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         finally
         {
             _gate.Release();
-            DisposeClients(doomed);
+            FinishMcpCleanup(doomed);
         }
     }
 
@@ -785,15 +792,93 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             error = "Thread not found.";
             return false;
         }
-        discovery = McpDiscovery.Read(_dataDirectory, thread);
+        discovery = _scopedMcp.Discover(thread);
         error = null;
         return true;
+    }
+
+    public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error)
+    {
+        preview = "";
+        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
+        if (thread is null) { error = "Thread not found."; return false; }
+        return _scopedMcp.Describe(thread, definitionId, configHash, out preview, out error);
+    }
+
+    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _scopedMcp.SetTrust(thread, definitionId, configHash, trusted, out failure), out error);
+
+    public bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _scopedMcp.SetEnabled(thread, definitionId, configHash, enabled, out failure), out error);
+
+    public bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _scopedMcp.SaveCredential(thread, definitionId, configHash, variable, secret, out failure), out error);
+
+    public bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _scopedMcp.ForgetCredential(thread, definitionId, configHash, variable, out failure), out error);
+
+    public bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) => _scopedMcp.SetOverride(thread, name, value, out failure), out error);
+
+    public bool ReloadCustomizations(string threadId, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+        {
+            _scopedMcp.Discover(thread);
+            failure = null;
+            return true;
+        }, out error);
+
+    public bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error)
+    {
+        path = "";
+        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
+        if (thread is null) { error = "Thread not found."; return false; }
+        try
+        {
+            var root = workspace ? (string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace) : _dataDirectory;
+            var directory = Janus.Runtime.WorkspacePath.Resolve(root, workspace ? ".janus" : "customizations");
+            Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "mcp"))));
+            Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "rules"))));
+            path = directory;
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            error = "Customizations directory is inaccessible or outside its scope.";
+            return false;
+        }
+    }
+
+    private delegate bool CustomizationChange(AhpThread thread, out string? error);
+
+    private bool ChangeCustomizations(string threadId, CustomizationChange change, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            if (_disposed != 0) { error = "Host disposed."; return false; }
+            var thread = FindThread(threadId);
+            if (thread is null) { error = "Thread not found."; return false; }
+            if (!change(thread, out error)) return false;
+            Apply(AhpAction.CustomizationsChanged);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+            FinishMcpCleanup(_scopedMcp.TakeCleanup());
+        }
     }
 
     public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
     {
         preview = "";
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
@@ -813,20 +898,20 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         finally
         {
             _gate.Release();
-            DisposeClients(doomed);
+            FinishMcpCleanup(doomed);
         }
     }
 
     public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error)
     {
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
             if (!TryFindMcpBinding(threadId, name, definitionId, out var binding, out error)) return false;
             if (!trusted)
             {
-                doomed = _turns.DetachByName(threadId, name);
+                doomed = _scopedMcp.RemoveThread(threadId, name);
                 var state = binding!.Trust == McpTrust.Missing ? McpTrust.Missing : McpTrust.Pending;
                 if (binding.Trust != state)
                 {
@@ -844,29 +929,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            if (binding!.Trust == McpTrust.Trusted && _turns.HasMcp(threadId, name))
-            {
-                error = null;
-                return true;
-            }
-
-            IMcpClient? client;
-            try
-            {
-                client = _startMcp(launch.Command, launch.Arguments, name);
-            }
-            catch (Exception)
-            {
-                client = null;
-            }
-
-            if (client is null)
-            {
-                error = "Could not start MCP.";
-                return false;
-            }
-
-            doomed = _turns.AttachReplacing(threadId, new RevocableMcpClient(client));
+            if (!_scopedMcp.PrepareThread(FindThread(threadId)!, name, definitionId, out error)) return false;
             Apply(AhpAction.NewThreadMcpTrustChanged(threadId, name, definitionId, McpTrust.Trusted));
             error = null;
             return true;
@@ -874,13 +937,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         finally
         {
             _gate.Release();
-            DisposeClients(doomed);
+            FinishMcpCleanup(doomed);
         }
     }
 
-    private IReadOnlyList<IMcpClient> MarkMcpMissing(string threadId, ThreadMcpBinding binding)
+    private IReadOnlyList<Task> MarkMcpMissing(string threadId, ThreadMcpBinding binding)
     {
-        var doomed = _turns.DetachByName(threadId, binding.Name);
+        var doomed = _scopedMcp.RemoveThread(threadId, binding.Name);
         if (binding.Trust != McpTrust.Missing)
         {
             Apply(AhpAction.NewThreadMcpTrustChanged(threadId, binding.Name, binding.DefinitionId, McpTrust.Missing));
@@ -917,7 +980,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public bool ClearThreadMcp(string threadId, out string? error)
     {
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         var ok = false;
         _gate.Wait();
         try
@@ -928,7 +991,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _turns.TakeMcp(threadId);
+            doomed = _scopedMcp.RemoveThread(threadId, revoke: false);
             if (FindThread(threadId) is not null)
             {
                 Apply(AhpAction.NewThreadMcpCleared(threadId));
@@ -942,13 +1005,13 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             _gate.Release();
         }
 
-        DisposeClients(doomed);
+        FinishMcpCleanup(doomed);
         return ok;
     }
 
     public bool DetachThreadMcp(string threadId, string name, out string? error)
     {
-        IReadOnlyList<IMcpClient> doomed = [];
+        IReadOnlyList<Task> doomed = [];
         var ok = false;
         var server = string.IsNullOrWhiteSpace(name) ? "desktop" : name.Trim();
         _gate.Wait();
@@ -960,7 +1023,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _turns.DetachByName(threadId, server);
+            doomed = _scopedMcp.RemoveThread(threadId, server, revoke: false);
             if (FindThread(threadId) is not null)
             {
                 Apply(AhpAction.NewThreadMcpDetached(threadId, server));
@@ -974,7 +1037,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             _gate.Release();
         }
 
-        DisposeClients(doomed);
+        FinishMcpCleanup(doomed);
         return ok;
     }
 
@@ -1068,7 +1131,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     private void Commit(AhpAction action, Session session, long timestampUtc)
     {
-        if (action is not AhpAction.ThreadMcpTrustChanged)
+        if (action is not AhpAction.ThreadMcpTrustChanged && !action.IsCustomizationsChanged)
         {
             _rollout.Append(action, timestampUtc);
         }
@@ -1085,7 +1148,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        IReadOnlyList<IMcpClient> doomed;
+        IReadOnlyList<Task> doomed;
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -1094,29 +1157,30 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return;
             }
 
-            // Snapshot MCP under the Host gate so Attach cannot race the plain Dictionary.
+            // Revoke pooled handles under the Host gate; perform transport teardown outside it.
             // Dispose sessions and processes after release — session teardown posts through OnRuntimeEventAsync which needs _gate.
-            doomed = _turns.TakeAllMcp();
+            doomed = _scopedMcp.RevokeAll();
         }
         finally
         {
             _gate.Release();
         }
 
-        await DisposeClientsAsync(doomed).ConfigureAwait(false);
+        await FinishMcpCleanupAsync(doomed).ConfigureAwait(false);
         await _turns.DisposeAsync().ConfigureAwait(false);
+        await _scopedMcp.DisposeAsync().ConfigureAwait(false);
         _subscribers.Clear();
         _gate.Dispose();
     }
 
-    private static void DisposeClients(IReadOnlyList<IMcpClient> clients) =>
-        DisposeClientsAsync(clients).AsTask().GetAwaiter().GetResult();
+    private static void FinishMcpCleanup(IReadOnlyList<Task> cleanupTasks) =>
+        FinishMcpCleanupAsync(cleanupTasks).AsTask().GetAwaiter().GetResult();
 
-    private static async ValueTask DisposeClientsAsync(IReadOnlyList<IMcpClient> clients)
+    private static async ValueTask FinishMcpCleanupAsync(IReadOnlyList<Task> cleanupTasks)
     {
-        foreach (var client in clients)
+        foreach (var cleanup in cleanupTasks)
         {
-            await client.DisposeAsync().ConfigureAwait(false);
+            await cleanup.ConfigureAwait(false);
         }
     }
 }

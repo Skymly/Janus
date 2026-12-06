@@ -5,6 +5,7 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
+[Collection("MCP environment")]
 public class HostMcpProcessLeakTests
 {
     [Fact]
