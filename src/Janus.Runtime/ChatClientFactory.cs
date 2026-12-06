@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.Collections.Immutable;
 using Microsoft.Extensions.AI;
 using OpenAI;
 
@@ -439,11 +440,14 @@ public static class ChatClientFactory
     public static IMcpClient? CreateMcpClient() =>
         CreateMcpClients().FirstOrDefault();
 
+    internal static ImmutableArray<(string Name, string CommandKey, string ArgsKey)> McpEnvironmentSlots { get; } =
+        [("env", "JANUS_MCP_COMMAND", "JANUS_MCP_ARGS"), ("env2", "JANUS_MCP_COMMAND_2", "JANUS_MCP_ARGS_2")];
+
     public static IReadOnlyList<IMcpClient> CreateMcpClients()
     {
         var clients = new List<IMcpClient>();
-        AddClient(clients, FirstNonEmpty("JANUS_MCP_COMMAND"), FirstNonEmpty("JANUS_MCP_ARGS"), "env");
-        AddClient(clients, FirstNonEmpty("JANUS_MCP_COMMAND_2"), FirstNonEmpty("JANUS_MCP_ARGS_2"), "env2");
+        foreach (var slot in McpEnvironmentSlots)
+            AddClient(clients, FirstNonEmpty(slot.CommandKey), FirstNonEmpty(slot.ArgsKey), slot.Name);
         return clients;
     }
 

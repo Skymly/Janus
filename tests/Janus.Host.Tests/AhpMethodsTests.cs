@@ -101,6 +101,7 @@ public class AhpMethodsTests
                 AhpMethods.ThreadMcpAttach,
                 AhpMethods.ThreadMcpReconcile,
                 AhpMethods.ThreadMcpDescribe,
+                AhpMethods.ThreadMcpDiscover,
                 AhpMethods.ThreadMcpSetTrust,
                 AhpMethods.ThreadMcpClear,
                 AhpMethods.ThreadMcpDetach,

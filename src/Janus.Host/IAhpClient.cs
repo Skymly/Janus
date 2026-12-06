@@ -75,6 +75,8 @@ public interface IAhpClient
 
     bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error);
 
+    bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error);
+
     bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error);
 
     bool ClearThreadMcp(string threadId, out string? error);

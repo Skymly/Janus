@@ -39,6 +39,18 @@ Provider settings live in `%AppData%\Janus\providers.json` or the path set by `J
 
 For built-in Coding and CoWork Turns, the Host reads `%AppData%\Janus\customizations\rules\*.md`, then `AGENTS.md` at the Thread's workspace root, then `.janus/rules/*.md` there. Files in each rules directory are ordered by filename (ordinal); nested directories are not scanned. Edits take effect on the next Turn. The 16,384-character budget includes separators: if the combined text exceeds the budget, later rules keep priority and the model receives a truncation notice. Workspace links that resolve outside the workspace are skipped. Rules guide the model; they do not grant tools or change approvals, and are not forwarded to external ACP agents.
 
+## MCP definition discovery
+
+The Host's read-only `thread/mcp-discover` AHP query (`threadId`) lists definition metadata and diagnostics without starting or connecting servers. Janus chooses this file layout for discovery; it is not prescribed by an ADR. Global definitions are top-level `%AppData%/Janus/customizations/mcp/*.json` (relative to the Host data directory); workspace definitions are top-level `<workspace>/.janus/mcp/*.json`. For example:
+
+```json
+{"command":"node","args":["server.js"]}
+```
+
+Names are case-sensitive filenames without `.json`, and must not be blank or padded with whitespace. Files must be UTF-8 JSON objects at most 64 KiB, with a nonblank string `command` and optional `args` array of strings; unknown or duplicate properties are invalid. Invalid, oversized, unreadable, or out-of-scope paths produce redacted diagnostics while valid siblings remain visible. Files are plaintext: do not put secrets in them. No new credential store is provided.
+
+All candidates remain visible, ordered by name and then precedence: Thread override, environment, workspace, global. The preferred candidate can be pending or missing and is not necessarily runnable or trusted; file definitions do not inherit Thread trust and discovery does not register or start them. Configured environment slots are `JANUS_MCP_COMMAND` / `JANUS_MCP_ARGS` (`env`) and `JANUS_MCP_COMMAND_2` / `JANUS_MCP_ARGS_2` (`env2`). Existing runtime launch paths remain unchanged.
+
 ## Thread MCP trust
 
 Register a Thread MCP definition, review its launch command and arguments, then explicitly trust it to start the server. Restored and Forked Threads, and editor load/resume, require confirmation again. Revocation immediately blocks new calls, including from an already running Turn; per-call approval still applies. New definitions are stored encrypted for the current Windows user; on other platforms they are memory-only and must be registered again after restart. Environment MCP configuration is unchanged.

@@ -34,6 +34,7 @@ internal static class AhpMethods
     public const string ThreadMcpAttach = "thread/mcp-attach";
     public const string ThreadMcpReconcile = "thread/mcp-reconcile";
     public const string ThreadMcpDescribe = "thread/mcp-describe";
+    public const string ThreadMcpDiscover = "thread/mcp-discover";
     public const string ThreadMcpSetTrust = "thread/mcp-set-trust";
     public const string ThreadMcpClear = "thread/mcp-clear";
     public const string ThreadMcpDetach = "thread/mcp-detach";
@@ -67,6 +68,7 @@ internal static class AhpMethods
         ThreadMcpAttach,
         ThreadMcpReconcile,
         ThreadMcpDescribe,
+        ThreadMcpDiscover,
         ThreadMcpSetTrust,
         ThreadMcpClear,
         ThreadMcpDetach,
@@ -150,6 +152,9 @@ internal static class AhpMethods
                 : OkResult.Fail(mcpError),
             ThreadMcpReconcile => ReconcileMcp(host, @params),
             ThreadMcpDescribe => DescribeMcp(host, @params),
+            ThreadMcpDiscover => host.TryDiscoverThreadMcp(ReadString(@params, "threadId"), out var discovery, out var discoveryError)
+                ? new { Ok = true, Discovery = discovery }
+                : OkResult.Fail(discoveryError),
             ThreadMcpSetTrust when TryReadBoolean(@params, "trusted", out var trusted) =>
                 host.SetThreadMcpTrust(ReadString(@params, "threadId"), ReadString(@params, "name"),
                     ReadString(@params, "definitionId"), trusted, out var trustError)

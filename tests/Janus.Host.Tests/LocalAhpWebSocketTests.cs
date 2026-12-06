@@ -13,6 +13,29 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task McpDiscoveryRoundTripsOverAuthenticatedWebSocket()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-mcp-discovery");
+        var directory = Path.Combine(workspace, ".janus", "mcp");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"SOCKET-PRIVATE","args":["SOCKET-ARG"]}""");
+        File.WriteAllText(Path.Combine(directory, "broken.json"), """{"command":""}""");
+        await using var host = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var thread = host.Client.CreateThread("Discovery", workspace);
+        await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        Assert.True(attached.Client.TryDiscoverThreadMcp(thread, out var result, out var error), error);
+        var desk = Assert.Single(result.Definitions, d => d.Name == "desk");
+        Assert.Equal(McpDefinitionSource.Workspace, desk.Source);
+        Assert.Equal(McpDefinitionStatus.Discovered, desk.Status);
+        Assert.True(desk.IsPreferred);
+        Assert.Contains(result.Diagnostics, d => d.Location == ".janus/mcp/broken.json");
+        Assert.DoesNotContain("SOCKET-PRIVATE", System.Text.Json.JsonSerializer.Serialize(result));
+        Assert.DoesNotContain("SOCKET-ARG", System.Text.Json.JsonSerializer.Serialize(result));
+        Assert.False(attached.Client.TryDiscoverThreadMcp("missing", out _, out error));
+        Assert.Equal("Thread not found.", error);
+    }
+
+    [Fact]
     public async Task ThreadMcpTrustFansOutRedactedAndDescribeIsPointToPoint()
     {
         var (data, workspace, port) = NewEndpoint("ws-mcp-trust");

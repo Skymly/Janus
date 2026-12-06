@@ -12,6 +12,7 @@ namespace Janus.Host;
 public sealed class JanusHost : IAhpClient, IAsyncDisposable
 {
     private readonly RolloutStore _rollout;
+    private readonly string _dataDirectory;
     private readonly HostModelCatalog _models;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly TurnDirector _turns;
@@ -28,6 +29,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
     internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<string, string?, string, IMcpClient?> startMcp)
     {
+        _dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
         _models = new HostModelCatalog(providers);
@@ -772,6 +774,20 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             _gate.Release();
             DisposeClients(doomed);
         }
+    }
+
+    public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error)
+    {
+        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
+        if (thread is null)
+        {
+            discovery = McpDiscoveryResult.Empty;
+            error = "Thread not found.";
+            return false;
+        }
+        discovery = McpDiscovery.Read(_dataDirectory, thread);
+        error = null;
+        return true;
     }
 
     public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)

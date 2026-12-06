@@ -112,6 +112,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error) =>
         _host.TryDescribeThreadMcp(threadId, name, definitionId, out preview, out error);
 
+    public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error) =>
+        _host.TryDiscoverThreadMcp(threadId, out discovery, out error);
+
     public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
         _host.SetThreadMcpTrust(threadId, name, definitionId, trusted, out error);
 

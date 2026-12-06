@@ -244,6 +244,20 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadMcpReconcile, new { threadId, declarations }), out error);
 
+    public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error)
+    {
+        var result = SendRequest(AhpMethods.ThreadMcpDiscover, new { threadId });
+        var ok = ReadOk(result, out error);
+        var received = ok ? result?["discovery"]?.Deserialize<McpDiscoveryResult>(AhpJson.Options) : null;
+        discovery = received ?? McpDiscoveryResult.Empty;
+        if (ok && received is null)
+        {
+            error = "MCP discovery result is missing.";
+            return false;
+        }
+        return ok;
+    }
+
     public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
     {
         var result = SendRequest(AhpMethods.ThreadMcpDescribe, new { threadId, name, definitionId });
