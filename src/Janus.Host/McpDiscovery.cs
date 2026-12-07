@@ -59,7 +59,7 @@ internal static class McpDiscovery
 
     internal static McpDiscoveryResult Read(string dataDirectory, Janus.Ahp.Thread thread) => Scan(dataDirectory, thread).View;
 
-    internal static McpScan Scan(string dataDirectory, Janus.Ahp.Thread thread)
+    internal static McpScan Scan(string dataDirectory, Janus.Ahp.Thread thread, IReadOnlyList<PluginPackage>? plugins = null)
     {
         var candidates = new List<McpDefinitionInfo>();
         var definitions = new List<McpDefinition>();
@@ -69,6 +69,12 @@ internal static class McpDiscovery
         if (!string.IsNullOrWhiteSpace(workspace))
         {
             ReadDirectory(workspace, ".janus/mcp", McpDefinitionSource.Workspace);
+        }
+
+        foreach (var plugin in plugins ?? [])
+        {
+            definitions.AddRange(plugin.McpServers);
+            candidates.AddRange(plugin.McpServers.Select(definition => definition.Info));
         }
 
         foreach (var slot in ChatClientFactory.McpEnvironmentSlots)
@@ -165,24 +171,32 @@ internal static class McpDiscovery
                     diagnostics.Add(new(source, location, "MCP definition exceeds its initial size."));
                     return;
                 }
-                var definition = ParseDefinition(bytes);
-                if (definition is null || ReadTarget(definition) is not { } target || !ValidMetadata(definition, target))
+                var root = source == McpDefinitionSource.Global ? dataDirectory : workspace;
+                var parsed = ParseFile(bytes, name, source, location, root);
+                if (parsed is null)
                 {
                     diagnostics.Add(new(source, location, "Invalid MCP definition JSON or schema."));
                     return;
                 }
-                var root = source == McpDefinitionSource.Global ? dataDirectory : workspace;
-                var credentials = definition.Credentials!.ToImmutableDictionary(StringComparer.Ordinal);
-                var info = Identify(new(name, source, location, McpDefinitionStatus.Discovered, false), root, target, definition.Modes!, credentials)
-                    with { Enabled = definition.Enabled };
-                candidates.Add(info);
-                definitions.Add(new(info, target, definition.Modes!) { Credentials = credentials });
+                candidates.Add(parsed.Info);
+                definitions.Add(parsed);
             }
             catch (Exception ex) when (IsUnavailable(ex))
             {
                 diagnostics.Add(new(source, location, "MCP definition is unreadable or outside its scope."));
             }
         }
+    }
+
+    internal static McpDefinition? ParseFile(ReadOnlySpan<byte> utf8, string name, McpDefinitionSource source, string location, string root,
+        PluginInfo? plugin = null)
+    {
+        var definition = ParseDefinition(utf8);
+        if (definition is null || ReadTarget(definition) is not { } target || !ValidMetadata(definition, target)) return null;
+        var credentials = definition.Credentials!.ToImmutableDictionary(StringComparer.Ordinal);
+        var info = Identify(new(name, source, location, McpDefinitionStatus.Discovered, false), root, target, definition.Modes!, credentials, plugin)
+            with { Enabled = definition.Enabled };
+        return new(info, target, definition.Modes!) { Credentials = credentials };
     }
 
     private static FileDefinition? ParseDefinition(ReadOnlySpan<byte> utf8)
@@ -232,7 +246,7 @@ internal static class McpDiscovery
     }
 
     private static McpDefinitionInfo Identify(McpDefinitionInfo info, string root, McpTarget target, string[] modes,
-        IReadOnlyDictionary<string, McpCredentialReference>? credentials = null)
+        IReadOnlyDictionary<string, McpCredentialReference>? credentials = null, PluginInfo? plugin = null)
     {
         var orderedModes = modes.Order(StringComparer.Ordinal).ToArray();
         var orderedCredentials = credentials?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray() ?? [];
@@ -245,11 +259,12 @@ internal static class McpDiscovery
             McpLaunch launch => JsonSerializer.Serialize(new { launch.Command, launch.Arguments, Modes = orderedModes }),
             _ => throw new InvalidOperationException("Unknown MCP transport.")
         };
+        var identity = new[] { info.Source.ToString(), Scope(root), info.Name };
         return info with
         {
             Transport = target is McpRemoteTarget endpoint ? endpoint.Transport : "stdio",
-            DefinitionId = Hash(JsonSerializer.Serialize(new[] { info.Source.ToString(), Scope(root), info.Name })),
-            ConfigHash = Hash(config)
+            DefinitionId = Hash(JsonSerializer.Serialize(plugin is null ? identity : [.. identity, "plugin", plugin.Id])),
+            ConfigHash = Hash(plugin is null ? config : config + "\n" + plugin.Revision)
         };
     }
 

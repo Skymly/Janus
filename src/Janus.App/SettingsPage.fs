@@ -37,6 +37,8 @@ type Action =
     | RefreshModels
     | SetModelRoute of role: string * id: string option
     | RefreshCustomizations
+    | PickPluginFolder of KnowledgeScope
+    | EnablePlugin of PluginInfo * bool
     | UseSkill of id: string
     | ReviewMcp of McpDefinitionInfo
     | TrustMcp of McpDefinitionInfo * bool
@@ -61,6 +63,8 @@ type State =
       Routes: ModelRoutes option
       ModelError: string option
       Customizations: McpDiscoveryResult option
+      Plugins: PluginDiscovery option
+      PluginsError: string option
       Knowledge: KnowledgeDiscovery option
       KnowledgeError: string option
       CustomizationsError: string option
@@ -348,6 +352,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
         | McpDefinitionSource.Workspace -> "工作区"
         | McpDefinitionSource.Environment -> "环境变量"
         | _ -> "对话绑定"
+    let scopeLabel = function KnowledgeScope.Global -> "全局" | _ -> "工作区"
     let reasonLabel (row: McpDefinitionInfo) =
         match row.Reason with
         | McpAvailability.Overridden -> "被更高优先级的同名定义覆盖"
@@ -377,11 +382,50 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
               text discovery.GlobalDirectory p.Muted
               text discovery.WorkspaceDirectory p.Muted
           ]
+          group p "Plugins" "选择包含 plugin.json 的本地文件夹。安装后可查看包内容并启用。" [
+              WrapPanel.create [
+                  WrapPanel.children [
+                      button "安装全局 Plugin" true (PickPluginFolder KnowledgeScope.Global)
+                      button "安装工作区 Plugin" (discovery.WorkspaceDirectory <> "") (PickPluginFolder KnowledgeScope.Workspace)
+                  ]
+              ] |> iview
+              match state.PluginsError with
+              | Some error -> text error p.Danger
+              | None -> ()
+              match state.Plugins with
+              | None -> ()
+              | Some catalog ->
+                  if catalog.Plugins.IsEmpty then text "尚未安装 Plugin。" p.Muted
+                  for plugin in catalog.Plugins do
+                      let title = (Option.ofObj plugin.Name |> Option.defaultValue plugin.Id) + " · " + scopeLabel plugin.Scope
+                      let availability =
+                          match plugin.Availability with
+                          | PluginAvailability.Ready -> "已启用"
+                          | PluginAvailability.Overridden -> "被同 ID 的工作区 Plugin 覆盖"
+                          | PluginAvailability.Changed -> "包已更改，等待重新启用"
+                          | _ -> "已停用"
+                      let help =
+                          [ plugin.Location + " · " + plugin.Version + " · " + availability
+                            match plugin.Description with
+                            | null -> ()
+                            | description -> description
+                            for memberGroup in plugin.Members |> Seq.groupBy (fun memberInfo -> memberInfo.Kind) do
+                                let kind, members = memberGroup
+                                string kind + " · " + (members |> Seq.map (fun memberInfo -> memberInfo.Name) |> String.concat ", ") ]
+                          |> String.concat "\n"
+                      settingRow p title help (
+                          keyedSwitch p (plugin.Id + " · " + scopeLabel plugin.Scope + " Plugin") plugin.Enabled true (plugin.Scope, plugin.Revision)
+                              (fun () -> dispatch (EnablePlugin(plugin, not plugin.Enabled))))
+                  for conflict in catalog.Conflicts do
+                      text ($"同名 {conflict.Kind} · {conflict.Name}\n" + System.String.Join("\n", conflict.Locations)) p.Warning
+                  for diagnostic in catalog.Diagnostics do
+                      text (scopeLabel diagnostic.Scope + " · " + diagnostic.Location + "\n" + diagnostic.Message) p.Warning
+          ]
           if discovery.ExternalMode then
               text "External 模式会向支持 HTTP 或 SSE 的 ACP Agent 转发当前 Turn 已启用且受信任的 MCP 工具。Skills、Memory、Rules 和 Hooks 由内置 Runtime 使用。" p.TextSecondary
           elif not discovery.WorkModeAllowsMcp then
               text "当前为 Ask / Plan 工作模式，Turn 不会连接或调用 MCP。" p.Warning
-          group p "Rules" "无 paths 的规则按全局 rules/*.md → 工作区 AGENTS.md → .janus/rules/*.md 的顺序注入；含 paths 的规则按文件路径加载。" [
+          group p "Rules" "全局规则先于工作区规则注入。同一作用域内，Plugin 规则先于直接配置的规则。含 paths 的规则按文件路径加载。" [
               text (if not discovery.RuntimeSupported then "当前模式不注入本地 Rules。"
                     elif discovery.RuleCharacters = 0 then "尚未发现可注入的规则。"
                     else $"当前规则快照：{discovery.RuleCharacters} 个字符。") p.TextSecondary
@@ -459,12 +503,11 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
       match state.Knowledge with
       | None -> ()
       | Some knowledge ->
-          let scopeLabel = function KnowledgeScope.Global -> "全局" | _ -> "工作区"
           group p "Hooks" "在全局 customizations/hooks 或工作区 .janus/hooks 中添加 <name>.json。执行前需确认信任和审批，Ask / Plan 禁用 Hooks。" [
               for hook in knowledge.Hooks.Definitions do
                   let availability =
                       match hook.Availability with
-                      | HookAvailability.Overridden -> "被工作区定义覆盖"
+                      | HookAvailability.Overridden -> "被更高优先级的同名定义覆盖"
                       | HookAvailability.UnsupportedRuntime -> "仅内置 Coding / CoWork 可用"
                       | HookAvailability.ReadOnlyWorkMode -> "Ask / Plan 禁用"
                       | HookAvailability.ModeExcluded -> "不适用于当前模式"

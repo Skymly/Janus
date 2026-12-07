@@ -36,6 +36,35 @@ let private texts model =
         |> Seq.toList))
 
 [<Fact>]
+let settingsInstallsPluginsSwitchesAvailabilityAndShowsConflicts () =
+    task {
+        use harness = new Harness("janus-settings-plugins-", ScriptedTurnEngine())
+        let source = Directory.CreateDirectory(Path.Combine(harness.Root, "package")).FullName
+        let skill = Directory.CreateDirectory(Path.Combine(source, "skill")).FullName
+        let standalone = Directory.CreateDirectory(Path.Combine(harness.Workspace, ".janus/skills/local")).FullName
+        File.WriteAllText(Path.Combine(source, "plugin.json"), """{"schemaVersion":1,"id":"review-kit","version":"1.0.0","skills":["skill"]}""")
+        File.WriteAllText(Path.Combine(skill, "SKILL.md"), "---\nname: check\ndescription: Packaged review\n---\nPRIVATE-PLUGIN-SKILL")
+        File.WriteAllText(Path.Combine(standalone, "SKILL.md"), "---\nname: check\ndescription: Standalone review\n---\nStandalone body")
+        let thread = harness.Host.CreateThread("Plugins", harness.Workspace)
+        let openPanel client = fst (update (OpenSettings SettingsPage.Customizations) (fst (init client harness.Workspace)))
+        let opened = openPanel harness.Host
+        let installed = fst (update (InstallPluginFolder(thread, harness.Workspace, KnowledgeScope.Workspace, source)) opened)
+        Assert.Equal(PluginAvailability.Disabled, Assert.Single(installed.Plugins.Value.Plugins).Availability)
+        Assert.Contains(texts installed, fun content -> content.Contains("同名 Skill · check") && content.Contains(".janus/skills/local"))
+        Assert.Contains(texts installed, fun content -> content.Contains("1.0.0"))
+        Assert.DoesNotContain(texts installed, fun content -> content.Contains("PRIVATE-PLUGIN-SKILL"))
+        use observer = harness.Host.Subscribe()
+        let other = openPanel observer
+        let enabled = click "review-kit · 工作区 Plugin，已关闭" installed
+        Assert.Equal(PluginAvailability.Ready, Assert.Single(enabled.Plugins.Value.Plugins).Availability)
+        Assert.Contains(enabled.Knowledge.Value.Skills, fun entry -> entry.Id = "workspace/plugins/review-kit/skills/skill")
+        Assert.Equal(PluginAvailability.Ready, Assert.Single((fst (update Snapshot other)).Plugins.Value.Plugins).Availability)
+        let disabled = click "review-kit · 工作区 Plugin，已开启" enabled
+        Assert.Equal(PluginAvailability.Disabled, Assert.Single(disabled.Plugins.Value.Plugins).Availability)
+        Assert.Equal("workspace/local", Assert.Single(disabled.Knowledge.Value.Skills).Id)
+    }
+
+[<Fact>]
 let hooksRequireAReviewOfTheCurrentDefinitionAndRefreshTrustAcrossClients () =
     task {
         use harness = new Harness("janus-settings-hooks-", ScriptedTurnEngine())

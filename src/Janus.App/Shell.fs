@@ -63,6 +63,8 @@ type Model =
       ModelRoutes: Janus.Runtime.ModelRoutes option
       ModelSettingsError: string option
       Customizations: McpDiscoveryResult option
+      Plugins: PluginDiscovery option
+      PluginsError: string option
       Knowledge: Janus.Runtime.KnowledgeDiscovery option
       KnowledgeError: string option
       CustomizationsError: string option
@@ -165,6 +167,7 @@ type Msg =
     | OpenSettings of SettingsPage.Section
     | CloseSettings
     | CustomizationAction of SettingsPage.Action
+    | InstallPluginFolder of threadId: string * workspace: string * scope: Janus.Runtime.KnowledgeScope * path: string
     | ToggleGroupByWorkspace
     | SetWorkspaceGrouping of bool
     | SetSortOrder of ThreadRail.SortOrder
@@ -229,8 +232,14 @@ let private refreshKnowledge (model: Model) =
 let private refreshCustomizations (model: Model) =
     let model = refreshKnowledge model
     match model.SelectedThreadId with
-    | None -> { model with Customizations = None; CustomizationsError = None; CustomizationReview = None }
+    | None -> { model with Customizations = None; CustomizationsError = None; CustomizationReview = None; Plugins = None; PluginsError = None }
     | Some threadId ->
+        let mutable plugins = PluginDiscovery.Empty
+        let mutable pluginError = null
+        let model =
+            if model.Client.TryDiscoverPlugins(threadId, &plugins, &pluginError) then
+                { model with Plugins = Some plugins; PluginsError = None }
+            else { model with Plugins = None; PluginsError = Some ("读取 Plugins 失败。" + string pluginError) }
         let mutable discovery = McpDiscoveryResult.Empty
         let mutable error = null
         if model.Client.TryDiscoverThreadMcp(threadId, &discovery, &error) then
@@ -291,7 +300,7 @@ let private copyToClipboard (text: string) =
         | _ -> invalidOp "剪贴板不可用"
     }
 
-let private pickWorkspaceFolder (onPicked: string -> unit) =
+let private pickFolder title (onPicked: string -> unit) =
     match activeMainWindow () with
     | None -> ()
     | Some win ->
@@ -301,7 +310,7 @@ let private pickWorkspaceFolder (onPicked: string -> unit) =
             | top ->
                 let sp = top.StorageProvider
                 if sp.CanPickFolder then
-                    let opts = FolderPickerOpenOptions(Title = "选择工作区文件夹", AllowMultiple = false)
+                    let opts = FolderPickerOpenOptions(Title = title, AllowMultiple = false)
                     task {
                         try
                             let! folders = sp.OpenFolderPickerAsync(opts)
@@ -315,6 +324,8 @@ let private pickWorkspaceFolder (onPicked: string -> unit) =
                     }
                     |> ignore
         with _ -> ()
+
+let private pickWorkspaceFolder onPicked = pickFolder "选择工作区文件夹" onPicked
 
 let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option)
     (preferences: UserPreferences.Persisted) (settingsPath: string option) =
@@ -364,6 +375,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
       ModelRoutes = None
       ModelSettingsError = None
       Customizations = None
+      Plugins = None
+      PluginsError = None
       Knowledge = None
       KnowledgeError = None
       CustomizationsError = None
@@ -584,6 +597,15 @@ let rec update (msg: Msg) (model: Model) =
     | McpNameChanged text -> { model with McpName = text; McpReview = None }, Cmd.none
     | McpCommandChanged text -> { model with McpCommand = text; McpReview = None }, Cmd.none
     | McpArgsChanged text -> { model with McpArgs = text; McpReview = None }, Cmd.none
+    | InstallPluginFolder(threadId, workspace, scope, path) ->
+        match model.Client.FindThread threadId with
+        | null -> notifyFailure "对话已关闭，请重新选择 Plugin 文件夹。" model, Cmd.none
+        | thread when thread.Workspace = workspace ->
+            let mutable error = null
+            let installed = model.Client.InstallPlugin(threadId, scope, path, &error)
+            let next = refreshCustomizations model
+            reportResult installed (if installed then "Plugin 已安装。启用后将在下一轮加载。" else "安装 Plugin 失败。" + string error) next, Cmd.none
+        | _ -> notifyFailure "对话或工作区已更改，请重新选择 Plugin 文件夹。" model, Cmd.none
     | CustomizationAction action ->
         let current = refreshCustomizations model
         match current.SelectedThreadId with
@@ -618,6 +640,15 @@ let rec update (msg: Msg) (model: Model) =
                 else notifyFailure "此 Skill 已不可用，请重载配置。" current, Cmd.none
             | SettingsPage.RefreshCustomizations ->
                 finish (current.Client.ReloadCustomizations(threadId, &error)) "已重载 Customizations。"
+            | SettingsPage.PickPluginFolder scope ->
+                match current.Client.FindThread threadId with
+                | null -> notifyFailure "请先选择一个对话。" current, Cmd.none
+                | thread ->
+                    current, Cmd.ofEffect (fun dispatch ->
+                        pickFolder "选择包含 plugin.json 的文件夹" (fun path -> dispatch (InstallPluginFolder(threadId, thread.Workspace, scope, path))))
+            | SettingsPage.EnablePlugin(plugin, enabled) ->
+                let success = if enabled then "Plugin 将在下一轮启用。" else "Plugin 将在下一轮停用。"
+                finish (current.Client.SetPluginEnabled(threadId, plugin.Scope, plugin.Id, plugin.Revision, enabled, &error)) success
             | SettingsPage.ReviewMcp row -> describe row
             | SettingsPage.TrustMcp(row, trusted) ->
                 if trusted && not (hasReview row.DefinitionId row.ConfigHash) then
@@ -4010,6 +4041,8 @@ let view (model: Model) dispatch =
           Routes = model.ModelRoutes
           ModelError = model.ModelSettingsError
           Customizations = model.Customizations
+          Plugins = model.Plugins
+          PluginsError = model.PluginsError
           Knowledge = model.Knowledge
           KnowledgeError = model.KnowledgeError
           CustomizationsError = model.CustomizationsError
@@ -4033,6 +4066,8 @@ let view (model: Model) dispatch =
         | SettingsPage.RefreshModels -> dispatch RefreshModelCatalog
         | SettingsPage.SetModelRoute(role, id) -> dispatch (SetModelRoute(role, id))
         | SettingsPage.RefreshCustomizations
+        | SettingsPage.PickPluginFolder _
+        | SettingsPage.EnablePlugin _
         | SettingsPage.UseSkill _
         | SettingsPage.ReviewMcp _
         | SettingsPage.TrustMcp _

@@ -14,6 +14,36 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task PluginManagementRoundTripsOverAhpAndRefreshesOtherClients()
+    {
+        using var files = new KnowledgeFixture();
+        var package = PluginTests.CreatePackage(files.Root, "source", """{"schemaVersion":1,"id":"review","version":"1.2.0","skills":["check"]}""");
+        PluginTests.Write(package, "check/SKILL.md", KnowledgeCatalogTests.Skill("check", "Review package", "PRIVATE-PLUGIN-BODY"));
+        var port = FreePort();
+        await using var owner = await LocalAhp.ListenAsync(files.Data, new ScriptedTurnEngine(), port);
+        var thread = owner.Client.CreateThread("Plugins", files.Workspace);
+        await using var editor = await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port);
+        await using var observer = await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port);
+        var revisions = 0;
+        observer.Client.ActionApplied += (_, action) => { if (action.IsCustomizationsChanged) Interlocked.Increment(ref revisions); };
+
+        Assert.True(editor.Client.InstallPlugin(thread, KnowledgeScope.Workspace, package, out var error), error);
+        await WaitFor(() => Volatile.Read(ref revisions) == 1);
+        Assert.True(observer.Client.TryDiscoverPlugins(thread, out var catalog, out error), error);
+        var installed = Assert.Single(catalog.Plugins);
+        Assert.Equal(PluginAvailability.Disabled, installed.Availability);
+        Assert.Equal("1.2.0", installed.Version);
+        Assert.True(editor.Client.SetPluginEnabled(thread, installed.Scope, installed.Id, installed.Revision, true, out error), error);
+        await WaitFor(() => Volatile.Read(ref revisions) == 2);
+        Assert.True(observer.Client.TryDiscoverPlugins(thread, out catalog, out error), error);
+        Assert.Equal(PluginAvailability.Ready, Assert.Single(catalog.Plugins).Availability);
+        Assert.True(observer.Client.TryDiscoverKnowledge(thread, out var knowledge, out error), error);
+        Assert.Equal("workspace/plugins/review/skills/check", Assert.Single(knowledge.Skills).Id);
+        Assert.DoesNotContain("PRIVATE-PLUGIN-BODY", System.Text.Json.JsonSerializer.Serialize(catalog, AhpJson.Options));
+        Assert.DoesNotContain("CustomizationsChanged", File.ReadAllText(Path.Combine(files.Data, "rollout.jsonl")));
+    }
+
+    [Fact]
     public async Task HookTrustCredentialsAndExecutionRoundTripWithoutPublishingLaunchData()
     {
         using var files = new KnowledgeFixture();

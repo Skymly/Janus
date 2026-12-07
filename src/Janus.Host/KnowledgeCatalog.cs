@@ -6,18 +6,21 @@ namespace Janus.Host;
 
 internal sealed class KnowledgeCatalog(string dataDirectory)
 {
-    private sealed record Skill(SkillInfo Info, string Root, string Directory, string Body);
+    private sealed record Skill(SkillInfo Info, string Root, string Directory, string Body, bool Packaged = false);
     private sealed record Memory(MemoryInfo Info, string Text);
     private sealed record Rule(PathRuleInfo Info, string Text);
 
-    internal (KnowledgeDiscovery Discovery, CustomizationSnapshot Snapshot) Build(string workspace, string mode, string? workMode = null)
+    internal (KnowledgeDiscovery Discovery, CustomizationSnapshot Snapshot) Build(string workspace, string mode, string? workMode = null,
+        IReadOnlyList<PluginPackage>? plugins = null)
     {
         var supported = mode is "coding" or "cowork";
         var skills = new List<Skill>();
         var memories = new List<Memory>();
         var rules = new List<Rule>();
         var diagnostics = new List<KnowledgeDiagnostic>();
+        AddPlugins(KnowledgeScope.Global);
         Scan(dataDirectory, "customizations", KnowledgeScope.Global);
+        AddPlugins(KnowledgeScope.Workspace);
         if (!string.IsNullOrWhiteSpace(workspace)) Scan(workspace, ".janus", KnowledgeScope.Workspace);
         var truncated = false;
         var index = supported ? Index(skills, memories, out truncated) : "";
@@ -26,6 +29,30 @@ internal sealed class KnowledgeCatalog(string dataDirectory)
         var canWrite = supported && (mode != "coding" || WorkModes.Resolve(workMode).AllowWriteFile);
         var access = supported ? new Access(dataDirectory, workspace, canWrite, skills.Where(s => s.Info.Applicable), memories, rules.Where(r => r.Info.Applicable)) : null;
         return (discovery, access is null ? CustomizationSnapshot.Empty : new(index, access));
+
+        void AddPlugins(KnowledgeScope scope)
+        {
+            foreach (var plugin in plugins ?? [])
+            {
+                if (plugin.Info.Scope != scope) continue;
+                var idPrefix = "plugins/" + plugin.Info.Id;
+                foreach (var skill in plugin.Skills.OrderBy(skill => skill.Path, StringComparer.Ordinal))
+                {
+                    var id = CustomizationFiles.ScopeId(scope, idPrefix + "/skills/" + Path.GetFileName(skill.Path));
+                    var directory = plugin.Info.Location + "/" + skill.Path;
+                    var info = new SkillInfo(id, skill.Metadata.Name!, skill.Metadata.Description!, scope, directory + "/SKILL.md",
+                        skill.Version, supported && skill.Metadata.Applies(mode));
+                    skills.Add(new(info, plugin.ScopeRoot, directory, skill.Metadata.Body, Packaged: true));
+                }
+                foreach (var rule in plugin.Rules.OrderBy(rule => rule.Path, StringComparer.Ordinal))
+                {
+                    if (rule.Metadata is not { } metadata) continue;
+                    var id = CustomizationFiles.ScopeId(scope, idPrefix + "/rules/" + Path.GetFileName(rule.Path));
+                    rules.Add(new(new(id, scope, plugin.Info.Location + "/" + rule.Path, CustomizationText.Hash(rule.Text),
+                        metadata.Paths.ToImmutableArray(), supported && metadata.Applies(mode)), metadata.Body));
+                }
+            }
+        }
 
         void Scan(string root, string prefix, KnowledgeScope scope)
         {
@@ -165,6 +192,12 @@ internal sealed class KnowledgeCatalog(string dataDirectory)
             lock (_gate)
                 if (!_loadedSkills.Contains(skill.Info.Id)) throw new InvalidOperationException("Load the Skill before reading its resources.");
             if (relativePath.Length is 0 or > 512 || Path.IsPathRooted(relativePath)) throw new InvalidOperationException("Skill resource path must be relative and at most 512 characters.");
+            if (skill.Packaged)
+            {
+                var resource = PluginPackageFiles.ResolveResource(skill.Root, skill.Directory, relativePath);
+                var body = CustomizationFiles.Read(Path.GetDirectoryName(resource)!, Path.GetFileName(resource));
+                return new(skill.Info.Id + "/" + relativePath, skill.Info.Scope, CustomizationText.Hash(body), body);
+            }
             var packages = Janus.Runtime.WorkspacePath.Resolve(skill.Root, Path.GetDirectoryName(skill.Directory)!);
             var directory = Janus.Runtime.WorkspacePath.Resolve(packages, Path.GetFileName(skill.Directory));
             var path = Janus.Runtime.WorkspacePath.Resolve(directory, relativePath);

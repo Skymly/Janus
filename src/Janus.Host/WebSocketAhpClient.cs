@@ -268,6 +268,22 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         return ok;
     }
 
+    public bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error)
+    {
+        var result = SendRequest(AhpMethods.CustomizationsPlugins, new { threadId });
+        var ok = ReadOk(result, out error);
+        var received = ok ? result?["discovery"]?.Deserialize<PluginDiscovery>(AhpJson.Options) : null;
+        discovery = received ?? PluginDiscovery.Empty;
+        if (ok && received is null) { error = "Plugin discovery result is missing."; return false; }
+        return ok;
+    }
+
+    public bool InstallPlugin(string threadId, KnowledgeScope scope, string sourceDirectory, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.PluginInstall, new { threadId, scope = scope.ToString(), sourceDirectory }), out error);
+
+    public bool SetPluginEnabled(string threadId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.PluginSetEnabled, new { threadId, scope = scope.ToString(), id, revision, enabled }), out error);
+
     public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
     {
         var result = SendRequest(AhpMethods.ThreadMcpDescribe, new { threadId, name, definitionId });

@@ -177,7 +177,7 @@ public class KnowledgeTurnTests
         while (!condition()) await Task.Delay(15, timeout.Token);
     }
 
-    private sealed class CapturingEngine(bool hold = false) : ITurnEngine
+    internal sealed class CapturingEngine(bool hold = false) : ITurnEngine
     {
         internal ConcurrentQueue<TurnRequest> Requests { get; } = new();
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

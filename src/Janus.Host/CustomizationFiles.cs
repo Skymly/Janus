@@ -19,6 +19,12 @@ internal static class CustomizationFiles
         var bytes = new byte[(int)stream.Length];
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new InvalidDataException("Customization document changed while reading.");
+        return Decode(bytes);
+    }
+
+    internal static string Decode(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length > CustomizationText.MaxDocumentBytes) throw new InvalidDataException("Customization document exceeds 64 KiB.");
         return Utf8.GetString(bytes).TrimStart('\uFEFF');
     }
 
@@ -44,7 +50,12 @@ internal static class CustomizationMarkdown
         using var reader = new StreamReader(path);
         var buffer = new char[CustomizationFiles.MaxHeaderChars];
         var count = reader.ReadBlock(buffer, 0, buffer.Length);
-        var prefix = new string(buffer, 0, count).TrimStart('\uFEFF').Replace("\r\n", "\n");
+        return HasPathsInText(new string(buffer, 0, count));
+    }
+
+    internal static bool HasPathsInText(string text)
+    {
+        var prefix = text[..Math.Min(text.Length, CustomizationFiles.MaxHeaderChars)].TrimStart('\uFEFF').Replace("\r\n", "\n");
         if (!prefix.StartsWith("---\n", StringComparison.Ordinal)) return false;
         var end = prefix.IndexOf("\n---", 4, StringComparison.Ordinal);
         var header = end < 0 ? prefix : prefix[..end];

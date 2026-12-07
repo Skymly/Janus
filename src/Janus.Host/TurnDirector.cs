@@ -16,6 +16,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly KnowledgeCatalog _knowledge;
     private readonly HookRegistry _hooks;
+    private readonly PluginCatalog _plugins;
     private readonly Dictionary<string, TurnSession> _active = new();
 
     public TurnDirector(
@@ -26,7 +27,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         Func<RuntimeEvent, Task> onEvent,
         string dataDirectory,
         ScopedMcpRegistry scopedMcp,
-        HookRegistry hooks)
+        HookRegistry hooks,
+        PluginCatalog plugins)
     {
         _engine = engine;
         _models = models;
@@ -37,6 +39,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         _scopedMcp = scopedMcp;
         _knowledge = new KnowledgeCatalog(_dataDirectory);
         _hooks = hooks;
+        _plugins = plugins;
     }
 
     public bool TryStart(string threadId, string text, out string? error) =>
@@ -78,11 +81,12 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         var pack = Modes.Resolve(thread.Mode);
         var workspace = string.IsNullOrWhiteSpace(thread.Workspace) ? pack.DefaultWorkspace : thread.Workspace;
-        var rules = pack.Name is "coding" or "cowork" ? StaticRuleLoader.Load(_dataDirectory, workspace) : StaticRulesSnapshot.Empty;
+        var plugins = _plugins.Active(workspace);
+        var rules = pack.Name is "coding" or "cowork" ? StaticRuleLoader.Load(_dataDirectory, workspace, plugins: plugins) : StaticRulesSnapshot.Empty;
         var workMode = string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase)
             ? WorkModes.Resolve(thread.WorkModeOrNull)
             : null;
-        var (_, knowledge) = _knowledge.Build(workspace, pack.Name, workMode?.Id);
+        var (_, knowledge) = _knowledge.Build(workspace, pack.Name, workMode?.Id, plugins);
         if (!external && SkillCommand.TryRead(text, out var skill))
         {
             try
@@ -92,7 +96,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             }
             catch (InvalidOperationException ex) { error = ex.Message; return false; }
         }
-        knowledge = knowledge with { Hooks = _hooks.Snapshot(thread, workspace) };
+        knowledge = knowledge with { Hooks = _hooks.Snapshot(thread, workspace, plugins) };
         _apply(started);
         var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
         var capabilities = external || resolution is null ? null :
@@ -106,7 +110,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             : null;
 
         var approvals = CreateGate(thread, pack);
-        var scoped = _scopedMcp.Snapshot(thread);
+        var scoped = _scopedMcp.Snapshot(thread, plugins);
         var request = new TurnRequest(
             threadId,
             turnId,

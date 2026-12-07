@@ -6,7 +6,8 @@ using AhpThread = Janus.Ahp.Thread;
 namespace Janus.Host;
 
 /// <summary>Only the Host reads definitions, persists decisions, and owns executable connections.</summary>
-internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitions threadDefinitions, Func<McpStartRequest, IMcpClient?> start) : IAsyncDisposable
+internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitions threadDefinitions, Func<McpStartRequest, IMcpClient?> start,
+    PluginCatalog plugins) : IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly string _statePath = Path.Combine(dataDirectory, "customizations", "mcp-state.json");
@@ -16,10 +17,12 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     private RegistryState? _state;
     private bool _stateUnreadable;
 
-    internal McpDiscoveryResult Discover(AhpThread thread)
+    internal McpDiscoveryResult Discover(AhpThread thread, IReadOnlyList<PluginPackage>? packages = null)
     {
-        var scan = Scan(thread);
-        var rules = scan.View.RuntimeSupported ? StaticRuleLoader.Load(dataDirectory, Workspace(thread)) : StaticRulesSnapshot.Empty;
+        var workspace = Workspace(thread);
+        packages ??= plugins.Active(workspace);
+        var scan = Scan(thread, packages);
+        var rules = scan.View.RuntimeSupported ? StaticRuleLoader.Load(dataDirectory, workspace, plugins: packages) : StaticRulesSnapshot.Empty;
         lock (_gate) return Project(scan, thread) with { RuleCharacters = rules.Text.Length, RulesTruncated = rules.Truncated };
     }
 
@@ -75,9 +78,9 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         };
     }
 
-    internal IReadOnlyList<IMcpClient> Snapshot(AhpThread thread)
+    internal IReadOnlyList<IMcpClient> Snapshot(AhpThread thread, IReadOnlyList<PluginPackage> packages)
     {
-        var scan = Scan(thread);
+        var scan = Scan(thread, packages);
         lock (_gate)
         {
             var view = Project(scan, thread);
@@ -223,9 +226,9 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
 
     private static string Workspace(AhpThread thread) => string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
 
-    private McpScan Scan(AhpThread thread)
+    private McpScan Scan(AhpThread thread, IReadOnlyList<PluginPackage>? packages = null)
     {
-        var scan = McpDiscovery.Scan(dataDirectory, thread);
+        var scan = McpDiscovery.Scan(dataDirectory, thread, packages ?? plugins.Active(Workspace(thread)));
         var definitions = scan.Definitions.ToList();
         var rows = scan.View.Definitions.Select(info =>
         {
@@ -248,6 +251,12 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     internal IReadOnlyList<Task> RemoveThread(string threadId, string? name = null, bool revoke = true)
     {
         lock (_gate) return _pool.RemoveThread(threadId, name, revoke);
+    }
+
+    internal void RetirePlugin(PluginPackage package)
+    {
+        lock (_gate)
+            foreach (var server in package.McpServers) _cleanup.AddRange(_pool.Remove(server.PoolId, revoke: false));
     }
 
     internal IReadOnlyList<Task> RevokeAll()

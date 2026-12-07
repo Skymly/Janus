@@ -294,7 +294,7 @@ public class KnowledgeCatalogTests
 
     internal static string Skill(string name, string description, string body, string extra = "") => $"---\nname: {name}\ndescription: {description}\n{extra}---\n{body}";
 
-    private static void Link(string link, string target)
+    internal static void Link(string link, string target)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
         if (!OperatingSystem.IsWindows()) { Directory.CreateSymbolicLink(link, target); return; }

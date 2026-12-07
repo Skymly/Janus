@@ -80,6 +80,12 @@ public interface IAhpClient
 
     bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error);
 
+    bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error);
+
+    bool InstallPlugin(string threadId, KnowledgeScope scope, string sourceDirectory, out string? error);
+
+    bool SetPluginEnabled(string threadId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error);
+
     bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error);
 
     bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error);

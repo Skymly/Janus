@@ -19,6 +19,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     private readonly ThreadMcpDefinitions _mcpDefinitions;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly HookRegistry _hooks;
+    private readonly PluginCatalog _plugins;
     private readonly List<InProcessAhpClient> _subscribers = [];
     private Session _session;
     private int _disposed;
@@ -43,8 +44,9 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
         _models = new HostModelCatalog(providers);
         _mcpDefinitions = new ThreadMcpDefinitions(dataDirectory);
-        _scopedMcp = new ScopedMcpRegistry(_dataDirectory, _mcpDefinitions, startMcp);
-        _hooks = new HookRegistry(_dataDirectory);
+        _plugins = new PluginCatalog(_dataDirectory);
+        _scopedMcp = new ScopedMcpRegistry(_dataDirectory, _mcpDefinitions, startMcp, _plugins);
+        _hooks = new HookRegistry(_dataDirectory, _plugins);
         var entries = _rollout.ReadAllStamped();
         foreach (var entry in entries)
         {
@@ -70,7 +72,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 }
             }
         }
-        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks);
+        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);
@@ -815,11 +817,48 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
         if (thread is null) { discovery = KnowledgeDiscovery.Empty; error = "Thread not found."; return false; }
         var workspace = CustomizationsWorkspace(thread);
-        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull).Discovery
-            with { Hooks = _hooks.Discover(thread, workspace) };
+        var plugins = _plugins.Active(workspace);
+        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull, plugins).Discovery
+            with { Hooks = _hooks.Discover(thread, workspace, plugins) };
         error = null;
         return true;
     }
+
+    public bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error)
+    {
+        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
+        if (thread is null) { discovery = PluginDiscovery.Empty; error = "Thread not found."; return false; }
+
+        var workspace = CustomizationsWorkspace(thread);
+        var scan = _plugins.Scan(workspace);
+        discovery = scan.View(scan.Packages.IsEmpty ? [] : StandaloneMembers());
+        error = null;
+        return true;
+
+        IEnumerable<PluginMember> StandaloneMembers()
+        {
+            var knowledge = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull).Discovery;
+            foreach (var skill in knowledge.Skills) yield return new(PluginMemberKind.Skill, skill.Name, skill.Location);
+            foreach (var hook in _hooks.Discover(thread, workspace, []).Definitions) yield return new(PluginMemberKind.Hook, hook.Name, hook.Location);
+            foreach (var server in McpDiscovery.Read(_dataDirectory, thread).Definitions)
+            {
+                var location = server.Source == McpDefinitionSource.ThreadOverride ? "thread/" + server.Name : server.Location;
+                yield return new(PluginMemberKind.McpServer, server.Name, location);
+            }
+        }
+    }
+
+    public bool InstallPlugin(string threadId, KnowledgeScope scope, string sourceDirectory, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+            _plugins.Install(CustomizationsWorkspace(thread), scope, sourceDirectory, out failure), out error);
+
+    public bool SetPluginEnabled(string threadId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
+        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+        {
+            if (!_plugins.SetEnabled(CustomizationsWorkspace(thread), scope, id, revision, enabled, out var package, out failure)) return false;
+            if (!enabled) _scopedMcp.RetirePlugin(package!);
+            return true;
+        }, out error);
 
     public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error)
     {
@@ -885,6 +924,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "skills"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "memory"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "hooks"))));
+            Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, PluginCatalog.DirectoryFor(workspace ? KnowledgeScope.Workspace : KnowledgeScope.Global)));
             path = directory;
             error = null;
             return true;

@@ -118,6 +118,15 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryDiscoverKnowledge(string threadId, out Janus.Runtime.KnowledgeDiscovery discovery, out string? error) =>
         _host.TryDiscoverKnowledge(threadId, out discovery, out error);
 
+    public bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error) =>
+        _host.TryDiscoverPlugins(threadId, out discovery, out error);
+
+    public bool InstallPlugin(string threadId, Janus.Runtime.KnowledgeScope scope, string sourceDirectory, out string? error) =>
+        _host.InstallPlugin(threadId, scope, sourceDirectory, out error);
+
+    public bool SetPluginEnabled(string threadId, Janus.Runtime.KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
+        _host.SetPluginEnabled(threadId, scope, id, revision, enabled, out error);
+
     public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
         _host.TryDescribeHook(threadId, definitionId, configHash, out preview, out error);
 

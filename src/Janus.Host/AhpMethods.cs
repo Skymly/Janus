@@ -43,6 +43,9 @@ internal static class AhpMethods
     public const string McpSetOverride = "customizations/mcp-set-override";
     public const string CustomizationsReload = "customizations/reload";
     public const string CustomizationsKnowledge = "customizations/knowledge";
+    public const string CustomizationsPlugins = "customizations/plugins";
+    public const string PluginInstall = "customizations/plugin-install";
+    public const string PluginSetEnabled = "customizations/plugin-set-enabled";
     public const string HookDescribe = "customizations/hook-describe";
     public const string HookSetTrust = "customizations/hook-set-trust";
     public const string HookSetOverride = "customizations/hook-set-override";
@@ -91,6 +94,9 @@ internal static class AhpMethods
         McpSetOverride,
         CustomizationsReload,
         CustomizationsKnowledge,
+        CustomizationsPlugins,
+        PluginInstall,
+        PluginSetEnabled,
         HookDescribe,
         HookSetTrust,
         HookSetOverride,
@@ -188,6 +194,17 @@ internal static class AhpMethods
             CustomizationsKnowledge => host.TryDiscoverKnowledge(ReadString(@params, "threadId"), out var knowledge, out var knowledgeError)
                 ? new { Ok = true, Discovery = knowledge }
                 : OkResult.Fail(knowledgeError),
+            CustomizationsPlugins => host.TryDiscoverPlugins(ReadString(@params, "threadId"), out var plugins, out var pluginError)
+                ? new { Ok = true, Discovery = plugins }
+                : OkResult.Fail(pluginError),
+            PluginInstall when TryReadPluginScope(@params, out var installScope) =>
+                host.InstallPlugin(ReadString(@params, "threadId"), installScope, ReadString(@params, "sourceDirectory"), out var installError)
+                    ? OkResult.Success() : OkResult.Fail(installError),
+            PluginInstall => OkResult.Fail("scope must be Global or Workspace."),
+            PluginSetEnabled when TryReadPluginScope(@params, out var pluginScope) && TryReadBoolean(@params, "enabled", out var pluginEnabled) =>
+                host.SetPluginEnabled(ReadString(@params, "threadId"), pluginScope, ReadString(@params, "id"), ReadString(@params, "revision"), pluginEnabled, out var enabledError)
+                    ? OkResult.Success() : OkResult.Fail(enabledError),
+            PluginSetEnabled => OkResult.Fail("Expected scope Global or Workspace and boolean enabled."),
             HookDescribe => DescribeHook(host, @params),
             HookSetTrust when TryReadBoolean(@params, "trusted", out var hookTrusted) =>
                 host.SetHookTrust(ReadString(@params, "threadId"), ReadString(@params, "definitionId"),
@@ -471,6 +488,14 @@ internal static class AhpMethods
     {
         value = false;
         return @params is JsonObject args && args[name] is JsonValue field && field.TryGetValue(out value);
+    }
+
+    private static bool TryReadPluginScope(JsonNode? @params, out KnowledgeScope scope)
+    {
+        scope = KnowledgeScope.Global;
+        if (@params is not JsonObject args || args["scope"] is not JsonValue field || !field.TryGetValue<string>(out var value)) return false;
+        if (value == "Workspace") scope = KnowledgeScope.Workspace;
+        return value is "Global" or "Workspace";
     }
 
     private static int ReadCount(JsonNode? @params)

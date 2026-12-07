@@ -9,7 +9,7 @@ using ScopedPath = Janus.Runtime.WorkspacePath;
 
 namespace Janus.Host;
 
-internal sealed class HookRegistry(string dataDirectory)
+internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
 {
     private const string StateFile = "customizations/hooks-state.json";
     private static readonly JsonSerializerOptions DefinitionJson = new()
@@ -25,7 +25,7 @@ internal sealed class HookRegistry(string dataDirectory)
     private HookState? _state;
     private bool _stateUnreadable;
 
-    private sealed class Configuration
+    internal sealed class Configuration
     {
         public string? Event { get; set; }
         public string? Command { get; set; }
@@ -38,17 +38,17 @@ internal sealed class HookRegistry(string dataDirectory)
         public Dictionary<string, McpCredentialReference> Credentials { get; set; } = [];
     }
 
-    private sealed record Definition(HookInfo Info, Configuration Config, string? Executable)
+    internal sealed record Definition(HookInfo Info, Configuration Config, string? Executable)
     {
         internal CredentialBindings Bindings => new(Info.DefinitionId, Info.ConfigHash, Config.Credentials);
     }
 
     private sealed record HookState(Dictionary<string, string> Trusted, Dictionary<string, Dictionary<string, HookOverride>> Overrides);
 
-    internal HookDiscovery Discover(AhpThread thread, string workspace)
+    internal HookDiscovery Discover(AhpThread thread, string workspace, IReadOnlyList<PluginPackage> packages)
     {
         var diagnostics = new List<KnowledgeDiagnostic>();
-        var definitions = Scan(workspace, diagnostics);
+        var definitions = Scan(workspace, diagnostics, packages);
         lock (_gate)
         {
             var rows = Select(thread, workspace, definitions).Select(item => item.Info).ToImmutableArray();
@@ -57,7 +57,7 @@ internal sealed class HookRegistry(string dataDirectory)
         }
     }
 
-    internal ImmutableArray<TurnHook> Snapshot(AhpThread thread, string workspace)
+    internal ImmutableArray<TurnHook> Snapshot(AhpThread thread, string workspace, IReadOnlyList<PluginPackage> packages)
     {
         if (thread.Mode is not ("coding" or "cowork") || thread.Mode == "coding" && !WorkModes.Resolve(thread.WorkModeOrNull).AllowRunCommand)
             return [];
@@ -67,7 +67,7 @@ internal sealed class HookRegistry(string dataDirectory)
         try { workingDirectory = ScopedPath.CanonicalDirectory(workspace); }
         catch (Exception ex) when (CustomizationFiles.Unavailable(ex)) { return []; }
 
-        var definitions = Scan(workspace, []);
+        var definitions = Scan(workspace, [], packages);
         lock (_gate)
         {
             return Select(thread, workspace, definitions).Where(item => item.Info.Availability == HookAvailability.Ready)
@@ -214,11 +214,12 @@ internal sealed class HookRegistry(string dataDirectory)
     private Definition? Find(string workspace, string id, string hash) =>
         Scan(workspace, []).FirstOrDefault(definition => definition.Info.DefinitionId == id && definition.Info.ConfigHash == hash);
 
-    private IReadOnlyList<Definition> Scan(string workspace, List<KnowledgeDiagnostic> diagnostics)
+    private IReadOnlyList<Definition> Scan(string workspace, List<KnowledgeDiagnostic> diagnostics, IReadOnlyList<PluginPackage>? packages = null)
     {
         var definitions = new List<Definition>();
         ReadScope(dataDirectory, "customizations/hooks", KnowledgeScope.Global);
         if (!string.IsNullOrWhiteSpace(workspace)) ReadScope(workspace, ".janus/hooks", KnowledgeScope.Workspace);
+        foreach (var package in packages ?? plugins.Active(workspace)) definitions.AddRange(package.Hooks);
         return definitions;
 
         void ReadScope(string root, string relative, KnowledgeScope scope)
@@ -237,7 +238,7 @@ internal sealed class HookRegistry(string dataDirectory)
                 foreach (var filename in filenames.Order(StringComparer.Ordinal))
                 {
                     var location = relative + "/" + filename;
-                    try { definitions.Add(Parse(root, directory, filename, location, scope)); }
+                    try { definitions.Add(Parse(CustomizationFiles.Read(directory, filename), Path.GetFileNameWithoutExtension(filename), root, location, scope)); }
                     catch (Exception ex) when (ex is JsonException || CustomizationFiles.Unavailable(ex))
                     { diagnostics.Add(new(scope, location, "Hook is unreadable, invalid, oversized, or outside its scope.")); }
                 }
@@ -247,10 +248,9 @@ internal sealed class HookRegistry(string dataDirectory)
         }
     }
 
-    private static Definition Parse(string root, string directory, string filename, string location, KnowledgeScope scope)
+    internal static Definition Parse(string text, string name, string root, string location, KnowledgeScope scope, PluginInfo? plugin = null)
     {
-        var name = Path.GetFileNameWithoutExtension(filename);
-        var config = JsonSerializer.Deserialize<Configuration>(CustomizationFiles.Read(directory, filename), DefinitionJson) ?? throw new JsonException();
+        var config = JsonSerializer.Deserialize<Configuration>(text, DefinitionJson) ?? throw new JsonException();
         if (!CustomizationFiles.ValidName(name) || !CustomizationText.MayStoreMemory(name) ||
             !Enum.TryParse<HookStage>(config.Event, out var stage) || stage.ToString() != config.Event ||
             string.IsNullOrWhiteSpace(config.Command) || config.Command.Contains('\0') ||
@@ -266,12 +266,14 @@ internal sealed class HookRegistry(string dataDirectory)
         var executable = ResolveExecutable(root, config.Command);
         var canonicalScope = Path.TrimEndingDirectorySeparator(ScopedPath.CanonicalDirectory(root));
         if (OperatingSystem.IsWindows()) canonicalScope = canonicalScope.ToUpperInvariant();
-        var id = CustomizationText.Hash(JsonSerializer.Serialize(new[] { "hook", scope.ToString(), canonicalScope, name }));
-        var hash = CustomizationText.Hash(JsonSerializer.Serialize(new
+        var identity = new[] { "hook", scope.ToString(), canonicalScope, name };
+        var id = CustomizationText.Hash(JsonSerializer.Serialize(plugin is null ? identity : [.. identity, "plugin", plugin.Id]));
+        var configText = JsonSerializer.Serialize(new
         {
             executable, config.Command, config.Args, config.Event, config.Tool, config.TimeoutMs, config.OutputChars,
             modes = config.Modes.Order(StringComparer.Ordinal), credentials = config.Credentials.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-        }));
+        });
+        var hash = CustomizationText.Hash(plugin is null ? configText : configText + "\n" + plugin.Revision);
         return new(new(id, hash, name, scope, location, stage, config.Tool, config.Enabled), config, executable);
     }
 

@@ -1,10 +1,12 @@
-# Local Rules, Skills, Memory, MCP, and Hooks
+# Local Rules, Skills, Memory, MCP, Hooks, and Plugins
 
 Phase 1 connects static Rules and global/workspace MCP files to Host trust decisions, enable switches, per-Thread overrides, immutable Turn snapshots, independent protected credentials, a shared connection pool including legacy Thread bindings, and Settings. The accepted scope and later phases are defined in [ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md).
 
 Phase 2 adds progressive Skill loading, global and workspace Markdown Memory, and path-dependent Rules. The Host owns discovery and filesystem capabilities; the built-in Runtime consumes a per-Turn snapshot. The desktop and attached AHP clients query metadata rather than scanning files or holding document bodies in shared state.
 
 Phase 3 adds executable Hooks to the built-in MEAI Runtime and lets trusted `BeforeCompact` Hooks propose new Memory notes. It also connects remote MCP servers and forwards eligible MCP tools to External ACP agents.
+
+Phase 4 packages Rules, Skills, MCP Servers, and Hooks as declarative Plugins. Janus manages each package's installation and activation in Settings under **Customizations → Plugins**.
 
 ## Skills and progressive disclosure
 
@@ -191,6 +193,32 @@ The Host injects resolved values into the MCP subprocess environment or the remo
 
 Known resolved values are removed from tool argument projections, approval summaries, outputs, and errors, including JSON escapes and unlabeled occurrences. Raw arguments still reach the server. The UI uses a password input outside Shell state, disables undo history, clears it on save/failure/cancel/close, and never reads a stored secret back from the Host. AHP has no credential export method. Saving a credential does not grant trust.
 
+## Declarative Plugins
+
+Create a folder with a UTF-8 `plugin.json` at its root. The manifest declares package-relative member paths with `/` separators. For Skills, list the directory containing `SKILL.md`. For Rules, MCP Servers, and Hooks, list the definition file and use the formats described above.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "repo-review",
+  "version": "1.0.0",
+  "name": "Repository review",
+  "description": "Review conventions and tooling for this repository",
+  "rules": ["rules/review.md"],
+  "skills": ["skills/review"],
+  "mcpServers": ["mcp/review.json"],
+  "hooks": ["hooks/check.json"]
+}
+```
+
+`schemaVersion`, `id`, and `version` are required. `id` is a lowercase name of up to 80 characters using ASCII letters, digits, dots, dashes, and underscores, starting with a letter or digit. `version` is a label of up to 80 ASCII characters and also permits `+`. `name`, `description`, and the four lists are optional, with one to 128 members total. Definition names within a member kind must have distinct file or folder names without regard to case. Plugin files and directories must use portable path segments. Absolute paths, traversal, symbolic links, junctions, and device files are rejected. A package can contain up to 256 filesystem entries and 8 MiB of files. The 64 KiB document limit applies to the manifest and each declared definition. Additional files can support declared members, such as a Skill's references. Only the declared members enter the customization catalogs.
+
+Use **安装全局 Plugin** or **安装工作区 Plugin** and select the source folder. The Host validates the package, copies the files, and publishes the completed directory in `<host-data>/customizations/plugins/<id>` or `<workspace>/.janus/plugins/<id>`. Installation rejects an existing ID in the selected scope. You can also place a package directly in either directory under its exact manifest ID and reload Customizations. Invalid packages report diagnostics independently of other configurations.
+
+Packages start disabled. The Host stores activation under its local data directory, including for workspace packages. Turning on a Plugin makes its members eligible at the next Turn start. Existing Turns retain their snapshots. Turning off a Plugin retires its MCP connections once their current Turn leases finish. Changing a package file, including an accompanying resource, requires enabling the new revision. MCP and Hook trust is reviewed independently for the new revision, and the existing credential, Mode, WorkMode, and approval rules govern execution.
+
+Settings lists ID and member-name collisions for installed packages, including disabled packages. When both copies of a Plugin ID are enabled, the workspace package supplies all of its members in that workspace. For MCP Servers and Hooks, the usual scope priority applies. At the same scope a standalone definition wins, followed by packages in ordinal Plugin ID order. Rules are additive, with package Rules ordered by Plugin ID and member path before standalone Rules in the same scope. Skills retain their existing workspace preference and require a qualified ID when a name is ambiguous within a scope. A packaged Skill's ID uses `global/plugins/<id>/skills/<folder>` or `workspace/plugins/<id>/skills/<folder>`.
+
 ## AHP management
 
 All methods require the existing authenticated AHP connection and a current `threadId`.
@@ -199,6 +227,9 @@ All methods require the existing authenticated AHP connection and a current `thr
 | --- | --- | --- |
 | `thread/mcp-discover` | None | Source, stable definition ID, configuration hash, trust, enabled/override state, availability reason, connection state, rules budget, directories, diagnostics. No startup. |
 | `customizations/knowledge` | None | Skill, Memory, path Rule, and Hook metadata, applicability, versions, and diagnostics. |
+| `customizations/plugins` | None | Package revisions, activation state, declared member metadata, conflicts, and diagnostics for the current workspace. |
+| `customizations/plugin-install` | `scope` (`Global` or `Workspace`), absolute `sourceDirectory` on the Host | Validate and install a local folder as disabled. |
+| `customizations/plugin-set-enabled` | `scope`, `id`, `revision`, boolean `enabled` | Store the activation decision for the exact package revision. Future Turns use the decision. |
 | `customizations/mcp-describe` | `definitionId`, `configHash` | Launch preview for exactly the reviewed configuration. No startup. |
 | `customizations/mcp-set-trust` | `definitionId`, `configHash`, boolean `trusted` | Persist a trust grant or revoke all handles for the definition. A stale grant is rejected. |
 | `customizations/mcp-set-enabled` | `definitionId`, `configHash`, boolean `enabled` | Persist source enable state; next Turn. |
@@ -211,11 +242,13 @@ All methods require the existing authenticated AHP connection and a current `thr
 | `customizations/hook-credential-save` | `definitionId`, `configHash`, `variable`, `secret` | Save the scoped credential with Windows protection. |
 | `customizations/hook-credential-forget` | `definitionId`, `configHash`, `variable` | Remove the scoped credential for future Turns. |
 | `customizations/reload` | None | Read definitions and refresh all connected clients. No startup. |
-| `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp`, `rules`, `skills`, `memory`, and `hooks` directories for opening by the desktop client. |
+| `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp`, `rules`, `skills`, `memory`, `hooks`, and `plugins` directories for opening by the desktop client. |
 
 `CustomizationsChanged` is a lightweight AHP notification action with no executable configuration. The pure Reducer leaves Session state unchanged; clients re-query the Host view. Durable decisions live in the Host state file, and the notification is not appended to the rollout. Existing Thread binding method signatures and legacy pending-trust recovery remain compatible.
 
 ## Verification
+
+`PluginTests` covers installation, invalid-package isolation, path containment, persisted activation, revision changes, deterministic conflict handling, and the four member types' Turn integration. The WebSocket and desktop Settings tests exercise installation and activation through the normal client entry points and check that other clients can refresh their views.
 
 `ScopedMcpTests` covers precedence, inert discovery/reload/trust, exact configuration review, persisted decisions, workspace isolation, cross-Thread reuse, deferred retirement, revocation of captured/retired/lazy handles, pending tool approvals, source enable switches, three-state overrides, modes, and error redaction. `ScopedMcpStdioTests` runs a real local stdio fixture through `CodingLiteTurnEngine` and MEAI with nested JSON Schema, approvals, tool failures, and process cleanup.
 
