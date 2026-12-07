@@ -255,7 +255,7 @@ public class AcpEditorMcpTests
         finally
         {
             child?.Dispose();
-            await DeleteStructuredMcpWorkspaceAsync(data);
+            await McpTestDirectory.DeleteAsync(data);
         }
     }
 
@@ -270,7 +270,7 @@ public class AcpEditorMcpTests
             Task cleanup;
             using (File.Open(Path.Combine(workspace, "held.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
             {
-                cleanup = DeleteStructuredMcpWorkspaceAsync(workspace);
+                cleanup = McpTestDirectory.DeleteAsync(workspace);
                 Assert.False(cleanup.IsCompleted);
             }
 
@@ -280,25 +280,6 @@ public class AcpEditorMcpTests
         finally
         {
             if (Directory.Exists(workspace)) Directory.Delete(workspace, true);
-        }
-    }
-
-    private static async Task DeleteStructuredMcpWorkspaceAsync(string path)
-    {
-        const int SharingViolation = unchecked((int)0x80070020);
-        var started = Stopwatch.GetTimestamp();
-        while (Directory.Exists(path))
-        {
-            try
-            {
-                Directory.Delete(path, true);
-                return;
-            }
-            catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == SharingViolation &&
-                Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(2))
-            {
-                await Task.Delay(50);
-            }
         }
     }
 

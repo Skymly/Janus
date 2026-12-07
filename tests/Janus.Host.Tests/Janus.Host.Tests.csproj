@@ -32,6 +32,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\McpTestEnv.cs" Link="Shared\McpTestEnv.cs" />
     <Compile Include="..\Shared\McpHangCommand.cs" Link="Shared\McpHangCommand.cs" />
+    <Compile Include="..\Shared\McpTestDirectory.cs" Link="Shared\McpTestDirectory.cs" />
   </ItemGroup>
 
   <ItemGroup>

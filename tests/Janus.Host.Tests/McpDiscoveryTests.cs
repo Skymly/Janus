@@ -83,6 +83,7 @@ public class McpDiscoveryTests
         var control = McpHangCommand.Create();
         var saved = Array.Empty<string?>();
         var gateHeld = false;
+        Process? controlProcess = null;
         try
         {
             File.WriteAllText(Path.Combine(data, "customizations", "mcp", "env.json"),
@@ -156,23 +157,50 @@ public class McpDiscoveryTests
                 var binding = Assert.Single(real.FindThread(thread)!.McpBindings);
                 Assert.True(real.TryDiscoverThreadMcp(thread, out _, out error), error);
                 Assert.True(real.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
-                var pid = await McpHangCommand.WaitForPidAsync(control.PidFile);
-                Assert.True(McpHangCommand.IsAlive(pid));
+                controlProcess = Process.GetProcessById(await McpHangCommand.WaitForPidAsync(control.PidFile));
+                Assert.False(controlProcess.HasExited, "The control MCP fixture exited during discovery.");
                 Assert.True(real.TryDiscoverThreadMcp(thread, out _, out error), error);
                 Assert.False(File.Exists(global.PidFile));
                 Assert.False(File.Exists(local.PidFile));
                 Assert.False(File.Exists(env.PidFile));
             }
+            Assert.True(controlProcess.WaitForExit(TimeSpan.FromSeconds(2)), "The control MCP fixture survived Host disposal.");
         }
         finally
         {
+            controlProcess?.Dispose();
             if (gateHeld)
             {
                 for (var i = 0; i < saved.Length; i++) Environment.SetEnvironmentVariable(keys[i], saved[i]);
                 McpTestEnv.Gate.Release();
             }
             foreach (var path in new[] { global.PidFile, local.PidFile, env.PidFile, control.PidFile }) File.Delete(path);
-            Directory.Delete(root, true);
+            await McpTestDirectory.DeleteAsync(root);
+        }
+    }
+
+    [Fact]
+    public async Task DiscoveryWorkspaceCleanupRetriesWindowsSharingViolation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var root = Directory.CreateTempSubdirectory("janus-mcp-scopes-cleanup-").FullName;
+        try
+        {
+            var workspace = Directory.CreateDirectory(Path.Combine(root, "workspace")).FullName;
+            Task cleanup;
+            using (File.Open(Path.Combine(workspace, "held.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
+            {
+                cleanup = McpTestDirectory.DeleteAsync(root);
+                Assert.False(cleanup.IsCompleted);
+            }
+
+            await cleanup;
+            Assert.False(Directory.Exists(root));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 
