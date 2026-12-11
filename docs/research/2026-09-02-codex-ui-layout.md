@@ -1,5 +1,7 @@
 # Codex 桌面 UI 布局与交互：对照 Janus
 
+> **历史调研（部分假设已被取代）**：本文记录 0.83–0.86 阶段对照 Codex 桌面端布局的初期调研。桌面 UI/UX 架构、设计系统与面板职责分工现已由 [ADR-0007](../adr/0007-ui-ux-architecture-and-design-system.md) 与 [UI/UX 架构与设计系统规范](../ui-architecture.md) 正式约束。
+
 日期：2026-09-02
 
 一手来源是官方 OpenAI 文档（`learn.chatgpt.com` / `developers.openai.com`）和 Janus 本仓库源码。Codex 桌面客户端本身闭源；本地 `C:\Code\Skymly\ref\openai-codex` 是 CLI / app-server / TUI，不是桌面壳。官方产品文档不给像素稿，只给区域、面板和快捷键。
