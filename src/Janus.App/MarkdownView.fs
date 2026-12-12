@@ -9,8 +9,8 @@ open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
+open Janus.App.Design.Controls
 
-let private iview (value: IView) = value
 
 type InlineSpan =
     | Text of string

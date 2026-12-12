@@ -16,7 +16,7 @@ open Iciclecreek.Terminal
 
 let private toolbarButton glyph label =
     let button = Button(Content = Icons.native glyph, Padding = Thickness(7., 4.))
-    button.Classes.Add "railIconBtn"
+    button.Classes.Add "btn-icon"
     AutomationProperties.SetName(button, label)
     ToolTip.SetTip(button, label)
     button
@@ -67,8 +67,9 @@ type BrowserPane() as this =
     do
         let bar = DockPanel(Margin = Thickness(8., 6.))
         address.CornerRadius <- CornerRadius Theme.controlRadius
-        message.Background <- (Theme.current ()).WarningSoft
-        message.Foreground <- (Theme.current ()).Warning
+        address.Classes.Add "field-input"
+        Design.Controls.bindBrush message TextBlock.BackgroundProperty "WarningSoft" |> ignore
+        Design.Controls.bindTextTone message "Warning" |> ignore
         message.Padding <- Thickness(8., 5.)
         for button in [back; forward; reload] do
             DockPanel.SetDock(button, Dock.Left)
@@ -130,14 +131,12 @@ type TerminalPane(root: string) as this =
     do
         let bar = DockPanel(Margin = Thickness(8., 5.))
         terminal.Bind(TerminalControl.BackgroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusCodeBgBrush")) |> ignore
-        terminal.Bind(TerminalControl.ForegroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusTextBrush")) |> ignore
-        terminal.SelectionBrush <- (Theme.current ()).Selected
-        let updateCursor () = terminal.CursorColor <- (Theme.palette Theme.activeMode).Text.Color
-        terminal.ActualThemeVariantChanged.Add(fun _ -> updateCursor ())
-        updateCursor ()
+        terminal.Bind(TerminalControl.ForegroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusTextPrimaryBrush")) |> ignore
+        terminal.Bind(TerminalControl.SelectionBrushProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusSurfaceSelectedBrush")) |> ignore
+        terminal.Bind(TerminalControl.CursorColorProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusTextPrimaryColor")) |> ignore
         label.FontFamily <- Theme.mono
         label.FontSize <- Theme.captionSize
-        label.Foreground <- (Theme.current ()).TextSecondary
+        Design.Controls.bindTextTone label "TextSecondary" |> ignore
         ToolTip.SetTip(label, root)
         restart.IsVisible <- false
         terminal.ProcessExited.Add(fun e -> Dispatcher.UIThread.Post(fun () ->

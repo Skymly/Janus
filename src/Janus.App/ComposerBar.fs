@@ -238,7 +238,7 @@ let restore (composer: string) (history: string list) =
 
 let placeholder (thread: Thread option) =
     if canStop thread then
-        "Steer the active turn, or press Ctrl+Enter to queue…"
+        "追加到当前轮次，或按 Ctrl+Enter 排队…"
     else
         match thread with
         | Some t when String.Equals(t.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->

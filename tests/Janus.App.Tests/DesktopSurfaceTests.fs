@@ -4,6 +4,7 @@ open Xunit
 open Janus.Ahp
 open Janus.App
 open Janus.App.Shell
+open Janus.App.ShellModel
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Host
 
@@ -162,11 +163,11 @@ let initComposerIsEmptyAndViewRendersEmptyAndBusySurfaces () =
     task {
         use harness = new Harness("janus-surface-", Janus.Runtime.ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        Assert.Equal("", model.Composer)
+        Assert.Equal("", model.Composer.Text)
         view model ignore |> ignore
         model <- fst (update NewThread model)
         view model ignore |> ignore
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
         view model ignore |> ignore
     }
@@ -195,10 +196,10 @@ let pinSortsSidebarAndArchiveLeavesTheDefaultRows () =
     Assert.Empty(ThreadRail.rows archived None "Beta" false)
     let archivedView = ThreadRail.rows archived None "" true
     Assert.Equal<string list>([ "b" ], archivedView |> List.map (fun row -> row.Id))
-    Assert.Equal("Unpin", ThreadRail.pinLabel true)
-    Assert.Equal("Archive", ThreadRail.archiveLabel false)
-    Assert.Equal("Default", ThreadRail.archivedViewLabel true)
-    Assert.Equal("Archived", ThreadRail.archivedViewLabel false)
+    Assert.Equal(Strings.menuPinThread true, ThreadRail.pinLabel true)
+    Assert.Equal(Strings.menuArchiveThread false, ThreadRail.archiveLabel false)
+    Assert.Equal(Strings.menuArchivedView true, ThreadRail.archivedViewLabel true)
+    Assert.Equal(Strings.menuArchivedView false, ThreadRail.archivedViewLabel false)
 
 
 [<Fact>]
@@ -249,23 +250,30 @@ let repeatedNoticesExpireIndependentlyAndFailuresStayUntilDismissed () =
         let initial, _ = init harness.Host harness.Workspace
         let created, _ = update NewThread initial
         let repeated, _ = update NewThread created
-        let token model =
-            match model.StatusNotice with
-            | StatusNotice.Transient id -> id
-            | other -> failwithf "Expected a transient notice, got %A" other
+        let token (model: Model) =
+            match FeedbackState.activeTransient model.Feedback with
+            | Some notice -> notice.Id
+            | None -> failwith "Expected a transient notice"
         let previous, latest = token created, token repeated
         Assert.NotEqual(previous, latest)
-        let afterOldTimer, _ = update (ExpireStatus previous) repeated
-        Assert.Equal(repeated.StatusNotice, afterOldTimer.StatusNotice)
-        let expired, _ = update (ExpireStatus latest) afterOldTimer
-        Assert.Equal(StatusNotice.Hidden, expired.StatusNotice)
-        Assert.Equal("Thread created.", expired.Status)
+        let afterOldTimer, _ = update (ExpireFeedback previous) repeated
+        Assert.Equal<FeedbackState.FeedbackNotice list>(repeated.Feedback.Visible, afterOldTimer.Feedback.Visible)
+        let expired, _ = update (ExpireFeedback latest) afterOldTimer
+        Assert.Empty(expired.Feedback.Visible)
+        Assert.Equal("对话已创建", feedbackMessage expired)
 
         let failed, _ = update (ClipboardWritten (Error "clipboard busy")) repeated
-        let afterStaleTimer, _ = update (ExpireStatus latest) failed
-        let afterSuccess, _ = update NewThread afterStaleTimer
-        Assert.Equal(StatusNotice.Failure "复制失败 · clipboard busy", afterSuccess.StatusNotice)
-        Assert.Equal("Thread created.", afterSuccess.Status)
-        let dismissed, _ = update DismissStatus afterSuccess
-        Assert.Equal(StatusNotice.Hidden, dismissed.StatusNotice)
+        let failure = failed.Feedback.Visible |> List.find (fun notice -> notice.Tone = FeedbackState.Error)
+        Assert.Equal(FeedbackState.Error, failure.Tone)
+        Assert.True(failure.Persistent)
+        Assert.Equal("复制失败 · clipboard busy", failure.Message)
+        let afterSuccessTimer, _ = update (ExpireFeedback latest) failed
+        Assert.DoesNotContain(afterSuccessTimer.Feedback.Visible, fun notice -> notice.Id = latest)
+        Assert.Contains(afterSuccessTimer.Feedback.Visible, fun notice -> notice.Id = failure.Id)
+        let afterSuccess, _ = update NewThread afterSuccessTimer
+        Assert.Contains(afterSuccess.Feedback.Visible, fun notice -> notice.Id = failure.Id)
+        Assert.Equal("对话已创建", feedbackMessage afterSuccess)
+        let dismissed, _ = update (DismissFeedback failure.Id) afterSuccess
+        Assert.DoesNotContain(dismissed.Feedback.Visible, fun notice -> notice.Id = failure.Id)
+        Assert.Contains(dismissed.Feedback.Visible, fun notice -> not notice.Persistent)
     }

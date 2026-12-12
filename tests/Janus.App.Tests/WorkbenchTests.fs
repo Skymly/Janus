@@ -1,10 +1,12 @@
 module Janus.App.Tests.WorkbenchTests
 
+open Avalonia.Automation
 open Avalonia.Controls
 open Avalonia.FuncUI.VirtualDom
 open Avalonia.LogicalTree
 open Avalonia.Threading
 open Janus.App
+open Janus.App.ShellModel
 open Xunit
 
 [<Fact>]
@@ -51,9 +53,19 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
             let context : WorkspaceToolsPane.Context = { Workspaces = Map.ofList [ "", "." ]; CurrentId = ""; Tool = None }
             let panel = WorkspacePanel.view p Chrome.Plan context true 0 (fun tab -> selected <- tab) ignore (fun () -> [])
             let root = VirtualDom.create panel
-            let tabs = root.GetLogicalDescendants() |> Seq.choose (function :? Button as b when b.Classes.Contains("tabButton") -> Some b | _ -> None) |> Seq.toList
-            Assert.Equal(6, tabs.Length)
-            tabs[2].RaiseEvent(Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent))
+            let tabButton label =
+                root.GetLogicalDescendants()
+                |> Seq.choose (function :? Button as b when AutomationProperties.GetName(b) = label -> Some b | _ -> None)
+                |> Seq.tryExactlyOne
+            let names = [ "切换到变更"; "切换到终端"; "切换到文件"; "切换到浏览器"; "切换到计划"; "切换到对话设置" ]
+            let actualTabNames =
+                root.GetLogicalDescendants()
+                |> Seq.choose (function :? Button as button -> Option.ofObj (AutomationProperties.GetName button) | _ -> None)
+                |> Seq.filter (fun name -> name.StartsWith("切换到"))
+                |> List.ofSeq
+            Assert.Equal<string list>(names |> List.sort, actualTabNames |> List.sort)
+            for name in names do Assert.True((tabButton name).IsSome, name)
+            (tabButton "切换到文件").Value.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent))
             Assert.Equal(Chrome.Files, selected))
 
 [<Fact>]
@@ -65,10 +77,12 @@ let viewportAndConsoleRespectReadingSpace () =
     Assert.Equal(400., Chrome.consoleHeight 1200. 999.)
 
 [<Fact>]
-let settingsNoticesAndCommandSearchUseVisibleSemantics () =
-    Assert.Equal(Some SettingsPage.Success, SettingsPage.noticeTone "设置已应用")
-    Assert.Equal(Some SettingsPage.Warning, SettingsPage.noticeTone "设置已应用，但保存失败")
-    Assert.Equal(None, SettingsPage.noticeTone "Ready")
+let feedbackNoticesAndCommandSearchUseVisibleSemantics () =
+    let published = FeedbackState.publish FeedbackState.Success Strings.settingsApplied FeedbackState.empty
+    Assert.Equal(FeedbackState.Success, published.Last.Value.Tone)
+    Assert.Equal(Strings.settingsApplied, published.Last.Value.Message)
+    let warning = FeedbackState.publishPersistent FeedbackState.Warning Strings.settingsSaveFailed FeedbackState.empty
+    Assert.True(warning.Last.Value.Persistent)
     Assert.Contains(CommandMenu.filtered "控制台", fun item -> item.Id = "toggle-bottom")
 
 [<Fact>]
@@ -77,18 +91,18 @@ let compactChromeLeavesTheComposerAFullWidthSurface () =
         use harness = new WalkthroughHarness.Harness("janus-narrow-", Janus.Runtime.ScriptedTurnEngine())
         let initial, _ = Shell.init harness.Host harness.Workspace
         let apply msg state = Shell.update msg state |> fst
-        let narrow = initial |> apply (Shell.WindowWidthChanged 540.)
-        Assert.True(Chrome.compactWorkspace narrow.WindowWidth)
-        Assert.False(narrow.CompactRailOpen)
-        let search = narrow |> apply Shell.ToggleSearch
-        Assert.True(search.CompactRailOpen && search.SearchOpen)
-        let commandSearch = narrow |> apply (Shell.RunCommand "filter-threads")
-        Assert.True(commandSearch.SearchOpen && commandSearch.CompactRailOpen)
-        let panel = search |> apply (Shell.SelectWorkspaceTab Chrome.Files)
-        Assert.False(panel.CompactRailOpen)
+        let narrow = initial |> apply (WindowWidthChanged 540.)
+        Assert.True(Chrome.compactWorkspace narrow.Chrome.WindowWidth)
+        Assert.False(narrow.Chrome.CompactRailOpen)
+        let search = narrow |> apply ToggleSearch
+        Assert.True(search.Chrome.CompactRailOpen && search.RailUi.SearchOpen)
+        let commandSearch = narrow |> apply (RunCommand "filter-threads")
+        Assert.True(commandSearch.RailUi.SearchOpen && commandSearch.Chrome.CompactRailOpen)
+        let panel = search |> apply (SelectWorkspaceTab Chrome.Files)
+        Assert.False(panel.Chrome.CompactRailOpen)
         Assert.True(panel.Chrome.WorkspaceOpen)
-        let wide = panel |> apply (Shell.WindowWidthChanged 1440.)
-        let railWidth, panelWidth = Chrome.visibleWidths wide.WindowWidth wide.Chrome
+        let wide = panel |> apply (WindowWidthChanged 1440.)
+        let railWidth, panelWidth = Chrome.visibleWidths wide.Chrome.WindowWidth wide.Chrome
         Assert.True(railWidth >= Chrome.minRailWidth && panelWidth >= Chrome.minWorkspaceWidth)
-        Assert.True(wide.WindowWidth - railWidth - panelWidth - 6. >= Chrome.minConversationWidth)
+        Assert.True(wide.Chrome.WindowWidth - railWidth - panelWidth - 6. >= Chrome.minConversationWidth)
     }

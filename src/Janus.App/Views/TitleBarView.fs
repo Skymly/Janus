@@ -1,0 +1,268 @@
+module Janus.App.TitleBarView
+
+open System
+open Avalonia
+open Avalonia.Controls
+open Avalonia.FuncUI.DSL
+open Avalonia.Input
+open Avalonia.Layout
+open Avalonia.Media
+open Janus.Ahp
+open Janus.App.Design.Controls
+open Janus.App.ShellModel
+open Janus.App.ShellServices
+
+let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (changeCount: int) =
+    let headerInfo = Chrome.header selected
+    let displayTitle = Strings.displayThreadTitle headerInfo.Title
+    let headerMenuFlyout =
+        MenuFlyout.create [
+            MenuFlyout.viewItems (
+                match selected with
+                | None -> []
+                | Some thread ->
+                    let busy = thread.ActiveTurn.IsSome
+                    [ MenuItem.create [
+                          MenuItem.header Strings.menuRenameThread
+                          MenuItem.onClick (fun _ -> dispatch EditTitle)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header (ThreadRail.pinLabel thread.Pinned)
+                          MenuItem.onClick ((fun _ -> dispatch (SetPinned(thread.Id, not thread.Pinned))), SubPatchOptions.OnChangeOf (thread.Id, thread.Pinned))
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header (ThreadRail.archiveLabel thread.Archived)
+                          MenuItem.onClick ((fun _ -> dispatch (SetArchived(thread.Id, not thread.Archived))), SubPatchOptions.OnChangeOf (thread.Id, thread.Archived))
+                      ]
+                      |> iview
+                      Separator.create [] |> iview
+                      match Inspector.lastCompleted thread with
+                      | Some lastCompleted ->
+                          MenuItem.create [
+                              MenuItem.header Strings.menuForkLastTurn
+                              MenuItem.isEnabled (not busy)
+                              MenuItem.onClick ((fun _ -> dispatch (Fork(thread.Id, lastCompleted.Id))), SubPatchOptions.OnChangeOf (thread.Id, lastCompleted.Id))
+                          ]
+                          |> iview
+                      | None -> ()
+                      MenuItem.create [
+                          MenuItem.header Strings.menuRollbackOne
+                          MenuItem.isEnabled (not busy && not thread.Turns.IsEmpty)
+                          MenuItem.onClick ((fun _ -> dispatch (Rollback thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header Strings.menuRollbackTwo
+                          MenuItem.isEnabled (not busy && thread.Turns.Length >= 2)
+                          MenuItem.onClick ((fun _ -> dispatch (RollbackTwo thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header Strings.menuCompact
+                          MenuItem.isEnabled (not busy && not thread.Turns.IsEmpty)
+                          MenuItem.onClick ((fun _ -> dispatch (Compact thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header Strings.menuRevokeGrant
+                          MenuItem.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
+                          MenuItem.onClick (fun _ -> dispatch ForgetGrant)
+                      ]
+                      |> iview
+                      MenuItem.create [
+                          MenuItem.header Strings.menuPickWorkspace
+                          MenuItem.isEnabled (not busy)
+                          MenuItem.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                      ]
+                      |> iview
+                      Separator.create [] |> iview
+                      MenuItem.create [
+                          MenuItem.header Strings.menuDeleteThread
+                          MenuItem.foreground p.Danger
+                          MenuItem.isEnabled (not busy)
+                          MenuItem.onClick ((fun _ -> dispatch (Delete thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                      ]
+                      |> iview ]
+            )
+        ]
+
+    let actionsKey =
+        match selected with
+        | Some thread -> "thread-actions:" + thread.Id
+        | None -> "no-thread-actions"
+
+    let headerActions =
+        StackPanel.create [
+            DockPanel.dock Dock.Right
+            StackPanel.orientation Orientation.Horizontal
+            StackPanel.spacing 4.
+            StackPanel.verticalAlignment VerticalAlignment.Center
+            StackPanel.children (
+                []
+                @ [ Button.create [
+                        Button.content "⋯"
+                        Button.contentTemplate (Icons.template Icons.more)
+                        Design.Controls.automationName<Button> ("对话操作")
+                        Button.classes [ "btn-icon" ]
+                        Button.isEnabled selected.IsSome
+                        Control.tip (if selected.IsSome then "对话操作" else "请选择对话")
+                        Button.flyout headerMenuFlyout
+                    ]
+                    |> View.withKey actionsKey
+                    |> iview
+                    Button.create [
+                        Button.content ">_"
+                        Button.contentTemplate (Icons.template Icons.terminal)
+                        Design.Controls.automationName<Button> ("控制台")
+                        Button.classes [ if model.Chrome.BottomOpen then "icon-toggle-active" else "icon-toggle" ]
+                        Control.tip "控制台 (Ctrl+J)"
+                        Button.onClick (fun _ -> dispatch ToggleBottom)
+                    ]
+                    |> iview
+                    Button.create [
+                        Button.content (StackPanel.create [
+                            StackPanel.orientation Orientation.Horizontal
+                            StackPanel.spacing 5.
+                            StackPanel.children [
+                                WorkspacePanel.toggleIcon
+                                if changeCount > 0 then
+                                    TextBlock.create [
+                                        TextBlock.text (string changeCount)
+                                        TextBlock.foreground p.Accent
+                                        TextBlock.fontSize Theme.typeScaleMicro.Size
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                            ]
+                        ])
+                        Design.Controls.automationName<Button> ("工作面板")
+                        Button.classes [ if model.Chrome.WorkspaceOpen then "icon-toggle-active" else "icon-toggle" ]
+                        Control.tip "工作面板 (Ctrl+Alt+B)"
+                        Button.onClick (fun _ -> dispatch ToggleWorkspace)
+                    ]
+                    |> iview
+                ])
+        ]
+        |> iview
+
+    let railToggleBtn =
+        Button.create [
+            DockPanel.dock Dock.Left
+            Button.content (Icons.viewSized 16. Icons.rail)
+            Button.classes [ if fst (Chrome.visibleWidths model.Chrome.WindowWidth model.Chrome) > 0. then "icon-toggle-active" else "icon-toggle" ]
+            Button.margin (Thickness(0., 0., 10., 0.))
+            Control.tip "对话侧栏 (Ctrl+B)"
+            Design.Controls.automationName<Button> "对话侧栏"
+            Button.verticalAlignment VerticalAlignment.Center
+            Button.onClick (fun _ -> dispatch ToggleRail)
+        ]
+        |> iview
+
+    let titleContent =
+        if headerInfo.Empty then
+            TextBlock.create [
+                TextBlock.text "尚未选择对话"
+                TextBlock.foreground p.Muted
+                TextBlock.fontSize Theme.typeScaleTitle.Size
+                TextBlock.fontWeight FontWeight.Medium
+                TextBlock.verticalAlignment VerticalAlignment.Center
+            ]
+            |> iview
+        else
+            let titleEditor =
+                if model.RailUi.EditingTitle then
+                    TextBox.create [
+                        TextBox.classes [ "field-input" ]
+                        TextBox.text model.RailUi.TitleDraft
+                        TextBox.fontSize Theme.typeScaleTitle.Size
+                        focusOnLoad true
+                        TextBox.minWidth 0.
+                        TextBox.padding (Thickness(6., 3.))
+                        TextBox.onTextChanged (TitleDraftChanged >> dispatch)
+                        TextBox.onKeyDown (fun args ->
+                            if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
+                                args.Handled <- true
+                                dispatch SetTitle
+                            elif args.Key = Key.Escape then
+                                args.Handled <- true
+                                dispatch CancelRename)
+                    ]
+                    |> iview
+                else
+                    Button.create [
+                        Button.horizontalAlignment HorizontalAlignment.Left
+                        Button.classes [ "btn-ghost" ]
+                        Button.padding (Thickness(4., 2.))
+                        Control.tip (displayTitle + " · 点击重命名")
+                        Button.content (
+                            TextBlock.create [
+                                TextBlock.text displayTitle
+                                TextBlock.foreground p.Text
+                                TextBlock.fontSize Theme.typeScaleTitle.Size
+                                TextBlock.fontWeight FontWeight.SemiBold
+                                TextBlock.maxLines 1
+                                TextBlock.textWrapping TextWrapping.NoWrap
+                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                            ])
+                        Button.onClick (fun _ -> dispatch EditTitle)
+                    ]
+                    |> iview
+            let wsLeaf = ThreadRail.workspaceName headerInfo.Workspace headerInfo.Mode
+            Grid.create [
+                Grid.columnDefinitions "*,Auto,Auto"
+                Grid.columnSpacing 6.
+                Grid.verticalAlignment VerticalAlignment.Center
+                Grid.children [
+                    titleEditor
+                    Border.create [
+                        Grid.column 1
+                        Border.background p.SurfaceAlt
+                        Border.borderBrush p.Line
+                        Border.borderThickness (Thickness 1.)
+                        Border.cornerRadius Theme.RadiusSm
+                        Border.padding (Thickness(7., 2.))
+                        Border.verticalAlignment VerticalAlignment.Center
+                        Border.child (
+                            TextBlock.create [
+                                TextBlock.text (Chrome.modeShell + " · " + ThreadRail.modeLabel headerInfo.Mode)
+                                TextBlock.foreground p.Muted
+                                TextBlock.fontSize Theme.typeScaleMicro.Size
+                            ]
+                        )
+                    ]
+                    Button.create [
+                        Grid.column 2
+                        Button.maxWidth 126.
+                        Button.content (Icons.label Icons.folderGlyph wsLeaf)
+                        Button.classes [ "btn-subtle" ]
+                        Button.fontSize Theme.typeScaleMicro.Size
+                        Button.padding (Thickness(7., 2.))
+                        Button.verticalAlignment VerticalAlignment.Center
+                        Control.tip (if String.IsNullOrWhiteSpace headerInfo.Workspace then "选择工作区文件夹" else headerInfo.Workspace)
+                        Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
+                    ]
+                ]
+            ]
+            |> iview
+
+    let header =
+        Border.create [
+            DockPanel.dock Dock.Top
+            Border.background p.Surface
+            Border.borderBrush p.Line
+            Border.borderThickness (Thickness(0., 0., 0., 1.))
+            Border.height Theme.headerHeight
+            Border.padding (Thickness(12., 5.))
+            Border.child (
+                DockPanel.create [
+                    DockPanel.children [
+                        railToggleBtn
+                        headerActions
+                        titleContent
+                    ]
+                ]
+            )
+        ]
+
+    header

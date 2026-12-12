@@ -4,9 +4,12 @@ open System
 open System.IO
 open System.Threading
 open Avalonia.Controls
+open Avalonia.LogicalTree
+open Avalonia.Automation
 open Avalonia.Interactivity
 open Avalonia.FuncUI.Types
 open Avalonia.FuncUI.VirtualDom
+open Avalonia.Headless
 open Avalonia.Threading
 open Xunit
 open Xunit.Abstractions
@@ -14,6 +17,7 @@ open Xunit.Sdk
 open Janus.Ahp
 open Janus.App
 open Janus.App.Shell
+open Janus.App.ShellModel
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Host
 open Janus.Runtime
@@ -24,9 +28,17 @@ type UiTestFramework(messageSink: IMessageSink) =
         let ready = new ManualResetEventSlim(false)
         let thread =
             Thread(ThreadStart(fun () ->
+                // Supply window and cursor services without installing a global Application for windowless tests.
+                let platform = Avalonia.AppBuilder.Configure<Avalonia.Application>().UseHeadless(AvaloniaHeadlessPlatformOptions())
+                platform.RuntimePlatformServicesInitializer.Invoke()
+                platform.RenderingSubsystemInitializer.Invoke()
+                platform.WindowingSubsystemInitializer.Invoke()
+                platform.TextShapingSubsystemInitializer.Invoke()
                 Dispatcher.UIThread.Post(fun () ->
+                    // Initialize shared brushes and path geometries here before parallel tests build views.
                     ignore Janus.App.Theme.darkPalette
                     ignore Janus.App.Theme.lightPalette
+                    ignore Janus.App.Icons.search
                     ready.Set())
                 Dispatcher.UIThread.MainLoop(CancellationToken.None)))
         thread.IsBackground <- true
@@ -98,15 +110,21 @@ module ThreadDeleteInteractionTests =
             false
         else
             let children = childViews view
-            children
-            |> List.exists (fun child ->
-                (child.ViewType = typeof<Button> && hasMenuItemView "Delete" child)
-                || (child.ViewType = typeof<TextBlock>
-                    && match propString "Text" child with
-                       | Some "没有符合筛选条件的对话"
-                       | Some "暂无可见对话"
-                       | Some "暂无已归档对话" -> true
-                       | _ -> false))
+            let isHeaderActions =
+                children
+                |> List.exists (fun child ->
+                    child.ViewType = typeof<Button>
+                    && (propString "Content" child = Some ">_" || propString "Content" child = Some "⋯"))
+            not isHeaderActions
+            && (children
+                |> List.exists (fun child ->
+                    (child.ViewType = typeof<Button> && hasMenuItemView Strings.menuDelete child)
+                    || (child.ViewType = typeof<TextBlock>
+                        && match propString "Text" child with
+                           | Some "没有符合筛选条件的对话"
+                           | Some "暂无可见对话"
+                           | Some "暂无已归档对话" -> true
+                           | _ -> false)))
 
     let private isHeaderActionsPanel (view: IView) =
         if view.ViewType <> typeof<StackPanel> then
@@ -155,7 +173,7 @@ module ThreadDeleteInteractionTests =
                 | null -> None
                 | menu ->
                     let items = menu.Items |> Seq.cast<obj>
-                    match tryFindMenuItem "Delete" items with
+                    match tryFindMenuItem Strings.menuDelete items with
                     | Some deleteItem -> Some(rowButtonTitle btn, btn, deleteItem)
                     | None -> None
             | _ -> None)
@@ -175,7 +193,7 @@ module ThreadDeleteInteractionTests =
         match btn.Flyout with
         | :? MenuFlyout as flyout ->
             let items = flyout.Items |> Seq.cast<obj>
-            match tryFindMenuItem "Delete thread" items with
+            match tryFindMenuItem Strings.menuDeleteThread items with
             | Some item -> item
             | None -> failwith "Delete thread menu item not found."
         | _ -> failwith "Expected MenuFlyout on header actions button."
@@ -238,36 +256,40 @@ module ThreadDeleteInteractionTests =
             let created, _ = update NewThread initial
             let theme = if dark then Theme.Dark else Theme.Light
             onUiThread (fun () ->
-                let root = view { created with ThemeMode = theme } ignore
-                let hasText value node = propString "Text" node = Some value
-                let contains predicate node = findAllViews predicate node |> List.isEmpty |> not
-                let hasChild predicate node = childViews node |> List.exists predicate
-                let footer =
-                    findAllViews (fun node ->
-                        node.ViewType = typeof<Grid>
-                        && hasChild (fun child -> child.ViewType = typeof<WrapPanel>) node
-                        && hasChild (fun child -> child.ViewType = typeof<StackPanel>
-                                                  && hasChild (fun b -> propString "Content" b = Some "发送") child) node) root
-                    |> List.exactlyOne
-                let grid = VirtualDom.create footer :?> Grid
-                Assert.Equal(2, grid.ColumnDefinitions.Count)
-                Assert.True(grid.ColumnDefinitions[0].Width.IsStar)
-                Assert.True(grid.ColumnDefinitions[1].Width.IsAuto)
-                let config = Assert.IsType<WrapPanel>(grid.Children[0])
+                let root = VirtualDom.create (view { created with Preferences.ThemeMode = theme } ignore)
+                let descendants = root.GetLogicalDescendants() |> Seq.toList
+                let send =
+                    descendants
+                    |> Seq.choose (function :? Button as control when AutomationProperties.GetName(control) = "发送" -> Some control | _ -> None)
+                    |> Seq.tryExactlyOne
+                    |> Option.defaultWith (fun () -> failwith "Missing send button")
+                let actions = Assert.IsType<StackPanel>(send.Parent)
+                let footer = Assert.IsType<Grid>(actions.Parent)
+                Assert.Equal(2, footer.ColumnDefinitions.Count)
+                Assert.True(footer.ColumnDefinitions[0].Width.IsStar)
+                Assert.True(footer.ColumnDefinitions[1].Width.IsAuto)
+                let config = Assert.IsType<WrapPanel>(footer.Children[0])
                 Assert.Equal(6., config.ItemSpacing)
-                let actions = Assert.IsType<StackPanel>(grid.Children[1])
                 Assert.Equal(1, Grid.GetColumn actions)
                 Assert.Equal(Avalonia.Layout.Orientation.Horizontal, actions.Orientation)
 
-                let overlay =
-                    findAllViews (fun node ->
-                        node.ViewType = typeof<Grid>
-                        && hasChild (fun child -> child.ViewType = typeof<ScrollViewer>
-                                                  && contains (hasText "想在这个工作区完成什么？") child) node
-                        && hasChild (fun child -> child.ViewType = typeof<Border>
-                                                  && contains (hasText "对话已创建") child) node) root
-                    |> List.exactlyOne
-                Assert.False(contains (fun child -> child.ViewType = typeof<TextBox>) overlay))
+                let feedbackPanels =
+                    descendants
+                    |> Seq.choose (function :? StackPanel as panel when AutomationProperties.GetName(panel) = "反馈通知" -> Some panel | _ -> None)
+                    |> Seq.toList
+                let feedback = Assert.Single(feedbackPanels)
+                let notices =
+                    feedback.GetLogicalDescendants()
+                    |> Seq.choose (function
+                        | :? Border as border ->
+                            match Option.ofObj (AutomationProperties.GetName(border)) with
+                            | Some name when name.StartsWith("反馈 · ", StringComparison.Ordinal) -> Some border
+                            | _ -> None
+                        | _ -> None)
+                    |> Seq.toList
+                Assert.Single(notices) |> ignore
+                Assert.DoesNotContain(feedback.GetLogicalDescendants(), fun control -> control :? TextBox)
+                Assert.False(Object.ReferenceEquals(feedback, actions)))
         }
 
     [<Theory>]
@@ -318,7 +340,7 @@ module ThreadDeleteInteractionTests =
             let dispatched = ResizeArray<Msg>()
             let dispatch msg = dispatched.Add msg
             let mutable model, _ = init host harness.Workspace
-            Assert.True(model.Rail.GroupByWorkspace)
+            Assert.True(model.RailUi.Rail.GroupByWorkspace)
 
             let mutable currentView = extractRailPanel model dispatch
             let rootPanel = createMounted currentView
@@ -355,7 +377,7 @@ module ThreadDeleteInteractionTests =
             let dispatch msg = dispatched.Add msg
             let mutable model, _ = init host harness.Workspace
             model <- fst (update ToggleGroupByWorkspace model)
-            Assert.False(model.Rail.GroupByWorkspace)
+            Assert.False(model.RailUi.Rail.GroupByWorkspace)
 
             let mutable currentView = extractRailPanel model dispatch
             let rootPanel = createMounted currentView
@@ -555,39 +577,39 @@ module ThreadDeleteInteractionTests =
             let mutable model, _ = init host harness.Workspace
             Assert.Equal(Some aId, model.SelectedThreadId)
             model <- fst (update (SelectThread cId) model)
-            model <- { model with TitleDraft = "Draft C"; EditingTitle = true; RenamingId = Some cId }
+            model <- { model with RailUi.TitleDraft = "Draft C"; RailUi.EditingTitle = true; RailUi.RenamingId = Some cId }
             model <- fst (update (Delete bId) model)
-            Assert.Equal("Thread deleted.", model.Status)
+            Assert.Equal("对话已删除", feedbackMessage model)
             Assert.Equal(Some cId, model.SelectedThreadId)
-            Assert.Equal("Draft C", model.TitleDraft)
-            Assert.True(model.EditingTitle)
-            Assert.Equal(Some cId, model.RenamingId)
+            Assert.Equal("Draft C", model.RailUi.TitleDraft)
+            Assert.True(model.RailUi.EditingTitle)
+            Assert.Equal(Some cId, model.RailUi.RenamingId)
 
             // 2. No selection (None): deleting background thread via rail keeps None.
             let dId = host.CreateThread("Delta", harness.Workspace)
             let dispatched = ResizeArray<Msg>()
-            let noneModel = { model with SelectedThreadId = None; TitleDraft = ""; EditingTitle = false; RenamingId = None }
+            let noneModel = { model with SelectedThreadId = None; RailUi.TitleDraft = ""; RailUi.EditingTitle = false; RailUi.RenamingId = None }
             let railView = extractRailPanel noneModel dispatched.Add
             let railPanel = createMounted railView
             deleteRailRowByTitle "Delta" railPanel
             Assert.Equal<Msg list>([ Delete dId ], List.ofSeq dispatched)
             let afterNoneDelete = applyDispatched dispatched noneModel
-            Assert.Equal("Thread deleted.", afterNoneDelete.Status)
+            Assert.Equal("对话已删除", feedbackMessage afterNoneDelete)
             Assert.Equal<string option>(None, afterNoneDelete.SelectedThreadId)
-            Assert.Equal("", afterNoneDelete.TitleDraft)
+            Assert.Equal("", afterNoneDelete.RailUi.TitleDraft)
 
             // 3. Failed delete (already deleted by another client): selection & draft unchanged.
             use otherClient = host.Subscribe()
             let mutable err = null
             Assert.True(otherClient.DeleteThread(aId, &err))
-            let beforeFail = { model with SelectedThreadId = Some cId; TitleDraft = "Keep Draft"; EditingTitle = true; RenamingId = Some cId }
+            let beforeFail = { model with SelectedThreadId = Some cId; RailUi.TitleDraft = "Keep Draft"; RailUi.EditingTitle = true; RailUi.RenamingId = Some cId }
             let afterFail = fst (update (Delete aId) beforeFail)
-            Assert.Equal("Thread not found.", afterFail.Status)
+            Assert.Equal("未找到对话。", feedbackMessage afterFail)
             Assert.Equal(beforeFail.Revision, afterFail.Revision)
             Assert.Equal(Some cId, afterFail.SelectedThreadId)
-            Assert.Equal("Keep Draft", afterFail.TitleDraft)
-            Assert.True(afterFail.EditingTitle)
-            Assert.Equal(Some cId, afterFail.RenamingId)
+            Assert.Equal("Keep Draft", afterFail.RailUi.TitleDraft)
+            Assert.True(afterFail.RailUi.EditingTitle)
+            Assert.Equal(Some cId, afterFail.RailUi.RenamingId)
 
             // 4. Stale-snapshot attach client when deleting currently selected thread:
             // must explicitly exclude deletedId so deletedId is never re-selected, and fall back to C.
@@ -597,31 +619,29 @@ module ThreadDeleteInteractionTests =
             let staleModel =
                 { fst (init staleClient harness.Workspace) with
                     SelectedThreadId = Some eId
-                    TitleDraft = "Echo"
-                    EditingTitle = true
-                    RenamingId = Some eId
-                    HeaderMenuOpen = true }
+                    RailUi.TitleDraft = "Echo"
+                    RailUi.EditingTitle = true
+                    RailUi.RenamingId = Some eId }
             let afterStaleDelete = fst (update (Delete eId) staleModel)
-            Assert.Equal("Thread deleted.", afterStaleDelete.Status)
+            Assert.Equal("对话已删除", feedbackMessage afterStaleDelete)
             Assert.Equal(Some cId, afterStaleDelete.SelectedThreadId)
-            Assert.Equal("Charlie", afterStaleDelete.TitleDraft)
-            Assert.False(afterStaleDelete.EditingTitle)
-            Assert.Equal<string option>(None, afterStaleDelete.RenamingId)
-            Assert.False(afterStaleDelete.HeaderMenuOpen)
+            Assert.Equal("Charlie", afterStaleDelete.RailUi.TitleDraft)
+            Assert.False(afterStaleDelete.RailUi.EditingTitle)
+            Assert.Equal<string option>(None, afterStaleDelete.RailUi.RenamingId)
 
             // 5. Deleting the last remaining thread transitions to empty state (None, "").
             let lastModel =
                 { fst (init host harness.Workspace) with
                     SelectedThreadId = Some cId
-                    TitleDraft = "Charlie"
-                    EditingTitle = true
-                    RenamingId = Some cId }
+                    RailUi.TitleDraft = "Charlie"
+                    RailUi.EditingTitle = true
+                    RailUi.RenamingId = Some cId }
             let emptyModel = fst (update (Delete cId) lastModel)
-            Assert.Equal("Thread deleted.", emptyModel.Status)
+            Assert.Equal("对话已删除", feedbackMessage emptyModel)
             Assert.Equal<string option>(None, emptyModel.SelectedThreadId)
-            Assert.Equal("", emptyModel.TitleDraft)
-            Assert.False(emptyModel.EditingTitle)
-            Assert.Equal<string option>(None, emptyModel.RenamingId)
+            Assert.Equal("", emptyModel.RailUi.TitleDraft)
+            Assert.False(emptyModel.RailUi.EditingTitle)
+            Assert.Equal<string option>(None, emptyModel.RailUi.RenamingId)
         }
 
     [<Fact>]
@@ -639,11 +659,11 @@ module ThreadDeleteInteractionTests =
             let mutable error = null
             Assert.True(other.DeleteThread(lost, &error))
             let snapshot = { host.Snapshot with FocusedThreadId = Some focused }
-            let stale = { model with Client = StaleSnapshotClient(host, snapshot); EditingTitle = true }
+            let stale = { model with Client = StaleSnapshotClient(host, snapshot); RailUi.EditingTitle = true }
             let after, _ = update (Delete target) stale
             Assert.Equal(Some focused, after.SelectedThreadId)
-            Assert.Equal("Focused", after.TitleDraft)
-            Assert.False(after.EditingTitle)
+            Assert.Equal("Focused", after.RailUi.TitleDraft)
+            Assert.False(after.RailUi.EditingTitle)
             Assert.Equal<string list>([ focused; last ], threadIds host)
         }
 
@@ -678,7 +698,7 @@ module ThreadDeleteInteractionTests =
                     Assert.Equal<Msg list>([ Delete oldId ], List.ofSeq dispatched)
                     model <- applyDispatched dispatched model
 
-                    Assert.Equal("Thread deleted.", model.Status)
+                    Assert.Equal("对话已删除", feedbackMessage model)
                     Assert.Equal(Some keepId, model.SelectedThreadId)
                     Assert.Null(host2.FindThread oldId)
                     Assert.NotNull(host2.FindThread keepId)
@@ -702,9 +722,9 @@ module ThreadDeleteInteractionTests =
 
             let mutable model, _ = init host harness.Workspace
             model <- fst (update (SelectThread aId) model)
-            model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+            model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
             model <- fst (update Send model)
-            Assert.Equal("Turn started.", model.Status)
+            Assert.Equal("已开始新一轮", feedbackMessage model)
             do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" aId host)
 
             let railPanel = createMounted (extractRailPanel model ignore)
@@ -719,12 +739,12 @@ module ThreadDeleteInteractionTests =
                 let headerDeleteItem = headerDeleteMenuItem headerPanel
                 Assert.False(headerDeleteItem.IsEnabled))
 
-            let draftBefore = model.TitleDraft
+            let draftBefore = model.RailUi.TitleDraft
             let afterBusyDelete = fst (update (Delete aId) model)
-            Assert.Contains("progress", afterBusyDelete.Status, StringComparison.OrdinalIgnoreCase)
+            Assert.Contains("正在进行", feedbackMessage afterBusyDelete, StringComparison.OrdinalIgnoreCase)
             Assert.NotNull(host.FindThread aId)
             Assert.Equal(Some aId, afterBusyDelete.SelectedThreadId)
-            Assert.Equal(draftBefore, afterBusyDelete.TitleDraft)
+            Assert.Equal(draftBefore, afterBusyDelete.RailUi.TitleDraft)
             Assert.Equal("hello", File.ReadAllText(readmePath))
 
             model <- fst (update (Cancel aId) afterBusyDelete)

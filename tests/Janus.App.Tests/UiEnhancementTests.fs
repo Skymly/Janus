@@ -13,6 +13,7 @@ open Xunit
 open Janus.Ahp
 open Janus.App
 open Janus.App.Shell
+open Janus.App.ShellModel
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Runtime
 
@@ -24,7 +25,7 @@ let modelsSettingsListsEachHostModel () =
             ProviderResolution.Isolated(Collections.Generic.Dictionary<string, string | null>(), catalog))
         use harness = new Harness("janus-settings-model-list-", ScriptedTurnEngine(), providers)
         let initial, _ = init harness.Host harness.Workspace
-        let opened, _ = update (OpenSettings SettingsPage.Models) initial
+        let opened, _ = update (OpenSettings SettingsContract.Models) initial
         let visibleText model =
             Dispatcher.UIThread.Invoke(Func<string list>(fun () ->
                 let root = VirtualDom.create (view model ignore)
@@ -52,7 +53,7 @@ let modelSettingsMenuSavesAndClearsAnAuxiliaryModel () =
                 ProviderResolution((fun _ -> null), ProviderCatalog.Load(path), CatalogPath = path))
             use harness = new Harness("janus-settings-model-picker-", ScriptedTurnEngine(), providers)
             let initial, _ = init harness.Host harness.Workspace
-            let opened, _ = update (OpenSettings SettingsPage.Models) initial
+            let opened, _ = update (OpenSettings SettingsContract.Models) initial
             let choose model current choice =
                 let messages = ResizeArray<Msg>()
                 Dispatcher.UIThread.Invoke(fun () ->
@@ -69,7 +70,7 @@ let modelSettingsMenuSavesAndClearsAnAuxiliaryModel () =
             Assert.Equal("local/alpha", ProviderCatalog.Load(path).ModelRoutes.Compaction)
             let cleared = choose selected "local/alpha" "跟随主模型"
             Assert.Null(ProviderCatalog.Load(path).ModelRoutes.Compaction)
-            Assert.True(cleared.ModelSettingsError.IsNone)
+            Assert.True(cleared.Catalog.ModelSettingsError.IsNone)
         finally
             File.Delete path
     }
@@ -175,7 +176,7 @@ let diffParserCountsAdditionsAndRemovalsExcludingHeaders () =
 let threadRailGroupsByWorkspaceAndFiltersByMode () =
     Assert.Equal("Janus", ThreadRail.workspaceName @"C:\Code\Skymly\Janus\" "coding")
     Assert.Equal("CoWork", ThreadRail.workspaceName "" "cowork")
-    Assert.Equal("Default", ThreadRail.workspaceName "" "coding")
+    Assert.Equal("默认", ThreadRail.workspaceName "" "coding")
 
     let t1 = makeThread "1" "Fix bug" @"C:\Code\Alpha" "coding" [] false
     let t2 = makeThread "2" "Pinned task" @"C:\Code\Beta" "cowork" [] true
@@ -221,18 +222,18 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
     task {
         use harness = new Harness("janus-ui-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        Assert.Equal(Theme.Dark, model.ThemeMode)
-        Assert.True(model.Rail.GroupByWorkspace)
+        Assert.Equal(Theme.Dark, model.Preferences.ThemeMode)
+        Assert.True(model.RailUi.Rail.GroupByWorkspace)
 
         model <- fst (update ToggleTheme model)
-        Assert.Equal(Theme.Light, model.ThemeMode)
+        Assert.Equal(Theme.Light, model.Preferences.ThemeMode)
         model <- fst (update ToggleTheme model)
-        Assert.Equal(Theme.Dark, model.ThemeMode)
+        Assert.Equal(Theme.Dark, model.Preferences.ThemeMode)
 
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId harness.Host)
         model <- fst (update (Approve(threadId, pendingId "Write" threadId harness.Host, true)) model)
@@ -244,7 +245,7 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
         model <- fst (update ToggleBottom model)
         model <- fst (update ToggleCommandMenu model)
         model <- fst (update (MoveCommandSelection 2) model)
-        Assert.Equal(2, model.CommandSelectedIndex)
+        Assert.Equal(2, model.Overlay.CommandSelectedIndex)
 
         model <- fst (update (SelectWorkspaceTab Chrome.Changes) model)
         view model ignore |> ignore
@@ -275,9 +276,9 @@ let composerBarAndShellManageCodingWorkModesAndImplementPlan () =
 
         model <- fst (update CycleWorkMode model)
         Assert.Equal(Some "plan", (requireThread threadId harness.Host).WorkMode)
-        Assert.Equal("Work mode updated.", model.Status)
+        Assert.Equal("工作模式已更新", feedbackMessage model)
 
-        model <- { model with Composer = "Draft plan first." }
+        model <- { model with Composer.Text = "Draft plan first." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
         Assert.True(ComposerBar.canImplementPlan (Some (requireThread threadId harness.Host)))
@@ -317,9 +318,9 @@ let approvalPolicyPickerAndItemViewHandleAllPolicies () =
 
         model <- fst (update (SetApprovalPolicy(threadId, "auto")) model)
         Assert.Equal(Some "auto", (requireThread threadId harness.Host).ApprovalPolicy)
-        Assert.Equal("Approval policy updated.", model.Status)
+        Assert.Equal("审批策略已更新", feedbackMessage model)
 
-        model <- { model with Composer = "Edit via auto policy." }
+        model <- { model with Composer.Text = "Edit via auto policy." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
         Assert.True(System.IO.File.Exists(System.IO.Path.Combine(harness.Workspace, "README.md")))
@@ -389,7 +390,7 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
         use harness = new Harness("janus-mopts-ui-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
         model <- fst (update NewThread model)
-        model <- { model with ModelDescriptors = descriptors }
+        model <- { model with Catalog.ModelDescriptors = descriptors }
         let threadId = Option.get model.SelectedThreadId
 
         model <- fst (update (SetThinkingLevel(threadId, "high")) model)
@@ -565,37 +566,37 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             model <- fst (update NewThread model)
             let existingThreadId = Option.get model.SelectedThreadId
 
-            model <- fst (update (OpenSettings SettingsPage.Providers) model)
-            Assert.True(model.SettingsOpen)
-            Assert.Equal(SettingsPage.Providers, model.SettingsSection)
-            for section in [ SettingsPage.General; SettingsPage.Sidebar; SettingsPage.Models; SettingsPage.Providers; SettingsPage.Customizations; SettingsPage.Shortcuts ] do
+            model <- fst (update (OpenSettings SettingsContract.Providers) model)
+            Assert.True(model.Overlay.SettingsOpen)
+            Assert.Equal(SettingsContract.Providers, model.Overlay.SettingsSection)
+            for section in [ SettingsContract.General; SettingsContract.Sidebar; SettingsContract.Models; SettingsContract.Providers; SettingsContract.Customizations; SettingsContract.Shortcuts ] do
                 model <- fst (update (OpenSettings section) model)
                 view model ignore |> ignore
             model <- fst (update (SetTheme Theme.Light) model)
             model <- fst (update (ModeChanged "cowork") model)
             model <- fst (update (SetEnterToSend false) model)
-            Assert.Equal(Theme.Light, model.ThemeMode)
-            Assert.False(model.EnterToSend)
-            Assert.Equal("cowork", model.Mode)
+            Assert.Equal(Theme.Light, model.Preferences.ThemeMode)
+            Assert.False(model.Preferences.EnterToSend)
+            Assert.Equal("cowork", model.Preferences.Mode)
             Assert.Equal("coding", (requireThread existingThreadId harness.Host).Mode)
             Assert.Equal(
                 { UserPreferences.defaults with Theme = Theme.Light; DefaultMode = "cowork"; EnterToSend = false },
                 UserPreferences.load path)
 
             model <- fst (update CloseSettings model)
-            Assert.False(model.SettingsOpen)
+            Assert.False(model.Overlay.SettingsOpen)
             let mutable restored, _ =
                 initWithSettings harness.Host harness.Workspace RailState.defaults None (UserPreferences.load path) (Some path)
-            Assert.Equal(Theme.Light, restored.ThemeMode)
-            Assert.False(restored.EnterToSend)
-            Assert.Equal("cowork", restored.Mode)
+            Assert.Equal(Theme.Light, restored.Preferences.ThemeMode)
+            Assert.False(restored.Preferences.EnterToSend)
+            Assert.Equal("cowork", restored.Preferences.Mode)
 
             restored <- fst (update NewThread restored)
             let threadId = Option.get restored.SelectedThreadId
             Assert.Equal("cowork", (requireThread threadId harness.Host).Mode)
-            restored <- fst (update (OpenSettings SettingsPage.General) restored)
+            restored <- fst (update (OpenSettings SettingsContract.General) restored)
             restored <- fst (update (SelectThread threadId) restored)
-            Assert.False(restored.SettingsOpen)
+            Assert.False(restored.Overlay.SettingsOpen)
             view restored ignore |> ignore
         finally
             Theme.applyToApplication Theme.Dark
@@ -628,18 +629,18 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             System.IO.Directory.CreateDirectory extraWs |> ignore
 
             model <- fst (update (AddWorkspaceFolder extraWs) model)
-            Assert.Contains(extraWs, model.Rail.SavedWorkspaces)
+            Assert.Contains(extraWs, model.RailUi.Rail.SavedWorkspaces)
             let extraKey = ThreadRail.workspaceKey extraWs "coding"
 
             model <- fst (update (TogglePinWorkspace extraKey) model)
-            Assert.True(Set.contains extraKey model.Rail.PinnedWorkspaces)
+            Assert.True(Set.contains extraKey model.RailUi.Rail.PinnedWorkspaces)
 
             model <- fst (update (NewThreadInWorkspace extraWs) model)
             let extraThreadId = Option.get model.SelectedThreadId
 
             model <- fst (update (NewThreadInWorkspace harness.Workspace) model)
             let busyId = Option.get model.SelectedThreadId
-            model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+            model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
             model <- fst (update Send model)
             do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" busyId harness.Host)
 
@@ -651,19 +652,19 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             Assert.True((requireThread extraThreadId harness.Host).Archived)
 
             model <- fst (update (RemoveWorkspaceGroup extraKey) model)
-            Assert.True(Set.contains extraKey model.Rail.HiddenWorkspaces)
-            Assert.False(Set.contains extraKey model.Rail.PinnedWorkspaces)
+            Assert.True(Set.contains extraKey model.RailUi.Rail.HiddenWorkspaces)
+            Assert.False(Set.contains extraKey model.RailUi.Rail.PinnedWorkspaces)
 
             model <- fst (update RestoreHiddenWorkspaces model)
-            Assert.Empty(model.Rail.HiddenWorkspaces)
+            Assert.Empty(model.RailUi.Rail.HiddenWorkspaces)
 
             // Render in Compact/Detailed, Grouped/Flat, Recent On/Off, Dark/Light
             model <- fst (update (SetSortOrder ThreadRail.CreatedDesc) model)
             model <- fst (update (SetStatusFilter ThreadRail.PendingApprovalOnly) model)
             view model ignore |> ignore
             model <- fst (update ResetRailFilters model)
-            Assert.Equal(ThreadRail.AllStatus, model.StatusFilter)
-            Assert.False(model.ShowArchived)
+            Assert.Equal(ThreadRail.AllStatus, model.RailUi.StatusFilter)
+            Assert.False(model.RailUi.ShowArchived)
 
             model <- fst (update ToggleRecentSection model)
             view model ignore |> ignore
@@ -691,7 +692,7 @@ let railPropertiesAndTimeRangesHandleForksAndMissingTimestamps () =
     let session = { Session.empty with Threads = [ parent; child ] }
     let row = ThreadRail.row session None child
     Assert.Equal<string list>(
-        [ "1 分钟前"; "已排队"; "分支自 原始对话" ],
+        [ "1 分钟前"; "已排队"; "Fork 自 原始对话" ],
         ThreadRail.rowDetails 60_100L false (set [ ThreadRail.LastUpdated; ThreadRail.ForkOrigin; ThreadRail.Status ]) row
         |> List.map (fun detail -> detail.Value))
     Assert.Empty(ThreadRail.rowDetails 60_100L true Set.empty row)
@@ -732,10 +733,10 @@ let railShortcutsFollowWorkspaceOrderVisibilityAndRecentWithoutDuplicates () =
         Assert.Equal(None, at 0 (apply (SetModeFilter (Some "cowork")) filtered))
 
         let reset = filtered |> apply (AddWorkspaceFolder other) |> apply (TogglePinWorkspace zooKey) |> apply ResetRailView
-        Assert.Equal([other], reset.Rail.SavedWorkspaces)
-        Assert.Equal<Set<string>>(Set.singleton zooKey, reset.Rail.PinnedWorkspaces)
-        Assert.Empty(reset.Rail.WorkspaceOrder)
-        Assert.Equal(None, reset.WorkspaceFilter)
+        Assert.Equal([other], reset.RailUi.Rail.SavedWorkspaces)
+        Assert.Equal<Set<string>>(Set.singleton zooKey, reset.RailUi.Rail.PinnedWorkspaces)
+        Assert.Empty(reset.RailUi.Rail.WorkspaceOrder)
+        Assert.Equal(None, reset.RailUi.WorkspaceFilter)
         Assert.False((requireThread second harness.Host).Archived)
     }
 

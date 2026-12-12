@@ -48,14 +48,14 @@ let private presetBadgeForUrl (baseUrl: string | null) (fallbackName: string) =
                 not (String.IsNullOrWhiteSpace v.BaseUrl)
                 && url.StartsWith(v.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
     match matched with
-    | Some p -> p.BadgeText, p.BadgeHex
+    | Some p -> p.BadgeText
     | None ->
         let cleaned = fallbackName.Trim()
         let letters =
             if cleaned.Length >= 2 then cleaned.Substring(0, 2).ToUpperInvariant()
             elif cleaned.Length = 1 then cleaned.ToUpperInvariant()
             else "AI"
-        letters, "#475569"
+        letters
 
 let private pilotUsageOf (loaded: ProviderResolution) (pilotId: string) : ProviderUsageOptions | null =
     match loaded.Catalog.PilotCatalogs.TryGetValue pilotId with
@@ -79,7 +79,6 @@ let private withUsage (provider: ProviderDefinition) (usage: ProviderUsageOption
 
 type private CardConfig =
     { BadgeText: string
-      BadgeHex: string
       Name: string
       Detail: string
       Subtitle: string
@@ -96,7 +95,6 @@ type private CardConfig =
 /// refreshAndCheck: called with the qualified model id after a save; refreshes the
 /// model catalog and returns whether the Host currently lists that model.
 let private mount (host: Border) (owner: Window) (refreshAndCheck: string option -> bool) =
-    let p = Theme.current ()
     let path = ProviderCatalog.ResolvePath()
 
     let mutable mode = ListView
@@ -135,17 +133,17 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                 listCts.Dispose())
 
         let usageRefreshers = ResizeArray<unit -> unit>()
-        let title = ProviderEditor.text p 25. "提供商"
+        let title = ProviderEditor.text 25. "提供商"
         title.FontFamily <- Theme.display
         title.FontWeight <- FontWeight.SemiBold
-        let summary = ProviderEditor.hint p "配置模型连接、查询用量并检测连通性。"
+        let summary = ProviderEditor.hint "配置模型连接、查询用量并检测连通性。"
         let refreshAllBtn =
             ProviderEditor.button "刷新余额" (fun () ->
                 for refresh in usageRefreshers do refresh ())
         refreshAllBtn.VerticalAlignment <- VerticalAlignment.Center
         refreshAllBtn.IsVisible <- false
         let addBtn = Button(Content = "添加提供商", Padding = Thickness(14., 8.))
-        addBtn.Classes.Add "evergreen"
+        addBtn.Classes.Add "btn-primary"
         addBtn.VerticalAlignment <- VerticalAlignment.Center
         addBtn.IsEnabled <- resolution.IsSome
         addBtn.Click.Add(fun _ ->
@@ -165,29 +163,29 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
         header.Children.Add headerActions
 
         let rows = StackPanel(Spacing = Theme.gap)
-        let statusLbl = ProviderEditor.hint p listStatusText
-        if listStatusError then statusLbl.Foreground <- p.Danger
+        let statusLbl = ProviderEditor.hint listStatusText
+        if listStatusError then Design.Controls.bindTextTone statusLbl "Danger" |> ignore
         statusLbl.VerticalAlignment <- VerticalAlignment.Center
 
         let reportList (isErr: bool) (msg: string) =
             listStatusError <- isErr
             listStatusText <- msg
-            statusLbl.Foreground <- if isErr then p.Danger else p.Muted
+            Design.Controls.bindTextTone statusLbl (if isErr then "Danger" else "TextMuted") |> ignore
             statusLbl.Text <- msg
 
         let renderCard (card: CardConfig) =
             let row = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto,Auto"), RowDefinitions = RowDefinitions("Auto,Auto"), ColumnSpacing = 12.)
-            let icon = ProviderEditor.badge p card.BadgeText card.BadgeHex
+            let icon = ProviderEditor.badge card.BadgeText
             icon.VerticalAlignment <- VerticalAlignment.Center
             row.Children.Add icon
 
             let info = StackPanel(Spacing = 3., VerticalAlignment = VerticalAlignment.Center)
-            let titleText = ProviderEditor.text p 14.5 card.Name
+            let titleText = ProviderEditor.text 14.5 card.Name
             titleText.FontWeight <- FontWeight.SemiBold
             info.Children.Add titleText
-            if not (String.IsNullOrWhiteSpace card.Detail) then info.Children.Add(ProviderEditor.hint p card.Detail)
-            if not (String.IsNullOrWhiteSpace card.Subtitle) then info.Children.Add(ProviderEditor.hint p card.Subtitle)
-            let connLabel = ProviderEditor.hint p ""
+            if not (String.IsNullOrWhiteSpace card.Detail) then info.Children.Add(ProviderEditor.hint card.Detail)
+            if not (String.IsNullOrWhiteSpace card.Subtitle) then info.Children.Add(ProviderEditor.hint card.Subtitle)
+            let connLabel = ProviderEditor.hint ""
             connLabel.IsVisible <- false
             info.Children.Add connLabel
             Grid.SetColumn(info, 1)
@@ -209,9 +207,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                 Button(
                     HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Padding = Thickness(6., 4.),
-                    Background = Brushes.Transparent,
-                    BorderThickness = Thickness(0.)
+                    Padding = Thickness(6., 4.)
                 )
             AutomationProperties.SetName(quotaBtn, "刷新额度 " + card.Name)
 
@@ -226,7 +222,9 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                     if not loadingQuota && not listToken.IsCancellationRequested then
                         loadingQuota <- true
                         quotaBtn.IsEnabled <- false
-                        quotaBtn.Content <- TextBlock(Text = "查询额度中…", FontSize = 11.5, Foreground = p.Muted)
+                        let loading = TextBlock(Text = "查询额度中…", FontSize = 11.5)
+                        Design.Controls.bindTextTone loading "TextMuted" |> ignore
+                        quotaBtn.Content <- loading
                         ToolTip.SetTip(quotaBtn, "正在查询额度…")
                         let baseUrl, inferenceKey = card.Connection ()
                         let dedicatedKey = ProviderUsageView.resolveDedicatedKey opts None
@@ -235,7 +233,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                                 let! result = ProviderUsageQuery.QueryAsync(opts, dedicatedKey, baseUrl, inferenceKey, listToken)
                                 if not listToken.IsCancellationRequested then
                                     let inlineSummary = ProviderUsageView.formatInlineUsage DateTimeOffset.Now opts result
-                                    quotaBtn.Content <- ProviderUsageView.renderInlineControl p inlineSummary
+                                    quotaBtn.Content <- ProviderUsageView.renderInlineControl inlineSummary
                                     let clickHint =
                                         if String.IsNullOrWhiteSpace inlineSummary.Tooltip then "点击刷新额度"
                                         else inlineSummary.Tooltip + Environment.NewLine + "点击刷新额度"
@@ -250,7 +248,9 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                 refreshAllBtn.IsVisible <- true
                 refreshQuota ()
             | Some opts when opts.Kind = ProviderUsageKind.OpenRouterCredits && card.HasInferenceKey ->
-                quotaBtn.Content <- TextBlock(Text = "需配置管理密钥", FontSize = 11.5, Foreground = p.Muted)
+                let missingKey = TextBlock(Text = "需配置管理密钥", FontSize = 11.5)
+                Design.Controls.bindTextTone missingKey "TextMuted" |> ignore
+                quotaBtn.Content <- missingKey
                 ToolTip.SetTip(quotaBtn, "点击配置 OpenRouter 管理密钥以显示账户余额")
                 quotaBtn.Click.Add(fun _ -> openUsageConfig ())
             | _ ->
@@ -270,13 +270,13 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                     testBtn.IsEnabled <- false
                     testBtn.Content <- "检测中…"
                     connLabel.IsVisible <- true
-                    connLabel.Foreground <- p.Muted
+                    Design.Controls.bindTextTone connLabel "TextMuted" |> ignore
                     connLabel.Text <- "正在检测连通性…"
                     task {
                         try
                             let! ok, msg = card.OnCheck listToken
                             if not listToken.IsCancellationRequested then
-                                connLabel.Foreground <- if ok then p.DiffAddText else p.Danger
+                                Design.Controls.bindTextTone connLabel (if ok then "DiffAddText" else "Danger") |> ignore
                                 connLabel.Text <- msg
                                 reportList (not ok) (sprintf "%s：%s" card.Name msg)
                         finally
@@ -306,17 +306,17 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                 Grid.SetColumnSpan(quotaBtn, if compact then 2 else 1)
                 row.RowSpacing <- if compact then 6. else 0.)
 
-            rows.Children.Add(ProviderEditor.panel p 14. row)
+            rows.Children.Add(ProviderEditor.panel 14. row)
 
         match resolution with
         | None ->
             reportList true "无法读取 providers.json。请修正文件后重新打开设置。"
         | Some loaded ->
-            rows.Children.Add(ProviderEditor.section p "内置直连")
+            rows.Children.Add(ProviderEditor.section "内置直连")
             for item in ProviderPilots.Describe loaded do
-                let badgeText, badgeHex =
+                let badgeText =
                     match ProviderPresets.findByPilotId item.Pilot.Id with
-                    | Some (preset, _) -> preset.BadgeText, preset.BadgeHex
+                    | Some (preset, _) -> preset.BadgeText
                     | None -> presetBadgeForUrl item.Pilot.BaseUrl item.Pilot.Name
                 let state =
                     if item.ShadowedByCustomProvider then "由同 ID 的自定义连接接管"
@@ -335,7 +335,6 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                     item.Pilot.BaseUrl, key
                 renderCard
                     { BadgeText = badgeText
-                      BadgeHex = badgeHex
                       Name = item.Pilot.Name
                       Detail = item.Pilot.BaseUrl + "  ·  " + state
                       Subtitle = summarizeModels models
@@ -367,10 +366,10 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                           | :? JsonException
                           | :? InvalidOperationException as ex -> Error ex.Message }
 
-            rows.Children.Add(ProviderEditor.section p "自定义连接")
+            rows.Children.Add(ProviderEditor.section "自定义连接")
             let configured = loaded.Catalog.Providers.Values |> Seq.sortBy (fun provider -> provider.Id) |> Seq.toArray
             if configured.Length = 0 then
-                rows.Children.Add(ProviderEditor.hint p "还没有自定义连接。点击右上角「+ 添加提供商」可从预设或兼容端点快速配置。")
+                rows.Children.Add(ProviderEditor.hint "还没有自定义连接。点击右上角「+ 添加提供商」可从预设或兼容端点快速配置。")
             for provider in configured do
                 let name =
                     match provider.Name with
@@ -392,12 +391,11 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                     | NonNull notes when not (String.IsNullOrWhiteSpace notes) ->
                         sprintf "%s  ·  %s  ·  %s" connection modelSummary notes
                     | _ -> sprintf "%s  ·  %s" connection modelSummary
-                let badgeText, badgeHex = presetBadgeForUrl provider.BaseUrl name
+                let badgeText = presetBadgeForUrl provider.BaseUrl name
                 let providerConn () : (string | null) * (string | null) =
                     provider.BaseUrl, ChatClientFactory.ResolveProviderCredential(loaded, provider, provider.BaseUrl)
                 renderCard
                     { BadgeText = badgeText
-                      BadgeHex = badgeHex
                       Name = name
                       Detail = address
                       Subtitle = subtitle
@@ -415,7 +413,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                               let _, key = providerConn ()
                               let! res = ProviderModelDiscovery.ListAsync(provider.BaseUrl, key, token)
                               sw.Stop()
-                              if res.Ok then return true, sprintf "已连通 · %d 个模型 · %dms" res.Models.Count sw.ElapsedMilliseconds
+                              if res.Ok then return true, sprintf "已连通：%d 个模型，耗时 %d ms" res.Models.Count sw.ElapsedMilliseconds
                               else return false, "✗ " + res.Message
                           }
                       OnSaveUsage = fun nextUsage ->
@@ -440,7 +438,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
 
     and renderPresetPickerView () =
         let backBtn = ProviderEditor.button "返回列表" (fun () -> setMode ListView)
-        let title = ProviderEditor.text p 21. "添加供应商"
+        let title = ProviderEditor.text 21. "添加供应商"
         title.FontWeight <- FontWeight.SemiBold
         title.VerticalAlignment <- VerticalAlignment.Center
         let topHeader = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*"), ColumnSpacing = 12.)
@@ -488,10 +486,12 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Padding = Thickness(10., 8.)
                 )
-                if active then btn.Classes.Add "evergreen"
+                btn.Classes.Add(if active then "nav-row-active" else "nav-row")
                 let g = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"))
-                let nameLbl = TextBlock(Text = label, FontSize = 13., Foreground = (if active then (Brushes.White :> IBrush) else (p.Text :> IBrush)))
-                let cntLbl = TextBlock(Text = string count, FontSize = 12., Foreground = (if active then (Brushes.White :> IBrush) else (p.Muted :> IBrush)))
+                let nameLbl = TextBlock(Text = label, FontSize = 13.)
+                let cntLbl = TextBlock(Text = string count, FontSize = 12.)
+                Design.Controls.bindTextTone nameLbl "TextPrimary" |> ignore
+                Design.Controls.bindTextTone cntLbl "TextMuted" |> ignore
                 g.Children.Add nameLbl
                 Grid.SetColumn(cntLbl, 1)
                 g.Children.Add cntLbl
@@ -507,25 +507,23 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
 
             // Pinned custom configuration card at top
             let customGrid = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12.)
-            customGrid.Children.Add(ProviderEditor.badge p "CU" "#475569")
+            customGrid.Children.Add(ProviderEditor.badge "CU")
             let customInfo = StackPanel(Spacing = 2., VerticalAlignment = VerticalAlignment.Center)
-            let customTitle = ProviderEditor.text p 14. "自定义配置"
+            let customTitle = ProviderEditor.text 14. "自定义配置"
             customTitle.FontWeight <- FontWeight.SemiBold
             customInfo.Children.Add customTitle
-            customInfo.Children.Add(ProviderEditor.hint p "手动填写 OpenAI 兼容 API 请求地址、密钥与模型列表")
+            customInfo.Children.Add(ProviderEditor.hint "手动填写 OpenAI 兼容 API 请求地址、密钥与模型列表")
             Grid.SetColumn(customInfo, 1)
             customGrid.Children.Add customInfo
-            let customChevron = ProviderEditor.hint p "进入配置"
+            let customChevron = ProviderEditor.hint "进入配置"
             customChevron.VerticalAlignment <- VerticalAlignment.Center
             Grid.SetColumn(customChevron, 2)
             customGrid.Children.Add customChevron
             let customCardBtn = Button(
-                Content = ProviderEditor.panel p 12. customGrid,
+                Content = ProviderEditor.panel 12. customGrid,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = Thickness(0.),
-                Background = Brushes.Transparent,
-                BorderThickness = Thickness(0.)
+                Padding = Thickness(0.)
             )
             AutomationProperties.SetName(customCardBtn, "自定义配置")
             customCardBtn.Click.Add(fun _ -> openCustom ())
@@ -534,46 +532,46 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
             let matching = ProviderPresets.search searchBox.Text selectedCategory
             let buildPresetCard (preset: ProviderPresets.Preset) =
                 let cardGrid = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*"), ColumnSpacing = 11.)
-                let badgeCtrl = ProviderEditor.badge p preset.BadgeText preset.BadgeHex
+                let badgeCtrl = ProviderEditor.badge preset.BadgeText
                 badgeCtrl.VerticalAlignment <- VerticalAlignment.Center
                 cardGrid.Children.Add badgeCtrl
                 let info = StackPanel(Spacing = 2., VerticalAlignment = VerticalAlignment.Center)
                 let titleRow = ProviderEditor.horizontal ()
-                let nameLbl = ProviderEditor.text p 13.5 preset.Name
+                let nameLbl = ProviderEditor.text 13.5 preset.Name
                 nameLbl.FontWeight <- FontWeight.SemiBold
                 titleRow.Children.Add nameLbl
                 let hasPilot = preset.Variants |> List.exists (fun v -> v.PilotId.IsSome)
                 if hasPilot then
+                    let tagText = TextBlock(Text = "内置直连", FontSize = 10.5)
+                    Design.Controls.bindTextTone tagText "Running" |> ignore
                     let tagBorder = Border(
-                        Background = p.AccentSoft,
                         CornerRadius = CornerRadius(4.),
                         Padding = Thickness(5., 1.),
-                        Child = TextBlock(Text = "内置直连", FontSize = 10.5, Foreground = p.RunningDot)
+                        Child = tagText
                     )
+                    Design.Controls.bindBrush tagBorder Border.BackgroundProperty "AccentSoft" |> ignore
                     titleRow.Children.Add tagBorder
                 info.Children.Add titleRow
                 let sub =
                     if preset.Variants.Length > 1 then sprintf "%s · %d 个版本" preset.Domain preset.Variants.Length
                     elif preset.Domain <> "" then preset.Domain
                     else preset.Category
-                info.Children.Add(ProviderEditor.hint p sub)
+                info.Children.Add(ProviderEditor.hint sub)
                 Grid.SetColumn(info, 1)
                 cardGrid.Children.Add info
 
                 let btn = Button(
-                    Content = ProviderEditor.panel p 12. cardGrid,
+                    Content = ProviderEditor.panel 12. cardGrid,
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Padding = Thickness(0.),
-                    Background = Brushes.Transparent,
-                    BorderThickness = Thickness(0.)
+                    Padding = Thickness(0.)
                 )
                 AutomationProperties.SetName(btn, preset.Name)
                 btn.Click.Add(fun _ -> openPreset preset)
                 btn
 
             if matching.IsEmpty then
-                rightContent.Children.Add(ProviderEditor.hint p "没有匹配的供应商预设，可点击上方「自定义配置」手动添加。")
+                rightContent.Children.Add(ProviderEditor.hint "没有匹配的供应商预设，可点击上方「自定义配置」手动添加。")
             else
                 let grouped =
                     if selectedCategory.IsSome then [ (selectedCategory.Value, matching) ]
@@ -583,7 +581,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                             let items = matching |> List.filter (fun pr -> pr.Category = cat)
                             if items.IsEmpty then None else Some(cat, items))
                 for catName, items in grouped do
-                    rightContent.Children.Add(ProviderEditor.section p catName)
+                    rightContent.Children.Add(ProviderEditor.section catName)
                     let grid = UniformGrid(Columns = 2)
                     grid.SizeChanged.Add(fun args -> grid.Columns <- if args.NewSize.Width < 520. then 1 else 2)
                     for item in items do

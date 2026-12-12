@@ -10,46 +10,8 @@ open Avalonia.Layout
 open Avalonia.Media
 open Janus.Runtime
 open Janus.Host
-
-type Section = General | Sidebar | Models | Providers | Customizations | Shortcuts
-
-type CustomizationReview =
-    { ThreadId: string
-      Workspace: string
-      DefinitionId: string
-      ConfigHash: string
-      Preview: string }
-
-type Action =
-    | SelectSection of Section
-    | Close
-    | SetTheme of Theme.Mode
-    | SetDefaultMode of string
-    | SetEnterToSend of bool
-    | SetWorkspaceGrouping of bool
-    | SetSortOrder of ThreadRail.SortOrder
-    | ToggleCompactRail
-    | ToggleRecentSection
-    | ToggleForks
-    | SetVisibleProperties of Set<ThreadRail.RowProperty>
-    | ToggleArchivedView
-    | ResetRailView
-    | RefreshModels
-    | SetModelRoute of role: string * id: string option
-    | RefreshCustomizations
-    | PickPluginFolder of KnowledgeScope
-    | EnablePlugin of PluginInfo * bool
-    | UseSkill of id: string
-    | ReviewMcp of McpDefinitionInfo
-    | TrustMcp of McpDefinitionInfo * bool
-    | EnableMcp of McpDefinitionInfo * bool
-    | OverrideMcp of name: string * McpOverride
-    | OpenCustomizationsDirectory of workspace: bool
-    | EditMcpCredential of McpDefinitionInfo * variable: string
-    | ForgetMcpCredential of McpDefinitionInfo * variable: string
-    | ReviewHook of HookInfo
-    | TrustHook of HookInfo * bool
-    | OverrideHook of name: string * HookOverride
+open Janus.App.Design.Controls
+open Janus.App.SettingsContract
 
 type State =
     { Section: Section
@@ -68,10 +30,8 @@ type State =
       Knowledge: KnowledgeDiscovery option
       KnowledgeError: string option
       CustomizationsError: string option
-      CustomizationReview: CustomizationReview option
-      Status: string }
+      CustomizationReview: CustomizationReview option }
 
-let private iview (view: IView) = view
 
 let private title section =
     match section with
@@ -120,43 +80,39 @@ let private settingRow (p: Theme.Palette) label help (control: IView) =
             ])
     ] |> iview
 
-let private keyedSwitch (p: Theme.Palette) label isOn enabled key onClick =
+let private keyedSwitch label isOn enabled key onClick =
     Button.create [
         Button.width 46.
         Button.height 25.
         Button.padding (Thickness 3.)
-        Button.background (if isOn then (p.Accent :> IBrush) else (p.SurfaceAlt :> IBrush))
-        Button.borderBrush (if isOn then (p.Accent :> IBrush) else (p.LineStrong :> IBrush))
-        Button.borderThickness (Thickness 1.)
-        Button.cornerRadius 13.
+        Button.classes [ if isOn then "switch-on" else "switch-off" ]
+        Button.cornerRadius Theme.RadiusFull
         Button.horizontalContentAlignment (if isOn then HorizontalAlignment.Right else HorizontalAlignment.Left)
         Button.isEnabled enabled
         Button.content (
             Border.create [
+                Border.classes [ "switch-thumb" ]
                 Border.width 17.
                 Border.height 17.
-                Border.cornerRadius 9.
-                Border.background (if isOn then (Brushes.White :> IBrush) else (p.Text :> IBrush))
+                Border.cornerRadius Theme.RadiusFull
             ])
-        Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(
-            AutomationProperties.NameProperty, label + (if isOn then "，已开启" else "，已关闭"), ValueNone)
+        Design.Controls.automationName<Button> (label + (if isOn then "，已开启" else "，已关闭"))
         Button.onClick ((fun _ -> onClick ()), SubPatchOptions.OnChangeOf (isOn, key))
     ] |> iview
 
-let private switch p label isOn enabled onClick = keyedSwitch p label isOn enabled () onClick
+let private switch label isOn enabled onClick = keyedSwitch label isOn enabled () onClick
 
 let private picker (p: Theme.Palette) label selected options dispatch =
     Button.create [
-        Button.classes [ "subtle" ]
+        Button.classes [ "btn-subtle" ]
         Button.minWidth 112.
         Button.horizontalContentAlignment HorizontalAlignment.Right
         Button.maxWidth 320.
         Button.content (
-            Icons.trailing Icons.chevronDown p.Text selected)
+            Icons.trailing Icons.chevronDown selected)
         Button.fontSize 12.
         Button.padding (Thickness(10., 5.))
-        Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(
-            AutomationProperties.NameProperty, label + "：" + selected, ValueNone)
+        Design.Controls.automationName<Button> (label + "：" + selected)
         Button.flyout (
             MenuFlyout.create [
                 MenuFlyout.viewItems [
@@ -219,7 +175,7 @@ let private general (state: State) p dispatch =
           settingRow p "按 Enter 发送"
               (if state.EnterToSend then "Shift+Enter 换行；对话运行时 Ctrl+Enter 排队下一条。"
                else "Enter 换行，Ctrl+Enter 发送或追加；运行时 Ctrl+Shift+Enter 排队。")
-              (switch p "按 Enter 发送" state.EnterToSend true (fun () -> dispatch (SetEnterToSend (not state.EnterToSend))))
+              (switch "按 Enter 发送" state.EnterToSend true (fun () -> dispatch (SetEnterToSend (not state.EnterToSend))))
       ] ]
 
 let private sidebar (state: State) p dispatch =
@@ -230,20 +186,20 @@ let private sidebar (state: State) p dispatch =
                   [ for order in [ ThreadRail.UpdatedDesc; ThreadRail.CreatedDesc; ThreadRail.TitleAsc ] ->
                       ThreadRail.sortOrderLabel order, rail.SortOrder = order, SetSortOrder order ] dispatch)
           settingRow p "按工作区分组" "将对话按工作区归类。" (
-              switch p "按工作区分组" rail.GroupByWorkspace true (fun () -> dispatch (SetWorkspaceGrouping (not rail.GroupByWorkspace))))
+              switch "按工作区分组" rail.GroupByWorkspace true (fun () -> dispatch (SetWorkspaceGrouping (not rail.GroupByWorkspace))))
           settingRow p "紧凑视图" "在侧栏中展示更多对话。" (
-              switch p "紧凑视图" rail.CompactView true (fun () -> dispatch ToggleCompactRail))
+              switch "紧凑视图" rail.CompactView true (fun () -> dispatch ToggleCompactRail))
       ]
       group p "显示" "下列选项会保存到本机，下次启动仍会保留。" [
           settingRow p "显示最近对话" "在按工作区分组时，展示折叠工作区里的最近对话。" (
-              switch p "显示最近对话" rail.ShowRecentSection rail.GroupByWorkspace (fun () -> dispatch ToggleRecentSection))
-          settingRow p "显示分支对话" "在列表中显示从其他对话派生的对话。" (
-              switch p "显示分支对话" rail.ShowForks true (fun () -> dispatch ToggleForks))
+              switch "显示最近对话" rail.ShowRecentSection rail.GroupByWorkspace (fun () -> dispatch ToggleRecentSection))
+          settingRow p "显示 Fork 对话" "在列表中显示从其他对话派生的对话。" (
+              switch "显示 Fork 对话" rail.ShowForks true (fun () -> dispatch ToggleForks))
       ]
       group p "对话属性" "控制对话行里显示的辅助信息。" [
           for prop, _, label in ThreadRail.properties do
               settingRow p label "" (
-                  switch p label (rail.VisibleProperties.Contains prop) true (fun () ->
+                  keyedSwitch label (rail.VisibleProperties.Contains prop) true rail.VisibleProperties (fun () ->
                       let next =
                           if rail.VisibleProperties.Contains prop then Set.remove prop rail.VisibleProperties
                           else Set.add prop rail.VisibleProperties
@@ -251,10 +207,10 @@ let private sidebar (state: State) p dispatch =
       ]
       group p "当前窗口" "以下选项只影响正在使用的窗口。" [
           settingRow p "查看已归档对话" "打开后，侧栏改为显示已归档对话。" (
-              switch p "查看已归档对话" state.ShowArchived true (fun () -> dispatch ToggleArchivedView))
+              switch "查看已归档对话" state.ShowArchived true (fun () -> dispatch ToggleArchivedView))
       ]
       Button.create [
-          Button.classes [ "subtle" ]
+          Button.classes [ "btn-subtle" ]
           Button.content "恢复默认列表设置"
           Button.fontSize 12.
           Control.tip "保留已添加和置顶的工作区，重置侧栏布局与筛选"
@@ -284,14 +240,14 @@ let private models (state: State) p dispatch =
       | None -> ()
       settingRow p $"可用模型（{state.ModelIds.Length}）" "" (
           Button.create [
-              Button.classes [ "subtle" ]
+              Button.classes [ "btn-subtle" ]
               Button.content "刷新"
               Button.onClick (fun _ -> dispatch RefreshModels)
           ] |> iview)
       if state.ModelIds.IsEmpty && state.ModelError.IsNone then
           settingRow p "当前 Host 没有可用模型" "在提供商设置中保存连接和模型后，返回这里刷新。" (
               Button.create [
-                  Button.classes [ "subtle" ]
+                  Button.classes [ "btn-subtle" ]
                   Button.content "配置提供商"
                   Button.onClick (fun _ -> dispatch (SelectSection Providers))
               ] |> iview)
@@ -341,10 +297,10 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                            TextBlock.fontSize 12.; TextBlock.textWrapping TextWrapping.Wrap ] |> iview
     let button (label: string) enabled action =
         Button.create [
-            Button.classes [ "subtle" ]
+            Button.classes [ "btn-subtle" ]
             Button.content label
             Button.isEnabled enabled
-            Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, label, ValueNone)
+            Design.Controls.automationName<Button> (label)
             Button.onClick ((fun _ -> dispatch action), SubPatchOptions.OnChangeOf action)
         ] |> iview
     let sourceLabel = function
@@ -414,7 +370,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                                 string kind + " · " + (members |> Seq.map (fun memberInfo -> memberInfo.Name) |> String.concat ", ") ]
                           |> String.concat "\n"
                       settingRow p title help (
-                          keyedSwitch p (plugin.Id + " · " + scopeLabel plugin.Scope + " Plugin") plugin.Enabled true (plugin.Scope, plugin.Revision)
+                          keyedSwitch (plugin.Id + " · " + scopeLabel plugin.Scope + " Plugin") plugin.Enabled true (plugin.Scope, plugin.Revision)
                               (fun () -> dispatch (EnablePlugin(plugin, not plugin.Enabled))))
                   for conflict in catalog.Conflicts do
                       text ($"同名 {conflict.Kind} · {conflict.Name}\n" + System.String.Join("\n", conflict.Locations)) p.Warning
@@ -464,7 +420,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                           ] |> iview)
                   if not isBinding then
                       settingRow p "来源启用状态" "适用于该来源的定义；启用不会代替信任确认。" (
-                          keyedSwitch p (row.Name + " · " + sourceLabel row.Source) row.Enabled true (row.DefinitionId, row.ConfigHash)
+                          keyedSwitch (row.Name + " · " + sourceLabel row.Source) row.Enabled true (row.DefinitionId, row.ConfigHash)
                               (fun () -> dispatch (EnableMcp(row, not row.Enabled))))
                       if row.IsPreferred then
                           let label value = match value with McpOverride.Disable -> "禁用" | McpOverride.Enable -> "启用" | _ -> "继承"
@@ -479,6 +435,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                       match reviewed with
                       | Some review ->
                           TextBox.create [
+                              TextBox.classes [ "field-input" ]
                               TextBox.text review.Preview
                               TextBox.isReadOnly true
                               TextBox.acceptsReturn true
@@ -486,7 +443,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                               TextBox.fontFamily Theme.mono
                               TextBox.minHeight 70.
                               TextBox.maxHeight 180.
-                              Avalonia.FuncUI.Builder.AttrBuilder<TextBox>.CreateProperty(AutomationProperties.NameProperty, "MCP 启动定义", ValueNone)
+                              Design.Controls.automationName<TextBox> ("MCP 启动定义")
                           ] |> iview
                           text "确认后允许 Host 在需要时启动或连接此 MCP Server。工具调用仍按当前审批策略处理。" p.Muted
                           button ("信任此定义 · " + row.Name) true (TrustMcp(row, true))
@@ -531,13 +488,14 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                       match state.CustomizationReview with
                       | Some review when review.DefinitionId = hook.DefinitionId && review.ConfigHash = hook.ConfigHash ->
                           TextBox.create [
+                              TextBox.classes [ "field-input" ]
                               TextBox.text review.Preview
                               TextBox.isReadOnly true
                               TextBox.acceptsReturn true
                               TextBox.textWrapping TextWrapping.Wrap
                               TextBox.fontFamily Theme.mono
                               TextBox.maxHeight 180.
-                              Avalonia.FuncUI.Builder.AttrBuilder<TextBox>.CreateProperty(AutomationProperties.NameProperty, "Hook 启动定义", ValueNone)
+                              Design.Controls.automationName<TextBox> ("Hook 启动定义")
                           ] |> iview
                           button ("信任此 Hook · " + hook.Name) true (TrustHook(hook, true))
                       | _ -> ()
@@ -606,15 +564,6 @@ let private shortcuts (state: State) p =
                   ] |> iview)
       ] ]
 
-type NoticeTone = Success | Information | Warning | Error
-
-let noticeTone (status: string) =
-    if status.StartsWith("设置已应用") && status.Contains("失败") then Some Warning
-    elif status.StartsWith("设置已应用") then Some Success
-    elif status.StartsWith("设置失败") then Some Error
-    elif status.StartsWith("设置提示") then Some Information
-    else None
-
 let private settingsContent (state: State) (p: Theme.Palette) description content =
     ScrollViewer.create [
         ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
@@ -640,33 +589,12 @@ let private settingsContent (state: State) (p: Theme.Palette) description conten
                           TextBlock.textWrapping TextWrapping.Wrap
                           TextBlock.margin (Thickness(0., 0., 0., 24.))
                       ] |> iview ]
-                    @ (match noticeTone state.Status with
-                       | Some tone ->
-                           let background, foreground =
-                               match tone with
-                               | Success -> p.RunningSoft, p.DiffAddText
-                               | Warning -> p.WarningSoft, p.Warning
-                               | Error -> p.DangerSoft, p.Danger
-                               | Information -> p.InfoSoft, p.Info
-                           [ Border.create [
-                                 Border.background background
-                                 Border.cornerRadius 6.
-                                 Border.padding (Thickness(10., 8.))
-                                 Border.child (
-                                     TextBlock.create [
-                                         TextBlock.text state.Status
-                                         TextBlock.foreground foreground
-                                         TextBlock.fontSize 12.
-                                         TextBlock.textWrapping TextWrapping.Wrap
-                                     ])
-                             ] |> iview ]
-                       | None -> [])
                     @ content)
             ])
     ] |> iview
 
 let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
-    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Theme.modeGlyph; Providers, Theme.groupsGlyph; Customizations, Icons.settings; Shortcuts, Icons.keyboard ]
+    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Icons.modeGlyph; Providers, Icons.groupsGlyph; Customizations, Icons.settings; Shortcuts, Icons.keyboard ]
     let sectionContent = settingsContent state p
     let content =
         match state.Section with
@@ -697,10 +625,10 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                         DockPanel.children [
                             Button.create [
                                 DockPanel.dock Dock.Bottom
-                                Button.classes [ "subtle" ]
+                                Button.classes [ "btn-subtle" ]
                                 Button.horizontalAlignment HorizontalAlignment.Stretch
                                 Button.horizontalContentAlignment HorizontalAlignment.Left
-                                Button.content (Icons.label Icons.back p.Muted "返回对话")
+                                Button.content (Icons.label Icons.back "返回对话")
                                 Button.margin (Thickness(0., 10., 0., 0.))
                                 Button.onClick (fun _ -> dispatch Close)
                             ]
@@ -733,12 +661,11 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                                             for section, glyph in sections do
                                                 let active = state.Section = section
                                                 Button.create [
-                                                    Button.classes [ if active then "railRowSelected" else "railRow" ]
+                                                    Button.classes [ if active then "nav-row-active" else "nav-row" ]
                                                     Button.horizontalAlignment HorizontalAlignment.Stretch
                                                     Button.horizontalContentAlignment HorizontalAlignment.Left
                                                     Button.padding (Thickness(10., 9.))
-                                                    Button.background (if active then (p.Selected :> IBrush) else (Brushes.Transparent :> IBrush))
-                                                    Button.content (Icons.label glyph p.TextSecondary (title section))
+                                                    Button.content (Icons.label glyph (title section))
                                                     Button.onClick ((fun _ -> dispatch (SelectSection section)),
                                                         SubPatchOptions.OnChangeOf section)
                                                 ] |> iview
@@ -764,10 +691,10 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
                                         DockPanel.children [
                                             Button.create [
                                                 DockPanel.dock Dock.Right
-                                                Button.classes [ "subtle" ]
-                                                Button.content (Icons.view Icons.close p.Muted)
+                                                Button.classes [ "btn-subtle" ]
+                                                Button.content (Icons.view Icons.close)
                                                 Control.tip "返回对话"
-                                                Avalonia.FuncUI.Builder.AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "返回对话", ValueNone)
+                                                Design.Controls.automationName<Button> ("返回对话")
                                                 Button.fontSize 11.5
                                                 Button.padding (Thickness(8., 4.))
                                                 Button.onClick (fun _ -> dispatch Close)

@@ -11,11 +11,12 @@ open Avalonia.Threading
 open Xunit
 open Janus.App
 open Janus.App.Shell
+open Janus.App.ShellModel
 open Janus.Host
 open Janus.Runtime
 open Janus.App.Tests.WalkthroughHarness
 
-let private row (model: Model) = model.Customizations.Value.Definitions |> Seq.find (fun d -> d.Name = "desk")
+let private row (model: Model) = model.Catalog.Customizations.Value.Definitions |> Seq.find (fun d -> d.Name = "desk")
 
 let private click label model =
     let messages = ResizeArray<Msg>()
@@ -46,22 +47,22 @@ let settingsInstallsPluginsSwitchesAvailabilityAndShowsConflicts () =
         File.WriteAllText(Path.Combine(skill, "SKILL.md"), "---\nname: check\ndescription: Packaged review\n---\nPRIVATE-PLUGIN-SKILL")
         File.WriteAllText(Path.Combine(standalone, "SKILL.md"), "---\nname: check\ndescription: Standalone review\n---\nStandalone body")
         let thread = harness.Host.CreateThread("Plugins", harness.Workspace)
-        let openPanel client = fst (update (OpenSettings SettingsPage.Customizations) (fst (init client harness.Workspace)))
+        let openPanel client = fst (update (OpenSettings SettingsContract.Customizations) (fst (init client harness.Workspace)))
         let opened = openPanel harness.Host
         let installed = fst (update (InstallPluginFolder(thread, harness.Workspace, KnowledgeScope.Workspace, source)) opened)
-        Assert.Equal(PluginAvailability.Disabled, Assert.Single(installed.Plugins.Value.Plugins).Availability)
+        Assert.Equal(PluginAvailability.Disabled, Assert.Single(installed.Catalog.Plugins.Value.Plugins).Availability)
         Assert.Contains(texts installed, fun content -> content.Contains("同名 Skill · check") && content.Contains(".janus/skills/local"))
         Assert.Contains(texts installed, fun content -> content.Contains("1.0.0"))
         Assert.DoesNotContain(texts installed, fun content -> content.Contains("PRIVATE-PLUGIN-SKILL"))
         use observer = harness.Host.Subscribe()
         let other = openPanel observer
         let enabled = click "review-kit · 工作区 Plugin，已关闭" installed
-        Assert.Equal(PluginAvailability.Ready, Assert.Single(enabled.Plugins.Value.Plugins).Availability)
-        Assert.Contains(enabled.Knowledge.Value.Skills, fun entry -> entry.Id = "workspace/plugins/review-kit/skills/skill")
-        Assert.Equal(PluginAvailability.Ready, Assert.Single((fst (update Snapshot other)).Plugins.Value.Plugins).Availability)
+        Assert.Equal(PluginAvailability.Ready, Assert.Single(enabled.Catalog.Plugins.Value.Plugins).Availability)
+        Assert.Contains(enabled.Catalog.Knowledge.Value.Skills, fun entry -> entry.Id = "workspace/plugins/review-kit/skills/skill")
+        Assert.Equal(PluginAvailability.Ready, Assert.Single((fst (update Snapshot other)).Catalog.Plugins.Value.Plugins).Availability)
         let disabled = click "review-kit · 工作区 Plugin，已开启" enabled
-        Assert.Equal(PluginAvailability.Disabled, Assert.Single(disabled.Plugins.Value.Plugins).Availability)
-        Assert.Equal("workspace/local", Assert.Single(disabled.Knowledge.Value.Skills).Id)
+        Assert.Equal(PluginAvailability.Disabled, Assert.Single(disabled.Catalog.Plugins.Value.Plugins).Availability)
+        Assert.Equal("workspace/local", Assert.Single(disabled.Catalog.Knowledge.Value.Skills).Id)
     }
 
 [<Fact>]
@@ -74,19 +75,19 @@ let hooksRequireAReviewOfTheCurrentDefinitionAndRefreshTrustAcrossClients () =
         File.WriteAllText(definition, """{"event":"PreToolUse","tool":"WriteFile","command":"echo","args":["HOOK-LAUNCH-ORIGINAL"]}""")
         harness.Host.CreateThread("Hooks", harness.Workspace) |> ignore
         use other = harness.Host.Subscribe()
-        let openPanel client = fst (update (OpenSettings SettingsPage.Customizations) (fst (init client harness.Workspace)))
-        let row (model: Model) = Assert.Single(model.Knowledge.Value.Hooks.Definitions)
+        let openPanel client = fst (update (OpenSettings SettingsContract.Customizations) (fst (init client harness.Workspace)))
+        let row (model: Model) = Assert.Single(model.Catalog.Knowledge.Value.Hooks.Definitions)
         let opened = openPanel harness.Host
         let otherOpened = openPanel other
         Assert.Contains("Hooks", texts opened)
         Assert.Contains(texts opened, fun text -> text.Contains("PreToolUse") && text.Contains("WriteFile"))
         Assert.DoesNotContain(texts opened, fun text -> text.Contains("HOOK-LAUNCH-ORIGINAL"))
-        let premature = fst (update (CustomizationAction(SettingsPage.TrustHook(row opened, true))) opened)
+        let premature = fst (update (CustomizationAction(SettingsContract.TrustHook(row opened, true))) opened)
         Assert.False((row premature).Trusted)
         let reviewed = click "查看 Hook 定义 · check" opened
-        Assert.Contains("HOOK-LAUNCH-ORIGINAL", reviewed.CustomizationReview.Value.Preview)
+        Assert.Contains("HOOK-LAUNCH-ORIGINAL", reviewed.Overlay.CustomizationReview.Value.Preview)
         File.WriteAllText(definition, """{"event":"PreToolUse","tool":"WriteFile","command":"echo","args":["HOOK-LAUNCH-CHANGED"]}""")
-        let stale = fst (update (CustomizationAction(SettingsPage.TrustHook(row reviewed, true))) reviewed)
+        let stale = fst (update (CustomizationAction(SettingsContract.TrustHook(row reviewed, true))) reviewed)
         Assert.False((row stale).Trusted)
         let trusted = click "信任此 Hook · check" (click "查看 Hook 定义 · check" stale)
         Assert.True((row trusted).Trusted)
@@ -110,7 +111,7 @@ let knowledgePanelShowsScopedMetadataAndSelectsSkillsWithoutExposingBodies () =
         write (Path.Combine(harness.Workspace, ".janus/rules/source.md")) "---\npaths: [\"src/**/*.fs\"]\n---\nPRIVATE-PATH-RULE"
         write (Path.Combine(harness.Workspace, ".janus/skills/broken/SKILL.md")) "missing metadata"
         let thread = harness.Host.CreateThread("Knowledge", harness.Workspace)
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         let visible = texts opened
         Assert.Contains("Skills", visible)
         Assert.Contains("Memory", visible)
@@ -122,14 +123,14 @@ let knowledgePanelShowsScopedMetadataAndSelectsSkillsWithoutExposingBodies () =
         Assert.Contains(visible, fun text -> text.Contains("broken/SKILL.md"))
         Assert.DoesNotContain(visible, fun text -> text.Contains("PRIVATE-"))
         let selected = click "使用 Skill · workspace/review" opened
-        Assert.False(selected.SettingsOpen)
-        Assert.Equal("/skill workspace/review\n", selected.Composer)
-        let withDraft = click "使用 Skill · workspace/review" { opened with Composer = "Keep this unsent draft" }
-        Assert.Equal("/skill workspace/review\nKeep this unsent draft", withDraft.Composer)
+        Assert.False(selected.Overlay.SettingsOpen)
+        Assert.Equal("/skill workspace/review\n", selected.Composer.Text)
+        let withDraft = click "使用 Skill · workspace/review" { opened with Composer.Text = "Keep this unsent draft" }
+        Assert.Equal("/skill workspace/review\nKeep this unsent draft", withDraft.Composer.Text)
         let mutable error = null
         Assert.True(harness.Host.SetThreadWorkMode(thread, "ask", &error), error)
-        let ask = fst (update (OpenSettings SettingsPage.Customizations) selected)
-        Assert.True(Assert.Single(ask.Knowledge.Value.Skills).Applicable)
+        let ask = fst (update (OpenSettings SettingsContract.Customizations) selected)
+        Assert.True(Assert.Single(ask.Catalog.Knowledge.Value.Skills).Applicable)
         Assert.Contains(texts ask, fun text -> text.Contains("Ask / Plan 只读"))
     }
 
@@ -143,17 +144,17 @@ let composerDiscoversAndFiltersSkillSuggestionsThenInsertsAnExplicitSelection ()
         harness.Host.CreateThread("Skills", harness.Workspace) |> ignore
         let initial = fst (init harness.Host harness.Workspace)
         let typing = fst (update (ComposerChanged "/skill rev") initial)
-        Assert.Equal("workspace/review", Assert.Single(ComposerBar.skillSuggestions typing.Composer typing.Knowledge).Id)
+        Assert.Equal("workspace/review", Assert.Single(ComposerBar.skillSuggestions typing.Composer.Text typing.Catalog.Knowledge).Id)
         let selected = click "选择 Skill · workspace/review" typing
-        Assert.Equal("/skill workspace/review\n", selected.Composer)
-        Assert.True((ComposerBar.skillQuery selected.Composer).IsNone)
-        Assert.Empty(ComposerBar.skillSuggestions "/skill missing" typing.Knowledge)
-        Assert.Empty(ComposerBar.skillSuggestions "/skill review prompt" typing.Knowledge)
+        Assert.Equal("/skill workspace/review\n", selected.Composer.Text)
+        Assert.True((ComposerBar.skillQuery selected.Composer.Text).IsNone)
+        Assert.Empty(ComposerBar.skillSuggestions "/skill missing" typing.Catalog.Knowledge)
+        Assert.Empty(ComposerBar.skillSuggestions "/skill review prompt" typing.Catalog.Knowledge)
         Assert.True((ComposerBar.skillQuery "/skills").IsNone)
         Assert.DoesNotContain(texts typing, fun text -> text.Contains("PRIVATE-BODY"))
         let externalThread = harness.Host.CreateThread("External", harness.Workspace, "external")
         let externalModel = fst (update (SelectThread externalThread) typing)
-        Assert.Empty(ComposerBar.skillSuggestions externalModel.Composer externalModel.Knowledge)
+        Assert.Empty(ComposerBar.skillSuggestions externalModel.Composer.Text externalModel.Catalog.Knowledge)
     }
 
 [<Fact>]
@@ -165,15 +166,15 @@ let reloadingKnowledgeUpdatesMetadataAndStaleSkillSelectionIsRejected () =
         let path = Path.Combine(directory, "SKILL.md")
         File.WriteAllText(path, "---\nname: review\ndescription: Before\n---\nBODY")
         harness.Host.CreateThread("Skills", harness.Workspace) |> ignore
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         File.WriteAllText(path, "---\nname: review\ndescription: After\n---\nBODY")
         let reloaded = click "重载 Customizations" opened
-        Assert.Equal("After", Assert.Single(reloaded.Knowledge.Value.Skills).Description)
+        Assert.Equal("After", Assert.Single(reloaded.Catalog.Knowledge.Value.Skills).Description)
         File.Delete path
-        let stale = fst (update (CustomizationAction(SettingsPage.UseSkill "workspace/review")) reloaded)
-        Assert.Contains("已不可用", stale.Status)
-        Assert.Equal("", stale.Composer)
-        Assert.True(stale.SettingsOpen)
+        let stale = fst (update (CustomizationAction(SettingsContract.UseSkill "workspace/review")) reloaded)
+        Assert.Contains("已不可用", feedbackMessage stale)
+        Assert.Equal("", stale.Composer.Text)
+        Assert.True(stale.Overlay.SettingsOpen)
     }
 
 [<Fact>]
@@ -188,26 +189,28 @@ let trustRequiresCurrentLaunchReviewAndSynchronizesWithAnotherClient () =
         let thread = harness.Host.CreateThread("Customizations", harness.Workspace)
         use otherClient = harness.Host.Subscribe()
         let initial, _ = init harness.Host harness.Workspace
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) initial)
-        let second = fst (update (OpenSettings SettingsPage.Customizations) (fst (init otherClient harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) initial)
+        let second = fst (update (OpenSettings SettingsContract.Customizations) (fst (init otherClient harness.Workspace)))
         let visible = texts opened
         Assert.Contains("desk · 工作区", visible)
         Assert.Contains(visible, fun text -> text.Contains("broken.json"))
         Assert.DoesNotContain(visible, fun text -> text.Contains("REVIEW-SECRET"))
         Assert.False((row opened).Trusted)
-        let blocked = fst (update (CustomizationAction(SettingsPage.TrustMcp(row opened, true))) opened)
-        Assert.Contains("请先查看", blocked.Status)
+        let blocked = fst (update (CustomizationAction(SettingsContract.TrustMcp(row opened, true))) opened)
+        Assert.Contains("请先查看", feedbackMessage blocked)
         Assert.False((row blocked).Trusted)
         let reviewed = click "查看启动定义 · desk" opened
-        Assert.Contains("REVIEW-SECRET", reviewed.CustomizationReview.Value.Preview)
+        Assert.Contains("REVIEW-SECRET", reviewed.Overlay.CustomizationReview.Value.Preview)
         File.WriteAllText(path, """{"command":"echo","args":["CHANGED-SECRET"]}""")
         let refreshed = fst (update Snapshot reviewed)
-        Assert.True(refreshed.CustomizationReview.IsNone)
-        let stale = fst (update (CustomizationAction(SettingsPage.TrustMcp(row reviewed, true))) refreshed)
+        Assert.True(refreshed.Overlay.CustomizationReview.IsNone)
+        let stale = fst (update (CustomizationAction(SettingsContract.TrustMcp(row reviewed, true))) refreshed)
         Assert.False((row stale).Trusted)
+        Assert.Equal(FeedbackState.Error, stale.Feedback.Last.Value.Tone)
+        Assert.True(stale.Feedback.Last.Value.Persistent)
         let trusted = click "信任此定义 · desk" (click "查看启动定义 · desk" refreshed)
         Assert.True((row trusted).Trusted)
-        Assert.True(trusted.CustomizationReview.IsNone)
+        Assert.True(trusted.Overlay.CustomizationReview.IsNone)
         let second = fst (update Snapshot second)
         Assert.True((row second).Trusted)
         let revoked = click "撤销信任 · desk" second
@@ -227,7 +230,7 @@ let switchesAndOverridePickerChangeHostStateAndExplainReadOnlyModes () =
         Directory.CreateDirectory directory |> ignore
         File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"echo"}""")
         let thread = harness.Host.CreateThread("Customizations", harness.Workspace)
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         let trusted = click "信任此定义 · desk" (click "查看启动定义 · desk" opened)
         let disabled = click "desk · 工作区，已开启" trusted
         Assert.False((row disabled).Enabled)
@@ -251,21 +254,21 @@ let switchesAndOverridePickerChangeHostStateAndExplainReadOnlyModes () =
         Assert.False((row ask).Effective)
         Assert.Contains(texts ask, fun text -> text.Contains("Turn 不会连接或调用 MCP"))
         let reloaded = click "重载 Customizations" ask
-        Assert.Contains("已重载", reloaded.Status)
+        Assert.Contains("已重载", feedbackMessage reloaded)
         let reviewed = click "查看启动定义 · desk" (click "撤销信任 · desk" reloaded)
-        Assert.True(reviewed.CustomizationReview.IsSome)
+        Assert.True(reviewed.Overlay.CustomizationReview.IsSome)
         let closed = fst (update CloseSettings reviewed)
-        Assert.True(closed.CustomizationReview.IsNone)
+        Assert.True(closed.Overlay.CustomizationReview.IsNone)
     }
 
 [<Fact>]
 let panelShowsEmptyAndExternalSupportBoundaries () =
     task {
         use harness = new Harness("janus-settings-customizations-empty-", ScriptedTurnEngine())
-        let empty = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let empty = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         Assert.Contains(texts empty, fun text -> text.Contains("选择一个对话"))
         harness.Host.CreateThread("External", harness.Workspace, "external") |> ignore
-        let externalModel = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let externalModel = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         let visible = texts externalModel
         Assert.Contains(visible, fun text -> text.Contains("向支持 HTTP 或 SSE 的 ACP Agent 转发"))
         Assert.Contains(visible, fun text -> text.Contains("HTTP / SSE 使用 transport 和 url"))
@@ -280,7 +283,7 @@ let mountedSourceSwitchUsesTheReloadedDefinitionHash () =
         let path = Path.Combine(directory, "desk.json")
         File.WriteAllText(path, """{"command":"echo","args":["before"]}""")
         harness.Host.CreateThread("Customizations", harness.Workspace) |> ignore
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         let messages = ResizeArray<Msg>()
         let previous = Dispatcher.UIThread.Invoke(Func<_>(fun () -> view opened messages.Add))
         let root = Dispatcher.UIThread.Invoke(Func<Control>(fun () -> VirtualDom.create previous))
@@ -295,8 +298,8 @@ let mountedSourceSwitchUsesTheReloadedDefinitionHash () =
                 |> Seq.find (fun button -> AutomationProperties.GetName(button) = "desk · 工作区，已开启")
             sourceSwitch.RaiseEvent(RoutedEventArgs(Button.ClickEvent)))
         let changed = fst (update (Assert.Single messages) refreshed)
-        Assert.False((row changed).Enabled, changed.Status)
-        Assert.DoesNotContain("设置失败", changed.Status)
+        Assert.False((row changed).Enabled, feedbackMessage changed)
+        Assert.DoesNotContain("设置失败", feedbackMessage changed)
     }
 
 [<Fact>]
@@ -307,7 +310,7 @@ let credentialPanelExposesReferencesAndCanForgetTheProtectedValue () =
         Directory.CreateDirectory directory |> ignore
         File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"echo","credentials":{"API_TOKEN":{"local":"account"}}}""")
         let thread = harness.Host.CreateThread("Credentials", harness.Workspace)
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         Assert.Contains(texts opened, fun text -> text.Contains("本机引用：account"))
         Assert.False((row opened).Credentials[0].Available)
         if OperatingSystem.IsWindows() then
@@ -319,7 +322,7 @@ let credentialPanelExposesReferencesAndCanForgetTheProtectedValue () =
             Assert.DoesNotContain(texts refreshed, fun text -> text.Contains("private-ui-credential"))
             let forgotten = click "移除本机凭据 · API_TOKEN" refreshed
             Assert.False((row forgotten).Credentials[0].Stored)
-            Assert.Contains("已移除", forgotten.Status)
+            Assert.Contains("已移除", feedbackMessage forgotten)
     }
 
 [<Fact>]
@@ -331,7 +334,7 @@ let passwordFormClearsInputOnSaveFailureAndCancelWithoutPuttingSecretInShellStat
         let path = Path.Combine(directory, "desk.json")
         File.WriteAllText(path, """{"command":"echo","credentials":{"API_TOKEN":{"local":"account"}}}""")
         let thread = harness.Host.CreateThread("Credentials", harness.Workspace)
-        let opened = fst (update (OpenSettings SettingsPage.Customizations) (fst (init harness.Host harness.Workspace)))
+        let opened = fst (update (OpenSettings SettingsContract.Customizations) (fst (init harness.Host harness.Workspace)))
         let mutable saved = 0
         let mutable closed = 0
         Dispatcher.UIThread.Invoke(fun () ->
@@ -365,5 +368,5 @@ let passwordFormClearsInputOnSaveFailureAndCancelWithoutPuttingSecretInShellStat
             password.Undo()
             Assert.Equal("", password.Text))
         Assert.DoesNotContain("form-private-credential", System.Text.Json.JsonSerializer.Serialize(Janus.Ahp.Codec.sessionToDto(harness.Host.Snapshot)))
-        Assert.True(opened.CustomizationReview.IsNone)
+        Assert.True(opened.Overlay.CustomizationReview.IsNone)
     }

@@ -11,8 +11,8 @@ let forkSource (session: Session) (thread: Thread) =
 let labelWithSource (thread: Thread) source =
     let baseLabel =
         match source with
-        | None -> thread.Title
-        | Some title -> thread.Title + " (fork of " + title + ")"
+        | None -> Strings.displayThreadTitle thread.Title
+        | Some title -> Strings.displayThreadTitle thread.Title + "（Fork 自 " + title + "）"
     let withMode = baseLabel + " — " + thread.Mode
     match thread.QueuedText with
     | [] -> withMode

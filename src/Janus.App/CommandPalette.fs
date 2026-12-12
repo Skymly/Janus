@@ -25,7 +25,7 @@ let view (p: Theme.Palette) query selectedIndex focus change move close run =
           Button.create [
               Button.horizontalAlignment HorizontalAlignment.Stretch
               Button.horizontalContentAlignment HorizontalAlignment.Stretch
-              Button.background (if active then p.Selected :> IBrush else Brushes.Transparent)
+              Button.classes [ if active then "nav-row-active" else "nav-row" ]
               Button.padding (Thickness(10., 5.))
               Button.onClick (fun _ -> run item.Id)
               if active then
@@ -70,7 +70,7 @@ let view (p: Theme.Palette) query selectedIndex focus change move close run =
             Border.borderBrush p.LineStrong
             Border.borderThickness 1.
             Border.cornerRadius Theme.cardRadius
-            Border.boxShadow p.Elevation
+            Border.classes [ "shadow-overlay" ]
             Border.padding 10.
             Border.onPointerPressed (fun e -> e.Handled <- true)
             Border.child (Grid.create [
@@ -79,8 +79,9 @@ let view (p: Theme.Palette) query selectedIndex focus change move close run =
                 Grid.children [
                     DockPanel.create [
                         DockPanel.children [
-                            Icons.view Icons.search p.Muted |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(4., 0., 9., 0.)) ]
+                            Icons.viewSemantic Icons.search p.Muted |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(4., 0., 9., 0.)) ]
                             TextBox.create [
+                                TextBox.classes [ "field-input" ]
                                 focus
                                 TextBox.placeHolderText "搜索命令或快捷键…"
                                 TextBox.text query

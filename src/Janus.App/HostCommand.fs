@@ -5,11 +5,11 @@ open Janus.Host
 
 let private finish ok (error: string | null) okStatus failStatus =
     if ok then
-        true, okStatus
+        true, Strings.hostStatus okStatus
     else
         match error with
-        | null -> false, failStatus
-        | message -> false, message
+        | null -> false, Strings.hostStatus failStatus
+        | message -> false, Strings.hostStatus message
 
 let setTitle (client: IAhpClient) threadId title =
     let mutable error: string | null = null

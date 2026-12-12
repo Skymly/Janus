@@ -38,7 +38,10 @@ type State =
       BottomOpen: bool
       RailWidth: float
       WorkspaceWidth: float
-      WorkspaceTab: WorkspaceTab }
+      WorkspaceTab: WorkspaceTab
+      WindowWidth: float
+      CompactRailOpen: bool
+      ConsoleHeight: float }
 
 let defaults =
     { RailOpen = true
@@ -46,7 +49,10 @@ let defaults =
       BottomOpen = false
       RailWidth = defaultRailWidth
       WorkspaceWidth = defaultWorkspaceWidth
-      WorkspaceTab = Home }
+      WorkspaceTab = Home
+      WindowWidth = 1280.
+      CompactRailOpen = false
+      ConsoleHeight = 210. }
 
 let toggleRail (state: State) =
     { state with RailOpen = not state.RailOpen }
@@ -93,8 +99,6 @@ let headerLine (shown: Header) modeLabel =
     if shown.Empty then ""
     else modeShell + " · " + modeLabel + " · " + shown.Workspace
 
-let railGesture = KeyGesture(Key.B, KeyModifiers.Control)
-let workspaceGesture = KeyGesture(Key.B, KeyModifiers.Control ||| KeyModifiers.Alt)
 
 let private has (flag: KeyModifiers) (modifiers: KeyModifiers) =
     modifiers &&& flag = flag

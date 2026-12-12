@@ -83,5 +83,5 @@ let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
           McpBindings = []
           ForgottenKinds = [] }
     let session = { Session.empty with Threads = [ orphan ] }
-    Assert.Equal("Alpha (fork of missing) — coding", threadLabel session orphan)
+    Assert.Equal("Alpha（Fork 自 missing） — coding", threadLabel session orphan)
     Assert.Equal("Alpha", orphan.Title)

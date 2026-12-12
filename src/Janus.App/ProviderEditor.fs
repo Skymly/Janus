@@ -17,84 +17,84 @@ open Janus.Runtime
 
 let canonicalThinkingLevels = [| "none"; "minimal"; "low"; "medium"; "high"; "xhigh"; "max" |]
 
-let text (p: Theme.Palette) size value =
-    TextBlock(Text = value, FontSize = size, Foreground = p.Text, TextWrapping = TextWrapping.Wrap)
+let text size value =
+    Design.Controls.bindTextTone (TextBlock(Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap)) "TextPrimary"
 
-let hint (p: Theme.Palette) value =
-    TextBlock(Text = value, FontSize = 12., Foreground = p.Muted, TextWrapping = TextWrapping.Wrap)
+let hint value =
+    Design.Controls.bindTextTone (TextBlock(Text = value, FontSize = 12., TextWrapping = TextWrapping.Wrap)) "TextMuted"
 
 let button label action =
     let control = Button(Content = label, Padding = Thickness(12., 7.))
-    control.Classes.Add "subtle"
+    control.Classes.Add "btn-subtle"
     control.Click.Add(fun _ -> action ())
     control
 
-let section (p: Theme.Palette) label =
-    let heading = text p 15. label
+let section label =
+    let heading = text 15. label
     heading.FontWeight <- FontWeight.SemiBold
     heading.Margin <- Thickness(0., 8., 0., 0.)
     heading
 
-let panel (p: Theme.Palette) padding (child: Control) =
-    Border(
-        Child = child,
-        Padding = Thickness(padding),
-        Background = p.Card,
-        BorderBrush = p.Line,
-        BorderThickness = Thickness(1.),
-        CornerRadius = CornerRadius Theme.cardRadius
-    )
+let panel padding (child: Control) =
+    let border =
+        Border(
+            Child = child,
+            Padding = Thickness(padding),
+            BorderThickness = Thickness(1.),
+            CornerRadius = CornerRadius Theme.cardRadius
+        )
+    Design.Controls.bindBrush border Border.BackgroundProperty "SurfaceRaised" |> ignore
+    Design.Controls.bindBrush border Border.BorderBrushProperty "BorderSubtle" |> ignore
+    border
 
 let horizontal () =
     StackPanel(Orientation = Orientation.Horizontal, Spacing = 8.)
 
-let window (p: Theme.Palette) title width height =
-    Window(
-        Title = title,
-        Width = width,
-        Height = height,
-        MinWidth = 680.,
-        MinHeight = 480.,
-        Background = p.Background,
-        FontFamily = Theme.ui,
-        WindowStartupLocation = WindowStartupLocation.CenterOwner
-    )
+let window title width height =
+    let window =
+        Window(
+            Title = title,
+            Width = width,
+            Height = height,
+            MinWidth = 680.,
+            MinHeight = 480.,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        )
+    Design.Controls.bindBrush window Window.BackgroundProperty "CanvasBg" |> ignore
+    Design.Controls.bindResource window Window.FontFamilyProperty "JanusUiFont" |> ignore
+    window
 
-let badge (p: Theme.Palette) (badgeText: string) (badgeHex: string) =
-    let accentColor =
-        try
-            Color.Parse badgeHex
-        with _ ->
-            p.Accent.Color
-    let bg = SolidColorBrush(Color.FromArgb(38uy, accentColor.R, accentColor.G, accentColor.B))
-    let fg = SolidColorBrush(accentColor)
+let badge (badgeText: string) =
     let label =
         TextBlock(
             Text = badgeText,
             FontSize = 11.5,
             FontWeight = FontWeight.Bold,
-            Foreground = fg,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         )
-    Border(
-        Width = 34.,
-        Height = 34.,
-        CornerRadius = CornerRadius(8.),
-        Background = bg,
-        BorderBrush = SolidColorBrush(Color.FromArgb(88uy, accentColor.R, accentColor.G, accentColor.B)),
-        BorderThickness = Thickness(1.),
-        Child = label
-    )
+    Design.Controls.bindTextTone label "Accent" |> ignore
+    let border =
+        Border(
+            Width = 34.,
+            Height = 34.,
+            CornerRadius = CornerRadius(8.),
+            BorderThickness = Thickness(1.),
+            Child = label
+        )
+    Design.Controls.bindBrush border Border.BackgroundProperty "AccentSoft" |> ignore
+    Design.Controls.bindBrush border Border.BorderBrushProperty "Accent" |> ignore
+    border
 
 let private entry label placeholder (value: string | null) =
     let box = TextBox(Text = value, PlaceholderText = placeholder, MinHeight = 32.)
+    box.Classes.Add "field-input"
     AutomationProperties.SetName(box, label)
     box
 
-let private field p label (control: Control) =
+let private field label (control: Control) =
     let stack = StackPanel(Spacing = 5.)
-    stack.Children.Add(text p 12. label)
+    stack.Children.Add(text 12. label)
     stack.Children.Add control
     stack
 
@@ -431,17 +431,16 @@ let showModelPicker
     (configuredIds: string list)
     (presetModels: ProviderPresets.PresetModel list)
     (providerId: string) =
-    let p = Theme.current ()
     let dialog = Window(
         Title = "选择模型",
         Width = 660.,
         Height = 580.,
         MinWidth = 540.,
         MinHeight = 440.,
-        Background = p.Background,
-        FontFamily = Theme.ui,
         WindowStartupLocation = WindowStartupLocation.CenterOwner
     )
+    Design.Controls.bindBrush dialog Window.BackgroundProperty "CanvasBg" |> ignore
+    Design.Controls.bindResource dialog Window.FontFamilyProperty "JanusUiFont" |> ignore
     let cts = new CancellationTokenSource()
     let token = cts.Token
     dialog.Closed.Add(fun _ ->
@@ -451,21 +450,24 @@ let showModelPicker
     let mutable fetched = initialFetched
     let checkedSet = HashSet<string>(configuredIds |> Seq.map clean |> Seq.filter (fun s -> s <> ""), StringComparer.OrdinalIgnoreCase)
 
-    let titleText = text p 19. "选择模型"
+    let titleText = text 19. "选择模型"
     titleText.FontWeight <- FontWeight.SemiBold
-    let subtitle = hint p "勾选要在当前供应商启用的模型；取消勾选将从列表中移除。"
+    let subtitle = hint "勾选要在当前供应商启用的模型；取消勾选将从列表中移除。"
     let refreshBtn = Button(Content = "刷新列表", Padding = Thickness(10., 5.))
+    refreshBtn.Classes.Add "btn-subtle"
     AutomationProperties.SetName(refreshBtn, "刷新远端模型列表")
 
     let searchBox = entry "搜索模型" "搜索模型 ID 或显示名称…" ""
     let selectAllBtn = Button(Content = "全选", Padding = Thickness(10., 5.))
+    selectAllBtn.Classes.Add "btn-subtle"
     let selectNoneBtn = Button(Content = "全不选", Padding = Thickness(10., 5.))
+    selectNoneBtn.Classes.Add "btn-subtle"
     let onlySelected = CheckBox(Content = "仅看已选")
-    let statusLabel = hint p ""
-    let countLabel = hint p ""
+    let statusLabel = hint ""
+    let countLabel = hint ""
     let listStack = StackPanel(Spacing = 0.)
     let applyBtn = Button(Content = "应用", Padding = Thickness(16., 7.))
-    applyBtn.Classes.Add "evergreen"
+    applyBtn.Classes.Add "btn-primary"
     let cancelBtn = button "取消" (fun () -> dialog.Close(None))
 
     let mutable visibleIds: string list = []
@@ -504,8 +506,11 @@ let showModelPicker
         selectNoneBtn.IsEnabled <- not visibleIds.IsEmpty
 
         let addSectionHeader labelText =
-            let lbl = TextBlock(Text = labelText, FontSize = 11.5, FontWeight = FontWeight.SemiBold, Foreground = p.TextSecondary)
-            let hdr = Border(Background = p.SurfaceAlt, BorderBrush = p.Line, BorderThickness = Thickness(0., 0., 0., 1.), Padding = Thickness(12., 6.), Child = lbl)
+            let lbl = TextBlock(Text = labelText, FontSize = 11.5, FontWeight = FontWeight.SemiBold)
+            Design.Controls.bindTextTone lbl "TextSecondary" |> ignore
+            let hdr = Border(BorderThickness = Thickness(0., 0., 0., 1.), Padding = Thickness(12., 6.), Child = lbl)
+            Design.Controls.bindBrush hdr Border.BackgroundProperty "SurfaceHover" |> ignore
+            Design.Controls.bindBrush hdr Border.BorderBrushProperty "BorderSubtle" |> ignore
             listStack.Children.Add hdr
 
         let addRow (id: string) (displayName: string | null) (tags: string) (isFirst: bool) =
@@ -519,13 +524,18 @@ let showModelPicker
             AutomationProperties.SetName(cb, id)
             let rowGrid = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"), ColumnSpacing = 12., HorizontalAlignment = HorizontalAlignment.Stretch)
             let left = StackPanel(Orientation = Orientation.Horizontal, Spacing = 8.)
-            left.Children.Add(TextBlock(Text = id, FontSize = 13., Foreground = p.Text, VerticalAlignment = VerticalAlignment.Center))
+            let idLabel = TextBlock(Text = id, FontSize = 13., VerticalAlignment = VerticalAlignment.Center)
+            Design.Controls.bindTextTone idLabel "TextPrimary" |> ignore
+            left.Children.Add idLabel
             let cleanedName = clean displayName
             if cleanedName <> "" && not (String.Equals(cleanedName, id, StringComparison.OrdinalIgnoreCase)) then
-                left.Children.Add(TextBlock(Text = cleanedName, FontSize = 12., Foreground = p.Muted, VerticalAlignment = VerticalAlignment.Center))
+                let nameLabel = TextBlock(Text = cleanedName, FontSize = 12., VerticalAlignment = VerticalAlignment.Center)
+                Design.Controls.bindTextTone nameLabel "TextMuted" |> ignore
+                left.Children.Add nameLabel
             rowGrid.Children.Add left
             if tags <> "" then
-                let tagLbl = TextBlock(Text = tags, FontSize = 11.5, Foreground = p.Muted, VerticalAlignment = VerticalAlignment.Center)
+                let tagLbl = TextBlock(Text = tags, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center)
+                Design.Controls.bindTextTone tagLbl "TextMuted" |> ignore
                 Grid.SetColumn(tagLbl, 1)
                 rowGrid.Children.Add tagLbl
             cb.Content <- rowGrid
@@ -536,17 +546,17 @@ let showModelPicker
             let rowBorder =
                 Border(
                     Padding = Thickness(10., 7.),
-                    BorderBrush = p.Line,
                     BorderThickness = (if isFirst then Thickness(0.) else Thickness(0., 1., 0., 0.)),
                     Child = cb
                 )
+            Design.Controls.bindBrush rowBorder Border.BorderBrushProperty "BorderHairline" |> ignore
             listStack.Children.Add rowBorder
 
         if visibleIds.IsEmpty then
             let emptyMsg =
                 if fetched.Length = 0 then "未拉取到可用对话模型，可点击右上角「刷新列表」。"
                 else "没有匹配的模型。"
-            let lbl = hint p emptyMsg
+            let lbl = hint emptyMsg
             lbl.Margin <- Thickness(16.)
             listStack.Children.Add lbl
         else
@@ -577,7 +587,7 @@ let showModelPicker
         if refreshBtn.IsEnabled then
             refreshBtn.IsEnabled <- false
             statusLabel.IsVisible <- true
-            statusLabel.Foreground <- p.Muted
+            Design.Controls.bindTextTone statusLabel "TextMuted" |> ignore
             statusLabel.Text <- "正在从供应商刷新模型列表…"
             task {
                 try
@@ -586,12 +596,12 @@ let showModelPicker
                         if result.Ok then
                             fetched <- result.Models |> Seq.toArray
                             statusLabel.IsVisible <- true
-                            statusLabel.Foreground <- p.TextSecondary
+                            Design.Controls.bindTextTone statusLabel "TextSecondary" |> ignore
                             statusLabel.Text <- result.Message
                             renderList ()
                         else
                             statusLabel.IsVisible <- true
-                            statusLabel.Foreground <- p.Danger
+                            Design.Controls.bindTextTone statusLabel "Danger" |> ignore
                             statusLabel.Text <- result.Message
                 finally
                     if not token.IsCancellationRequested then refreshBtn.IsEnabled <- true
@@ -627,13 +637,13 @@ let showModelPicker
 
     let listFrame =
         Border(
-            Background = p.Card,
-            BorderBrush = p.Line,
             BorderThickness = Thickness(1.),
             CornerRadius = CornerRadius(8.),
             Child = ScrollViewer(Content = listStack, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled)
         )
 
+    Design.Controls.bindBrush listFrame Border.BackgroundProperty "SurfaceRaised" |> ignore
+    Design.Controls.bindBrush listFrame Border.BorderBrushProperty "BorderSubtle" |> ignore
     let footer = StackPanel(Orientation = Orientation.Horizontal, Spacing = 8., HorizontalAlignment = HorizontalAlignment.Right, Margin = Thickness(0., 12., 0., 0.))
     footer.Children.Add cancelBtn
     footer.Children.Add applyBtn
@@ -650,13 +660,14 @@ let showModelPicker
     dialog.Opened.Add(fun _ -> Dispatcher.UIThread.Post(fun () -> searchBox.Focus() |> ignore))
     dialog.ShowDialog<(ProviderModel array * Set<string>) option>(owner)
 
-let private attachReasoningFlyout (p: Theme.Palette) (row: ModelRow) (onChanged: unit -> unit) =
+let private attachReasoningFlyout (row: ModelRow) (onChanged: unit -> unit) =
     let btn = row.ThinkingButton
     let flyout = Flyout()
     let body = StackPanel(Spacing = 8., MinWidth = 220., Margin = Thickness(4.))
     let checkPanel = StackPanel(Spacing = 4.)
     let defaultCombo = ComboBox(HorizontalAlignment = HorizontalAlignment.Stretch)
     let clearBtn = Button(Content = "清空（未设置）", Padding = Thickness(8., 4.), HorizontalAlignment = HorizontalAlignment.Left)
+    clearBtn.Classes.Add "btn-subtle"
 
     let mutable syncing = false
     let syncFlyout () =
@@ -694,9 +705,9 @@ let private attachReasoningFlyout (p: Theme.Palette) (row: ModelRow) (onChanged:
         syncFlyout ()
         onChanged ())
 
-    body.Children.Add(text p 12. "支持的思考等级")
+    body.Children.Add(text 12. "支持的思考等级")
     body.Children.Add checkPanel
-    body.Children.Add(text p 12. "默认思考等级")
+    body.Children.Add(text 12. "默认思考等级")
     body.Children.Add defaultCombo
     body.Children.Add clearBtn
     flyout.Content <- body
@@ -711,7 +722,6 @@ let buildFormView
     (openedFromGallery: bool)
     (callbacks: FormCallbacks)
     (registerCleanup: (unit -> unit) -> unit) =
-    let p = Theme.current ()
     let cancellation = new CancellationTokenSource()
     let token = cancellation.Token
     registerCleanup (fun () ->
@@ -786,10 +796,10 @@ let buildFormView
     let envBox = entry "密钥环境变量" "例如 COMPANY_API_KEY" originalEnv
     envBox.IsReadOnly <- isBuiltIn
 
-    let keyState = hint p ""
-    let status = hint p ""
+    let keyState = hint ""
+    let status = hint ""
     let report failed (value: string | null) =
-        status.Foreground <- if failed then p.Danger else p.TextSecondary
+        Design.Controls.bindTextTone status (if failed then "Danger" else "TextSecondary") |> ignore
         status.Text <- value
 
     let modelRowsPanel = StackPanel(Spacing = 7.)
@@ -880,6 +890,7 @@ let buildFormView
         let nameInput = entry "菜单显示名称" "留空使用模型 ID" (match model with Some m -> m.Name | None -> null)
         let ctxInput = entry "上下文窗口" "自动" (configuredContext capabilities)
         let thinkingBtn = Button(HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, MinHeight = 32., Padding = Thickness(10., 5.))
+        thinkingBtn.Classes.Add "btn-subtle"
         AutomationProperties.SetName(thinkingBtn, "思考等级")
         let upBtn = Button(Content = Icons.native Icons.up, Padding = Thickness(6., 5.), MinWidth = 28.)
         AutomationProperties.SetName(upBtn, "上移")
@@ -887,6 +898,7 @@ let buildFormView
         AutomationProperties.SetName(downBtn, "下移")
         let removeBtn = Button(Content = Icons.native Icons.close, Padding = Thickness(7., 5.), MinWidth = 28.)
         for button, name in [ upBtn, "上移"; downBtn, "下移"; removeBtn, "移除" ] do
+            button.Classes.Add "btn-icon"
             AutomationProperties.SetName(button, name)
             ToolTip.SetTip(button, name)
         AutomationProperties.SetName(removeBtn, "移除模型")
@@ -905,7 +917,7 @@ let buildFormView
               RequiresReplay = false
               Capabilities = capabilities }
 
-        attachReasoningFlyout p row (fun () -> refreshRowThinking row)
+        attachReasoningFlyout row (fun () -> refreshRowThinking row)
 
         removeBtn.Click.Add(fun _ ->
             rows.Remove row |> ignore
@@ -1066,16 +1078,19 @@ let buildFormView
 
     let mutable fetchedModels: ProviderModel array = [||]
     let fetchBtn = Button(Content = "获取模型列表", Padding = Thickness(12., 7.))
+    fetchBtn.Classes.Add "btn-subtle"
     let refreshModelsBtn = Button(Content = "刷新", Padding = Thickness(10., 7.), IsVisible = false)
+    refreshModelsBtn.Classes.Add "btn-subtle"
     let addManualBtn = button "+ 手动添加" (fun () -> (addRow None).Id.Focus() |> ignore)
     let loadPresetModelsBtn = Button(Content = "恢复预设模型", Padding = Thickness(10., 7.))
+    loadPresetModelsBtn.Classes.Add "btn-subtle"
     loadPresetModelsBtn.IsVisible <-
         activeVariant |> Option.exists (fun v -> not v.Models.IsEmpty)
 
     let mutable busy = false
     let body = StackPanel(Spacing = 12., Margin = Thickness(0., 0., 12., 0.))
     let saveBtn = Button(Content = (if editing then "保存" else "添加"), Padding = Thickness(18., 7.))
-    saveBtn.Classes.Add "evergreen"
+    saveBtn.Classes.Add "btn-primary"
     let setBusy value =
         busy <- value
         body.IsEnabled <- not value
@@ -1189,12 +1204,12 @@ let buildFormView
         match presetOpt with
         | Some preset ->
             let header = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12.)
-            let iconControl = badge p preset.BadgeText preset.BadgeHex
+            let iconControl = badge preset.BadgeText
             let info = StackPanel(Spacing = 2., VerticalAlignment = VerticalAlignment.Center)
-            let titleText = text p 14. preset.Name
+            let titleText = text 14. preset.Name
             titleText.FontWeight <- FontWeight.SemiBold
             info.Children.Add titleText
-            if preset.Domain <> "" then info.Children.Add(hint p preset.Domain)
+            if preset.Domain <> "" then info.Children.Add(hint preset.Domain)
             Grid.SetColumn(info, 1)
             header.Children.Add iconControl
             header.Children.Add info
@@ -1218,19 +1233,19 @@ let buildFormView
             let barStack = StackPanel(Spacing = 10.)
             barStack.Children.Add header
             match activeVariant with
-            | Some v when v.HelperNote <> "" -> barStack.Children.Add(hint p v.HelperNote)
+            | Some v when v.HelperNote <> "" -> barStack.Children.Add(hint v.HelperNote)
             | _ -> ()
 
             if preset.Variants.Length > 1 && originalOpt.IsNone then
                 let verRow = horizontal ()
                 verRow.VerticalAlignment <- VerticalAlignment.Center
-                let verLabel = hint p "版本："
+                let verLabel = hint "版本："
                 verLabel.VerticalAlignment <- VerticalAlignment.Center
                 verRow.Children.Add verLabel
                 for v in preset.Variants do
                     let isSelected = activeVariant |> Option.exists (fun a -> a.Key = v.Key)
                     let pill = Button(Content = v.Label, Padding = Thickness(10., 5.))
-                    if isSelected then pill.Classes.Add "evergreen"
+                    pill.Classes.Add(if isSelected then "nav-row-active" else "nav-row")
                     pill.Click.Add(fun _ ->
                         if not isSelected then
                             let unshadowedPilot =
@@ -1279,21 +1294,21 @@ let buildFormView
                                     buildPresetBar ())
                     verRow.Children.Add pill
                 barStack.Children.Add verRow
-            presetBarHost.Children.Add(panel p 12. barStack)
+            presetBarHost.Children.Add(panel 12. barStack)
         | None when originalOpt.IsNone ->
             let bar = Grid(ColumnDefinitions = ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12.)
-            bar.Children.Add(badge p "CU" "#475569")
+            bar.Children.Add(badge "CU")
             let info = StackPanel(Spacing = 2., VerticalAlignment = VerticalAlignment.Center)
-            let lbl = text p 14. "自定义配置"
+            let lbl = text 14. "自定义配置"
             lbl.FontWeight <- FontWeight.SemiBold
             info.Children.Add lbl
-            info.Children.Add(hint p "手动填写 OpenAI 兼容 API 地址、密钥与模型列表。")
+            info.Children.Add(hint "手动填写 OpenAI 兼容 API 地址、密钥与模型列表。")
             Grid.SetColumn(info, 1)
             bar.Children.Add info
             let sw = button "更换预设" callbacks.OnSwitchPreset
             Grid.SetColumn(sw, 2)
             bar.Children.Add sw
-            presetBarHost.Children.Add(panel p 12. bar)
+            presetBarHost.Children.Add(panel 12. bar)
         | None -> ()
 
     buildPresetBar ()
@@ -1514,8 +1529,8 @@ let buildFormView
 
     // Layout assembly (CC-Switch style)
     let identityGrid = Grid(ColumnDefinitions = ColumnDefinitions("*,*"), ColumnSpacing = 12.)
-    addColumn identityGrid 0 (field p (if isBuiltIn then "名称" else "名称 *") nameBox)
-    addColumn identityGrid 1 (field p (if isBuiltIn then "官网链接" else "备注（可选）") (if isBuiltIn then websiteBox else notesBox))
+    addColumn identityGrid 0 (field (if isBuiltIn then "名称" else "名称 *") nameBox)
+    addColumn identityGrid 1 (field (if isBuiltIn then "官网链接" else "备注（可选）") (if isBuiltIn then websiteBox else notesBox))
 
     let apiKeyActions = horizontal ()
     apiKeyActions.Children.Add getKeyLink
@@ -1532,7 +1547,7 @@ let buildFormView
     endpointRow.Children.Add endpointActions
 
     let modelHeaderBar = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"), ColumnSpacing = 12.)
-    let modelHeading = section p "模型列表"
+    let modelHeading = section "模型列表"
     modelHeading.Margin <- Thickness(0.)
     modelHeaderBar.Children.Add modelHeading
     let modelActions = horizontal ()
@@ -1545,31 +1560,31 @@ let buildFormView
 
     let modelHeaders = modelGrid ()
     [ "菜单显示名"; "实际请求模型"; "上下文窗口"; "思考等级"; "操作" ]
-    |> List.iteri (fun idx lbl -> addColumn modelHeaders idx (hint p lbl))
+    |> List.iteri (fun idx lbl -> addColumn modelHeaders idx (hint lbl))
 
     let advancedLayout = StackPanel(Spacing = 10., Margin = Thickness(0., 8., 0., 0.))
     if not isBuiltIn then
-        advancedLayout.Children.Add(field p "官网链接（可选）" websiteBox)
-        advancedLayout.Children.Add(field p "提供商 ID" idBox)
-        advancedLayout.Children.Add(field p "密钥环境变量（可选，逗号分隔）" envBox)
+        advancedLayout.Children.Add(field "官网链接（可选）" websiteBox)
+        advancedLayout.Children.Add(field "提供商 ID" idBox)
+        advancedLayout.Children.Add(field "密钥环境变量（可选，逗号分隔）" envBox)
         advancedLayout.Children.Add usageEditor.Control
     let advancedExpander = Expander(Header = "高级选项", Content = advancedLayout, HorizontalAlignment = HorizontalAlignment.Stretch)
     advancedExpander.IsVisible <- not isBuiltIn
 
     [ presetBarHost :> Control
-      section p "基本信息"
+      section "基本信息"
       identityGrid
-      section p "凭证与端点"
-      field p "API Key" apiKeyBox
+      section "凭证与端点"
+      field "API Key" apiKeyBox
       clearKey
       keyState
       apiKeyActions
-      field p (if isBuiltIn then "API 请求地址（内置固定）" else "API 请求地址 *") endpointRow
+      field (if isBuiltIn then "API 请求地址（内置固定）" else "API 请求地址 *") endpointRow
       modelHeaderBar
-      hint p "点击「获取模型列表」拉取并多选可用模型；可调整每行的显示名、上下文窗口与思考等级。"
+      hint "点击「获取模型列表」拉取并多选可用模型；可调整每行的显示名、上下文窗口与思考等级。"
       modelHeaders
       modelRowsPanel
-      field p "默认使用模型" defaultModelCombo
+      field "默认使用模型" defaultModelCombo
       advancedExpander ]
     |> List.iter body.Children.Add
 
@@ -1579,7 +1594,7 @@ let buildFormView
         if isBuiltIn then sprintf "配置 %s" initialName
         elif originalOpt.IsSome then sprintf "编辑 %s" initialName
         else "添加模型提供商"
-    let heading = text p 21. headingText
+    let heading = text 21. headingText
     heading.FontWeight <- FontWeight.SemiBold
     heading.VerticalAlignment <- VerticalAlignment.Center
     topBar.Children.Add backBtn

@@ -9,6 +9,7 @@ open Microsoft.Extensions.AI
 open Xunit
 open Janus.Ahp
 open Janus.App.Shell
+open Janus.App.ShellModel
 open Janus.App.ThreadLabel
 open Janus.App.TurnRow
 open Janus.App.Tests.WalkthroughHarness
@@ -36,9 +37,9 @@ let elmishShellWalksFakeRuntime () =
         model <- fst (update NewThread model)
         Assert.True(model.SelectedThreadId.IsSome)
 
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
 
         let threadId = Option.get model.SelectedThreadId
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
@@ -69,15 +70,15 @@ let sendDuringTurnSteersSameTurn () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "在 README 末尾加一行 janus-0.2。" }
+        model <- { model with Composer.Text = "在 README 末尾加一行 janus-0.2。" }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
 
-        model <- { model with Composer = "改 CHANGELOG，不要动 README" }
+        model <- { model with Composer.Text = "改 CHANGELOG，不要动 README" }
         model <- fst (update Send model)
-        Assert.Equal("Steered.", model.Status)
-        Assert.Equal("", model.Composer)
+        Assert.Equal("已追加到当前轮次", feedbackMessage model)
+        Assert.Equal("", model.Composer.Text)
 
         let thread = requireThread threadId host
         Assert.Equal(1, thread.Turns.Length)
@@ -101,13 +102,13 @@ let cancelAbortsTurnAndSendWorksAgain () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "在 README 末尾加一行 janus-0.2。" }
+        model <- { model with Composer.Text = "在 README 末尾加一行 janus-0.2。" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         let approvalId = pendingId "Write" threadId host
 
         model <- fst (update (Cancel threadId) model)
-        Assert.Equal("Turn interrupted.", model.Status)
+        Assert.Equal("已中断当前轮次", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
@@ -116,12 +117,12 @@ let cancelAbortsTurnAndSendWorksAgain () =
         view model ignore |> ignore
 
         model <- fst (update (Approve(threadId, approvalId, true)) model)
-        Assert.Equal("discard approval " + approvalId, model.Status)
+        Assert.Equal("已丢弃过期审批 " + approvalId + "。", feedbackMessage model)
         Assert.Contains(approvalId, host.DiscardedApprovals)
 
-        model <- { model with Composer = "再开一轮" }
+        model <- { model with Composer.Text = "再开一轮" }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         Assert.Equal(2, (requireThread threadId host).Turns.Length)
         view model ignore |> ignore
@@ -140,11 +141,11 @@ let acceptForThreadGrantsWriteOnSameThread () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         model <- fst (update (AcceptForThread(threadId, pendingId "Write" threadId host)) model)
-        Assert.Equal("Approval sent.", model.Status)
+        Assert.Equal("审批已提交", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
@@ -154,7 +155,7 @@ let acceptForThreadGrantsWriteOnSameThread () =
             |> List.ofSeq
         Assert.Equal<string list>([ "WriteFile" ], granted)
 
-        model <- { model with Composer = "write again" }
+        model <- { model with Composer.Text = "write again" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             hasPending "RunCommand" threadId host || isNull (host.FindActiveTurn threadId))
@@ -177,7 +178,7 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 let mutable model, _ = init host harness.Workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+                model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- fst (update (AcceptForThread(threadId, pendingId "Write" threadId host)) model)
@@ -186,7 +187,7 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
                 Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.live (requireThread threadId host))
 
-                model <- { model with Composer = "write again" }
+                model <- { model with Composer.Text = "write again" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
                     hasPending "RunCommand" threadId host || isNull (host.FindActiveTurn threadId))
@@ -195,12 +196,12 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
                 model <- fst (update ForgetGrant model)
-                Assert.Equal("Grant forgotten.", model.Status)
+                Assert.Equal("已清除授权", feedbackMessage model)
                 Assert.Empty(ThreadGrants.live (requireThread threadId host))
                 use other = host.Subscribe()
                 Assert.Empty(ThreadGrants.live (requireThread threadId other))
 
-                model <- { model with Composer = "write after forget" }
+                model <- { model with Composer.Text = "write after forget" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 Assert.True(hasPending "Write" threadId host)
@@ -249,20 +250,20 @@ let newThreadUsesTitleBoxAndKeepsItAfterFirstTurn () =
                 let host = harness.Host
                 data <- harness.Root
                 let mutable model, _ = init host harness.Workspace
-                model <- { model with TitleDraft = "janus-0.52" }
+                model <- { model with RailUi.TitleDraft = "janus-0.52" }
                 model <- fst (update NewThread model)
                 namedId <- Option.get model.SelectedThreadId
                 Assert.Equal("janus-0.52", (requireThread namedId host).Title)
-                Assert.Equal("janus-0.52", model.TitleDraft)
+                Assert.Equal("janus-0.52", model.RailUi.TitleDraft)
                 use other = host.Subscribe()
                 Assert.Equal("janus-0.52", (requireThread namedId other).Title)
 
-                model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+                model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
                 model <- fst (update Send model)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) namedId host (fun () -> isNull (host.FindActiveTurn namedId))
                 Assert.Equal("janus-0.52", (requireThread namedId host).Title)
 
-                model <- { model with TitleDraft = "" }
+                model <- { model with RailUi.TitleDraft = "" }
                 model <- fst (update NewThread model)
                 let blankId = Option.get model.SelectedThreadId
                 Assert.Equal("Thread", (requireThread blankId host).Title)
@@ -283,7 +284,7 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         model <- fst (update NewThread model)
         let sourceId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" sourceId host)
         model <- fst (update (Approve(sourceId, pendingId "Write" sourceId host, true)) model)
@@ -294,7 +295,7 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         let completedTurn = (requireThread sourceId host).Turns.Head
         let sourcePrefix = userTexts completedTurn
         model <- fst (update (Fork(sourceId, completedTurn.Id)) model)
-        Assert.Equal("Thread forked.", model.Status)
+        Assert.Equal("已创建 Fork", feedbackMessage model)
         let forkedId = Option.get model.SelectedThreadId
         Assert.NotEqual<string>(sourceId, forkedId)
 
@@ -302,15 +303,15 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         let forked = requireThread forkedId host
         Assert.Equal(sourceId, forked.ForkedFrom.Value)
         Assert.Equal(source.Title, forked.Title)
-        Assert.DoesNotContain("fork of", threadLabel host.Snapshot source)
-        Assert.Contains("fork of", threadLabel host.Snapshot forked)
+        Assert.DoesNotContain("Fork 自", threadLabel host.Snapshot source)
+        Assert.Contains("Fork 自", threadLabel host.Snapshot forked)
         Assert.NotEqual<string>(threadLabel host.Snapshot source, threadLabel host.Snapshot forked)
         view model ignore |> ignore
         Assert.Equal(1, forked.Turns.Length)
         Assert.Equal<string list>(sourcePrefix, userTexts forked.Turns.Head)
         Assert.Equal(1, source.Turns.Length)
 
-        model <- { model with Composer = "only on the forked thread" }
+        model <- { model with Composer.Text = "only on the forked thread" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" forkedId host)
         model <- fst (update (Approve(forkedId, pendingId "Write" forkedId host, true)) model)
@@ -342,7 +343,7 @@ let rollbackLatestTurnSurvivesReload () =
                 model <- fst (update NewThread model)
                 let threadId = Option.get model.SelectedThreadId
 
-                model <- { model with Composer = "first turn" }
+                model <- { model with Composer.Text = "first turn" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
@@ -350,7 +351,7 @@ let rollbackLatestTurnSurvivesReload () =
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
-                model <- { model with Composer = "second turn that we cancel" }
+                model <- { model with Composer.Text = "second turn that we cancel" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- fst (update (Cancel threadId) model)
@@ -359,7 +360,7 @@ let rollbackLatestTurnSurvivesReload () =
                     thread.Turns.Length = 2 && thread.Turns[1].Status = TurnStatus.Aborted)
 
                 model <- fst (update (Rollback threadId) model)
-                Assert.Equal("Rolled back.", model.Status)
+                Assert.Equal("已回退最近一轮", feedbackMessage model)
                 let thread = requireThread threadId host
                 Assert.Equal(1, thread.Turns.Length)
                 Assert.Equal(TurnStatus.Completed, thread.Turns.Head.Status)
@@ -394,10 +395,10 @@ let rollbackTwoTurnsSurvivesReload () =
                 let threadId = Option.get model.SelectedThreadId
 
                 model <- fst (update (RollbackTwo threadId) model)
-                Assert.Equal("Cannot rollback past the start of the thread.", model.Status)
+                Assert.Equal("不能回退到对话开始之前。", feedbackMessage model)
                 Assert.Equal(0, (requireThread threadId host).Turns.Length)
 
-                model <- { model with Composer = "first turn" }
+                model <- { model with Composer.Text = "first turn" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
@@ -406,10 +407,10 @@ let rollbackTwoTurnsSurvivesReload () =
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
                 model <- fst (update (RollbackTwo threadId) model)
-                Assert.Equal("Cannot rollback past the start of the thread.", model.Status)
+                Assert.Equal("不能回退到对话开始之前。", feedbackMessage model)
                 Assert.Equal(1, (requireThread threadId host).Turns.Length)
 
-                model <- { model with Composer = "second turn" }
+                model <- { model with Composer.Text = "second turn" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
@@ -419,7 +420,7 @@ let rollbackTwoTurnsSurvivesReload () =
 
                 Assert.Equal(2, (requireThread threadId host).Turns.Length)
                 model <- fst (update (RollbackTwo threadId) model)
-                Assert.Equal("Rolled back two turns.", model.Status)
+                Assert.Equal("已回退最近两轮", feedbackMessage model)
                 let thread = requireThread threadId host
                 Assert.Equal(0, thread.Turns.Length)
                 use observer = host.Subscribe()
@@ -449,7 +450,7 @@ let forkAndRollbackFailWhileTurnInProgress () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "write file" }
+        model <- { model with Composer.Text = "write file" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         let turnId =
@@ -458,11 +459,11 @@ let forkAndRollbackFailWhileTurnInProgress () =
             | turn -> turn.Id
 
         model <- fst (update (Fork(threadId, turnId)) model)
-        Assert.Contains("progress", model.Status, StringComparison.OrdinalIgnoreCase)
+        Assert.Contains("正在进行", feedbackMessage model, StringComparison.OrdinalIgnoreCase)
         Assert.Equal(1, host.Snapshot.Threads.Length)
 
         model <- fst (update (Rollback threadId) model)
-        Assert.Contains("progress", model.Status, StringComparison.OrdinalIgnoreCase)
+        Assert.Contains("正在进行", feedbackMessage model, StringComparison.OrdinalIgnoreCase)
         Assert.Equal(1, (requireThread threadId host).Turns.Length)
         Assert.Equal(TurnStatus.InProgress, (requireThread threadId host).Turns.Head.Status)
         view model ignore |> ignore
@@ -486,14 +487,14 @@ let elmishShellWalksDesktopControlPlane () =
                 model <- fst (update NewThread model)
                 let threadId = Option.get model.SelectedThreadId
 
-                model <- { model with Composer = firstUser }
+                model <- { model with Composer.Text = firstUser }
                 model <- fst (update Send model)
-                Assert.Equal("Turn started.", model.Status)
+                Assert.Equal("已开始新一轮", feedbackMessage model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
 
-                model <- { model with Composer = steerUser }
+                model <- { model with Composer.Text = steerUser }
                 model <- fst (update Send model)
-                Assert.Equal("Steered.", model.Status)
+                Assert.Equal("已追加到当前轮次", feedbackMessage model)
                 Assert.Equal<string list>([ firstUser; steerUser ], userTexts (requireThread threadId host).Turns.Head)
 
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
@@ -503,7 +504,7 @@ let elmishShellWalksDesktopControlPlane () =
                 Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
                 let completedTurnId = (requireThread threadId host).Turns.Head.Id
 
-                model <- { model with Composer = "another turn to cancel" }
+                model <- { model with Composer.Text = "another turn to cancel" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 let lateApproval = pendingId "Write" threadId host
@@ -512,15 +513,15 @@ let elmishShellWalksDesktopControlPlane () =
                     let thread = requireThread threadId host
                     thread.Turns.Length = 2 && thread.Turns[1].Status = TurnStatus.Aborted)
                 model <- fst (update (Approve(threadId, lateApproval, true)) model)
-                Assert.Equal("discard approval " + lateApproval, model.Status)
+                Assert.Equal("已丢弃过期审批 " + lateApproval + "。", feedbackMessage model)
 
                 model <- fst (update (Fork(threadId, completedTurnId)) model)
-                Assert.Equal("Thread forked.", model.Status)
+                Assert.Equal("已创建 Fork", feedbackMessage model)
                 let newThreadId = Option.get model.SelectedThreadId
                 Assert.NotEqual<string>(threadId, newThreadId)
                 Assert.Equal<string list>([ firstUser; steerUser ], userTexts (requireThread newThreadId host).Turns.Head)
 
-                model <- { model with Composer = forkOnly }
+                model <- { model with Composer.Text = forkOnly }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" newThreadId host)
                 model <- fst (update (Approve(newThreadId, pendingId "Write" newThreadId host, true)) model)
@@ -533,7 +534,7 @@ let elmishShellWalksDesktopControlPlane () =
 
                 model <- fst (update (SelectThread threadId) model)
                 model <- fst (update (Rollback threadId) model)
-                Assert.Equal("Rolled back.", model.Status)
+                Assert.Equal("已回退最近一轮", feedbackMessage model)
                 let source = requireThread threadId host
                 Assert.Equal(1, source.Turns.Length)
                 Assert.Equal(TurnStatus.Completed, source.Turns.Head.Status)
@@ -600,13 +601,13 @@ let dualClientWalksTurnApprovalSteerAndCancel () =
         let threadId = Option.get a.SelectedThreadId
         Assert.True(b.SelectedThreadId.IsNone)
 
-        a <- { a with Composer = firstUser }
-        Assert.NotEqual<string>(a.Composer, b.Composer)
+        a <- { a with Composer.Text = firstUser }
+        Assert.NotEqual<string>(a.Composer.Text, b.Composer.Text)
 
         a <- fst (update Send a)
-        Assert.Equal("Turn started.", a.Status)
-        Assert.Equal("", a.Composer)
-        Assert.Equal("", b.Composer)
+        Assert.Equal("已开始新一轮", feedbackMessage a)
+        Assert.Equal("", a.Composer.Text)
+        Assert.Equal("", b.Composer.Text)
 
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
@@ -621,9 +622,9 @@ let dualClientWalksTurnApprovalSteerAndCancel () =
         Assert.True(hasAppliedFile threadId clientB)
 
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
-        a <- { a with Composer = steerUser }
+        a <- { a with Composer.Text = steerUser }
         a <- fst (update Send a)
-        Assert.Equal("Steered.", a.Status)
+        Assert.Equal("已追加到当前轮次", feedbackMessage a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             userTexts (lastTurn threadId clientA) = [ firstUser; steerUser ]
             && userTexts (lastTurn threadId clientB) = [ firstUser; steerUser ])
@@ -656,16 +657,16 @@ let coworkWriteSkipsApprovalWhileCodingStillAsks () =
         let coworkId = Option.get model.SelectedThreadId
         Assert.Equal("cowork", (requireThread coworkId client).Mode)
 
-        model <- { model with Composer = "写一份 notes.md，第一行 janus-0.3-cowork。" }
+        model <- { model with Composer.Text = "写一份 notes.md，第一行 janus-0.3-cowork。" }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" coworkId client)
         Assert.False(hasPending "Write" coworkId client)
         Assert.False(hasApprovalKind "Write" coworkId client)
 
         model <- fst (update (Cancel coworkId) model)
         model <- fst (update (SelectThread codingId) model)
-        model <- { model with Composer = "在 README 末尾加一行 janus-0.3。" }
+        model <- { model with Composer.Text = "在 README 末尾加一行 janus-0.3。" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" codingId client)
         view model ignore |> ignore
@@ -682,7 +683,7 @@ let newCoworkThreadDoesNotNeedGitWorkspace () =
         let mutable model, _ = init client missing
         model <- fst (update (ModeChanged "cowork") model)
         model <- fst (update NewThread model)
-        Assert.Equal("Thread created.", model.Status)
+        Assert.Equal("对话已创建", feedbackMessage model)
         let thread = requireThread (Option.get model.SelectedThreadId) client
         Assert.Equal("cowork", thread.Mode)
         Assert.Equal(CoWorkMode().DefaultWorkspace, thread.Workspace)
@@ -703,7 +704,7 @@ let scriptedTurnExposesPlanAndChangesetToView () =
         let mutable model, _ = init client workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "先列出计划然后执行。" }
+        model <- { model with Composer.Text = "先列出计划然后执行。" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
         model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
@@ -739,7 +740,7 @@ let dualClientSeesSamePlanAndChangeset () =
         let mutable b, _ = init clientB workspace
         a <- fst (update NewThread a)
         let threadId = Option.get a.SelectedThreadId
-        a <- { a with Composer = "先列出计划然后执行。" }
+        a <- { a with Composer.Text = "先列出计划然后执行。" }
         a <- fst (update Send a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
         b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
@@ -778,7 +779,7 @@ let externalModeWalksAcpLoopback () =
         let threadId = Option.get model.SelectedThreadId
         Assert.Equal("external", (requireThread threadId client).Mode)
 
-        model <- { model with Composer = "do 0.6" }
+        model <- { model with Composer.Text = "do 0.6" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "RunCommand" threadId client)
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
@@ -827,11 +828,11 @@ let codewordMemoryWalksFakeRuntime () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "remember the codeword janus-0.7, do not write a file" }
+        model <- { model with Composer.Text = "remember the codeword janus-0.7, do not write a file" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-        model <- { model with Composer = "what is the codeword?" }
+        model <- { model with Composer.Text = "what is the codeword?" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
@@ -859,7 +860,7 @@ let compactionRendersOnTurnAndSecondClient () =
         a <- fst (update NewThread a)
         let threadId = Option.get a.SelectedThreadId
 
-        a <- { a with Composer = "edit readme" }
+        a <- { a with Composer.Text = "edit readme" }
         a <- fst (update Send a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
         a <- fst (update (Approve(threadId, pendingId "Write" threadId clientA, true)) a)
@@ -867,7 +868,7 @@ let compactionRendersOnTurnAndSecondClient () =
         a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (clientA.FindActiveTurn threadId))
 
-        a <- { a with Composer = "continue" }
+        a <- { a with Composer.Text = "continue" }
         a <- fst (update Send a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA)
         b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
@@ -903,11 +904,11 @@ let compactionRendersWithoutInjectedSummary () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "remember janus-0.7 " + String('x', 40) }
+        model <- { model with Composer.Text = "remember janus-0.7 " + String('x', 40) }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-        model <- { model with Composer = "continue" }
+        model <- { model with Composer.Text = "continue" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
@@ -930,22 +931,22 @@ let queueThenSteerThenSecondTurn () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
 
-        model <- { model with Composer = "edit readme" }
+        model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
 
-        model <- { model with Composer = "remember janus-0.8, do not write a file" }
+        model <- { model with Composer.Text = "remember janus-0.8, do not write a file" }
         model <- fst (update Queue model)
-        Assert.Equal("Queued next turn.", model.Status)
-        Assert.Equal("", model.Composer)
+        Assert.Equal("已加入下一轮队列", feedbackMessage model)
+        Assert.Equal("", model.Composer.Text)
         Assert.Equal(1, (requireThread threadId client).Turns.Length)
         Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId client).QueuedTextOrNull)
         let queued = requireThread threadId client
         Assert.Contains("(queued)", threadLabel client.Snapshot queued)
 
-        model <- { model with Composer = "also CHANGELOG" }
+        model <- { model with Composer.Text = "also CHANGELOG" }
         model <- fst (update Send model)
-        Assert.Equal("Steered.", model.Status)
+        Assert.Equal("已追加到当前轮次", feedbackMessage model)
         Assert.Equal(1, (requireThread threadId client).Turns.Length)
 
         model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
@@ -985,19 +986,19 @@ let dualClientAgreesOnQueuedSecondTurn () =
         let threadId = Option.get a.SelectedThreadId
         b <- { b with SelectedThreadId = Some threadId }
 
-        a <- { a with Composer = "edit readme" }
+        a <- { a with Composer.Text = "edit readme" }
         a <- fst (update Send a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
 
-        a <- { a with Composer = "remember janus-0.8, do not write a file" }
+        a <- { a with Composer.Text = "remember janus-0.8, do not write a file" }
         a <- fst (update Queue a)
         Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId clientB).QueuedTextOrNull)
         Assert.Equal(1, (requireThread threadId clientA).Turns.Length)
         Assert.Equal(1, (requireThread threadId clientB).Turns.Length)
 
-        a <- { a with Composer = "also CHANGELOG" }
+        a <- { a with Composer.Text = "also CHANGELOG" }
         a <- fst (update Send a)
-        Assert.Equal("Steered.", a.Status)
+        Assert.Equal("已追加到当前轮次", feedbackMessage a)
 
         b <- fst (update (Approve(threadId, pendingId "Write" threadId clientB, true)) b)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
@@ -1032,9 +1033,9 @@ let firstSendRenamesSidebarTitleToJanus011 () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
         Assert.Equal("Thread", (requireThread threadId host).Title)
-        model <- { model with Composer = "remember janus-0.11, do not write a file" }
+        model <- { model with Composer.Text = "remember janus-0.11, do not write a file" }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         let title = (requireThread threadId host).Title
         Assert.Contains("janus-0.11", title)
         Assert.NotEqual<string>("Thread", title)
@@ -1052,7 +1053,7 @@ let failedTurnShowsErrorInView () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "hello" }
+        model <- { model with Composer.Text = "hello" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadId host
@@ -1071,7 +1072,7 @@ let initSelectsFocusedThreadNotLaterEmptyThread () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadA = Option.get model.SelectedThreadId
-        model <- { model with Composer = "hello" }
+        model <- { model with Composer.Text = "hello" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadA host
@@ -1125,9 +1126,9 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "hello" }
+        model <- { model with Composer.Text = "hello" }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> host.FindActiveTurn threadId <> null)
         let crashJsonl = readShared rollout
         view model ignore |> ignore
@@ -1140,9 +1141,9 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         Assert.Equal(Some "leftover", (requireThread threadId resumed).Turns.Head.Error)
         Assert.Contains("leftover", text (requireThread threadId resumed).Turns.Head)
         Assert.True(isNull (resumed.FindActiveTurn threadId))
-        resumedModel <- { resumedModel with Composer = "again after crash" }
+        resumedModel <- { resumedModel with Composer.Text = "again after crash" }
         resumedModel <- fst (update Send resumedModel)
-        Assert.Equal("Turn started.", resumedModel.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage resumedModel)
         Assert.Equal(2, (requireThread threadId resumed).Turns.Length)
         view resumedModel ignore |> ignore
         resumedModel <- fst (update (Cancel threadId) resumedModel)
@@ -1157,7 +1158,7 @@ let userCanSetThreadTitle () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "remember janus-0.11, do not write a file" }
+        model <- { model with Composer.Text = "remember janus-0.11, do not write a file" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadId host
@@ -1167,7 +1168,7 @@ let userCanSetThreadTitle () =
 
         model <- fst (update (TitleDraftChanged "janus-0.21") model)
         model <- fst (update SetTitle model)
-        Assert.Equal("Title updated.", model.Status)
+        Assert.Equal("对话标题已更新", feedbackMessage model)
         Assert.Equal("janus-0.21", (requireThread threadId host).Title)
         Assert.Contains("janus-0.21", threadLabel host.Snapshot (requireThread threadId host))
 
@@ -1176,10 +1177,10 @@ let userCanSetThreadTitle () =
 
         model <- fst (update (TitleDraftChanged "   ") model)
         model <- fst (update SetTitle model)
-        Assert.Contains("blank", model.Status)
+        Assert.Contains("不能为空", feedbackMessage model)
         Assert.Equal("janus-0.21", (requireThread threadId host).Title)
 
-        model <- { model with Composer = "second prompt" }
+        model <- { model with Composer.Text = "second prompt" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
         Assert.Equal("janus-0.21", (requireThread threadId host).Title)
@@ -1198,17 +1199,17 @@ let userCanDeleteIdleThread () =
         model <- fst (update NewThread model)
         let dropId = Option.get model.SelectedThreadId
         model <- fst (update (Delete dropId) model)
-        Assert.Equal("Thread deleted.", model.Status)
+        Assert.Equal("对话已删除", feedbackMessage model)
         Assert.Null(host.FindThread dropId)
         Assert.NotNull(host.FindThread keepId)
         Assert.Equal(Some keepId, model.SelectedThreadId)
         view model ignore |> ignore
 
-        model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+        model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         model <- fst (update (Delete keepId) model)
-        Assert.Contains("progress", model.Status)
+        Assert.Contains("正在进行", feedbackMessage model)
         Assert.NotNull(host.FindThread keepId)
         model <- fst (update (Cancel keepId) model)
     }
@@ -1222,13 +1223,13 @@ let retryFailedTurnStartsWithOriginalPrompt () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "remember janus-0.22, do not write a file" }
+        model <- { model with Composer.Text = "remember janus-0.22, do not write a file" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
         model <- fst (update (Retry threadId) model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
         let thread = requireThread threadId host
         Assert.Equal(Failed, thread.Turns.Head.Status)
@@ -1247,18 +1248,18 @@ let retryAbortedTurnIgnoresSteerText () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "original janus-0.22 prompt" }
+        model <- { model with Composer.Text = "original janus-0.22 prompt" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
-        model <- { model with Composer = "steer should not retry" }
+        model <- { model with Composer.Text = "steer should not retry" }
         model <- fst (update Send model)
-        Assert.Equal("Steered.", model.Status)
+        Assert.Equal("已追加到当前轮次", feedbackMessage model)
         model <- fst (update (Cancel threadId) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
         model <- fst (update (Retry threadId) model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
         let second = (requireThread threadId host).Turns[1]
         Assert.Equal<string list>([ "original janus-0.22 prompt" ], userTexts second)
@@ -1279,12 +1280,12 @@ let retryCompletedTurnStartsWithOriginalPrompt () =
                 let mutable model, _ = init host harness.Workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with Composer = "Add janus-0.1 to README and show git diff." }
+                model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
                 model <- fst (update Send model)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
                 Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
                 model <- fst (update (Retry threadId) model)
-                Assert.Equal("Turn started.", model.Status)
+                Assert.Equal("已开始新一轮", feedbackMessage model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
                 Assert.Equal<string list>(
                     [ "Add janus-0.1 to README and show git diff." ],
@@ -1307,15 +1308,15 @@ let queueTwoPromptsRunsFifo () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "edit readme" }
+        model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
-        model <- { model with Composer = "queue-one" }
+        model <- { model with Composer.Text = "queue-one" }
         model <- fst (update Queue model)
-        Assert.Equal("Queued next turn.", model.Status)
-        model <- { model with Composer = "queue-two" }
+        Assert.Equal("已加入下一轮队列", feedbackMessage model)
+        model <- { model with Composer.Text = "queue-two" }
         model <- fst (update Queue model)
-        Assert.Equal("Queued next turn.", model.Status)
+        Assert.Equal("已加入下一轮队列", feedbackMessage model)
         Assert.Equal(2, (requireThread threadId host).QueuedText.Length)
         Assert.Contains("(queued)", threadLabel host.Snapshot (requireThread threadId host))
         use other = host.Subscribe()
@@ -1348,15 +1349,15 @@ let compactIdleShortThreadShowsCompaction () =
         let mutable model, _ = init host workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with Composer = "edit readme" }
+        model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         model <- fst (update (Compact threadId) model)
-        Assert.Contains("progress", model.Status)
+        Assert.Contains("正在进行", feedbackMessage model)
         do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
             isNull (host.FindActiveTurn threadId))
         model <- fst (update (Compact threadId) model)
-        Assert.Equal("Compact started.", model.Status)
+        Assert.Equal("已开始压缩上下文", feedbackMessage model)
         do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
             let thread = requireThread threadId host
             thread.Turns.Length >= 2
@@ -1413,17 +1414,17 @@ let private reviewAndTrustMcp name (model: Model) =
     let binding = (requireThread threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
     let model =
         if binding.Trust = McpTrust.Missing then
-            fst (update Attach { model with McpName = name; McpCommand = "echo"; McpArgs = "" })
+            fst (update Attach { model with Workbench.McpName = name; Workbench.McpCommand = "echo"; Workbench.McpArgs = "" })
         else model
     let binding = (requireThread threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
     Assert.Equal(McpTrust.Pending, binding.Trust)
     let refused = fst (update (SetThreadMcpTrust(threadId, name, binding.DefinitionId, true)) model)
-    Assert.Equal("Review the MCP launch command first.", refused.Status)
+    Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage refused)
     let reviewed = fst (update (ReviewThreadMcp(threadId, name, binding.DefinitionId)) model)
-    Assert.True(reviewed.McpReview.IsSome)
+    Assert.True(reviewed.Workbench.McpReview.IsSome)
     let confirmed = fst (update (SetThreadMcpTrust(threadId, name, binding.DefinitionId, true)) reviewed)
-    Assert.Equal("MCP trusted and started.", confirmed.Status)
-    Assert.True(confirmed.McpReview.IsNone)
+    Assert.Equal("MCP 已信任并启动", feedbackMessage confirmed)
+    Assert.True(confirmed.Workbench.McpReview.IsNone)
     confirmed
 
 [<Fact>]
@@ -1433,15 +1434,15 @@ let userCannotReuseMcpReviewAfterClearingBinding () =
         let mutable model, _ = init harness.Host harness.Workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- fst (update Attach { model with McpName = "desk"; McpCommand = "echo" })
+        model <- fst (update Attach { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" })
         let binding = (requireThread threadId model.Client).McpBindings.Head
         model <- fst (update (ReviewThreadMcp(threadId, "desk", binding.DefinitionId)) model)
-        Assert.True(model.McpReview.IsSome)
+        Assert.True(model.Workbench.McpReview.IsSome)
         model <- fst (update ClearMcp model)
-        Assert.True(model.McpReview.IsNone)
-        model <- fst (update Attach { model with McpName = "desk"; McpCommand = "echo" })
+        Assert.True(model.Workbench.McpReview.IsNone)
+        model <- fst (update Attach { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" })
         model <- fst (update (SetThreadMcpTrust(threadId, "desk", binding.DefinitionId, true)) model)
-        Assert.Equal("Review the MCP launch command first.", model.Status)
+        Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage model)
         Assert.Equal(McpTrust.Pending, (requireThread threadId model.Client).McpBindings.Head.Trust)
     }
 
@@ -1458,32 +1459,32 @@ let mcpReviewSurvivesUnrelatedSnapshotsButNotBindingOrWorkspaceChanges () =
         Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "first", &error), error)
         let binding = (requireThread threadId host).McpBindings.Head
         model <- fst (update (ReviewThreadMcp(threadId, "desk", binding.DefinitionId)) model)
-        let review = model.McpReview
+        let review = model.Workbench.McpReview
         Assert.True(review.IsSome)
         Assert.True(host.SetThreadTitle(otherId, "Other changed", &error), error)
         model <- fst (update Snapshot model)
-        Assert.Equal(review, model.McpReview)
+        Assert.Equal(review, model.Workbench.McpReview)
         Assert.True(host.SetThreadTitle(threadId, "Review changed", &error), error)
         model <- fst (update Snapshot model)
-        Assert.Equal(review, model.McpReview)
+        Assert.Equal(review, model.Workbench.McpReview)
 
         Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "replacement", &error), error)
         let stale = model
         model <- fst (update Snapshot model)
-        Assert.True(model.McpReview.IsNone)
+        Assert.True(model.Workbench.McpReview.IsNone)
         let denied = fst (update (SetThreadMcpTrust(threadId, "desk", binding.DefinitionId, true)) stale)
-        Assert.Equal("Review the MCP launch command first.", denied.Status)
+        Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage denied)
         let replacement = (requireThread threadId host).McpBindings.Head
         model <- fst (update (ReviewThreadMcp(threadId, "desk", replacement.DefinitionId)) model)
-        Assert.True(model.McpReview.IsSome)
+        Assert.True(model.Workbench.McpReview.IsSome)
         let otherWorkspace = Path.Combine(harness.Root, "other-workspace")
         Directory.CreateDirectory(otherWorkspace) |> ignore
         Assert.True(host.SetThreadWorkspace(threadId, otherWorkspace, &error), error)
         let staleWorkspace = model
         model <- fst (update Snapshot model)
-        Assert.True(model.McpReview.IsNone)
+        Assert.True(model.Workbench.McpReview.IsNone)
         let deniedWorkspace = fst (update (SetThreadMcpTrust(threadId, "desk", replacement.DefinitionId, true)) staleWorkspace)
-        Assert.Equal("Review the MCP launch command first.", deniedWorkspace.Status)
+        Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage deniedWorkspace)
         Assert.Equal(McpTrust.Pending, (requireThread threadId host).McpBindings.Head.Trust)
     }
 
@@ -1500,13 +1501,13 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 let mutable model, _ = init host harness.Workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk" model
-                model <- { model with Composer = "echo please" }
+                model <- { model with Composer.Text = "echo please" }
                 model <- fst (update Send model)
-                Assert.Equal("Turn started.", model.Status)
+                Assert.Equal("已开始新一轮", feedbackMessage model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
@@ -1523,13 +1524,13 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 Assert.True(
                     (requireThread threadId other).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
-                model <- { model with McpCommand = "/nonexistent/janus-mcp-does-not-exist" }
+                model <- { model with Workbench.McpCommand = "/nonexistent/janus-mcp-does-not-exist" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 let bad = (requireThread threadId host).McpBindings |> List.find (fun b -> b.Name = "desktop")
                 model <- fst (update (ReviewThreadMcp(threadId, bad.Name, bad.DefinitionId)) model)
                 model <- fst (update (SetThreadMcpTrust(threadId, bad.Name, bad.DefinitionId, true)) model)
-                Assert.Equal("Could not start MCP.", model.Status)
+                Assert.Equal("无法启动 MCP。", feedbackMessage model)
                 Assert.NotNull(host.FindThread threadId)
                 Assert.True(
                     (requireThread threadId host).Turns.Head.Items
@@ -1557,11 +1558,11 @@ let userCanCallDesktopMcpAfterHostResumeWithConfirmation () =
                 let mutable model, _ = init host workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk" model
-                model <- { model with Composer = "echo please" }
+                model <- { model with Composer.Text = "echo please" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
@@ -1574,9 +1575,9 @@ let userCanCallDesktopMcpAfterHostResumeWithConfirmation () =
         let mutable model, _ = init resumed workspace
         model <- fst (update (SelectThread threadId) model)
         model <- reviewAndTrustMcp "desk" model
-        model <- { model with Composer = "echo again" }
+        model <- { model with Composer.Text = "echo again" }
         model <- fst (update Send model)
-        Assert.Equal("Turn started.", model.Status)
+        Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId resumed)
         model <- fst (update (Approve(threadId, pendingId "Mcp" threadId resumed, true)) model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
@@ -1647,11 +1648,11 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
                 let mutable model, _ = init host workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk" model
-                model <- { model with Composer = "echo please" }
+                model <- { model with Composer.Text = "echo please" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
@@ -1660,10 +1661,10 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
                     (requireThread threadId host).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
                 model <- fst (update ClearMcp model)
-                Assert.Equal("MCP cleared.", model.Status)
-                model <- { model with Composer = "echo again" }
+                Assert.Equal("MCP 已清空", feedbackMessage model)
+                model <- { model with Composer.Text = "echo again" }
                 model <- fst (update Send model)
-                Assert.Equal("Turn started.", model.Status)
+                Assert.Equal("已开始新一轮", feedbackMessage model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
                 let servers =
                     (requireThread threadId host).Turns
@@ -1675,7 +1676,7 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new DeskEchoWhenPresentChatClient()))
         let mutable model, _ = init resumed workspace
         model <- fst (update (SelectThread threadId) model)
-        model <- { model with Composer = "echo after resume" }
+        model <- { model with Composer.Text = "echo after resume" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let servers =
@@ -1761,15 +1762,15 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
                 let mutable model, _ = init host workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk" model
-                model <- { model with McpName = "desk2"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk2"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk2" model
-                model <- { model with Composer = "echo both" }
+                model <- { model with Composer.Text = "echo both" }
                 model <- fst (update Send model)
                 let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
                 model <- next
@@ -1785,7 +1786,7 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
         model <- fst (update (SelectThread threadId) model)
         model <- reviewAndTrustMcp "desk" model
         model <- reviewAndTrustMcp "desk2" model
-        model <- { model with Composer = "echo both again" }
+        model <- { model with Composer.Text = "echo both again" }
         model <- fst (update Send model)
         let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
         model <- next
@@ -1798,8 +1799,8 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
         Assert.Equal(2, servers |> List.filter ((=) "desk") |> List.length)
         Assert.Equal(2, servers |> List.filter ((=) "desk2") |> List.length)
         model <- fst (update ClearMcp model)
-        Assert.Equal("MCP cleared.", model.Status)
-        model <- { model with Composer = "echo after clear" }
+        Assert.Equal("MCP 已清空", feedbackMessage model)
+        model <- { model with Composer.Text = "echo after clear" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let afterClear =
@@ -1824,18 +1825,18 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
                 let mutable model, _ = init host workspace
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
-                model <- { model with McpName = "desk"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk" model
-                model <- { model with McpName = "desk2"; McpCommand = "echo" }
+                model <- { model with Workbench.McpName = "desk2"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
-                Assert.Equal("MCP registered; trust confirmation required.", model.Status)
+                Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
                 model <- reviewAndTrustMcp "desk2" model
-                model <- { model with McpName = "nope" }
+                model <- { model with Workbench.McpName = "nope" }
                 model <- fst (update Detach model)
-                Assert.Equal("MCP detached.", model.Status)
-                model <- { model with Composer = "echo both" }
+                Assert.Equal("MCP 已断开", feedbackMessage model)
+                model <- { model with Composer.Text = "echo both" }
                 model <- fst (update Send model)
                 let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
                 model <- next
@@ -1844,10 +1845,10 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
                     |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
                     |> List.sort
                 Assert.Equal<string list>([ "desk"; "desk2" ], first)
-                model <- { model with McpName = "desk2" }
+                model <- { model with Workbench.McpName = "desk2" }
                 model <- fst (update Detach model)
-                Assert.Equal("MCP detached.", model.Status)
-                model <- { model with Composer = "echo leftover" }
+                Assert.Equal("MCP 已断开", feedbackMessage model)
+                model <- { model with Composer.Text = "echo leftover" }
                 model <- fst (update Send model)
                 let! afterDetach = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
                 model <- afterDetach
@@ -1863,7 +1864,7 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
         let mutable model, _ = init resumed workspace
         model <- fst (update (SelectThread threadId) model)
         model <- reviewAndTrustMcp "desk" model
-        model <- { model with Composer = "echo after resume" }
+        model <- { model with Composer.Text = "echo after resume" }
         model <- fst (update Send model)
         let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
         model <- next
@@ -1874,8 +1875,8 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Equal<string list>([ "desk" ], last)
         model <- fst (update ClearMcp model)
-        Assert.Equal("MCP cleared.", model.Status)
-        model <- { model with Composer = "echo after clear" }
+        Assert.Equal("MCP 已清空", feedbackMessage model)
+        model <- { model with Composer.Text = "echo after clear" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let afterClear =
@@ -1901,16 +1902,16 @@ let userCanClearQueuedNextTurnWithoutAbortingCurrent () =
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
                 model <- fst (update ClearQueue model)
-                Assert.Equal("Queue cleared.", model.Status)
-                model <- { model with Composer = "edit readme" }
+                Assert.Equal("队列已清空", feedbackMessage model)
+                model <- { model with Composer.Text = "edit readme" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
-                model <- { model with Composer = "remember janus-0.42, do not write a file" }
+                model <- { model with Composer.Text = "remember janus-0.42, do not write a file" }
                 model <- fst (update Queue model)
-                Assert.Equal("Queued next turn.", model.Status)
+                Assert.Equal("已加入下一轮队列", feedbackMessage model)
                 Assert.Equal("remember janus-0.42, do not write a file", (requireThread threadId client).QueuedTextOrNull)
                 model <- fst (update ClearQueue model)
-                Assert.Equal("Queue cleared.", model.Status)
+                Assert.Equal("队列已清空", feedbackMessage model)
                 Assert.True(String.IsNullOrEmpty (requireThread threadId client).QueuedTextOrNull)
                 Assert.False(isNull (client.FindActiveTurn threadId))
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
@@ -1945,19 +1946,19 @@ let userCanDropQueuedHeadAndKeepTheRest () =
                 model <- fst (update NewThread model)
                 threadId <- Option.get model.SelectedThreadId
                 model <- fst (update DropQueue model)
-                Assert.Equal("Queue dropped.", model.Status)
-                model <- { model with Composer = "edit readme" }
+                Assert.Equal("队列已丢弃", feedbackMessage model)
+                model <- { model with Composer.Text = "edit readme" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
-                model <- { model with Composer = "remember first-janus-0.43, do not write a file" }
+                model <- { model with Composer.Text = "remember first-janus-0.43, do not write a file" }
                 model <- fst (update Queue model)
-                Assert.Equal("Queued next turn.", model.Status)
-                model <- { model with Composer = "remember second-janus-0.43, do not write a file" }
+                Assert.Equal("已加入下一轮队列", feedbackMessage model)
+                model <- { model with Composer.Text = "remember second-janus-0.43, do not write a file" }
                 model <- fst (update Queue model)
-                Assert.Equal("Queued next turn.", model.Status)
+                Assert.Equal("已加入下一轮队列", feedbackMessage model)
                 Assert.Equal("remember first-janus-0.43, do not write a file", (requireThread threadId client).QueuedTextOrNull)
                 model <- fst (update DropQueue model)
-                Assert.Equal("Queue dropped.", model.Status)
+                Assert.Equal("队列已丢弃", feedbackMessage model)
                 Assert.Equal("remember second-janus-0.43, do not write a file", (requireThread threadId client).QueuedTextOrNull)
                 Assert.False(isNull (client.FindActiveTurn threadId))
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
@@ -2011,32 +2012,32 @@ let userCanSetExistingThreadWorkspaceAndWriteThere () =
                 Assert.Equal(folderA, (requireThread threadId host).Workspace)
                 model <- { model with Workspace = "" }
                 model <- fst (update SetWorkspace model)
-                Assert.Equal("Choose an existing workspace folder first.", model.Status)
+                Assert.Equal("请先选择现有的工作区文件夹。", feedbackMessage model)
                 Assert.Equal(folderA, (requireThread threadId host).Workspace)
                 model <- { model with Workspace = Path.Combine(harness.Root, "missing-ws") }
                 model <- fst (update SetWorkspace model)
-                Assert.Equal("Choose an existing workspace folder first.", model.Status)
+                Assert.Equal("请先选择现有的工作区文件夹。", feedbackMessage model)
                 model <- { model with Workspace = folderB }
                 model <- fst (update SetWorkspace model)
-                Assert.Equal("Workspace updated.", model.Status)
+                Assert.Equal("工作区已更新", feedbackMessage model)
                 Assert.Equal(folderB, (requireThread threadId host).Workspace)
-                model <- { model with Composer = "edit readme" }
+                model <- { model with Composer.Text = "edit readme" }
                 model <- fst (update Send model)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
                 Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(folderB, "README.md")))
                 Assert.Equal("hello", File.ReadAllText(Path.Combine(folderA, "README.md")))
-                model <- { model with Composer = "edit readme again" }
+                model <- { model with Composer.Text = "edit readme again" }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- { model with Workspace = folderA }
                 model <- fst (update SetWorkspace model)
-                Assert.Equal("A turn is already in progress.", model.Status)
+                Assert.Equal("当前已有正在进行的轮次。", feedbackMessage model)
                 Assert.Equal(folderB, (requireThread threadId host).Workspace)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
-                model <- { model with Mode = "cowork"; Workspace = "" }
+                model <- { model with Preferences.Mode = "cowork"; Workspace = "" }
                 model <- fst (update (ModeChanged "cowork") model)
                 model <- fst (update NewThread model)
-                Assert.Equal("Thread created.", model.Status)
+                Assert.Equal("对话已创建", feedbackMessage model)
                 let coworkId = Option.get model.SelectedThreadId
                 let coworkWs = (requireThread coworkId host).Workspace
                 Assert.NotEqual<string>(folderA, coworkWs)
@@ -2058,15 +2059,15 @@ let userCanStopCurrentTurnAndKeepQueuedNext () =
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
         model <- fst (update StopTurn model)
-        Assert.Equal("No active turn.", model.Status)
-        model <- { model with Composer = "edit readme" }
+        Assert.Equal("当前没有正在进行的轮次。", feedbackMessage model)
+        model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
-        model <- { model with Composer = "remember janus-0.46, do not write a file" }
+        model <- { model with Composer.Text = "remember janus-0.46, do not write a file" }
         model <- fst (update Queue model)
-        Assert.Equal("Queued next turn.", model.Status)
+        Assert.Equal("已加入下一轮队列", feedbackMessage model)
         model <- fst (update StopTurn model)
-        Assert.Equal("Turn stopped.", model.Status)
+        Assert.Equal("已停止当前轮次", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
             let thread = requireThread threadId client
             thread.Turns.Length >= 2 && thread.Turns.Head.Status = TurnStatus.Aborted)

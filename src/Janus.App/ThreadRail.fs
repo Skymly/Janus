@@ -30,7 +30,7 @@ let properties =
       Mode, "mode", "模式"
       Workspace, "workspace", "工作区"
       Turns, "turns", "轮次数"
-      ForkOrigin, "fork", "分支来源" ]
+      ForkOrigin, "fork", "Fork 来源" ]
 
 type Row =
     { Id: string
@@ -99,12 +99,12 @@ let statusFilterLabel statusFilter =
     | FailedOnly -> "失败"
     | IdleOnly -> "空闲"
 
-let pinLabel pinned = if pinned then "Unpin" else "Pin"
+let pinLabel = Strings.menuPinThread
 
-let archiveLabel archived = if archived then "Unarchive" else "Archive"
+let archiveLabel = Strings.menuArchiveThread
 
 let archivedViewLabel showArchived =
-    if showArchived then "Default" else "Archived"
+    Strings.menuArchivedView showArchived
 
 let markText (row: Row) =
     if row.Pinned then "pinned" else ""
@@ -116,7 +116,7 @@ let workspaceName (workspace: string) (mode: string) =
     let trimmed = normalizeWorkspacePath workspace
     if trimmed = "" then
         if String.Equals(mode, "cowork", StringComparison.OrdinalIgnoreCase) then "CoWork"
-        else "Default"
+        else "默认"
     else
         let leaf = Path.GetFileName trimmed
         if String.IsNullOrWhiteSpace leaf then trimmed else leaf
@@ -182,7 +182,7 @@ let rowWithIndex (orderIndex: int) (session: Session) selectedId (thread: Thread
     { Id = thread.Id
       Title = thread.Title
       Mode = thread.Mode
-      Label = ThreadLabel.labelWithSource thread source
+      Label = ThreadLabel.labelWithSource thread (source |> Option.map Strings.displayThreadTitle)
       Workspace = thread.Workspace
       WorkspaceName = workspaceName thread.Workspace thread.Mode
       TurnCount = thread.Turns.Length
@@ -268,7 +268,7 @@ let rowDetails now compact (visible: Set<RowProperty>) (row: Row) =
                   | Mode -> modeLabel row.Mode
                   | Workspace -> row.WorkspaceName
                   | Turns -> sprintf "%d 轮" row.TurnCount
-                  | ForkOrigin -> row.ForkSource |> Option.map (sprintf "分支自 %s") |> Option.defaultValue ""
+                  | ForkOrigin -> row.ForkSource |> Option.map (sprintf "Fork 自 %s") |> Option.defaultValue ""
               if not (String.IsNullOrWhiteSpace value) then
                   { Property = prop; Label = label; Value = value } ]
 

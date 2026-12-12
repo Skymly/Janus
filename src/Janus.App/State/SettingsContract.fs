@@ -1,0 +1,44 @@
+module Janus.App.SettingsContract
+
+open Janus.Runtime
+open Janus.Host
+
+type Section = General | Sidebar | Models | Providers | Customizations | Shortcuts
+
+type CustomizationReview =
+    { ThreadId: string
+      Workspace: string
+      DefinitionId: string
+      ConfigHash: string
+      Preview: string }
+
+type Action =
+    | SelectSection of Section
+    | Close
+    | SetTheme of Theme.Mode
+    | SetDefaultMode of string
+    | SetEnterToSend of bool
+    | SetWorkspaceGrouping of bool
+    | SetSortOrder of ThreadRail.SortOrder
+    | ToggleCompactRail
+    | ToggleRecentSection
+    | ToggleForks
+    | SetVisibleProperties of Set<ThreadRail.RowProperty>
+    | ToggleArchivedView
+    | ResetRailView
+    | RefreshModels
+    | SetModelRoute of role: string * id: string option
+    | RefreshCustomizations
+    | PickPluginFolder of KnowledgeScope
+    | EnablePlugin of PluginInfo * bool
+    | UseSkill of id: string
+    | ReviewMcp of McpDefinitionInfo
+    | TrustMcp of McpDefinitionInfo * bool
+    | EnableMcp of McpDefinitionInfo * bool
+    | OverrideMcp of name: string * McpOverride
+    | OpenCustomizationsDirectory of workspace: bool
+    | EditMcpCredential of McpDefinitionInfo * variable: string
+    | ForgetMcpCredential of McpDefinitionInfo * variable: string
+    | ReviewHook of HookInfo
+    | TrustHook of HookInfo * bool
+    | OverrideHook of name: string * HookOverride

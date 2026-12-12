@@ -72,12 +72,6 @@ let clampSelection (index: int) (count: int) =
     elif index >= count then count - 1
     else index
 
-let commandGesture = KeyGesture(Key.K, KeyModifiers.Control)
-let paletteGesture = KeyGesture(Key.P, KeyModifiers.Control ||| KeyModifiers.Shift)
-let settingsGesture = KeyGesture(Key.OemComma, KeyModifiers.Control)
-let newThreadGesture = KeyGesture(Key.N, KeyModifiers.Control)
-let bottomGesture = KeyGesture(Key.J, KeyModifiers.Control)
-let searchThreadsGesture = KeyGesture(Key.F, KeyModifiers.Control ||| KeyModifiers.Shift)
 
 let isCommandMenu (key: Key) (modifiers: KeyModifiers) =
     (key = Key.K && modifiers = KeyModifiers.Control)

@@ -2,8 +2,11 @@ module Janus.App.Icons
 
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Controls.Documents
 open Avalonia.Controls.Shapes
+open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 
@@ -33,11 +36,38 @@ let changes = PathGeometry.Parse("M3,1 H13 V15 H3 Z M5,6 H11 M8,3 V9 M5,12 H11")
 let stop = PathGeometry.Parse("M3,3 H13 V13 H3 Z")
 let ring = PathGeometry.Parse("M13,8 A5,5 0 1 1 3,8 A5,5 0 0 1 13,8 Z")
 
-let private path thickness (data: Geometry) (brush: IBrush) =
+let sortGlyph = PathGeometry.Parse("M4,2 L4,14 M1,5 L4,2 7,5 M12,14 L12,2 M9,11 L12,14 15,11")
+let filtersGlyph = PathGeometry.Parse("M1,3 H15 M3,8 H13 M6,13 H10")
+let groupsGlyph = PathGeometry.Parse("M2,2 H7 V7 H2 Z M10,2 H15 V7 H10 Z M2,10 H7 V15 H2 Z M10,10 H15 V15 H10 Z")
+let propertiesGlyph = PathGeometry.Parse("M1,8 Q8,-2 15,8 Q8,18 1,8 Z M10,8 A2,2 0 1 1 6,8 A2,2 0 1 1 10,8")
+let clockGlyph = PathGeometry.Parse("M14,8 A6,6 0 1 1 2,8 A6,6 0 1 1 14,8 Z M8,4 V8 L11,10")
+let statusGlyph = PathGeometry.Parse("M1,8 H4 L6,3 9,13 11,8 H15")
+let modeGlyph = PathGeometry.Parse("M2,5 H14 V13 H2 Z M8,2 V5 M5,8 V10 M11,8 V10")
+let folderGlyph = PathGeometry.Parse("M1,4 H6 L8,6 H15 L13,13 H1 Z")
+let turnsGlyph = PathGeometry.Parse("M2,2 H14 V11 H7 L3,14 V11 H2 Z")
+let forkGlyph = PathGeometry.Parse("M4,3 V14 M4,11 C4,7 12,8 12,3 M10,5 L12,3 14,5")
+
+type IconPath() =
+    inherit Path()
+    do
+        base.StrokeThickness <- 1.5
+        base.StrokeLineCap <- PenLineCap.Round
+        base.StrokeJoin <- PenLineJoin.Round
+        base.Width <- 16.
+        base.Height <- 16.
+        base.VerticalAlignment <- VerticalAlignment.Center
+        base.Bind(Shape.StrokeProperty, base.GetObservable(TextElement.ForegroundProperty)) |> ignore
+
+let private inheritedIcon (data: Geometry) =
+    ViewBuilder.Create<IconPath> [
+        AttrBuilder<IconPath>.CreateProperty(Path.DataProperty, data, ValueNone)
+    ]
+
+let private fixedPath (data: Geometry) (brush: IBrush) =
     Path.create [
         Path.data data
         Path.stroke brush
-        Path.strokeThickness thickness
+        Path.strokeThickness 1.5
         Path.strokeLineCap PenLineCap.Round
         Path.strokeJoin PenLineJoin.Round
         Path.width 16.
@@ -45,27 +75,27 @@ let private path thickness (data: Geometry) (brush: IBrush) =
         Path.verticalAlignment VerticalAlignment.Center
     ]
 
-let view data brush = path 1.5 data brush
-
-// Scale the entire 16-unit canvas so short strokes (especially the chevron) retain their proportions.
-let private scaledStroke size = (if size >= 15. then 1.45 else 1.4) * 16. / size
-
-let viewSized size data brush =
+let private scaled (size: float) (child: IView) =
     Viewbox.create [
         Viewbox.width size
         Viewbox.height size
         Viewbox.verticalAlignment VerticalAlignment.Center
-        Viewbox.child (path (scaledStroke size) data brush)
+        Viewbox.child child
     ]
 
-let native data =
-    Path(Data = data, Stroke = (Theme.current ()).TextSecondary, StrokeThickness = 1.5,
-         StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round, Width = 16., Height = 16.)
+let view data = inheritedIcon data
+let viewSized size data = scaled size (inheritedIcon data)
 
-let labelSized size geometry brush text =
+let viewSemantic data brush = fixedPath data brush
+let viewSemanticSized size data brush = scaled size (fixedPath data brush)
+
+let native data =
+    IconPath(Data = data)
+
+let labelSized size geometry text =
     DockPanel.create [
         DockPanel.children [
-            viewSized size geometry brush |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(0., 0., 6., 0.)) ]
+            viewSized size geometry |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(0., 0., 6., 0.)) ]
             TextBlock.create [
                 TextBlock.text text
                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
@@ -74,22 +104,31 @@ let labelSized size geometry brush text =
         ]
     ]
 
-let label geometry brush text = labelSized 13. geometry brush text
+let label geometry text = labelSized 14. geometry text
+
+let labelStatus geometry brush text =
+    DockPanel.create [
+        DockPanel.children [
+            viewSemanticSized 14. geometry brush |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(0., 0., 6., 0.)) ]
+            TextBlock.create [
+                TextBlock.text text
+                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                TextBlock.verticalAlignment VerticalAlignment.Center
+            ]
+        ]
+    ]
 
 // Preserve the literal Content used by automation clients while rendering vector artwork.
 let template geometry =
     Templates.FuncDataTemplate<obj>(fun _ _ ->
-        let icon = native geometry
-        icon.StrokeThickness <- scaledStroke 15.
-        Viewbox(Width = 15., Height = 15., Child = icon) :> (Control | null)) :> Templates.IDataTemplate
+        Viewbox(Width = 16., Height = 16., Child = native geometry) :> (Control | null)) :> Templates.IDataTemplate
 
-let trailing geometry brush text =
+let trailing geometry text =
     DockPanel.create [
         DockPanel.children [
-            viewSized 12. geometry brush |> View.withAttrs [ DockPanel.dock Dock.Right; Control.margin (Thickness(4., 0., 0., 0.)) ]
+            viewSized 12. geometry |> View.withAttrs [ DockPanel.dock Dock.Right; Control.margin (Thickness(4., 0., 0., 0.)) ]
             TextBlock.create [
                 TextBlock.text text
-                TextBlock.foreground brush
                 TextBlock.textTrimming TextTrimming.CharacterEllipsis
                 TextBlock.verticalAlignment VerticalAlignment.Center
             ]

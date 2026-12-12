@@ -12,13 +12,13 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 
-let toggleIcon (p: Theme.Palette) = Icons.viewSized 15. Icons.pane p.TextSecondary
+let toggleIcon = Icons.viewSized 16. Icons.pane
 
 let private glyph = function
     | Chrome.Home -> Icons.pane
     | Chrome.Changes -> Icons.changes
     | Chrome.Terminal -> Icons.terminal
-    | Chrome.Files -> Theme.folderGlyph
+    | Chrome.Files -> Icons.folderGlyph
     | Chrome.Browser -> Icons.globe
     | Chrome.Plan -> Icons.plan
     | Chrome.Thread -> Icons.settings
@@ -36,10 +36,8 @@ let private home (p: Theme.Palette) (root: string) changeCount select =
             Button.cornerRadius 8.
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
-            Button.background p.Card
-            Button.borderBrush p.Line
-            Button.borderThickness 1.
-            AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, label, ValueNone)
+            Button.classes [ "btn-subtle" ]
+            Design.Controls.automationName<Button> (label)
             Button.onClick (fun _ -> select tab)
             Button.content (StackPanel.create [
                 StackPanel.spacing 9.
@@ -53,7 +51,7 @@ let private home (p: Theme.Palette) (root: string) changeCount select =
                                     TextBlock.foreground p.Accent
                                     TextBlock.fontSize 11.
                                 ]
-                            Icons.view (glyph tab) p.TextSecondary
+                            Icons.view (glyph tab)
                             |> View.withAttrs [ Path.horizontalAlignment HorizontalAlignment.Left ]
                         ]
                     ]
@@ -88,7 +86,6 @@ let private home (p: Theme.Palette) (root: string) changeCount select =
                     for tab in [Chrome.Plan; Chrome.Thread] do
                         Button.create [
                             Button.content (title tab)
-                            Button.foreground p.Muted
                             Button.fontSize 12.
                             Button.onClick (fun _ -> select tab)
                         ]
@@ -111,19 +108,19 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                     DockPanel.children [
                         Button.create [
                             DockPanel.dock Dock.Right
-                            Button.classes [ "headerIcon" ]
-                            Button.content (Icons.viewSized 12. Icons.close p.Muted)
+                            Button.classes [ "btn-icon" ]
+                            Button.content (Icons.viewSized 12. Icons.close)
                             Control.tip "收起工作面板 (Ctrl+Alt+B)"
-                            AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "收起工作面板", ValueNone)
+                            Design.Controls.automationName<Button> ("收起工作面板")
                             Button.onClick (fun _ -> collapse ())
                         ]
                         if tab <> Chrome.Home then
                             Button.create [
                                 DockPanel.dock Dock.Left
-                                Button.classes [ "headerIcon" ]
-                                Button.content (Icons.viewSized 15. Icons.back p.TextSecondary)
+                                Button.classes [ "btn-icon" ]
+                                Button.content (Icons.viewSized 16. Icons.back)
                                 Control.tip "返回工作面板"
-                                AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "返回工作面板", ValueNone)
+                                Design.Controls.automationName<Button> ("返回工作面板")
                                 Button.onClick (fun _ -> select Chrome.Home)
                             ]
                         TextBlock.create [
@@ -143,14 +140,13 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                 UniformGrid.children [
                     for target in Chrome.tools @ [ Chrome.Plan; Chrome.Thread ] do
                         Button.create [
-                            Button.classes [ "tabButton" ]
+                            Button.classes ([ "tab-underline" ] @ if tab = target then [ "tab-underline-active" ] else [])
                             Button.horizontalAlignment HorizontalAlignment.Stretch
                             Button.horizontalContentAlignment HorizontalAlignment.Center
                             Button.padding (Thickness(4., 6.))
-                            Button.background (if tab = target then p.Selected :> IBrush else Brushes.Transparent)
-                            Button.content (Icons.viewSized 15. (glyph target) (if tab = target then p.RunningDot else p.Muted))
+                            Button.content (Icons.viewSized 16. (glyph target))
                             Control.tip (title target)
-                            AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "切换到" + title target, ValueNone)
+                            Design.Controls.automationName<Button> ("切换到" + title target)
                             Button.onClick (fun _ -> select target)
                         ]
                 ]

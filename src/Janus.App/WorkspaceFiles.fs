@@ -106,18 +106,18 @@ type Pane(root: string) as this =
         } |> ignore
 
     do
-        let p = Theme.current ()
         pathLabel.FontFamily <- Theme.mono
         pathLabel.FontSize <- Theme.captionSize
-        pathLabel.Foreground <- p.TextSecondary
-        previewBox.Background <- p.CodeBg
-        previewBox.Foreground <- p.Text
+        Design.Controls.bindTextTone pathLabel "TextSecondary" |> ignore
+        previewBox.Classes.Add "field-input"
+        Design.Controls.bindBrush previewBox TextBox.BackgroundProperty "CodeBg" |> ignore
         previewBox.Padding <- Thickness(10.)
-        rows.Background <- p.Card
-        status.Foreground <- p.Muted
+        Design.Controls.bindBrush rows ListBox.BackgroundProperty "SurfaceRaised" |> ignore
+        Design.Controls.bindBrush rows ListBox.ForegroundProperty "TextPrimary" |> ignore
+        Design.Controls.bindTextTone status "TextMuted" |> ignore
         let bar = DockPanel(Margin = Thickness(8., 6.))
         for button, hint, dock in [up, "上一级", Dock.Left; refresh, "刷新", Dock.Right] do
-            button.Classes.Add "railIconBtn"
+            button.Classes.Add "btn-icon"
             ToolTip.SetTip(button, hint)
             Automation.AutomationProperties.SetName(button, hint)
             DockPanel.SetDock(button, dock)
@@ -129,8 +129,10 @@ type Pane(root: string) as this =
             match data with
             | :? Entry as entry ->
                 let content = StackPanel(Orientation = Orientation.Horizontal, Spacing = Theme.gap)
-                content.Children.Add(Icons.native (if entry.IsDirectory then Theme.folderGlyph else Icons.file))
-                content.Children.Add(TextBlock(Text = entry.Name, Foreground = p.Text))
+                content.Children.Add(Icons.native (if entry.IsDirectory then Icons.folderGlyph else Icons.file))
+                let name = TextBlock(Text = entry.Name)
+                Design.Controls.bindTextTone name "TextPrimary" |> ignore
+                content.Children.Add name
                 let button = Button(Content = content,
                                     HorizontalAlignment = HorizontalAlignment.Stretch,
                                     HorizontalContentAlignment = HorizontalAlignment.Left)

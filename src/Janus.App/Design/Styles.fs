@@ -1,0 +1,308 @@
+namespace Janus.App
+
+open System
+open Avalonia
+open Avalonia.Controls
+open Avalonia.Controls.Presenters
+open Avalonia.Data
+open Avalonia.Input
+open Avalonia.Layout
+open Avalonia.Markup.Xaml.MarkupExtensions
+open Avalonia.Media
+open Avalonia.Styling
+
+module DesignStyles =
+    let private dyn (key: string) = DynamicResourceExtension(key) :> obj
+
+    let private add (styles: Styles) (style: Style) = styles.Add(style)
+
+    let private buttonStyle (styles: Styles) classes state (setters: (AvaloniaProperty * obj) list) =
+        let style = Style(fun x ->
+            let mutable selector = x.OfType<Button>()
+            for className in classes do
+                selector <- selector.Class(className)
+            match state with
+            | Some pseudo -> selector <- selector.Class(pseudo)
+            | None -> ()
+            selector)
+        for property, value in setters do
+            style.Setters.Add(Setter(property, value))
+        add styles style
+
+    let private presenterStyle classes state =
+        Style(fun x ->
+            let mutable selector = x.OfType<Button>()
+            for className in classes do
+                selector <- selector.Class(className)
+            selector <- selector.Class(state)
+            selector.Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
+
+    let private presenterState (styles: Styles) classes state background foreground =
+        let style = presenterStyle classes state
+        style.Setters.Add(Setter(ContentPresenter.BackgroundProperty, dyn background))
+        style.Setters.Add(Setter(ContentPresenter.ForegroundProperty, foreground))
+        add styles style
+
+    let private disabledButton styles className setters =
+        for classes, state in
+            [ [ className ], ":disabled"
+              [ className; ":disabled" ], ":pointerover"
+              [ className; ":disabled" ], ":pressed" ] do
+            buttonStyle styles classes (Some state) setters
+            // Fluent paints these states on the presenter. Keep its brushes in sync with the button.
+            let presenter = presenterStyle classes state
+            presenter.Setters.Add(Setter(ContentPresenter.BackgroundProperty, TemplateBinding(Button.BackgroundProperty)))
+            presenter.Setters.Add(Setter(ContentPresenter.ForegroundProperty, TemplateBinding(Button.ForegroundProperty)))
+            presenter.Setters.Add(Setter(ContentPresenter.BorderBrushProperty, TemplateBinding(Button.BorderBrushProperty)))
+            add styles presenter
+
+    let register (styles: Styles) =
+        let baseButton = Style(fun x -> x.OfType<Button>())
+        baseButton.Setters.Add(Setter(Button.BackgroundProperty, Brushes.Transparent))
+        baseButton.Setters.Add(Setter(Button.ForegroundProperty, dyn "JanusTextPrimaryBrush"))
+        baseButton.Setters.Add(Setter(Button.BorderBrushProperty, Brushes.Transparent))
+        baseButton.Setters.Add(Setter(Button.BorderThicknessProperty, Thickness 1.))
+        baseButton.Setters.Add(Setter(Button.CornerRadiusProperty, CornerRadius Theme.RadiusMd))
+        baseButton.Setters.Add(Setter(Button.PaddingProperty, Thickness(10., 6.)))
+        baseButton.Setters.Add(Setter(Button.HorizontalContentAlignmentProperty, HorizontalAlignment.Center))
+        baseButton.Setters.Add(Setter(Button.VerticalContentAlignmentProperty, VerticalAlignment.Center))
+        baseButton.Setters.Add(Setter(Button.FontSizeProperty, Theme.typeScaleControl.Size))
+        baseButton.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.Hand)))
+        let transition = Animation.BrushTransition(Property = Button.BackgroundProperty, Duration = TimeSpan.FromMilliseconds(100.))
+        let transitions = Animation.Transitions()
+        transitions.Add transition
+        baseButton.Setters.Add(Setter(Button.TransitionsProperty, transitions))
+        add styles baseButton
+
+        buttonStyle styles [] (Some ":pointerover") [ Button.BackgroundProperty, dyn "JanusSurfaceHoverBrush" ]
+        buttonStyle styles [] (Some ":pressed") [ Button.BackgroundProperty, dyn "JanusSurfacePressedBrush" ]
+        buttonStyle styles [] (Some ":disabled") [
+            Button.BackgroundProperty, dyn "JanusSurfaceHoverBrush"
+            Button.ForegroundProperty, dyn "JanusTextDisabledBrush" ]
+        buttonStyle styles [] (Some ":focus-visible") [ Button.BorderBrushProperty, dyn "JanusAccentBrush" ]
+        presenterState styles [] ":pointerover" "JanusSurfaceHoverBrush" (dyn "JanusTextPrimaryBrush")
+        presenterState styles [] ":pressed" "JanusSurfacePressedBrush" (dyn "JanusTextPrimaryBrush")
+        presenterState styles [] ":disabled" "JanusSurfaceHoverBrush" (dyn "JanusTextDisabledBrush")
+
+        buttonStyle styles [ "btn-primary" ] None [
+            Button.BackgroundProperty, dyn "JanusAccentBrush"
+            Button.ForegroundProperty, dyn "JanusTextOnAccentBrush" ]
+        for state in [ ":pointerover"; ":pressed" ] do
+            buttonStyle styles [ "btn-primary" ] (Some state) [
+                Button.BackgroundProperty, dyn "JanusAccentHoverBrush"
+                Button.ForegroundProperty, dyn "JanusTextOnAccentBrush" ]
+            presenterState styles [ "btn-primary" ] state "JanusAccentHoverBrush" (dyn "JanusTextOnAccentBrush")
+        buttonStyle styles [ "btn-cta-circle" ] None [
+            Button.BackgroundProperty, dyn "JanusAccentBrush"
+            Button.ForegroundProperty, dyn "JanusTextOnAccentBrush"
+            Button.WidthProperty, 32.
+            Button.HeightProperty, 32.
+            Button.MinWidthProperty, 32.
+            Button.PaddingProperty, Thickness 0.
+            Button.CornerRadiusProperty, CornerRadius Theme.RadiusFull ]
+        for state in [ ":pointerover"; ":pressed" ] do
+            buttonStyle styles [ "btn-cta-circle" ] (Some state) [
+                Button.BackgroundProperty, dyn "JanusAccentHoverBrush"
+                Button.ForegroundProperty, dyn "JanusTextOnAccentBrush" ]
+            presenterState styles [ "btn-cta-circle" ] state "JanusAccentHoverBrush" (dyn "JanusTextOnAccentBrush")
+
+        buttonStyle styles [ "btn-ghost" ] None [
+            Button.BackgroundProperty, Brushes.Transparent
+            Button.ForegroundProperty, dyn "JanusTextSecondaryBrush"
+            Button.BorderBrushProperty, Brushes.Transparent ]
+        for state in [ ":pointerover"; ":pressed" ] do
+            presenterState styles [ "btn-ghost" ] state (if state = ":pressed" then "JanusSurfacePressedBrush" else "JanusSurfaceHoverBrush") (dyn "JanusTextPrimaryBrush")
+
+        buttonStyle styles [ "btn-subtle" ] None [
+            Button.BackgroundProperty, dyn "JanusSurfaceHoverBrush"
+            Button.ForegroundProperty, dyn "JanusTextPrimaryBrush"
+            Button.BorderBrushProperty, Brushes.Transparent ]
+        buttonStyle styles [ "btn-subtle" ] (Some ":pointerover") [ Button.BackgroundProperty, dyn "JanusSurfacePressedBrush" ]
+        presenterState styles [ "btn-subtle" ] ":pointerover" "JanusSurfacePressedBrush" (dyn "JanusTextPrimaryBrush")
+        presenterState styles [ "btn-subtle" ] ":pressed" "JanusSurfacePressedBrush" (dyn "JanusTextPrimaryBrush")
+
+        buttonStyle styles [ "composer-capsule" ] None [
+            Button.HeightProperty, 28.
+            Button.CornerRadiusProperty, CornerRadius Theme.RadiusSm
+            Button.FontSizeProperty, Theme.typeScaleCaption.Size
+            Button.PaddingProperty, Thickness(9., 0.) ]
+
+        buttonStyle styles [ "approval-elevated" ] None [
+            Button.ForegroundProperty, dyn "JanusDangerBrush" ]
+        for state in [ ":pointerover"; ":pressed" ] do
+            presenterState styles [ "approval-elevated" ] state (if state = ":pressed" then "JanusSurfacePressedBrush" else "JanusSurfaceHoverBrush") (dyn "JanusDangerBrush")
+
+        buttonStyle styles [ "btn-icon" ] None [
+            Button.BackgroundProperty, Brushes.Transparent
+            Button.ForegroundProperty, dyn "JanusTextSecondaryBrush"
+            Button.BorderBrushProperty, Brushes.Transparent
+            Button.BorderThicknessProperty, Thickness 0.
+            Button.CornerRadiusProperty, CornerRadius Theme.RadiusSm
+            Button.HeightProperty, 30.
+            Button.MinWidthProperty, 30.
+            Button.PaddingProperty, Thickness(6., 0.) ]
+        for state in [ ":pointerover"; ":pressed" ] do
+            presenterState styles [ "btn-icon" ] state (if state = ":pressed" then "JanusSurfacePressedBrush" else "JanusSurfaceHoverBrush") (dyn "JanusTextPrimaryBrush")
+
+        for className, active in [ "icon-toggle", false; "icon-toggle-active", true ] do
+            buttonStyle styles [ className ] None [
+                Button.BackgroundProperty, (if active then dyn "JanusSurfaceSelectedBrush" else Brushes.Transparent)
+                Button.ForegroundProperty, (if active then dyn "JanusTextPrimaryBrush" else dyn "JanusTextSecondaryBrush")
+                Button.BorderBrushProperty, Brushes.Transparent
+                Button.BorderThicknessProperty, Thickness 0.
+                Button.CornerRadiusProperty, CornerRadius Theme.RadiusSm
+                Button.HeightProperty, 30.
+                Button.MinWidthProperty, 30.
+                Button.PaddingProperty, Thickness(6., 0.) ]
+            for state in [ ":pointerover"; ":pressed" ] do
+                presenterState styles [ className ] state (if active then "JanusSurfaceSelectedBrush" elif state = ":pressed" then "JanusSurfacePressedBrush" else "JanusSurfaceHoverBrush") (dyn "JanusTextPrimaryBrush")
+
+        buttonStyle styles [ "btn-danger" ] None [
+            Button.BackgroundProperty, Brushes.Transparent
+            Button.ForegroundProperty, dyn "JanusDangerBrush" ]
+        for state in [ ":pointerover"; ":pressed" ] do
+            buttonStyle styles [ "btn-danger" ] (Some state) [
+                Button.BackgroundProperty, dyn "JanusDangerSoftBrush"
+                Button.ForegroundProperty, dyn "JanusDangerBrush" ]
+            presenterState styles [ "btn-danger" ] state "JanusDangerSoftBrush" (dyn "JanusDangerBrush")
+
+        for className, selected in [ "nav-row", false; "nav-row-active", true ] do
+            buttonStyle styles [ className ] None [
+                Button.BackgroundProperty, (if selected then dyn "JanusSurfaceSelectedBrush" else Brushes.Transparent)
+                Button.ForegroundProperty, dyn "JanusTextPrimaryBrush"
+                Button.BorderBrushProperty, Brushes.Transparent
+                Button.BorderThicknessProperty, Thickness 0.
+                Button.CornerRadiusProperty, CornerRadius Theme.RadiusMd ]
+            buttonStyle styles [ className ] (Some ":pointerover") [
+                Button.BackgroundProperty, (if selected then dyn "JanusSurfaceSelectedBrush" else dyn "JanusSurfaceHoverBrush") ]
+            presenterState styles [ className ] ":pointerover" (if selected then "JanusSurfaceSelectedBrush" else "JanusSurfaceHoverBrush") (dyn "JanusTextPrimaryBrush")
+            presenterState styles [ className ] ":pressed" "JanusSurfacePressedBrush" (dyn "JanusTextPrimaryBrush")
+
+        let accessory = Style(fun x -> x.OfType<Button>().Class("hover-accessory"))
+        accessory.Setters.Add(Setter(Button.OpacityProperty, 0.))
+        add styles accessory
+        for state in [ ":pointerover"; ":focus-within" ] do
+            for container in [ "nav-row"; "nav-row-active"; "workspace-row" ] do
+                let reveal = Style(fun x -> x.Class(container).Class(state).Descendant().OfType<Button>().Class("hover-accessory"))
+                reveal.Setters.Add(Setter(Button.OpacityProperty, 1.))
+                add styles reveal
+
+        for className, active in [ "tab-underline", false; "tab-underline-active", true ] do
+            buttonStyle styles [ className ] None [
+                Button.BackgroundProperty, Brushes.Transparent
+                Button.ForegroundProperty, (if active then dyn "JanusTextPrimaryBrush" else dyn "JanusTextMutedBrush")
+                Button.BorderBrushProperty, (if active then dyn "JanusAccentBrush" else Brushes.Transparent)
+                Button.BorderThicknessProperty, Thickness(0., 0., 0., 2.)
+                Button.CornerRadiusProperty, CornerRadius 0. ]
+            presenterState styles [ className ] ":pointerover" "JanusSurfaceHoverBrush" (dyn "JanusTextPrimaryBrush")
+
+        for className, on in [ "switch-on", true; "switch-off", false ] do
+            let tone = if on then "JanusTextOnAccentBrush" else "JanusTextPrimaryBrush"
+            let track: (AvaloniaProperty * obj) list =
+                [ Button.BackgroundProperty, dyn (if on then "JanusAccentBrush" else "JanusSurfaceHoverBrush")
+                  Button.BorderBrushProperty, dyn (if on then "JanusAccentBrush" else "JanusBorderStrongBrush")
+                  Button.ForegroundProperty, dyn tone ]
+            buttonStyle styles [ className ] None (track @ [
+                Button.BorderThicknessProperty, Thickness 1.
+                Button.CornerRadiusProperty, CornerRadius Theme.RadiusFull ])
+            for state in [ ":pointerover"; ":pressed" ] do
+                let background = if on then "JanusAccentHoverBrush" elif state = ":pressed" then "JanusSurfacePressedBrush" else "JanusSurfaceSelectedBrush"
+                presenterState styles [ className ] state background (dyn tone)
+            disabledButton styles className ((Button.OpacityProperty, 0.45) :: track)
+
+            let thumb = Style(fun x -> x.OfType<Button>().Class(className).Descendant().OfType<Border>().Class("switch-thumb"))
+            thumb.Setters.Add(Setter(Border.BackgroundProperty, dyn tone))
+            add styles thumb
+
+        let composerFrame = Style(fun x -> x.OfType<Border>().Class("composer-frame"))
+        composerFrame.Setters.Add(Setter(Border.BackgroundProperty, dyn "JanusSurfaceRaisedBrush"))
+        composerFrame.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusBorderSubtleBrush"))
+        composerFrame.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusShadowComposer"))
+        add styles composerFrame
+        let composerFrameFocused = Style(fun x -> x.OfType<Border>().Class("composer-frame").Class(":focus-within"))
+        composerFrameFocused.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
+        composerFrameFocused.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusFocusRing"))
+        add styles composerFrameFocused
+
+        let fieldInput = Style(fun x -> x.OfType<TextBox>().Class("field-input"))
+        fieldInput.Setters.Add(Setter(TextBox.BackgroundProperty, dyn "JanusSurfaceRaisedBrush"))
+        fieldInput.Setters.Add(Setter(TextBox.ForegroundProperty, dyn "JanusTextPrimaryBrush"))
+        fieldInput.Setters.Add(Setter(TextBox.BorderBrushProperty, dyn "JanusBorderSubtleBrush"))
+        fieldInput.Setters.Add(Setter(TextBox.PlaceholderForegroundProperty, dyn "JanusTextMutedBrush"))
+        add styles fieldInput
+        let fieldFocus = Style(fun x -> x.OfType<TextBox>().Class("field-input").Class(":focus"))
+        fieldFocus.Setters.Add(Setter(TextBox.BorderBrushProperty, dyn "JanusAccentBrush"))
+        add styles fieldFocus
+        let fieldFocusBorder = Style(fun x -> x.OfType<TextBox>().Class("field-input").Class(":focus").Template().OfType<Border>().Name("PART_BorderElement"))
+        fieldFocusBorder.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
+        add styles fieldFocusBorder
+
+        let composerInput = Style(fun x -> x.OfType<TextBox>().Class("composer-input"))
+        composerInput.Setters.Add(Setter(TextBox.BackgroundProperty, Brushes.Transparent))
+        composerInput.Setters.Add(Setter(TextBox.ForegroundProperty, dyn "JanusTextPrimaryBrush"))
+        composerInput.Setters.Add(Setter(TextBox.PlaceholderForegroundProperty, dyn "JanusTextMutedBrush"))
+        composerInput.Setters.Add(Setter(TextBox.BorderThicknessProperty, Thickness 0.))
+        add styles composerInput
+        let placeholder = Style(fun x -> x.OfType<TextBox>().Class("composer-input").Template().OfType<TextBlock>().Name("PART_Placeholder"))
+        placeholder.Setters.Add(Setter(Visual.OpacityProperty, 1.))
+        add styles placeholder
+        for state in [ ":disabled"; ":pointerover"; ":focus" ] do
+            let templateBorder = Style(fun x -> x.OfType<TextBox>().Class("composer-input").Class(state).Template().OfType<Border>().Name("PART_BorderElement"))
+            templateBorder.Setters.Add(Setter(Border.BackgroundProperty, Brushes.Transparent))
+            templateBorder.Setters.Add(Setter(Border.BorderBrushProperty, Brushes.Transparent))
+            add styles templateBorder
+
+        for className, cursor in [ "splitter-v", StandardCursorType.SizeWestEast; "splitter-h", StandardCursorType.SizeNorthSouth ] do
+            for controlKind in [ "Border"; "Thumb" ] do
+                let style =
+                    if controlKind = "Border" then Style(fun x -> x.OfType<Border>().Class(className))
+                    else Style(fun x -> x.OfType<Primitives.Thumb>().Class(className))
+                style.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(cursor)))
+                let backgroundProperty = if controlKind = "Border" then Border.BackgroundProperty else Primitives.Thumb.BackgroundProperty
+                style.Setters.Add(Setter(backgroundProperty, dyn "JanusBorderHairlineBrush"))
+                add styles style
+                let hover =
+                    if controlKind = "Border" then Style(fun x -> x.OfType<Border>().Class(className).Class(":pointerover"))
+                    else Style(fun x -> x.OfType<Primitives.Thumb>().Class(className).Class(":pointerover"))
+                hover.Setters.Add(Setter((if controlKind = "Border" then Border.BackgroundProperty else Primitives.Thumb.BackgroundProperty), dyn "JanusAccentBrush"))
+                add styles hover
+
+        let surface (style: Style) backgroundProperty foregroundProperty =
+            style.Setters.Add(Setter(backgroundProperty, dyn "JanusSurfaceOverlayBrush"))
+            style.Setters.Add(Setter(foregroundProperty, dyn "JanusTextPrimaryBrush"))
+            add styles style
+        surface (Style(fun x -> x.OfType<ContextMenu>())) ContextMenu.BackgroundProperty ContextMenu.ForegroundProperty
+        surface (Style(fun x -> x.OfType<MenuFlyoutPresenter>())) MenuFlyoutPresenter.BackgroundProperty MenuFlyoutPresenter.ForegroundProperty
+        surface (Style(fun x -> x.OfType<ToolTip>())) ToolTip.BackgroundProperty ToolTip.ForegroundProperty
+        surface (Style(fun x -> x.OfType<ComboBox>())) ComboBox.BackgroundProperty ComboBox.ForegroundProperty
+        surface (Style(fun x -> x.OfType<ListBox>())) ListBox.BackgroundProperty ListBox.ForegroundProperty
+
+        let menuRow = Style(fun x -> x.OfType<MenuItem>())
+        menuRow.Setters.Add(Setter(MenuItem.PaddingProperty, Thickness(9., 5.)))
+        add styles menuRow
+        for state, dimension in [ ":vertical", Primitives.ScrollBar.WidthProperty; ":horizontal", Primitives.ScrollBar.HeightProperty ] do
+            let bar = Style(fun x -> x.OfType<Primitives.ScrollBar>().Class(state))
+            bar.Setters.Add(Setter(dimension, 9.))
+            add styles bar
+        let scrollThumb = Style(fun x -> x.OfType<Primitives.ScrollBar>().Template().OfType<Primitives.Thumb>())
+        scrollThumb.Setters.Add(Setter(Primitives.Thumb.BackgroundProperty, dyn "JanusBorderStrongBrush"))
+        add styles scrollThumb
+        let overlayShadow = Style(fun x -> x.OfType<Border>().Class("shadow-overlay"))
+        overlayShadow.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusShadowOverlay"))
+        add styles overlayShadow
+
+        let keyboardFocus = Style(fun x -> x.OfType<Button>().Class(":focus-visible").Template().OfType<ContentPresenter>())
+        keyboardFocus.Setters.Add(Setter(ContentPresenter.BorderBrushProperty, dyn "JanusAccentBrush"))
+        keyboardFocus.Setters.Add(Setter(ContentPresenter.BorderThicknessProperty, Thickness 1.))
+        add styles keyboardFocus
+
+        let disabledAction className background =
+            disabledButton styles className [
+                Button.BackgroundProperty, background
+                Button.ForegroundProperty, dyn "JanusTextDisabledBrush" ]
+        for className in [
+            "btn-ghost"; "btn-icon"; "icon-toggle"; "icon-toggle-active"
+            "tab-underline"; "tab-underline-active"; "nav-row" ] do
+            disabledAction className Brushes.Transparent
+        for className in [ "btn-primary"; "btn-cta-circle"; "btn-subtle"; "btn-danger"; "nav-row-active" ] do
+            disabledAction className (dyn "JanusSurfaceHoverBrush")

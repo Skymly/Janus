@@ -5,12 +5,15 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Design\Tokens.fs" />
+    <Compile Include="Design\Icons.fs" />
+    <Compile Include="Design\Controls.fs" />
+    <Compile Include="Design\Styles.fs" />
+    <Compile Include="Copy\Strings.fs" />
     <Compile Include="ProgramArgs.fs" />
     <Compile Include="ThreadLabel.fs" />
     <Compile Include="TurnRow.fs" />
     <Compile Include="HostCommand.fs" />
-    <Compile Include="Theme.fs" />
-    <Compile Include="Icons.fs" />
     <Compile Include="ConversationViewport.fs" />
     <Compile Include="MarkdownView.fs" />
     <Compile Include="DiffView.fs" />
@@ -32,7 +35,35 @@
     <Compile Include="ProviderEditor.fs" />
     <Compile Include="ProviderSetup.fs" />
     <Compile Include="McpCredentialEditor.fs" />
+    <Compile Include="State\SettingsContract.fs" />
+    <Compile Include="State\FeedbackState.fs" />
+    <Compile Include="State\ShellModel.fs" />
+    <Compile Include="State\ShellServices.fs" />
+    <Compile Include="State\ShellQueries.fs" />
+    <Compile Include="State\ShellInit.fs" />
+    <Compile Include="State\ThreadActions.fs" />
+    <Compile Include="State\CustomizationActions.fs" />
+    <Compile Include="State\WorkbenchActions.fs" />
+    <Compile Include="State\ChromeActions.fs" />
+    <Compile Include="State\RailActions.fs" />
+    <Compile Include="State\TimelineActions.fs" />
+    <Compile Include="State\ShellCommands.fs" />
+    <Compile Include="State\ShellUpdate.fs" />
+    <Compile Include="State\ShellKeyboard.fs" />
     <Compile Include="SettingsPage.fs" />
+    <Compile Include="Views\FeedbackView.fs" />
+    <Compile Include="Views\ShellLayout.fs" />
+    <Compile Include="Views\ComposerSelectors.fs" />
+    <Compile Include="Views\ConversationView.fs" />
+    <Compile Include="Views\ComposerView.fs" />
+    <Compile Include="Views\ThreadInspectorView.fs" />
+    <Compile Include="Views\SidebarRowsView.fs" />
+    <Compile Include="Views\SidebarOptionsView.fs" />
+    <Compile Include="Views\SidebarView.fs" />
+    <Compile Include="Views\WorkbenchView.fs" />
+    <Compile Include="Views\TitleBarView.fs" />
+    <Compile Include="Views\ConsoleView.fs" />
+    <Compile Include="Views\SettingsViewAdapter.fs" />
     <Compile Include="Shell.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

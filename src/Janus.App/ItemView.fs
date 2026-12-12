@@ -8,8 +8,8 @@ open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
 open Janus.Ahp
+open Janus.App.Design.Controls
 
-let private iview (value: IView) = value
 
 type Block =
     { Surface: ItemSurface
@@ -58,24 +58,20 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
         WrapPanel.margin (Thickness(0., 8., 0., 0.))
         WrapPanel.isVisible (surface.ApprovalId <> "")
         WrapPanel.children [
-            Button.create [
+            primaryButton ("允许一次 · " + surface.ApprovalId) [
                 Button.content "允许一次"
-                Button.classes [ "evergreen" ]
                 Button.padding (Thickness(14., 7.))
                 Button.margin (Thickness(0., 0., 8., 4.))
                 Button.onClick ((fun _ -> onAccept surface.ApprovalId), approvalSubscription)
             ]
-            Button.create [
+            subtleButton ("在此对话中允许 · " + surface.ApprovalId) [
                 Button.content "在此对话中允许"
-                Button.classes [ "subtle" ]
                 Button.padding (Thickness(11., 7.))
                 Button.margin (Thickness(0., 0., 8., 4.))
                 Button.onClick ((fun _ -> onAcceptForThread surface.ApprovalId), approvalSubscription)
             ]
-            Button.create [
+            dangerButton ("拒绝 · " + surface.ApprovalId) [
                 Button.content "拒绝"
-                Button.classes [ "danger" ]
-                Button.foreground p.Danger
                 Button.padding (Thickness(11., 7.))
                 Button.margin (Thickness(0., 0., 0., 4.))
                 Button.onClick ((fun _ -> onDecline surface.ApprovalId), approvalSubscription)
@@ -151,8 +147,8 @@ let private stepStatusText status =
 
 let private stepMarker (p: Theme.Palette) status =
     match status with
-    | PlanStepStatus.InProgress -> Theme.statusGlyph, (p.RunningDot :> IBrush)
-    | PlanStepStatus.Completed -> Icons.check, (p.Accent :> IBrush)
+    | PlanStepStatus.InProgress -> Icons.statusGlyph, (p.RunningDot :> IBrush)
+    | PlanStepStatus.Completed -> Icons.check, (p.Success :> IBrush)
     | PlanStepStatus.Pending -> Icons.ring, (p.Muted :> IBrush)
 
 let private planStepRow (p: Theme.Palette) (step: PlanStep) =
@@ -164,7 +160,7 @@ let private planStepRow (p: Theme.Palette) (step: PlanStep) =
     Grid.create [
         Grid.columnDefinitions "18,*,Auto"
         Grid.children [
-            Icons.view marker markerBrush |> View.withAttrs [ Grid.column 0 ]
+            Icons.viewSemantic marker markerBrush |> View.withAttrs [ Grid.column 0 ]
             SelectableTextBlock.create [
                 Grid.column 1
                 SelectableTextBlock.text step.Label
@@ -292,9 +288,9 @@ let statusText = function
 
 let private activityGlyph (p: Theme.Palette) (surface: ItemSurface) : Geometry * IBrush =
     match surface.Status with
-    | "Running" | "InProgress" | "Pending" -> Theme.statusGlyph, (p.RunningDot :> IBrush)
+    | "Running" | "InProgress" | "Pending" -> Icons.statusGlyph, (p.RunningDot :> IBrush)
     | "Failed" | "Declined" | "Not active" -> Icons.close, (p.Danger :> IBrush)
-    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> Icons.check, (p.Accent :> IBrush)
+    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> Icons.check, (p.Success :> IBrush)
     | _ -> Icons.ring, (p.Muted :> IBrush)
 
 let private activityHeaderTitle (surface: ItemSurface) =
@@ -406,16 +402,15 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
             Button.create [
                 Button.horizontalAlignment HorizontalAlignment.Stretch
                 Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                Button.background Brushes.Transparent
-                Button.borderThickness 0.
+                Button.classes [ "btn-ghost" ]
                 Button.cornerRadius 6.
                 Button.padding (Thickness(6., 4.))
-                Button.onClick (fun _ -> if hasBody then onToggle surface.Id)
+                Button.onClick ((fun _ -> if hasBody then onToggle surface.Id), SubPatchOptions.OnChangeOf (surface.Id, hasBody))
                 Button.content (
                     Grid.create [
                         Grid.columnDefinitions "16,Auto,*,Auto,Auto,14"
                         Grid.children [
-                            Icons.view glyph glyphBrush |> View.withAttrs [ Grid.column 0 ]
+                            Icons.viewSemantic glyph glyphBrush |> View.withAttrs [ Grid.column 0 ]
                             TextBlock.create [
                                 Grid.column 1
                                 TextBlock.text (activityVerb surfaceWithStatus)
@@ -447,7 +442,7 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
                                 TextBlock.isVisible (effectiveStatus <> "" && effectiveStatus <> "Completed" && effectiveStatus <> "Applied")
                                 TextBlock.verticalAlignment VerticalAlignment.Center
                             ]
-                            if hasBody then Icons.view chevron p.Muted |> View.withAttrs [ Grid.column 5 ]
+                            if hasBody then Icons.view chevron |> View.withAttrs [ Grid.column 5 ]
                         ]
                     ]
                 )

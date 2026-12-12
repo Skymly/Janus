@@ -34,17 +34,18 @@ type InlineSummary =
 let private clean (value: string | null) = match value with Null -> "" | NonNull value -> value.Trim()
 let private nonEmpty value = if value = "" then None else Some value
 
-let private label (p: Theme.Palette) value =
-    TextBlock(Text = value, FontSize = 12., Foreground = p.TextSecondary, TextWrapping = TextWrapping.Wrap)
+let private label value =
+    Design.Controls.bindTextTone (TextBlock(Text = value, FontSize = 12., TextWrapping = TextWrapping.Wrap)) "TextSecondary"
 
 let private input name placeholder value =
     let box = TextBox(Text = value, PlaceholderText = placeholder)
+    box.Classes.Add "field-input"
     AutomationProperties.SetName(box, name)
     box
 
-let private field p name (control: Control) =
+let private field name (control: Control) =
     let layout = StackPanel(Spacing = 4.)
-    layout.Children.Add(label p name)
+    layout.Children.Add(label name)
     layout.Children.Add control
     layout
 
@@ -282,13 +283,13 @@ let formatInlineUsage (now: DateTimeOffset) (options: ProviderUsageOptions) (res
               Tooltip = buildTooltip result.Message result.Rows (fun r -> r.Value)
               IsError = false }
 
-let renderInlineControl (p: Theme.Palette) (summary: InlineSummary) : Control =
-    let brushFor tone =
+let renderInlineControl (summary: InlineSummary) : Control =
+    let semanticFor tone =
         match tone with
-        | Healthy -> p.DiffAddText
-        | Warning -> p.Warning
-        | Danger -> p.Danger
-        | Muted -> p.Muted
+        | Healthy -> "DiffAddText"
+        | Warning -> "Warning"
+        | Danger -> "Danger"
+        | Muted -> "TextMuted"
 
     let panel = StackPanel(Spacing = 2., HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center)
     for line in summary.Lines do
@@ -298,9 +299,9 @@ let renderInlineControl (p: Theme.Palette) (summary: InlineSummary) : Control =
                 TextBlock(
                     Text = seg.Text,
                     FontSize = 11.5,
-                    Foreground = brushFor seg.Tone,
                     VerticalAlignment = VerticalAlignment.Center
                 )
+            Design.Controls.bindTextTone tb (semanticFor seg.Tone) |> ignore
             if seg.Tone <> Muted then tb.FontWeight <- FontWeight.Medium
             row.Children.Add tb
         match line.ResetHint with
@@ -309,10 +310,10 @@ let renderInlineControl (p: Theme.Palette) (summary: InlineSummary) : Control =
                 TextBlock(
                     Text = hintText,
                     FontSize = 11.,
-                    Foreground = p.Muted,
                     Margin = Thickness(7., 0., 0., 0.),
                     VerticalAlignment = VerticalAlignment.Center
                 )
+            Design.Controls.bindTextTone resetTb "TextMuted" |> ignore
             row.Children.Add resetTb
         | None -> ()
         panel.Children.Add row
@@ -335,10 +336,9 @@ let editorWithLayout (token: CancellationToken)
                      (connection: unit -> (string | null) * (string | null))
                      (configured: ProviderUsageOptions | null)
                      (wrapInExpander: bool) =
-    let p = Theme.current ()
     let mode = ComboBox(ItemsSource = [ "自动识别"; "自定义 GET 接口"; "关闭用量查询" ], SelectedIndex = 0)
     AutomationProperties.SetName(mode, "用量查询方式")
-    let hint = label p ""
+    let hint = label ""
     let customUrl = input "用量接口地址" "https://example.com/api/usage" ""
     let mappings = input "用量字段" "剩余额度 = /data/remaining | USD" ""
     mappings.AcceptsReturn <- true
@@ -348,13 +348,14 @@ let editorWithLayout (token: CancellationToken)
     key.PasswordChar <- '●'
     key.IsEnabled <- ProviderCredentialStore.CanSaveLocally
     let clear = CheckBox(Content = "移除已保存的用量密钥")
-    let error = label p ""
-    error.Foreground <- p.Danger
+    let error = label ""
+    Design.Controls.bindTextTone error "Danger" |> ignore
     let custom = StackPanel(Spacing = 7.)
     let auth = StackPanel(Spacing = 7.)
     let testButton = Button(Content = "测试查询")
+    testButton.Classes.Add "btn-subtle"
     AutomationProperties.SetName(testButton, "测试用量查询")
-    let testStatus = label p ""
+    let testStatus = label ""
     let testRows = StackPanel(Spacing = 4.)
     let previewContent = StackPanel(Spacing = 6.)
     previewContent.Children.Add testStatus
@@ -363,17 +364,17 @@ let editorWithLayout (token: CancellationToken)
         Border(
             Child = previewContent,
             Padding = Thickness(10.),
-            Background = p.Card,
-            BorderBrush = p.Line,
             BorderThickness = Thickness(1.),
             CornerRadius = CornerRadius Theme.cardRadius,
             IsVisible = false
         )
 
-    custom.Children.Add(field p "接口地址" customUrl)
-    custom.Children.Add(field p "每行一个字段，格式为名称 = JSON Pointer | 单位（可选）" mappings)
-    auth.Children.Add(field p "用量密钥环境变量" env)
-    auth.Children.Add(field p "用量 API 密钥" key)
+    Design.Controls.bindBrush testPreview Border.BackgroundProperty "SurfaceRaised" |> ignore
+    Design.Controls.bindBrush testPreview Border.BorderBrushProperty "BorderSubtle" |> ignore
+    custom.Children.Add(field "接口地址" customUrl)
+    custom.Children.Add(field "每行一个字段，格式为名称 = JSON Pointer | 单位（可选）" mappings)
+    auth.Children.Add(field "用量密钥环境变量" env)
+    auth.Children.Add(field "用量 API 密钥" key)
     auth.Children.Add clear
     let initial = Option.ofObj configured
     let initialEndpoint = initial |> Option.bind endpoint
@@ -490,7 +491,7 @@ let editorWithLayout (token: CancellationToken)
                 testButton.IsEnabled <- false
                 testButton.Content <- "查询中…"
                 testPreview.IsVisible <- true
-                testStatus.Foreground <- p.Muted
+                Design.Controls.bindTextTone testStatus "TextMuted" |> ignore
                 testStatus.Text <- "正在测试用量查询…"
                 testRows.Children.Clear()
                 let draftSecret = draft.PendingKey |> Option.map snd
@@ -500,7 +501,7 @@ let editorWithLayout (token: CancellationToken)
                     try
                         let! result = ProviderUsageQuery.QueryAsync(options, dedicatedKey, baseUrl, inferenceKey, token)
                         if not token.IsCancellationRequested then
-                            testStatus.Foreground <- if result.Ok then p.DiffAddText else p.Danger
+                            Design.Controls.bindTextTone testStatus (if result.Ok then "DiffAddText" else "Danger") |> ignore
                             testStatus.Text <- result.Message
                             for item in result.Rows do
                                 let resetText =
@@ -511,8 +512,8 @@ let editorWithLayout (token: CancellationToken)
                                     match item.Detail with
                                     | NonNull d when not (String.IsNullOrWhiteSpace d) -> " · " + d
                                     | _ -> ""
-                                let rowLbl = label p (sprintf "%s：%s%s%s" item.Label item.Value detailText resetText)
-                                rowLbl.Foreground <- p.Text
+                                let rowLbl = label (sprintf "%s：%s%s%s" item.Label item.Value detailText resetText)
+                                Design.Controls.bindTextTone rowLbl "TextPrimary" |> ignore
                                 testRows.Children.Add rowLbl
                     finally
                         if not token.IsCancellationRequested then
@@ -547,7 +548,6 @@ let showConfigDialog
     (configured: ProviderUsageOptions | null)
     (connection: unit -> (string | null) * (string | null))
     (onSave: ProviderUsageOptions option -> Result<string, string>) =
-    let p = Theme.current ()
     let window =
         Window(
             Title = "配置用量查询",
@@ -555,13 +555,14 @@ let showConfigDialog
             MinWidth = 440.,
             Height = 520.,
             MinHeight = 400.,
-            Background = p.Background,
-            FontFamily = Theme.ui,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         )
 
-    let titleLbl = TextBlock(Text = "配置用量查询", FontSize = 19., FontWeight = FontWeight.SemiBold, Foreground = p.Text)
-    let subLbl = label p providerName
+    Design.Controls.bindBrush window Window.BackgroundProperty "CanvasBg" |> ignore
+    Design.Controls.bindResource window Window.FontFamilyProperty "JanusUiFont" |> ignore
+    let titleLbl = TextBlock(Text = "配置用量查询", FontSize = 19., FontWeight = FontWeight.SemiBold)
+    Design.Controls.bindTextTone titleLbl "TextPrimary" |> ignore
+    let subLbl = label providerName
     let header = StackPanel(Spacing = 4., Margin = Thickness(0., 0., 0., 12.))
     header.Children.Add titleLbl
     header.Children.Add subLbl
@@ -572,12 +573,13 @@ let showConfigDialog
         cancellation.Dispose())
     let usageEditor = editorWithLayout cancellation.Token (fun () -> baseUrl) connection configured false
 
-    let statusLbl = label p ""
-    statusLbl.Foreground <- p.Danger
+    let statusLbl = label ""
+    Design.Controls.bindTextTone statusLbl "Danger" |> ignore
     statusLbl.VerticalAlignment <- VerticalAlignment.Center
     let cancelBtn = Button(Content = "取消")
+    cancelBtn.Classes.Add "btn-subtle"
     let saveBtn = Button(Content = "保存")
-    saveBtn.Classes.Add "evergreen"
+    saveBtn.Classes.Add "btn-primary"
 
     let actionBtns = StackPanel(Orientation = Orientation.Horizontal, Spacing = 8., HorizontalAlignment = HorizontalAlignment.Right)
     actionBtns.Children.Add cancelBtn
@@ -597,7 +599,7 @@ let showConfigDialog
     saveBtn.Click.Add(fun _ ->
         match usageEditor.Read() with
         | Error err ->
-            statusLbl.Foreground <- p.Danger
+            Design.Controls.bindTextTone statusLbl "Danger" |> ignore
             statusLbl.Text <- err
         | Ok draft ->
             let savedNewKey =
@@ -610,7 +612,7 @@ let showConfigDialog
 
             match savedNewKey with
             | Error errMsg ->
-                statusLbl.Foreground <- p.Danger
+                Design.Controls.bindTextTone statusLbl "Danger" |> ignore
                 statusLbl.Text <- errMsg
             | Ok newCredId ->
                 let nextOptions =
@@ -622,7 +624,7 @@ let showConfigDialog
                 match onSave nextOptions with
                 | Error saveErr ->
                     newCredId |> Option.iter (fun cid -> ProviderCredentialStore.TryForget cid |> ignore)
-                    statusLbl.Foreground <- p.Danger
+                    Design.Controls.bindTextTone statusLbl "Danger" |> ignore
                     statusLbl.Text <- saveErr
                 | Ok _ ->
                     let keptCredId =

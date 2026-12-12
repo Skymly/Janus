@@ -12,7 +12,7 @@ open Avalonia.Layout
 let nearBottom extent viewport offset = extent - viewport - offset <= 24.
 
 // The ScrollViewer and its follow state belong to this Thread's visual tree.
-let viewWithPalette (p: Theme.Palette) threadKey (content: IView) =
+let viewWithPalette threadKey (content: IView) =
     let attach (grid: Grid) =
         let scroll = grid.Children[0] :?> ScrollViewer
         let pill = grid.Children[1] :?> Border
@@ -36,15 +36,15 @@ let viewWithPalette (p: Theme.Palette) threadKey (content: IView) =
             ]
             Border.create [
                 Border.cornerRadius 16.
-                Border.boxShadow p.Elevation
+                Border.classes [ "shadow-overlay" ]
                 Border.isVisible false
                 Border.horizontalAlignment HorizontalAlignment.Right
                 Border.verticalAlignment VerticalAlignment.Bottom
                 Border.margin (Thickness(0., 0., 24., 8.))
                 Border.child (Button.create [
-                    Button.classes [ "subtle" ]
-                    AttrBuilder<Button>.CreateProperty(AutomationProperties.NameProperty, "回到底部", ValueNone)
-                    Button.content (Icons.labelSized 12. Icons.down p.TextSecondary "回到底部")
+                    Button.classes [ "btn-subtle" ]
+                    Design.Controls.automationName<Button> ("回到底部")
+                    Button.content (Icons.labelSized 12. Icons.down "回到底部")
                     Button.cornerRadius 16.
                     Button.padding (Thickness(12., 6.))
                 ])
@@ -59,4 +59,4 @@ let viewWithPalette (p: Theme.Palette) threadKey (content: IView) =
                 initialized <- true
                 attach grid))
 
-let view threadKey content = viewWithPalette (Theme.palette Theme.activeMode) threadKey content
+let view threadKey content = viewWithPalette threadKey content

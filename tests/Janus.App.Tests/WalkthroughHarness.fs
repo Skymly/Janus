@@ -6,6 +6,7 @@ open System.Threading.Tasks
 open Janus.Ahp
 open Janus.Host
 open Janus.Runtime
+open Janus.App.ShellModel
 
 type Harness(prefix: string, engine: ITurnEngine, ?providers: Func<ProviderResolution>) =
     let root = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"))
@@ -61,3 +62,9 @@ let waitForDraining timeout threadId (client: IAhpClient) condition =
         if hasPending "RunCommand" threadId client then
             client.ResolveApproval(threadId, pendingId "RunCommand" threadId client, true) |> ignore
         condition ())
+
+let feedbackMessage (model: Model) =
+    model.Feedback.Last |> Option.map (fun notice -> notice.Message) |> Option.defaultValue ""
+
+let feedbackTone (model: Model) =
+    model.Feedback.Last |> Option.map (fun notice -> notice.Tone)
