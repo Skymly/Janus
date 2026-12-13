@@ -10,7 +10,8 @@ let turnRowShowsInterrupted () =
         { Id = "t1"
           Status = Aborted
           Items = []
-          Error = Some "interrupted" }
+          Error = Some "interrupted"
+          Usage = None }
     Assert.Equal("Turn t1 (Aborted) interrupted", text turn)
 
 [<Fact>]
@@ -19,7 +20,8 @@ let turnRowShowsLeftover () =
         { Id = "t1"
           Status = Aborted
           Items = []
-          Error = Some "leftover" }
+          Error = Some "leftover"
+          Usage = None }
     Assert.Equal("Turn t1 (Aborted) leftover", text turn)
     Assert.Equal("Stopped — Host restarted before the turn finished", headline turn)
     Assert.Equal("Failed — HTTP 403 forbidden", headline { turn with Status = Failed; Error = Some "HTTP 403 forbidden" })
@@ -30,6 +32,7 @@ let turnRowHeadlineUsesReadableStatus () =
         { Id = "t1"
           Status = Aborted
           Items = []
-          Error = Some "interrupted" }
+          Error = Some "interrupted"
+          Usage = None }
     Assert.Equal("Stopped — interrupted", headline aborted)
     Assert.Equal("Completed", headline { aborted with Status = Completed; Error = None })

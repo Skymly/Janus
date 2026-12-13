@@ -35,7 +35,9 @@ public enum PlanStepStatus
 {
     Pending,
     InProgress,
-    Completed
+    Completed,
+    Blocked,
+    Failed
 }
 
 public abstract record RuntimeEvent(string ThreadId, string TurnId);
@@ -110,7 +112,13 @@ public sealed record ToolCallEvent(
 public sealed record CustomizationEvent(string ThreadId, string TurnId, string ItemId, string Operation, string Metadata,
     CommandExecutionStatus Status, string Summary) : RuntimeEvent(ThreadId, TurnId);
 
-public sealed record PlanStepState(string Id, string Label, PlanStepStatus Status);
+public sealed record PlanStepState(
+    string Id,
+    string Label,
+    PlanStepStatus Status,
+    IReadOnlyList<string>? BlockedBy = null,
+    string? Owner = null,
+    string? Note = null);
 
 public sealed record PlanUpdatedEvent(
     string ThreadId,
@@ -128,3 +136,13 @@ public sealed record CompactionEvent(
     string ItemId,
     string Summary,
     string CompactedThroughTurnId) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record TurnUsageEvent(
+    string ThreadId,
+    string TurnId,
+    long InputTokens,
+    long OutputTokens,
+    long CachedInputTokens,
+    long ContextTokens,
+    long ElapsedMs,
+    int Iterations) : RuntimeEvent(ThreadId, TurnId);

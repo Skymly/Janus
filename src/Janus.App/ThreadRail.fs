@@ -130,7 +130,9 @@ let workspaceKey (workspace: string) (mode: string) =
         norm.ToLowerInvariant()
 
 let workspaceChoices (threads: Thread list) saved =
-    [ for thread in threads -> thread.Workspace, thread.Mode
+    [ for thread in threads do
+          if thread.Parent.IsNone then
+              yield thread.Workspace, thread.Mode
       for path in saved -> path, "coding" ]
     |> List.map (fun (path, mode) -> workspaceKey path mode, workspaceName path mode, path)
     |> List.distinctBy (fun (key, _, _) -> key)
@@ -215,7 +217,7 @@ let matches (filter: string) (thread: Thread) =
 
 let rows (session: Session) selectedId filter showArchived =
     session.Threads
-    |> List.filter (fun thread -> thread.Archived = showArchived && matches filter thread)
+    |> List.filter (fun thread -> thread.Parent.IsNone && thread.Archived = showArchived && matches filter thread)
     |> List.sortBy (fun thread -> if thread.Pinned then 0 else 1)
     |> List.mapi (fun idx thread -> rowWithIndex idx session selectedId thread)
 

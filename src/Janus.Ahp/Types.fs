@@ -28,11 +28,29 @@ type PlanStepStatus =
     | Pending
     | InProgress
     | Completed
+    | Blocked
+    | Failed
 
 type PlanStep =
     { Id: string
       Label: string
-      Status: PlanStepStatus }
+      Status: PlanStepStatus
+      BlockedBy: string list
+      Owner: string option
+      Note: string option }
+
+    member this.OwnerOrNull = Option.toObj this.Owner
+
+    member this.NoteOrNull = Option.toObj this.Note
+
+module PlanStep =
+    let create id label status =
+        { Id = id
+          Label = label
+          Status = status
+          BlockedBy = []
+          Owner = None
+          Note = None }
 
 type Item =
     | UserMessage of id: string * text: string
@@ -113,6 +131,8 @@ module Item =
                 if List.isEmpty steps then "Pending"
                 elif List.forall (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.Completed) steps then "Completed"
                 elif List.exists (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.InProgress) steps then "InProgress"
+                elif List.exists (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.Failed) steps then "Failed"
+                elif List.exists (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.Blocked) steps then "Blocked"
                 else "Pending"
             { Id = id; Role = PlanView; Title = title; Detail = rendered; Status = status; Kind = ""; Path = ""; ApprovalId = "" }
         | ToolCall(id, server, name, arguments, status, output) ->
@@ -137,14 +157,26 @@ type TurnStatus =
     | Failed
     | Aborted
 
+type TurnUsage =
+    { InputTokens: int64
+      OutputTokens: int64
+      CachedInputTokens: int64
+      ContextTokens: int64
+      ElapsedMs: int64
+      Iterations: int }
+
 type Turn =
     { Id: string
       Status: TurnStatus
       Items: Item list
-      Error: string option }
+      Error: string option
+      Usage: TurnUsage option }
 
     member this.ErrorOrNull =
         this.Error |> Option.toObj
+
+    member this.UsageOrNull =
+        this.Usage |> Option.toObj
 
 [<RequireQualifiedAccess>]
 type McpTrust = Pending | Trusted | Missing
@@ -153,6 +185,14 @@ type ThreadMcpBinding =
     { Name: string
       DefinitionId: string
       Trust: McpTrust }
+
+type SubagentRef =
+    { ParentThreadId: string
+      ParentTurnId: string
+      TaskId: string option
+      Role: string }
+
+    member this.TaskIdOrNull = Option.toObj this.TaskId
 
 type Thread =
     { Id: string
@@ -168,6 +208,7 @@ type Thread =
       Pinned: bool
       Archived: bool
       ForkedFrom: string option
+      Parent: SubagentRef option
       CreatedAtUtc: int64 option
       UpdatedAtUtc: int64 option
       Turns: Turn list
@@ -177,6 +218,9 @@ type Thread =
 
     member this.ForkedFromOrNull =
         this.ForkedFrom |> Option.toObj
+
+    member this.ParentOrNull =
+        this.Parent |> Option.toObj
 
     member this.CreatedAtUtcOrNull = Option.toNullable this.CreatedAtUtc
 
@@ -232,6 +276,13 @@ type Session =
     member this.ChangesetsFor threadId =
         this.Changesets |> List.filter (fun changeset -> changeset.ThreadId = threadId)
 
+    member this.SubagentsFor parentThreadId =
+        this.Threads
+        |> List.filter (fun thread ->
+            match thread.Parent with
+            | Some parent -> parent.ParentThreadId = parentThreadId
+            | None -> false)
+
 module Session =
     let empty =
         { Id = "default"
@@ -242,6 +293,7 @@ module Session =
 
 type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
+    | SubagentThreadCreated of threadId: string * title: string * workspace: string * mode: string * parent: SubagentRef
     | TurnStarted of threadId: string * turnId: string * userText: string
     | ItemUpserted of threadId: string * turnId: string * item: Item
     | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision
@@ -249,6 +301,7 @@ type Action =
     | TurnCompleted of threadId: string * turnId: string
     | TurnFailed of threadId: string * turnId: string * error: string
     | TurnAborted of threadId: string * turnId: string * error: string
+    | TurnUsageUpdated of threadId: string * turnId: string * usage: TurnUsage
     | ThreadForked of threadId: string * sourceThreadId: string * sourceTurnId: string
     | ThreadRolledBack of threadId: string * count: int
     | ThreadPromptQueued of threadId: string * text: string

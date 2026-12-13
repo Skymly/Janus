@@ -28,6 +28,7 @@ public sealed partial class WorkspaceTools
         _mcp = mcp ?? [];
         _limits = limits ?? WorkspaceToolLimits.FromEnvironment();
         _judge = judge ?? request.ApprovalJudge;
+        InitializeTaskBoard(request.InitialTasks, request.InitialTaskTitle);
     }
 
     public Task<string> CallMcpAsync(string server, string name, string text) =>
@@ -105,12 +106,15 @@ public sealed partial class WorkspaceTools
     public async Task<string> UpdatePlanAsync(string title, string steps)
     {
         var parsed = ParsePlanSteps(steps);
-        await _emit(new PlanUpdatedEvent(
-            _request.ThreadId,
-            _request.TurnId,
-            _request.TurnId + ":plan",
-            string.IsNullOrWhiteSpace(title) ? "Plan" : title,
-            parsed));
+        var resolvedTitle = string.IsNullOrWhiteSpace(title) ? "Plan" : title.Trim();
+        lock (_taskBoardLock)
+        {
+            _taskBoardTitle = resolvedTitle;
+            _taskBoard.Clear();
+            _taskBoard.AddRange(parsed);
+        }
+
+        await EmitTaskBoardAsync(resolvedTitle, parsed).ConfigureAwait(false);
         return "Plan updated.";
     }
 
@@ -149,44 +153,50 @@ public sealed partial class WorkspaceTools
             _toolOutcome = ToolOutcome.Skipped;
             return "File writes are unavailable in this work mode.";
         }
-        WorkspacePath.Resolve(_request.Workspace, path);
+        var full = WorkspacePath.Resolve(_request.Workspace, path);
         var rules = await ApplyPathRulesAsync(path);
         if (rules.Added)
         {
             _toolOutcome = ToolOutcome.Skipped;
             return "Path Rules were loaded. Review them before retrying WriteFile; no file was written.\n" + rules.Text;
         }
-        var approvalId = Guid.NewGuid().ToString("N");
-        var ctx = new ApprovalContext(
-            ApprovalKind.WriteFile,
-            $"Write {path}",
-            _request.Workspace,
-            Path: path);
-        var (allowed, denial) = await ApproveAsync(ctx, approvalId);
-        if (!allowed)
+        using (await WorkspacePathLock.AcquireAsync(full, _cancellationToken).ConfigureAwait(false))
         {
-            _toolOutcome = ToolOutcome.Declined;
+            var before = File.Exists(full) ? await File.ReadAllTextAsync(full, _cancellationToken) : null;
+            var diff = UnifiedDiff.Build(path, before, contents);
+            var patch = string.IsNullOrEmpty(diff.Patch) ? contents : diff.Patch;
+            var approvalId = Guid.NewGuid().ToString("N");
+            var ctx = new ApprovalContext(
+                ApprovalKind.WriteFile,
+                before is null ? $"Write {path} (+{diff.Added})" : UnifiedDiff.SummaryLine("Write", path, diff),
+                _request.Workspace,
+                Path: path);
+            var (allowed, denial) = await ApproveAsync(ctx, approvalId);
+            if (!allowed)
+            {
+                _toolOutcome = ToolOutcome.Declined;
+                await _emit(new FileChangeEvent(
+                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, patch, FileChangeStatus.Declined));
+                return denial ?? "User declined the write.";
+            }
+
+            var directory = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            await File.WriteAllTextAsync(full, contents);
             await _emit(new FileChangeEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Declined));
-            return denial ?? "User declined the write.";
+                _request.ThreadId, _request.TurnId, approvalId + ":file", path, patch, FileChangeStatus.Applied));
+            return "Wrote " + path;
         }
-
-        var full = WorkspacePath.Resolve(_request.Workspace, path);
-        var directory = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        await File.WriteAllTextAsync(full, contents);
-        await _emit(new FileChangeEvent(
-            _request.ThreadId, _request.TurnId, approvalId + ":file", path, contents, FileChangeStatus.Applied));
-        return "Wrote " + path;
     }
 
-    public async Task<string> RunCommandAsync(string command)
+    public async Task<string> RunCommandAsync(string command, int? timeoutMs = null)
     {
         var approvalId = Guid.NewGuid().ToString("N");
+        var itemId = approvalId + ":cmd";
         var ctx = new ApprovalContext(
             ApprovalKind.RunCommand,
             command,
@@ -197,30 +207,11 @@ public sealed partial class WorkspaceTools
         {
             _toolOutcome = ToolOutcome.Declined;
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Declined, denial ?? string.Empty));
+                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty));
             return denial ?? "User declined the command.";
         }
 
-        var start = new System.Diagnostics.ProcessStartInfo
-        {
-            WorkingDirectory = WorkspacePath.CanonicalDirectory(_request.Workspace),
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        if (OperatingSystem.IsWindows())
-        {
-            start.FileName = "cmd.exe";
-            start.Arguments = "/c " + command;
-        }
-        else
-        {
-            start.FileName = "/bin/sh";
-            start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(command);
-        }
-
+        var start = CreateShellStartInfo(command);
         using var process = System.Diagnostics.Process.Start(start);
         if (process is null)
         {
@@ -228,10 +219,66 @@ public sealed partial class WorkspaceTools
             return "Failed to start command.";
         }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
+        await _emit(new CommandExecutionEvent(
+            _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, string.Empty));
+
+        var effectiveTimeoutMs = timeoutMs is int requested && requested > 0
+            ? Math.Clamp(requested, 100, _limits.MaxCommandTimeoutMs)
+            : _limits.CommandTimeoutMs;
+
+        var bufferLock = new object();
+        var buffer = new System.Text.StringBuilder();
+        var lastEmitTick = Environment.TickCount64;
+        var lastEmittedLen = 0;
+
+        async Task PumpStreamAsync(StreamReader reader)
+        {
+            var chunk = new char[1024];
+            try
+            {
+                while (true)
+                {
+                    var read = await reader.ReadAsync(chunk, 0, chunk.Length).ConfigureAwait(false);
+                    if (read == 0) break;
+                    string? toEmit = null;
+                    lock (bufferLock)
+                    {
+                        if (buffer.Length < _limits.CommandOutputChars + 256)
+                        {
+                            buffer.Append(chunk, 0, read);
+                        }
+
+                        var now = Environment.TickCount64;
+                        if (buffer.Length > lastEmittedLen && now - lastEmitTick >= 250)
+                        {
+                            lastEmitTick = now;
+                            lastEmittedLen = buffer.Length;
+                            toEmit = Truncate(buffer.ToString(), _limits.CommandOutputChars);
+                        }
+                    }
+
+                    if (toEmit is not null && !_cancellationToken.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            await _emit(new CommandExecutionEvent(
+                                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, toEmit)).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        var stdoutTask = PumpStreamAsync(process.StandardOutput);
+        var stderrTask = PumpStreamAsync(process.StandardError);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
-        timeoutCts.CancelAfter(_limits.CommandTimeoutMs);
+        timeoutCts.CancelAfter(effectiveTimeoutMs);
         try
         {
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
@@ -240,11 +287,14 @@ public sealed partial class WorkspaceTools
         {
             _toolOutcome = ToolOutcome.Failed;
             TryKill(process);
-            var timedOut = Truncate(await ReadCompletedAsync(stdoutTask) + await ReadCompletedAsync(stderrTask), _limits.CommandOutputChars);
-            var message = "Command timed out after " + _limits.CommandTimeoutMs + "ms."
+            await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
+            string snapshot;
+            lock (bufferLock) snapshot = buffer.ToString();
+            var timedOut = Truncate(snapshot, _limits.CommandOutputChars);
+            var message = "Command timed out after " + effectiveTimeoutMs + "ms."
                 + (timedOut.Length == 0 ? string.Empty : Environment.NewLine + timedOut);
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, CommandExecutionStatus.Failed, message));
+                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, message));
             return message;
         }
         catch (OperationCanceledException)
@@ -253,14 +303,26 @@ public sealed partial class WorkspaceTools
             throw;
         }
 
-        var output = Truncate(
-            await stdoutTask.ConfigureAwait(false) + await stderrTask.ConfigureAwait(false),
-            _limits.CommandOutputChars);
+        await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
+        string finalRaw;
+        lock (bufferLock) finalRaw = buffer.ToString();
+        var output = Truncate(finalRaw, _limits.CommandOutputChars);
         var status = process.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
         if (status == CommandExecutionStatus.Failed) _toolOutcome = ToolOutcome.Failed;
         await _emit(new CommandExecutionEvent(
-            _request.ThreadId, _request.TurnId, approvalId + ":cmd", command, status, output));
+            _request.ThreadId, _request.TurnId, itemId, command, status, output));
         return output.Length == 0 ? status.ToString() : output;
+    }
+
+    private static async Task WaitBrieflyAsync(Task a, Task b)
+    {
+        try
+        {
+            await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
     }
 
     private async Task<(bool Allowed, string? DenialMessage)> ApproveAsync(ApprovalContext ctx, string approvalId)
@@ -390,6 +452,8 @@ public sealed partial class WorkspaceTools
         "inprogress" => PlanStepStatus.InProgress,
         "completed" => PlanStepStatus.Completed,
         "complete" => PlanStepStatus.Completed,
+        "blocked" => PlanStepStatus.Blocked,
+        "failed" => PlanStepStatus.Failed,
         _ => null
     };
 

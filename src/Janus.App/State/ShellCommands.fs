@@ -135,9 +135,13 @@ let runCommand id recurse model =
     | "toggle-rail" -> recurse ToggleRail closed
     | "toggle-workspace" -> recurse ToggleWorkspace closed
     | "open-changes" -> recurse (SelectWorkspaceTab Chrome.Changes) closed
-    | "open-terminal" -> recurse (SelectWorkspaceTab Chrome.Terminal) closed
+    | "open-terminal" ->
+        if closed.Chrome.BottomOpen then closed, Cmd.none
+        else recurse ToggleBottom closed
     | "open-files" -> recurse (SelectWorkspaceTab Chrome.Files) closed
+    | "open-plan" -> recurse (SelectWorkspaceTab Chrome.Plan) closed
     | "open-browser" -> recurse (SelectWorkspaceTab Chrome.Browser) closed
+    | "open-trace" -> recurse (SelectCenterView Chrome.Trace) closed
     | "toggle-bottom" -> recurse ToggleBottom closed
     | "open-settings" -> recurse (OpenSettings SettingsContract.General) closed
     | "toggle-theme" -> recurse ToggleTheme closed

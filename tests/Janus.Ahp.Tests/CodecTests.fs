@@ -72,7 +72,7 @@ let itemDtoRoundtripsQueueToolCallAndPlan () =
         Plan(
             "p1",
             "Edit",
-            [ { Id = "s1"; Label = "Write"; Status = PlanStepStatus.Completed } ])
+            [ PlanStep.create "s1" "Write" PlanStepStatus.Completed ])
     match Codec.itemFromDto (Codec.itemToDto call) with
     | ToolCall("tc1", "env", "echo", "hi", CommandStatus.Completed, "hi") -> ()
     | other -> failwithf "tool: %A" other
@@ -118,6 +118,7 @@ let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
                      Pinned = false
                      Archived = false
                      ForkedFrom = null
+                     Parent = null
                      CreatedAtUtc = System.Nullable()
                      UpdatedAtUtc = System.Nullable()
                      QueuedText = ""
@@ -194,3 +195,118 @@ let timestampedActionsAndThreadDtoRoundtripCodec () =
     let thread = Option.get (roundtripped.TryThread "t1")
     Assert.Equal(Some 1000L, thread.CreatedAtUtc)
     Assert.Equal(Some 2500L, thread.UpdatedAtUtc)
+
+[<Fact>]
+let richPlanStepsRoundtripAndFallbackToLegacyTsv () =
+    let steps =
+        [ { Id = "t1"
+            Label = "盘点现有脚本"
+            Status = PlanStepStatus.Completed
+            BlockedBy = []
+            Owner = Some "explorer-1"
+            Note = Some "发现 12 个程序集" }
+          { Id = "t2"
+            Label = "生成逻辑类存根"
+            Status = PlanStepStatus.InProgress
+            BlockedBy = [ "t1" ]
+            Owner = Some "worker-1"
+            Note = None }
+          { Id = "t3"
+            Label = "配置层重写"
+            Status = PlanStepStatus.Blocked
+            BlockedBy = [ "t2" ]
+            Owner = None
+            Note = Some "等待存根完成" }
+          { Id = "t4"
+            Label = "编译验证"
+            Status = PlanStepStatus.Failed
+            BlockedBy = [ "t2"; "t3" ]
+            Owner = None
+            Note = Some "CS0246" } ]
+
+    let action = ItemUpserted("t1", "turn1", Plan("p1", "任务", steps))
+    let dto = Codec.toDto action
+    Assert.False(System.String.IsNullOrWhiteSpace dto.StepsJson)
+    match Codec.ofDto dto with
+    | ItemUpserted("t1", "turn1", Plan("p1", "任务", decoded)) ->
+        Assert.Equal(4, decoded.Length)
+        Assert.Equal(Some "explorer-1", decoded[0].Owner)
+        Assert.Equal(Some "发现 12 个程序集", decoded[0].Note)
+        Assert.Equal<string list>([ "t1" ], decoded[1].BlockedBy)
+        Assert.Equal(PlanStepStatus.Blocked, decoded[2].Status)
+        Assert.Equal(PlanStepStatus.Failed, decoded[3].Status)
+        Assert.Equal<string list>([ "t2"; "t3" ], decoded[3].BlockedBy)
+    | other -> failwithf "expected rich Plan, got %A" other
+
+    let legacyDto = { dto with StepsJson = null }
+    match Codec.ofDto legacyDto with
+    | ItemUpserted("t1", "turn1", Plan("p1", "任务", legacyDecoded)) ->
+        Assert.Equal(4, legacyDecoded.Length)
+        Assert.Equal(PlanStepStatus.Blocked, legacyDecoded[2].Status)
+        Assert.Equal(PlanStepStatus.Failed, legacyDecoded[3].Status)
+        Assert.Empty(legacyDecoded[1].BlockedBy)
+        Assert.Equal(None, legacyDecoded[0].Owner)
+    | other -> failwithf "expected legacy Plan, got %A" other
+
+[<Fact>]
+let turnUsageRoundtripsActionSnapshotAndLegacyNull () =
+    let usage =
+        { InputTokens = 12_500L
+          OutputTokens = 1_800L
+          CachedInputTokens = 9_000L
+          ContextTokens = 10_200L
+          ElapsedMs = 4_320L
+          Iterations = 4 }
+    match Codec.ofDto (Codec.toDto (TurnUsageUpdated("t1", "turn1", usage))) with
+    | TurnUsageUpdated("t1", "turn1", decoded) -> Assert.Equal(usage, decoded)
+    | other -> failwithf "expected TurnUsageUpdated, got %A" other
+
+    let session =
+        Reducer.replay
+            [ ThreadCreated("t1", "Work", "ws", "coding")
+              TurnStarted("t1", "turn1", "go")
+              TurnUsageUpdated("t1", "turn1", usage)
+              TurnCompleted("t1", "turn1") ]
+    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
+    let turn = (Option.get (roundtripped.TryThread "t1")).Turns.Head
+    Assert.Equal(Some usage, turn.Usage)
+
+    let snapDto = Codec.sessionToDto session
+    let legacyTurn = { snapDto.Threads[0].Turns[0] with Usage = null }
+    let legacyThread = { snapDto.Threads[0] with Turns = [| legacyTurn |] }
+    let legacySession = Codec.sessionFromDto { snapDto with Threads = [| legacyThread |] }
+    Assert.Equal(None, (Option.get (legacySession.TryThread "t1")).Turns.Head.Usage)
+
+[<Fact>]
+let subagentThreadRefRoundtripsKeepsParentFocusAndDeletesWithParent () =
+    let parentRef =
+        { ParentThreadId = "p1"
+          ParentTurnId = "turn1"
+          TaskId = Some "t2"
+          Role = "explorer" }
+    let created = SubagentThreadCreated("sub1", "Subagent · explorer", "ws", "coding", parentRef)
+    match Codec.ofDto (Codec.toDto created) with
+    | SubagentThreadCreated("sub1", "Subagent · explorer", "ws", "coding", decodedRef) ->
+        Assert.Equal(parentRef, decodedRef)
+    | other -> failwithf "expected SubagentThreadCreated, got %A" other
+
+    let session =
+        Reducer.replay
+            [ ThreadCreated("p1", "Parent", "ws", "coding")
+              TurnStarted("p1", "turn1", "orchestrate")
+              created
+              TurnStarted("sub1", "sub-turn1", "inspect")
+              TurnCompleted("sub1", "sub-turn1")
+              TurnCompleted("p1", "turn1") ]
+    Assert.Equal(Some "p1", session.FocusedThreadId)
+    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
+    Assert.Equal(Some parentRef, (Option.get (roundtripped.TryThread "sub1")).Parent)
+    Assert.Equal(1, (roundtripped.SubagentsFor "p1").Length)
+
+    let afterDelete =
+        match Reducer.reduce roundtripped (ThreadDeleted "p1") with
+        | Ok next -> next
+        | Error err -> failwithf "delete failed: %A" err
+    Assert.Empty(afterDelete.Threads)
+
+

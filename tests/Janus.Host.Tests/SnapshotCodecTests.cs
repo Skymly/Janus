@@ -17,7 +17,7 @@ public class SnapshotCodecTests
         var plan = Item.NewPlan(
             "p1",
             "Edit",
-            ListModule.OfSeq([new PlanStep("s1", "Write", PlanStepStatus.Completed)]));
+            ListModule.OfSeq([PlanStepModule.create("s1", "Write", PlanStepStatus.Completed)]));
         var session = SessionBuilder.WithItems("queued next", compaction, call, plan);
 
         var restored = AhpSnapshot.Read(AhpSnapshot.Write(session));

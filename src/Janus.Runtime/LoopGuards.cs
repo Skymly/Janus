@@ -1,0 +1,189 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.AI;
+
+namespace Janus.Runtime;
+
+internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStallThreshold = 6, int maxNudges = 3)
+{
+    private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.Ordinal)
+    {
+        "ReadFile",
+        "ListDir",
+        "Glob",
+        "Grep",
+        "TaskList",
+        "LoadSkill",
+        "ReadSkillResource",
+        "ReadMemory",
+        "SearchMemory",
+        "LoadPathRules"
+    };
+
+    private string? _lastFailureSignature;
+    private int _consecutiveSameFailure;
+    private int _consecutiveReadOnlyIterations;
+    private int _nudgesIssued;
+
+    internal string? RecordIteration(FunctionCallContent[] calls, object?[] results)
+    {
+        if (repeatFailureThreshold <= 0 || calls.Length == 0 || _nudgesIssued >= maxNudges)
+        {
+            return null;
+        }
+
+        var allReadOnly = true;
+        var failedSignature = (string?)null;
+        var failedTool = (string?)null;
+
+        for (var i = 0; i < calls.Length; i++)
+        {
+            var call = calls[i];
+            if (!ReadOnlyToolNames.Contains(call.Name))
+            {
+                allReadOnly = false;
+            }
+
+            var resultText = results[i]?.ToString() ?? string.Empty;
+            if (LooksLikeFailure(resultText))
+            {
+                failedTool = call.Name;
+                failedSignature = call.Name + "|" + NormalizeArgs(call.Arguments) + "|" + FirstLine(resultText, 120);
+            }
+        }
+
+        if (failedSignature is not null)
+        {
+            if (string.Equals(failedSignature, _lastFailureSignature, StringComparison.Ordinal))
+            {
+                _consecutiveSameFailure++;
+            }
+            else
+            {
+                _lastFailureSignature = failedSignature;
+                _consecutiveSameFailure = 1;
+            }
+
+            if (_consecutiveSameFailure >= repeatFailureThreshold)
+            {
+                _nudgesIssued++;
+                _consecutiveSameFailure = 0;
+                _lastFailureSignature = null;
+                return $"[Loop Guard] Tool '{failedTool}' failed {repeatFailureThreshold} times consecutively with the same error. " +
+                       "Do not repeat the identical call. Inspect the root cause, adjust your approach, or mark the affected task as 'blocked' via TaskUpdate and explain clearly.";
+            }
+        }
+        else
+        {
+            _lastFailureSignature = null;
+            _consecutiveSameFailure = 0;
+        }
+
+        if (allReadOnly)
+        {
+            _consecutiveReadOnlyIterations++;
+            if (readOnlyStallThreshold > 0 && _consecutiveReadOnlyIterations >= readOnlyStallThreshold)
+            {
+                _nudgesIssued++;
+                _consecutiveReadOnlyIterations = 0;
+                return $"[Loop Guard] You have executed {readOnlyStallThreshold} consecutive read-only exploration iterations without making edits, running commands, or updating the Task Board. " +
+                       "Synthesize what you have learned and move to the next concrete action (or update task statuses).";
+            }
+        }
+        else
+        {
+            _consecutiveReadOnlyIterations = 0;
+        }
+
+        return null;
+    }
+
+    private static bool LooksLikeFailure(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return text.StartsWith("Error calling ", StringComparison.Ordinal)
+            || text.StartsWith("Edit failed:", StringComparison.Ordinal)
+            || text.StartsWith("Invalid ", StringComparison.Ordinal)
+            || text.StartsWith("Command timed out", StringComparison.Ordinal)
+            || text.StartsWith("Tool call blocked", StringComparison.Ordinal)
+            || text.StartsWith("User declined", StringComparison.Ordinal)
+            || text.StartsWith("{\"error\":", StringComparison.Ordinal);
+    }
+
+    private static string NormalizeArgs(IDictionary<string, object?>? args)
+    {
+        if (args is null || args.Count == 0) return string.Empty;
+        try
+        {
+            var ordered = args.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToDictionary(kv => kv.Key, kv => kv.Value);
+            var raw = JsonSerializer.Serialize(ordered);
+            return raw.Length > 160 ? raw[..160] : raw;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string FirstLine(string text, int maxChars)
+    {
+        var nl = text.IndexOfAny(['\r', '\n']);
+        var line = nl >= 0 ? text[..nl] : text;
+        return line.Length > maxChars ? line[..maxChars] : line;
+    }
+}
+
+internal static class CompletionGate
+{
+    internal static string? CheckOpenTasks(
+        IReadOnlyList<PlanStepState> tasks,
+        bool allowWriteMode,
+        bool structuredTasksActive,
+        int nudgesUsed,
+        int maxNudges)
+    {
+        if (!allowWriteMode || !structuredTasksActive || nudgesUsed >= maxNudges || tasks.Count == 0)
+        {
+            return null;
+        }
+
+        var completedIds = new HashSet<string>(
+            tasks.Where(t => t.Status == PlanStepStatus.Completed).Select(t => t.Id),
+            StringComparer.OrdinalIgnoreCase);
+
+        var open = new List<PlanStepState>();
+        foreach (var task in tasks)
+        {
+            if (task.Status == PlanStepStatus.InProgress)
+            {
+                open.Add(task);
+            }
+            else if (task.Status == PlanStepStatus.Pending)
+            {
+                var ready = task.BlockedBy is null
+                    || task.BlockedBy.Count == 0
+                    || task.BlockedBy.All(dep => completedIds.Contains(dep));
+                if (ready)
+                {
+                    open.Add(task);
+                }
+            }
+        }
+
+        if (open.Count == 0)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine("[Task Board Check] The following tasks on your Task Board are still open:");
+        foreach (var task in open.Take(8))
+        {
+            var status = task.Status == PlanStepStatus.InProgress ? "in_progress" : "pending";
+            sb.Append("- [").Append(status).Append("] ").Append(task.Id).Append(": ").AppendLine(task.Label);
+        }
+
+        sb.Append("Continue working through the remaining tasks, or call TaskUpdate to mark each task completed/blocked/failed before providing your final summary.");
+        return sb.ToString();
+    }
+}

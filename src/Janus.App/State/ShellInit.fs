@@ -15,7 +15,9 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
         | Some id when threads |> List.exists (fun thread -> thread.Id = id) -> Some id
         | _ ->
             threads
+            |> List.filter (fun thread -> thread.Parent.IsNone)
             |> List.tryLast
+            |> Option.orElseWith (fun () -> List.tryLast threads)
             |> Option.map (fun thread -> thread.Id)
 
     let initial: Model =
@@ -25,9 +27,9 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
           Revision = 0
           Chrome =
             { Chrome.defaults with
-                WindowWidth = 1280.
+                WindowWidth = 1360.
                 CompactRailOpen = false
-                ConsoleHeight = 210. }
+                ConsoleHeight = 220. }
           RailUi =
             { Rail = railState
               RailStatePath = railStatePath
@@ -55,7 +57,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               McpCommand = ""
               McpArgs = ""
               McpReview = None
-              ExpandedPatches = [] }
+              ExpandedPatches = []
+              DismissedChangesetFingerprints = Map.empty }
           Overlay =
             { SettingsOpen = false
               SettingsSection = SettingsContract.General
@@ -82,7 +85,11 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               SettingsPath = settingsPath }
           Timeline =
             { ExpandedItems = Set.empty
-              ExpandedTurnActivities = Set.empty } }
+              ExpandedTurnActivities = Set.empty
+              ExpandedBeats = Set.empty
+              CollapsedTaskBoards = Set.empty
+              ActiveTurnStartedUtcMs = Map.empty
+              TraceFilter = AllTrace } }
 
     (refreshModelCatalog initial), Cmd.none
 

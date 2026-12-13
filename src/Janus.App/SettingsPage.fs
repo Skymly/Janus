@@ -537,9 +537,11 @@ let private shortcuts (state: State) p =
           "新对话", "Ctrl+N"
           "搜索对话", "Ctrl+Shift+F"
           "切换侧栏", "Ctrl+B"
-          "切换工作区", "Ctrl+Alt+B"
-          "切换控制台", "Ctrl+J"
+          "切换工作台", "Ctrl+Alt+B"
+          "切换终端", "Ctrl+J / Ctrl+`"
           "下一个 / 上一个对话", "Ctrl+Tab / Ctrl+Shift+Tab"
+          "跳转可见对话", "Ctrl+1–9"
+          "置顶 / 取消置顶对话", "Ctrl+Alt+P"
           "重命名对话", "Ctrl+Alt+R"
           "切换工作模式（在输入框中）", "Shift+Tab"
           "发送或追加", send

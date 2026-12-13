@@ -2,7 +2,37 @@ module Janus.Ahp.Codec
 
 open Janus.Ahp
 open System
+open System.Text.Json
 open System.Text.Json.Serialization
+
+[<CLIMutable>]
+type PlanStepDto =
+    { Id: string
+      Label: string
+      Status: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      BlockedBy: string array | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Owner: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Note: string | null }
+
+[<CLIMutable>]
+type TurnUsageDto =
+    { InputTokens: int64
+      OutputTokens: int64
+      CachedInputTokens: int64
+      ContextTokens: int64
+      ElapsedMs: int64
+      Iterations: int }
+
+[<CLIMutable>]
+type SubagentRefDto =
+    { ParentThreadId: string
+      ParentTurnId: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      TaskId: string | null
+      Role: string }
 
 type ActionDto =
     { Type: string
@@ -45,7 +75,13 @@ type ActionDto =
       Count: int
       Mode: string
       Steps: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      StepsJson: string | null
       CompactedThroughTurnId: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Usage: TurnUsageDto | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Parent: SubagentRefDto | null
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       TimestampUtc: Nullable<int64> }
 
@@ -81,7 +117,10 @@ let emptyDto =
       Count = 0
       Mode = ""
       Steps = ""
+      StepsJson = null
       CompactedThroughTurnId = ""
+      Usage = null
+      Parent = null
       TimestampUtc = Nullable() }
 
 
@@ -99,6 +138,8 @@ type ItemDto =
       ApprovalKind: string
       Server: string
       Steps: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      StepsJson: string | null
       CompactedThroughTurnId: string }
 
 let emptyItemDto =
@@ -114,20 +155,51 @@ let emptyItemDto =
       ApprovalKind = ""
       Server = ""
       Steps = ""
+      StepsJson = null
       CompactedThroughTurnId = "" }
+
+let private stepJsonOptions =
+    JsonSerializerOptions(PropertyNamingPolicy = JsonNamingPolicy.CamelCase)
 
 let private encodeSteps (steps: PlanStep list) =
     steps
     |> List.map (fun step -> sprintf "%s\t%s\t%s" step.Id step.Label (string step.Status))
     |> String.concat "\n"
 
+let private hasRichStepMetadata (steps: PlanStep list) =
+    steps
+    |> List.exists (fun step ->
+        not step.BlockedBy.IsEmpty
+        || step.Owner.IsSome
+        || step.Note.IsSome
+        || step.Status = PlanStepStatus.Blocked
+        || step.Status = PlanStepStatus.Failed)
+
+let private encodeStepsJson (steps: PlanStep list) : string | null =
+    if steps.IsEmpty || not (hasRichStepMetadata steps) then
+        null
+    else
+        let dtos =
+            steps
+            |> List.map (fun step ->
+                { Id = step.Id
+                  Label = step.Label
+                  Status = string step.Status
+                  BlockedBy = if step.BlockedBy.IsEmpty then null else List.toArray step.BlockedBy
+                  Owner = Option.toObj step.Owner
+                  Note = Option.toObj step.Note })
+            |> List.toArray
+        JsonSerializer.Serialize(dtos, stepJsonOptions)
+
 let private parseStepStatus value =
     match value with
     | "InProgress" -> PlanStepStatus.InProgress
     | "Completed" -> PlanStepStatus.Completed
+    | "Blocked" -> PlanStepStatus.Blocked
+    | "Failed" -> PlanStepStatus.Failed
     | _ -> PlanStepStatus.Pending
 
-let private decodeSteps text =
+let private decodeStepsLegacy text =
     if System.String.IsNullOrWhiteSpace text then
         []
     else
@@ -139,8 +211,51 @@ let private decodeSteps text =
             else
                 let status =
                     if parts.Length > 2 then parseStepStatus parts[2] else PlanStepStatus.Pending
-                Some { Id = parts[0]; Label = parts[1]; Status = status })
+                Some (PlanStep.create parts[0] parts[1] status))
         |> Array.toList
+
+let private decodeSteps (stepsText: string) (stepsJson: string | null) =
+    match stepsJson with
+    | null -> decodeStepsLegacy stepsText
+    | json when System.String.IsNullOrWhiteSpace json -> decodeStepsLegacy stepsText
+    | json ->
+        try
+            match JsonSerializer.Deserialize<PlanStepDto array>(json, stepJsonOptions) with
+            | null -> decodeStepsLegacy stepsText
+            | dtos ->
+                dtos
+                |> Array.choose (fun dto ->
+                    if isNull (box dto) || String.IsNullOrWhiteSpace dto.Id || String.IsNullOrWhiteSpace dto.Label then
+                        None
+                    else
+                        let blockedBy =
+                            match dto.BlockedBy with
+                            | null -> []
+                            | arr ->
+                                arr
+                                |> Array.filter (fun id -> not (String.IsNullOrWhiteSpace id))
+                                |> Array.toList
+                        let owner =
+                            match dto.Owner with
+                            | null -> None
+                            | v when String.IsNullOrWhiteSpace v -> None
+                            | v -> Some (v.Trim())
+                        let note =
+                            match dto.Note with
+                            | null -> None
+                            | v when String.IsNullOrWhiteSpace v -> None
+                            | v -> Some (v.Trim())
+                        let step: PlanStep =
+                            { Id = dto.Id
+                              Label = dto.Label
+                              Status = parseStepStatus dto.Status
+                              BlockedBy = blockedBy
+                              Owner = owner
+                              Note = note }
+                        Some step)
+                |> Array.toList
+        with _ ->
+            decodeStepsLegacy stepsText
 
 let private itemToParts item =
     match item with
@@ -202,7 +317,7 @@ let itemToDto item =
     | Compaction(id, summary, through) ->
         { emptyItemDto with Kind = "Compaction"; Id = id; Text = summary; CompactedThroughTurnId = through }
     | Plan(id, title, steps) ->
-        { emptyItemDto with Kind = "Plan"; Id = id; Text = title; Steps = encodeSteps steps }
+        { emptyItemDto with Kind = "Plan"; Id = id; Text = title; Steps = encodeSteps steps; StepsJson = encodeStepsJson steps }
 
 let private parseCommandStatus value =
     match value with
@@ -247,7 +362,7 @@ let itemFromDto (dto: ItemDto) =
         Approval(dto.Id, approvalId, kind, dto.Text, parseApprovalStatus dto.Status)
     | "ToolCall" -> ToolCall(dto.Id, server, dto.Command, dto.Text, parseCommandStatus dto.Status, dto.Output)
     | "Compaction" -> Compaction(dto.Id, dto.Text, through)
-    | "Plan" -> Plan(dto.Id, dto.Text, decodeSteps dto.Steps)
+    | "Plan" -> Plan(dto.Id, dto.Text, decodeSteps dto.Steps dto.StepsJson)
     | other -> failwithf "Unknown item kind %s" other
 
 let actionDtoFromItem (dto: ActionDto) : ItemDto =
@@ -277,12 +392,25 @@ let actionDtoFromItem (dto: ActionDto) : ItemDto =
         ApprovalKind = approvalKind
         Server = server
         Steps = dto.Steps
+        StepsJson = dto.StepsJson
         CompactedThroughTurnId = through }
 
 let toDto action =
     match action with
     | ThreadCreated(threadId, title, workspace, mode) ->
         { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace; Mode = mode }
+    | SubagentThreadCreated(threadId, title, workspace, mode, parent) ->
+        { emptyDto with
+            Type = "SubagentThreadCreated"
+            ThreadId = threadId
+            Title = title
+            Workspace = workspace
+            Mode = mode
+            Parent =
+                { ParentThreadId = parent.ParentThreadId
+                  ParentTurnId = parent.ParentTurnId
+                  TaskId = Option.toObj parent.TaskId
+                  Role = parent.Role } }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
     | ItemUpserted(threadId, turnId, item) ->
@@ -306,6 +434,7 @@ let toDto action =
             Patch = itemDto.Patch
             Kind = extraKind
             Steps = itemDto.Steps
+            StepsJson = itemDto.StepsJson
             CompactedThroughTurnId = itemDto.CompactedThroughTurnId }
     | ApprovalResolved(threadId, turnId, approvalId, decision) ->
         let accepted, name = decisionParts decision
@@ -324,6 +453,18 @@ let toDto action =
         { emptyDto with Type = "TurnFailed"; ThreadId = threadId; TurnId = turnId; Text = error }
     | TurnAborted(threadId, turnId, error) ->
         { emptyDto with Type = "TurnAborted"; ThreadId = threadId; TurnId = turnId; Text = error }
+    | TurnUsageUpdated(threadId, turnId, usage) ->
+        { emptyDto with
+            Type = "TurnUsageUpdated"
+            ThreadId = threadId
+            TurnId = turnId
+            Usage =
+                { InputTokens = usage.InputTokens
+                  OutputTokens = usage.OutputTokens
+                  CachedInputTokens = usage.CachedInputTokens
+                  ContextTokens = usage.ContextTokens
+                  ElapsedMs = usage.ElapsedMs
+                  Iterations = usage.Iterations } }
     | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
         { emptyDto with
             Type = "ThreadForked"
@@ -397,6 +538,17 @@ let ofDto dto =
     | "ThreadCreated" ->
         let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
         ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode)
+    | "SubagentThreadCreated" ->
+        let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
+        let parent: SubagentRef =
+            match dto.Parent with
+            | null -> { ParentThreadId = ""; ParentTurnId = ""; TaskId = None; Role = "worker" }
+            | p ->
+                { ParentThreadId = textOrEmpty p.ParentThreadId
+                  ParentTurnId = textOrEmpty p.ParentTurnId
+                  TaskId = Option.ofObj p.TaskId
+                  Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
+        SubagentThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode, parent)
     | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
     | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto (actionDtoFromItem dto))
     | "ApprovalResolved" ->
@@ -405,6 +557,24 @@ let ofDto dto =
     | "TurnCompleted" -> TurnCompleted(dto.ThreadId, dto.TurnId)
     | "TurnFailed" -> TurnFailed(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
     | "TurnAborted" -> TurnAborted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
+    | "TurnUsageUpdated" ->
+        let usage: TurnUsage =
+            match dto.Usage with
+            | null ->
+                { InputTokens = 0L
+                  OutputTokens = 0L
+                  CachedInputTokens = 0L
+                  ContextTokens = 0L
+                  ElapsedMs = 0L
+                  Iterations = 0 }
+            | u ->
+                { InputTokens = u.InputTokens
+                  OutputTokens = u.OutputTokens
+                  CachedInputTokens = u.CachedInputTokens
+                  ContextTokens = u.ContextTokens
+                  ElapsedMs = u.ElapsedMs
+                  Iterations = u.Iterations }
+        TurnUsageUpdated(dto.ThreadId, dto.TurnId, usage)
     | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
     | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, textOrEmpty dto.Text)
@@ -445,7 +615,9 @@ type TurnDto =
     { Id: string
       Status: string
       Error: string | null
-      Items: ItemDto[] }
+      Items: ItemDto[]
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Usage: TurnUsageDto | null }
 
 [<CLIMutable>]
 type ThreadMcpBindingDto =
@@ -477,6 +649,8 @@ type ThreadDto =
       Pinned: bool
       Archived: bool
       ForkedFrom: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Parent: SubagentRefDto | null
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       CreatedAtUtc: Nullable<int64>
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
@@ -530,7 +704,17 @@ let private turnToDto (turn: Turn) : TurnDto =
     { Id = turn.Id
       Status = string turn.Status
       Error = Option.toObj turn.Error
-      Items = turn.Items |> List.map itemToDto |> List.toArray }
+      Items = turn.Items |> List.map itemToDto |> List.toArray
+      Usage =
+        match turn.Usage with
+        | None -> null
+        | Some u ->
+            { InputTokens = u.InputTokens
+              OutputTokens = u.OutputTokens
+              CachedInputTokens = u.CachedInputTokens
+              ContextTokens = u.ContextTokens
+              ElapsedMs = u.ElapsedMs
+              Iterations = u.Iterations } }
 
 let private turnFromDto (dto: TurnDto) : Turn =
     { Id = dto.Id
@@ -539,7 +723,19 @@ let private turnFromDto (dto: TurnDto) : Turn =
       Error =
         match dto.Error with
         | null | "" -> None
-        | error -> Some error }
+        | error -> Some error
+      Usage =
+        match dto.Usage with
+        | null -> None
+        | u ->
+            let parsed: TurnUsage =
+                { InputTokens = u.InputTokens
+                  OutputTokens = u.OutputTokens
+                  CachedInputTokens = u.CachedInputTokens
+                  ContextTokens = u.ContextTokens
+                  ElapsedMs = u.ElapsedMs
+                  Iterations = u.Iterations }
+            Some parsed }
 
 let private threadToDto (thread: Thread) : ThreadDto =
     { Id = thread.Id
@@ -555,6 +751,14 @@ let private threadToDto (thread: Thread) : ThreadDto =
       Pinned = thread.Pinned
       Archived = thread.Archived
       ForkedFrom = Option.toObj thread.ForkedFrom
+      Parent =
+        match thread.Parent with
+        | None -> null
+        | Some parent ->
+            { ParentThreadId = parent.ParentThreadId
+              ParentTurnId = parent.ParentTurnId
+              TaskId = Option.toObj parent.TaskId
+              Role = parent.Role }
       CreatedAtUtc = thread.CreatedAtUtcOrNull
       UpdatedAtUtc = thread.UpdatedAtUtcOrNull
       QueuedText = match ThreadQueue.head thread.QueuedText with null -> "" | text -> text
@@ -590,6 +794,17 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         match dto.ForkedFrom with
         | null | "" -> None
         | forkedFrom -> Some forkedFrom
+      Parent =
+        match dto.Parent with
+        | null -> None
+        | p when String.IsNullOrWhiteSpace p.ParentThreadId -> None
+        | p ->
+            let parentRef: SubagentRef =
+                { ParentThreadId = p.ParentThreadId
+                  ParentTurnId = textOrEmpty p.ParentTurnId
+                  TaskId = Option.ofObj p.TaskId
+                  Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
+            Some parentRef
       CreatedAtUtc = Option.ofNullable dto.CreatedAtUtc
       UpdatedAtUtc = Option.ofNullable dto.UpdatedAtUtc
       Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList

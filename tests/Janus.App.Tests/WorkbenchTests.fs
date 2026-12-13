@@ -49,7 +49,7 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
             let content = MarkdownView.render p ignore "~~old~~ and `code`\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n- [x] Done"
             let tree = VirtualDom.create content
             Assert.Contains(tree.GetLogicalDescendants(), fun control -> control :? CheckBox)
-            let mutable selected = Chrome.Home
+            let mutable selected = Chrome.Files
             let context : WorkspaceToolsPane.Context = { Workspaces = Map.ofList [ "", "." ]; CurrentId = ""; Tool = None }
             let panel = WorkspacePanel.view p Chrome.Plan context true 0 (fun tab -> selected <- tab) ignore (fun () -> [])
             let root = VirtualDom.create panel
@@ -57,7 +57,7 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
                 root.GetLogicalDescendants()
                 |> Seq.choose (function :? Button as b when AutomationProperties.GetName(b) = label -> Some b | _ -> None)
                 |> Seq.tryExactlyOne
-            let names = [ "切换到变更"; "切换到终端"; "切换到文件"; "切换到浏览器"; "切换到计划"; "切换到对话设置" ]
+            let names = [ "切换到变更"; "切换到文件"; "切换到计划"; "切换到浏览器" ]
             let actualTabNames =
                 root.GetLogicalDescendants()
                 |> Seq.choose (function :? Button as button -> Option.ofObj (AutomationProperties.GetName button) | _ -> None)
@@ -72,9 +72,9 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
 let viewportAndConsoleRespectReadingSpace () =
     Assert.True(ConversationViewport.nearBottom 1000. 400. 590.)
     Assert.False(ConversationViewport.nearBottom 1000. 400. 380.)
-    Assert.Equal(100., Chrome.consoleHeight 800. -10.)
+    Assert.Equal(120., Chrome.consoleHeight 800. -10.)
     Assert.Equal(252., Chrome.consoleHeight 560. 999.)
-    Assert.Equal(400., Chrome.consoleHeight 1200. 999.)
+    Assert.Equal(420., Chrome.consoleHeight 1200. 999.)
 
 [<Fact>]
 let feedbackNoticesAndCommandSearchUseVisibleSemantics () =
@@ -83,7 +83,9 @@ let feedbackNoticesAndCommandSearchUseVisibleSemantics () =
     Assert.Equal(Strings.settingsApplied, published.Last.Value.Message)
     let warning = FeedbackState.publishPersistent FeedbackState.Warning Strings.settingsSaveFailed FeedbackState.empty
     Assert.True(warning.Last.Value.Persistent)
-    Assert.Contains(CommandMenu.filtered "控制台", fun item -> item.Id = "toggle-bottom")
+    Assert.Contains(CommandMenu.filtered "终端", fun item -> item.Id = "toggle-bottom")
+    Assert.Contains(CommandMenu.filtered "轨迹", fun item -> item.Id = "open-trace")
+    Assert.Contains(CommandMenu.filtered "工作台", fun item -> item.Id = "toggle-workspace")
 
 [<Fact>]
 let compactChromeLeavesTheComposerAFullWidthSurface () =

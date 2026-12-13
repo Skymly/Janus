@@ -13,12 +13,13 @@ let catalog =
       { Id = "rename-thread"; Title = "Rename thread"; Keys = "Ctrl+Alt+R" }
       { Id = "filter-threads"; Title = "Filter threads"; Keys = "Ctrl+Shift+F" }
       { Id = "toggle-rail"; Title = "Toggle rail"; Keys = "Ctrl+B" }
-      { Id = "toggle-workspace"; Title = "Toggle workspace"; Keys = "Ctrl+Alt+B" }
+      { Id = "toggle-workspace"; Title = "Toggle workbench"; Keys = "Ctrl+Alt+B" }
       { Id = "open-changes"; Title = "Open changes · 变更"; Keys = "" }
-      { Id = "open-terminal"; Title = "Open terminal · 终端"; Keys = "" }
       { Id = "open-files"; Title = "Open files · 文件"; Keys = "" }
+      { Id = "open-plan"; Title = "Open plan · 计划"; Keys = "" }
       { Id = "open-browser"; Title = "Open browser · 浏览器"; Keys = "" }
-      { Id = "toggle-bottom"; Title = "Toggle bottom slot"; Keys = "Ctrl+J" }
+      { Id = "toggle-bottom"; Title = "Toggle terminal · 终端"; Keys = "Ctrl+J" }
+      { Id = "open-trace"; Title = "Open trace · 轨迹"; Keys = "" }
       { Id = "fork-last"; Title = "Fork last completed"; Keys = "" }
       { Id = "rollback-last"; Title = "Rollback last"; Keys = "" }
       { Id = "compact"; Title = "Compact"; Keys = "" }
@@ -37,12 +38,13 @@ let display item =
     | "rename-thread" -> "对话", "重命名对话"
     | "filter-threads" -> "侧栏", "搜索对话"
     | "toggle-rail" -> "工作区", "切换侧栏"
-    | "toggle-workspace" -> "工作区", "切换工作面板"
+    | "toggle-workspace" -> "工作区", "切换工作台"
     | "open-changes" -> "工作区", "查看变更"
-    | "open-terminal" -> "工作区", "打开终端"
     | "open-files" -> "工作区", "浏览文件"
+    | "open-plan" -> "工作区", "查看计划"
     | "open-browser" -> "工作区", "打开浏览器"
-    | "toggle-bottom" -> "工作区", "切换控制台"
+    | "toggle-bottom" -> "工作区", "切换终端"
+    | "open-trace" -> "对话", "切换到轨迹视图"
     | "fork-last" -> "对话", "从最近一轮 Fork"
     | "rollback-last" -> "对话", "回退最近一轮"
     | "compact" -> "对话", "压缩上下文"
@@ -93,7 +95,7 @@ let isPrevThread (key: Key) (modifiers: KeyModifiers) =
     key = Key.Tab && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift)
 
 let isToggleBottom (key: Key) (modifiers: KeyModifiers) =
-    key = Key.J && modifiers = KeyModifiers.Control
+    (key = Key.J || key = Key.OemTilde) && modifiers = KeyModifiers.Control
 
 let isEscape (key: Key) = key = Key.Escape
 

@@ -50,15 +50,21 @@ let createView () =
         let selected =
             model.SelectedThreadId
             |> Option.bind session.TryThread
+        let activeClockTick =
+            selected
+            |> Option.bind (fun t -> t.ActiveTurn)
+            |> Option.map (fun _ -> model.RailUi.NowUtcMs)
         let conversationKey =
-            (model.Timeline, model.SelectedThreadId, model.Workspace,
-             model.Preferences.Mode, model.Preferences.ThemeMode, model.Preferences.EnterToSend)
+            (model.Chrome.CenterView, model.Timeline, model.SelectedThreadId, model.Workspace,
+             model.Preferences.Mode, model.Preferences.ThemeMode, model.Preferences.EnterToSend, activeClockTick)
         let railKey =
             (model.RailUi, model.Chrome.CompactRailOpen, model.Chrome.RailWidth, model.SelectedThreadId,
              model.Workspace, model.Preferences.Mode, model.Preferences.ThemeMode)
         let conversation =
             memoConversation session dispatch conversationKey (fun () ->
-                ConversationView.conversation model p dispatch selected)
+                match model.Chrome.CenterView with
+                | Chrome.Dialog -> ConversationView.conversation model p dispatch selected
+                | Chrome.Trace -> TraceView.view model p dispatch selected)
         let pendingOverlay = ConversationView.pendingOverlay model p dispatch selected
         let composer = ComposerView.composer model p dispatch selected pendingOverlay
         let rail =
@@ -165,8 +171,26 @@ let subscriptions (model: Model) : Sub<Msg> =
                 timer.Stop()
                 timer.Tick.RemoveHandler handler }
 
+    let activePulseSub dispatch =
+        let timer = DispatcherTimer(Interval = TimeSpan.FromSeconds 1.)
+        let handler = EventHandler(fun _ _ -> dispatch (TickClock (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())))
+        timer.Tick.AddHandler handler
+        timer.Start()
+        { new IDisposable with
+            member _.Dispose() =
+                timer.Stop()
+                timer.Tick.RemoveHandler handler }
+
+    let hasActiveSelectedTurn =
+        model.SelectedThreadId
+        |> Option.bind model.Client.Snapshot.TryThread
+        |> Option.bind (fun thread -> thread.ActiveTurn)
+        |> Option.isSome
+
     [ [ "snapshot" ], snapshotSub
       [ "rail-clock" ], clockSub
+      if hasActiveSelectedTurn then
+          [ "turn-pulse" ], activePulseSub
       match FeedbackState.activeTransient model.Feedback with
       | Some notice ->
           [ "feedback"; string notice.Id ], fun dispatch ->

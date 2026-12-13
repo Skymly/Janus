@@ -197,94 +197,121 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option
     ]
     |> iview
 
-let renderTurnActivityGroup
+let private beatIcon (p: Theme.Palette) (beat: ConversationTimeline.ActivityBeat) : Geometry * IBrush =
+    if beat.Running then
+        Icons.statusGlyph, (p.RunningDot :> IBrush)
+    else
+        match beat.Blocks with
+        | [ single ] ->
+            match single.Surface.Role with
+            | CommandLine -> Icons.terminal, (p.Muted :> IBrush)
+            | FileEdit -> Icons.changes, (p.Muted :> IBrush)
+            | ToolUse -> Icons.modeGlyph, (p.Muted :> IBrush)
+            | Thought -> Icons.bolt, (p.Muted :> IBrush)
+            | ItemRole.Compact -> Icons.plan, (p.Muted :> IBrush)
+            | ApprovalView -> Icons.check, (p.Muted :> IBrush)
+            | _ -> Icons.ring, (p.Muted :> IBrush)
+        | _ -> Icons.check, (p.Muted :> IBrush)
+
+let renderActivityBeat
     (p: Theme.Palette)
     (model: Model)
     dispatch
     (threadId: string)
     (turn: Turn)
-    (activityBlocks: ItemView.Block list)
+    (beat: ConversationTimeline.ActivityBeat)
     =
-    if activityBlocks.IsEmpty then
-        []
-    else
-        let count, anyRunning = Conversation.activitySummary activityBlocks
-        let isActiveTurn = turn.Status = InProgress
-        let groupOpen =
-            isActiveTurn
-            || anyRunning
-            || Set.contains turn.Id model.Timeline.ExpandedTurnActivities
-        let summaryLabel = sprintf "%s · %d 个步骤" (if isActiveTurn || anyRunning then "执行中" else "执行记录") count
-        let glyph = if isActiveTurn || anyRunning then Icons.statusGlyph else Icons.check
-        let glyphBrush : IBrush = if isActiveTurn || anyRunning then p.RunningDot :> IBrush else p.Accent :> IBrush
-        let chevron = if groupOpen then Icons.chevronDown else Icons.forward
-        [ Border.create [
-              Border.background p.Surface
-              Border.borderBrush p.Line
-              Border.borderThickness (Thickness 1.)
-              Border.cornerRadius Theme.RadiusLg
-              Border.padding (Thickness(10., 6.))
-              Border.child (
-                  StackPanel.create [
-                      StackPanel.spacing 4.
-                      StackPanel.children (
-                          [ Button.create [
-                                Button.horizontalAlignment HorizontalAlignment.Stretch
-                                Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                                Button.classes [ "btn-ghost" ]
-                                Button.padding (Thickness(4., 3.))
-                                Button.onClick ((fun _ -> dispatch (ToggleTurnActivity turn.Id)), SubPatchOptions.OnChangeOf turn.Id)
-                                Button.content (
-                                    DockPanel.create [
-                                        DockPanel.children [
-                                            Icons.viewSized 12. chevron |> View.withAttrs [ DockPanel.dock Dock.Right ]
-                                            StackPanel.create [
-                                                StackPanel.orientation Orientation.Horizontal
-                                                StackPanel.spacing 7.
-                                                StackPanel.children [
-                                                    Icons.viewSemantic glyph glyphBrush
-                                                    TextBlock.create [
-                                                        TextBlock.text summaryLabel
-                                                        TextBlock.foreground p.TextSecondary
-                                                        TextBlock.fontSize Theme.typeScaleCaption.Size
-                                                        TextBlock.fontWeight FontWeight.Medium
-                                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                                    ]
-                                                ]
-                                            ]
-                                        ]
-                                    ]
-                                )
-                            ]
-                            |> iview ]
-                          @ (if groupOpen then
-                                 [ StackPanel.create [
-                                       StackPanel.spacing 3.
-                                       StackPanel.margin (Thickness(4., 2., 0., 2.))
-                                       StackPanel.children (
-                                           activityBlocks
-                                           |> List.map (itemDispatch p model.Timeline.ExpandedItems threadId dispatch))
-                                   ]
-                                   |> iview ]
-                             else
-                                 []))
-                  ]
-              )
-          ]
-          |> iview ]
+    let isActiveTurn = turn.Status = InProgress
+    let expanded = Set.contains beat.Id model.Timeline.ExpandedBeats
+    let elapsedMs =
+        if isActiveTurn && beat.Running then
+            model.Timeline.ActiveTurnStartedUtcMs
+            |> Map.tryFind turn.Id
+            |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started))
+        else
+            None
+    let headline =
+        if isActiveTurn && beat.Running then
+            ConversationTimeline.liveBeatLabel beat elapsedMs
+        else
+            beat.Summary
+    let glyph, glyphBrush = beatIcon p beat
+    let chevron = if expanded then Icons.chevronDown else Icons.forward
+    let hasFileStats = beat.FileStats.Added > 0 || beat.FileStats.Removed > 0
+    StackPanel.create [
+        StackPanel.spacing 4.
+        StackPanel.children (
+            [ Button.create [
+                  Button.horizontalAlignment HorizontalAlignment.Left
+                  Button.horizontalContentAlignment HorizontalAlignment.Left
+                  Button.classes [ "btn-ghost" ]
+                  Button.padding (Thickness(4., 3.))
+                  Button.cornerRadius Theme.RadiusSm
+                  Design.Controls.automationName<Button> ("活动节拍 · " + beat.Id)
+                  Button.onClick ((fun _ -> dispatch (ToggleBeat beat.Id)), SubPatchOptions.OnChangeOf beat.Id)
+                  Button.content (
+                      StackPanel.create [
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.spacing 6.
+                          StackPanel.verticalAlignment VerticalAlignment.Center
+                          StackPanel.children [
+                              Icons.viewSemanticSized 12. glyph glyphBrush
+                              TextBlock.create [
+                                  TextBlock.text headline
+                                  TextBlock.foreground (if isActiveTurn && beat.Running then p.RunningDot else p.Muted)
+                                  TextBlock.fontSize Theme.typeScaleCaption.Size
+                                  TextBlock.fontWeight (if isActiveTurn && beat.Running then FontWeight.Medium else FontWeight.Normal)
+                                  TextBlock.maxLines 1
+                                  TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                  TextBlock.verticalAlignment VerticalAlignment.Center
+                              ]
+                              if hasFileStats then
+                                  DiffView.badge p beat.FileStats
+                              Icons.viewSized 11. chevron
+                          ]
+                      ]
+                  )
+              ]
+              |> iview ]
+            @ (if expanded then
+                   [ Border.create [
+                         Border.margin (Thickness(8., 0., 0., 4.))
+                         Border.borderBrush p.BorderHairline
+                         Border.borderThickness (Thickness(1., 0., 0., 0.))
+                         Border.padding (Thickness(12., 2., 0., 2.))
+                         Border.child (
+                             StackPanel.create [
+                                 StackPanel.spacing 4.
+                                 StackPanel.children (
+                                     (beat.Blocks |> List.map (itemDispatch p model.Timeline.ExpandedItems threadId dispatch))
+                                     @ [ Button.create [
+                                             Button.horizontalAlignment HorizontalAlignment.Left
+                                             Button.classes [ "btn-ghost" ]
+                                             Button.content "在轨迹中查看 →"
+                                             Button.fontSize Theme.typeScaleMicro.Size
+                                             Button.padding (Thickness(6., 2.))
+                                             Design.Controls.automationName<Button> "在轨迹中查看"
+                                             Button.onClick (fun _ -> dispatch (SelectCenterView Chrome.Trace))
+                                         ]
+                                         |> iview ])
+                             ]
+                         )
+                     ]
+                     |> iview ]
+               else
+                   []))
+    ]
+    |> View.withKey beat.Id
+    |> iview
 
 let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread) (section: Conversation.TurnSection) =
     let turn = section.Turn
-    let nonPending = section.Blocks |> List.filter (fun b -> not b.Pending)
-    let userBlocks = nonPending |> List.filter (fun b -> b.Surface.Role = UserText)
-    let activityBlocks = nonPending |> List.filter (fun b -> Conversation.isActivityRole b.Surface.Role)
-    let planBlocks = nonPending |> List.filter (fun b -> b.Surface.Role = PlanView)
-    let agentAndOther =
-        nonPending
-        |> List.filter (fun b ->
-            b.Surface.Role <> UserText
-            && not (Conversation.isActivityRole b.Surface.Role)
-            && b.Surface.Role <> PlanView)
+    let segments = ConversationTimeline.segment turn.Id section.Blocks
+    let hasRunningBeat =
+        segments
+        |> List.exists (function
+            | ConversationTimeline.ActivityBeat b -> b.Running
+            | _ -> false)
 
     let headline =
         match turn.Status, turn.Error with
@@ -298,16 +325,17 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
     let statusBanner =
         match turn.Status with
         | Completed -> []
+        | InProgress when hasRunningBeat -> []
         | InProgress ->
             [ StackPanel.create [
                   StackPanel.orientation Orientation.Horizontal
                   StackPanel.spacing 7.
                   StackPanel.margin (Thickness(2., 2., 0., 0.))
                   StackPanel.children [
-                      Icons.viewSemantic Icons.statusGlyph p.RunningDot
+                      Icons.viewSemanticSized 12. Icons.statusGlyph p.RunningDot
                       TextBlock.create [
                           TextBlock.text headline
-                          TextBlock.foreground p.Muted
+                          TextBlock.foreground p.RunningDot
                           TextBlock.fontSize Theme.typeScaleCaption.Size
                           TextBlock.fontWeight FontWeight.Medium
                       ]
@@ -366,6 +394,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.fontSize Theme.typeScaleMicro.Size
                               Button.classes [ "btn-ghost" ]
                               Button.padding (Thickness(8., 3.))
+                              Design.Controls.automationName<Button> "复制回复"
+                              Control.tip "复制助手回复"
                               Button.onClick ((fun _ -> dispatch (CopyText txt)), SubPatchOptions.OnChangeOf txt)
                           ]
                           |> iview
@@ -376,6 +406,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.fontSize Theme.typeScaleMicro.Size
                               Button.classes [ "btn-ghost" ]
                               Button.padding (Thickness(8., 3.))
+                              Design.Controls.automationName<Button> "从此处 Fork"
+                              Control.tip "从本轮创建分支对话"
                               Button.onClick ((fun _ -> dispatch (Fork(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
                           ]
                           |> iview
@@ -385,6 +417,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.fontSize Theme.typeScaleMicro.Size
                               Button.classes [ "btn-ghost" ]
                               Button.padding (Thickness(8., 3.))
+                              Design.Controls.automationName<Button> "重试当前轮次"
+                              Control.tip "重新执行本轮"
                               Button.onClick ((fun _ -> dispatch (Retry thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
                           ]
                           |> iview
@@ -392,17 +426,19 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
               ]
               |> iview ]
 
-    let bodyViews =
-        (userBlocks |> List.map (itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch))
-        @ (renderTurnActivityGroup p model dispatch thread.Id turn activityBlocks)
-        @ (planBlocks |> List.map (itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch))
-        @ (agentAndOther |> List.map (itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch))
-        @ statusBanner
-        @ footerActions
+    let segmentViews =
+        segments
+        |> List.map (function
+            | ConversationTimeline.NarrativeAnchor block ->
+                itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch block
+            | ConversationTimeline.ActivityBeat beat ->
+                renderActivityBeat p model dispatch thread.Id turn beat)
+
+    let bodyViews = segmentViews @ statusBanner @ footerActions
 
     StackPanel.create [
-        StackPanel.spacing 12.
-        StackPanel.margin (Thickness(0., 4., 0., 16.))
+        StackPanel.spacing 10.
+        StackPanel.margin (Thickness(0., 4., 0., 20.))
         StackPanel.children bodyViews
     ]
     |> View.withKey turn.Id
@@ -414,9 +450,9 @@ let conversation (model: Model) (p: Theme.Palette) dispatch (selected: Thread op
     | Some t when not t.Turns.IsEmpty ->
         StackPanel.create [
             StackPanel.horizontalAlignment HorizontalAlignment.Stretch
-            StackPanel.maxWidth 800.
-            StackPanel.margin (Thickness(24., 20., 24., 22.))
-            StackPanel.spacing 12.
+            StackPanel.maxWidth 760.
+            StackPanel.margin (Thickness(24., 20., 24., 24.))
+            StackPanel.spacing 10.
             StackPanel.children (Conversation.sections t |> List.map (renderTurnSection model p dispatch t))
         ] |> ConversationViewport.viewWithPalette t.Id |> iview
     | _ ->
@@ -436,11 +472,11 @@ let pendingOverlay (model: Model) (p: Theme.Palette) dispatch (selected: Thread 
     | Some t when not pendingApprovals.IsEmpty ->
         [ Border.create [
               Border.horizontalAlignment HorizontalAlignment.Stretch
-              Border.maxWidth 820.
+              Border.maxWidth 760.
               Border.margin (Thickness(24., 6., 24., 2.))
               Border.child (
                   ScrollViewer.create [
-                      ScrollViewer.maxHeight 200.
+                      ScrollViewer.maxHeight 220.
                       ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
                       ScrollViewer.content (StackPanel.create [
                           StackPanel.spacing 8.

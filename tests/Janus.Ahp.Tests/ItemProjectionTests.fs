@@ -15,6 +15,6 @@ let surfaceThenTextCoversEveryItemKind () =
     Assert.Equal("Approval [Pending] WriteFile: write", Item.text (Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Pending)))
     Assert.Equal("Tool [Completed] env/echo hi" + System.Environment.NewLine + "ok", Item.text (ToolCall("t", "env", "echo", "hi", CommandStatus.Completed, "ok")))
     Assert.Equal("Compaction through turn1: sum", Item.text (Compaction("k", "sum", "turn1")))
-    let plan = Plan("p", "Edit", [{ Id = "s1"; Label = "Write"; Status = PlanStepStatus.Completed }])
+    let plan = Plan("p", "Edit", [ PlanStep.create "s1" "Write" PlanStepStatus.Completed ])
     Assert.Equal("Plan: Edit — [Completed] Write", Item.text plan)
     Assert.True((Item.surface plan).Role.IsPlanView)

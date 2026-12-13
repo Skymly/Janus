@@ -13,7 +13,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (session: Session) (selected
         let tab = model.Chrome.WorkspaceTab
         let tool =
             match tab with
-            | Chrome.Files | Chrome.Terminal | Chrome.Browser when active && not model.Overlay.CommandMenuOpen -> Some tab
+            | Chrome.Files | Chrome.Browser when active && not model.Overlay.CommandMenuOpen -> Some tab
             | _ -> None
         let context : WorkspaceToolsPane.Context =
             { Workspaces =

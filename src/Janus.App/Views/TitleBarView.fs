@@ -12,9 +12,19 @@ open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
 
+let private beginWindowDrag (args: PointerPressedEventArgs) =
+    if not args.Handled && args.GetCurrentPoint(null).Properties.IsLeftButtonPressed then
+        match args.Source with
+        | :? Control as control ->
+            match TopLevel.GetTopLevel control with
+            | :? Window as window -> window.BeginMoveDrag(args)
+            | _ -> ()
+        | _ -> ()
+
 let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (changeCount: int) =
     let headerInfo = Chrome.header selected
     let displayTitle = Strings.displayThreadTitle headerInfo.Title
+    let traceTotal = selected |> Option.map Inspector.traceCount |> Option.defaultValue 0
     let headerMenuFlyout =
         MenuFlyout.create [
             MenuFlyout.viewItems (
@@ -72,6 +82,11 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                       ]
                       |> iview
                       MenuItem.create [
+                          MenuItem.header "管理此对话授权与 Customizations"
+                          MenuItem.onClick (fun _ -> dispatch (OpenSettings SettingsContract.Customizations))
+                      ]
+                      |> iview
+                      MenuItem.create [
                           MenuItem.header Strings.menuPickWorkspace
                           MenuItem.isEnabled (not busy)
                           MenuItem.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
@@ -99,59 +114,58 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
             StackPanel.orientation Orientation.Horizontal
             StackPanel.spacing 4.
             StackPanel.verticalAlignment VerticalAlignment.Center
-            StackPanel.children (
-                []
-                @ [ Button.create [
-                        Button.content "⋯"
-                        Button.contentTemplate (Icons.template Icons.more)
-                        Design.Controls.automationName<Button> ("对话操作")
-                        Button.classes [ "btn-icon" ]
-                        Button.isEnabled selected.IsSome
-                        Control.tip (if selected.IsSome then "对话操作" else "请选择对话")
-                        Button.flyout headerMenuFlyout
-                    ]
-                    |> View.withKey actionsKey
-                    |> iview
-                    Button.create [
-                        Button.content ">_"
-                        Button.contentTemplate (Icons.template Icons.terminal)
-                        Design.Controls.automationName<Button> ("控制台")
-                        Button.classes [ if model.Chrome.BottomOpen then "icon-toggle-active" else "icon-toggle" ]
-                        Control.tip "控制台 (Ctrl+J)"
-                        Button.onClick (fun _ -> dispatch ToggleBottom)
-                    ]
-                    |> iview
-                    Button.create [
-                        Button.content (StackPanel.create [
-                            StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing 5.
-                            StackPanel.children [
-                                WorkspacePanel.toggleIcon
-                                if changeCount > 0 then
-                                    TextBlock.create [
-                                        TextBlock.text (string changeCount)
-                                        TextBlock.foreground p.Accent
-                                        TextBlock.fontSize Theme.typeScaleMicro.Size
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                    ]
-                            ]
-                        ])
-                        Design.Controls.automationName<Button> ("工作面板")
-                        Button.classes [ if model.Chrome.WorkspaceOpen then "icon-toggle-active" else "icon-toggle" ]
-                        Control.tip "工作面板 (Ctrl+Alt+B)"
-                        Button.onClick (fun _ -> dispatch ToggleWorkspace)
-                    ]
-                    |> iview
-                ])
+            StackPanel.children [
+                Button.create [
+                    Button.content "⋯"
+                    Button.contentTemplate (Icons.template Icons.more)
+                    Design.Controls.automationName<Button> "对话操作"
+                    Button.classes [ "btn-icon" ]
+                    Button.isEnabled selected.IsSome
+                    Control.tip (if selected.IsSome then "对话操作" else "请选择对话")
+                    Button.flyout headerMenuFlyout
+                ]
+                |> View.withKey actionsKey
+                |> iview
+                Button.create [
+                    Button.content (Icons.viewSized 16. Icons.terminal)
+                    Design.Controls.automationName<Button> "终端"
+                    Button.classes [ if model.Chrome.BottomOpen then "icon-toggle-active" else "icon-toggle" ]
+                    Control.tip "终端 (Ctrl+J / Ctrl+`)"
+                    Button.onClick (fun _ -> dispatch ToggleBottom)
+                ]
+                |> iview
+                Button.create [
+                    Button.content (StackPanel.create [
+                        StackPanel.orientation Orientation.Horizontal
+                        StackPanel.spacing 4.
+                        StackPanel.children [
+                            WorkspacePanel.toggleIcon
+                            if changeCount > 0 then
+                                TextBlock.create [
+                                    TextBlock.text (string changeCount)
+                                    TextBlock.foreground p.Accent
+                                    TextBlock.fontSize Theme.typeScaleMicro.Size
+                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                ]
+                        ]
+                    ])
+                    Design.Controls.automationName<Button> "工作台"
+                    Button.classes [ if model.Chrome.WorkspaceOpen then "icon-toggle-active" else "icon-toggle" ]
+                    Control.tip "工作台 (Ctrl+Alt+B)"
+                    Button.onClick (fun _ -> dispatch ToggleWorkspace)
+                ]
+                |> iview
+            ]
         ]
         |> iview
 
+    let railVisible = fst (Chrome.visibleWidths model.Chrome.WindowWidth model.Chrome) > 0.
     let railToggleBtn =
         Button.create [
             DockPanel.dock Dock.Left
             Button.content (Icons.viewSized 16. Icons.rail)
-            Button.classes [ if fst (Chrome.visibleWidths model.Chrome.WindowWidth model.Chrome) > 0. then "icon-toggle-active" else "icon-toggle" ]
-            Button.margin (Thickness(0., 0., 10., 0.))
+            Button.classes [ if railVisible then "btn-icon" else "icon-toggle-active" ]
+            Button.margin (Thickness(0., 0., 8., 0.))
             Control.tip "对话侧栏 (Ctrl+B)"
             Design.Controls.automationName<Button> "对话侧栏"
             Button.verticalAlignment VerticalAlignment.Center
@@ -178,7 +192,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                         TextBox.fontSize Theme.typeScaleTitle.Size
                         focusOnLoad true
                         TextBox.minWidth 0.
-                        TextBox.padding (Thickness(6., 3.))
+                        TextBox.padding (Thickness(6., 2.))
                         TextBox.onTextChanged (TitleDraftChanged >> dispatch)
                         TextBox.onKeyDown (fun args ->
                             if args.Key = Key.Enter && args.KeyModifiers = KeyModifiers.None then
@@ -215,29 +229,20 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                 Grid.verticalAlignment VerticalAlignment.Center
                 Grid.children [
                     titleEditor
-                    Border.create [
+                    TextBlock.create [
                         Grid.column 1
-                        Border.background p.SurfaceAlt
-                        Border.borderBrush p.Line
-                        Border.borderThickness (Thickness 1.)
-                        Border.cornerRadius Theme.RadiusSm
-                        Border.padding (Thickness(7., 2.))
-                        Border.verticalAlignment VerticalAlignment.Center
-                        Border.child (
-                            TextBlock.create [
-                                TextBlock.text (Chrome.modeShell + " · " + ThreadRail.modeLabel headerInfo.Mode)
-                                TextBlock.foreground p.Muted
-                                TextBlock.fontSize Theme.typeScaleMicro.Size
-                            ]
-                        )
+                        TextBlock.text (ThreadRail.modeLabel headerInfo.Mode)
+                        TextBlock.foreground p.Muted
+                        TextBlock.fontSize Theme.typeScaleCaption.Size
+                        TextBlock.verticalAlignment VerticalAlignment.Center
                     ]
                     Button.create [
                         Grid.column 2
-                        Button.maxWidth 126.
+                        Button.maxWidth 140.
                         Button.content (Icons.label Icons.folderGlyph wsLeaf)
-                        Button.classes [ "btn-subtle" ]
-                        Button.fontSize Theme.typeScaleMicro.Size
-                        Button.padding (Thickness(7., 2.))
+                        Button.classes [ "btn-ghost" ]
+                        Button.fontSize Theme.typeScaleCaption.Size
+                        Button.padding (Thickness(6., 2.))
                         Button.verticalAlignment VerticalAlignment.Center
                         Control.tip (if String.IsNullOrWhiteSpace headerInfo.Workspace then "选择工作区文件夹" else headerInfo.Workspace)
                         Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
@@ -246,23 +251,70 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
             ]
             |> iview
 
-    let header =
-        Border.create [
-            DockPanel.dock Dock.Top
-            Border.background p.Surface
-            Border.borderBrush p.Line
-            Border.borderThickness (Thickness(0., 0., 0., 1.))
-            Border.height Theme.headerHeight
-            Border.padding (Thickness(12., 5.))
-            Border.child (
-                DockPanel.create [
-                    DockPanel.children [
-                        railToggleBtn
-                        headerActions
-                        titleContent
-                    ]
-                ]
-            )
-        ]
+    let winRightSafe =
+        if OperatingSystem.IsWindows() && not model.Chrome.WorkspaceOpen then 138. else 12.
+    let macLeftSafe =
+        if OperatingSystem.IsMacOS() && not railVisible then 72. else 12.
 
-    header
+    let viewTabRow =
+        match selected with
+        | None -> []
+        | Some _ ->
+            let dialogActive = model.Chrome.CenterView = Chrome.Dialog
+            let traceActive = model.Chrome.CenterView = Chrome.Trace
+            let traceLabel = if traceTotal > 0 then sprintf "轨迹 %d" traceTotal else "轨迹"
+            [ Border.create [
+                  Border.height 32.
+                  Border.background p.CanvasBg
+                  Border.borderBrush p.BorderHairline
+                  Border.borderThickness (Thickness(0., 0., 0., 1.))
+                  Border.padding (Thickness(18., 0.))
+                  Border.child (
+                      StackPanel.create [
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.spacing 14.
+                          StackPanel.verticalAlignment VerticalAlignment.Stretch
+                          StackPanel.children [
+                              Button.create [
+                                  Button.classes ([ "tab-underline" ] @ if dialogActive then [ "tab-underline-active" ] else [])
+                                  Button.content "对话"
+                                  Button.fontSize Theme.typeScaleControl.Size
+                                  Button.padding (Thickness(2., 0.))
+                                  Design.Controls.automationName<Button> "对话视图"
+                                  Button.onClick (fun _ -> dispatch (SelectCenterView Chrome.Dialog))
+                              ]
+                              Button.create [
+                                  Button.classes ([ "tab-underline" ] @ if traceActive then [ "tab-underline-active" ] else [])
+                                  Button.content traceLabel
+                                  Button.fontSize Theme.typeScaleControl.Size
+                                  Button.padding (Thickness(2., 0.))
+                                  Design.Controls.automationName<Button> "轨迹视图"
+                                  Button.onClick (fun _ -> dispatch (SelectCenterView Chrome.Trace))
+                              ]
+                          ]
+                      ]
+                  )
+              ]
+              |> iview ]
+
+    StackPanel.create [
+        DockPanel.dock Dock.Top
+        StackPanel.children (
+            [ Border.create [
+                  Border.background p.CanvasBg
+                  Border.height Theme.headerHeight
+                  Border.padding (Thickness(macLeftSafe, 4., winRightSafe, 4.))
+                  Border.onPointerPressed beginWindowDrag
+                  Border.child (
+                      DockPanel.create [
+                          DockPanel.children [
+                              railToggleBtn
+                              headerActions
+                              titleContent
+                          ]
+                      ]
+                  )
+              ]
+              |> iview ]
+            @ viewTabRow)
+    ]

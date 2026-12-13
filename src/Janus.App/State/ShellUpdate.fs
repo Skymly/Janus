@@ -7,7 +7,13 @@ open Janus.App.ShellQueries
 let rec update (msg: Msg) (model: Model) =
     match msg with
     | Snapshot ->
-        let next = { model with Revision = model.Revision + 1; RailUi.NowUtcMs = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); Workbench.McpReview = currentMcpReview model }
+        let nowMs = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        let next =
+            { model with
+                Revision = model.Revision + 1
+                RailUi.NowUtcMs = nowMs
+                Workbench.McpReview = currentMcpReview model }
+            |> TimelineActions.syncActiveTurnClocks nowMs
         (if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Customizations then refreshCustomizations next else next), Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> ThreadActions.composerChanged text model
@@ -69,7 +75,11 @@ let rec update (msg: Msg) (model: Model) =
     | EditTitle -> RailActions.editTitle model
     | RestorePrompt -> ShellCommands.restorePrompt model
     | SelectWorkspaceTab tab -> ChromeActions.selectWorkspaceTab tab model
+    | SelectCenterView centerView -> ChromeActions.selectCenterView centerView model
+    | SetTraceFilter filter -> TimelineActions.setTraceFilter filter model
+    | ToggleBeat beatId -> TimelineActions.toggleBeat beatId model
     | TogglePatch key -> WorkbenchActions.togglePatch key model
+    | DismissChangesetStrip(threadId, fingerprint) -> WorkbenchActions.dismissChangesetStrip threadId fingerprint model
     | ExpandAllPatches keys -> WorkbenchActions.expandAllPatches keys model
     | CollapseAllPatches -> WorkbenchActions.collapseAllPatches model
     | ToggleCommandMenu -> ShellCommands.toggleCommandMenu model
@@ -116,6 +126,7 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleSearch -> RailActions.toggleSearch model
     | ToggleActivityItem itemId -> TimelineActions.toggleActivityItem itemId model
     | ToggleTurnActivity turnId -> TimelineActions.toggleTurnActivity turnId model
+    | ToggleTaskBoard threadId -> TimelineActions.toggleTaskBoard threadId model
     | CopyText text -> ShellCommands.copyText text model
     | ClipboardWritten (Error error) -> ShellCommands.clipboardError error model
     | ClipboardWritten (Ok ()) -> ShellCommands.clipboardOk model

@@ -18,7 +18,21 @@ let toggleRail model =
 
 
 let toggleWorkspace model =
-    { model with Chrome = { (Chrome.toggleWorkspace model.Chrome) with CompactRailOpen = false } }, Cmd.none
+    let opening = not model.Chrome.WorkspaceOpen
+    let defaultTab =
+        if opening && not model.Chrome.WorkspaceTabExplicit then
+            let hasChanges =
+                model.SelectedThreadId
+                |> Option.map (fun id -> not (Inspector.files model.Client.Snapshot id).IsEmpty)
+                |> Option.defaultValue false
+            if hasChanges then Chrome.Changes else Chrome.Files
+        else
+            model.Chrome.WorkspaceTab
+    { model with
+        Chrome =
+            { (Chrome.toggleWorkspace model.Chrome) with
+                CompactRailOpen = false
+                WorkspaceTab = defaultTab } }, Cmd.none
 
 
 let consoleSpaceChanged height model =
@@ -42,7 +56,17 @@ let setWorkspaceWidth width model =
 
 
 let selectWorkspaceTab tab model =
-    { model with Chrome = { model.Chrome with CompactRailOpen = false; WorkspaceTab = tab; WorkspaceOpen = true } }, Cmd.none
+    { model with
+        Chrome =
+            { model.Chrome with
+                CompactRailOpen = false
+                WorkspaceTab = tab
+                WorkspaceTabExplicit = true
+                WorkspaceOpen = true } }, Cmd.none
+
+
+let selectCenterView centerView model =
+    { model with Chrome = { model.Chrome with CenterView = centerView } }, Cmd.none
 
 
 let toggleBottom model =

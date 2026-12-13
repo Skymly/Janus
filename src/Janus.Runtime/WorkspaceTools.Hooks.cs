@@ -18,7 +18,19 @@ public sealed partial class WorkspaceTools
     };
 
     private enum ToolOutcome { Completed, Skipped, Declined, Failed }
-    private ToolOutcome _toolOutcome;
+    private sealed class OutcomeHolder { public ToolOutcome Value = ToolOutcome.Completed; }
+    private readonly AsyncLocal<OutcomeHolder?> _toolOutcomeLocal = new();
+    private ToolOutcome _toolOutcome
+    {
+        get => _toolOutcomeLocal.Value?.Value ?? ToolOutcome.Completed;
+        set
+        {
+            if (_toolOutcomeLocal.Value is { } holder)
+            {
+                holder.Value = value;
+            }
+        }
+    }
 
     private sealed record HookPayload(string Stage, string? Tool = null, string? Path = null, string? Outcome = null,
         string? Compaction = null, IReadOnlyList<Excerpt>? Messages = null);
@@ -30,6 +42,9 @@ public sealed partial class WorkspaceTools
         _request.Mode.Name == "coding" && (_request.WorkMode ?? WorkModes.Default).AllowRunCommand;
 
     internal bool HasHook(HookStage stage) => HooksAllowed && _request.Customizations.Hooks.Any(hook => hook.Stage == stage);
+
+    internal bool HasHookForTool(HookStage stage, string toolName) => HooksAllowed &&
+        _request.Customizations.Hooks.Any(hook => hook.Stage == stage && (hook.Tool is null || hook.Tool == toolName));
 
     internal Task<bool> RunLifecycleHookAsync(HookStage stage) => RunHooksAsync(stage, new(stage.ToString()));
 
@@ -61,7 +76,8 @@ public sealed partial class WorkspaceTools
             return "Tool call blocked by a PreToolUse Hook.";
 
         object? result;
-        _toolOutcome = ToolOutcome.Completed;
+        var outcomeHolder = new OutcomeHolder { Value = ToolOutcome.Completed };
+        _toolOutcomeLocal.Value = outcomeHolder;
         try
         {
             if (call.Exception is not null) throw call.Exception;
@@ -70,12 +86,12 @@ public sealed partial class WorkspaceTools
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
         {
-            _toolOutcome = ToolOutcome.Failed;
+            outcomeHolder.Value = ToolOutcome.Failed;
             result = $"Error calling {call.Name}: {ex.Message}";
         }
 
         if (call.Exception is null)
-            await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, _toolOutcome.ToString()));
+            await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, outcomeHolder.Value.ToString()));
         return result;
     }
 
@@ -166,7 +182,7 @@ public sealed partial class WorkspaceTools
 
     private string? HookPath(FunctionCallContent call)
     {
-        if (call.Name is not ("ReadFile" or "WriteFile" or "LoadPathRules") ||
+        if (call.Name is not ("ReadFile" or "WriteFile" or "EditFile" or "LoadPathRules") ||
             call.Arguments?.TryGetValue("path", out var value) != true) return null;
         var path = value switch { string text => text, JsonElement { ValueKind: JsonValueKind.String } json => json.GetString(), _ => null };
         if (path is null) return null;

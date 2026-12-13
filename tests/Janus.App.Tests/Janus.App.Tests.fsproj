@@ -5,6 +5,8 @@
   <ItemGroup>
     <Compile Include="WalkthroughHarness.fs" />
     <Compile Include="PhaseOneTests.fs" />
+    <Compile Include="PhaseTwoThreeTests.fs" />
+    <Compile Include="PhaseFourTests.fs" />
     <Compile Include="DesignTests.fs" />
     <Compile Include="ProgramArgsTests.fs" />
     <Compile Include="ThreadLabelTests.fs" />

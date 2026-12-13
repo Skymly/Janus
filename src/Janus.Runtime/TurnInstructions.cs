@@ -3,7 +3,7 @@ namespace Janus.Runtime;
 internal static class TurnInstructions
 {
     internal static string Build(IMode mode, string route, WorkModeDescriptor? workMode = null, StaticRulesSnapshot? rules = null,
-        CustomizationSnapshot? customizations = null, string activeKnowledge = "")
+        CustomizationSnapshot? customizations = null, string activeKnowledge = "", string activeTaskBoard = "")
     {
         var workSection = workMode is not null && !string.IsNullOrWhiteSpace(workMode.Instructions)
             ? "\n\n" + workMode.Instructions
@@ -16,7 +16,10 @@ internal static class TurnInstructions
             "Read or search Memory when relevant; persist Memory only when the user asks to remember a preference or lesson. " +
             "Never store credentials. LoadPathRules before commands that access known workspace files.\n" + customizations.IndexText +
             (activeKnowledge.Length == 0 ? "" : "\n\n" + activeKnowledge);
-        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + rulesSection + knowledgeSection + "\n\n" +
+        var taskBoardSection = string.IsNullOrWhiteSpace(activeTaskBoard)
+            ? string.Empty
+            : "\n\n" + activeTaskBoard;
+        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + rulesSection + knowledgeSection + taskBoardSection + "\n\n" +
             "Routing selected by Janus for this Turn:\n" + route + "\n" +
             "When asked about your identity, distinguish Janus (the application) from the provider and model requested for this Turn. " +
             "Use the routing above rather than guesses or earlier replies. A requested ID is not proof of the backend, its developer, or the client interface. " +

@@ -79,7 +79,8 @@ let private remapTurn threadId (turn: Turn) : Turn =
     { Id = remapId threadId turn.Id
       Status = turn.Status
       Items = turn.Items |> List.map (remapItem threadId)
-      Error = turn.Error }
+      Error = turn.Error
+      Usage = turn.Usage }
 
 let private prefixThrough turnId (turns: Turn list) : Turn list option =
     let rec loop (acc: Turn list) (rest: Turn list) =
@@ -136,6 +137,34 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                   Pinned = false
                   Archived = false
                   ForkedFrom = None
+                  Parent = None
+                  CreatedAtUtc = timestampUtc
+                  UpdatedAtUtc = timestampUtc
+                  Turns = []
+                  QueuedText = []
+                  McpBindings = []
+                  ForgottenKinds = [] }
+            Ok { session with Threads = session.Threads @ [ thread ] }
+
+    | SubagentThreadCreated(threadId, title, workspace, mode, parent) ->
+        match session.TryThread threadId with
+        | Some _ -> Ok session
+        | None ->
+            let thread =
+                { Id = threadId
+                  Title = title
+                  Workspace = workspace
+                  Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
+                  WorkMode = None
+                  ApprovalPolicy = None
+                  Model = None
+                  ThinkingLevel = None
+                  ContextWindowTokens = None
+                  FastMode = None
+                  Pinned = false
+                  Archived = false
+                  ForkedFrom = None
+                  Parent = Some parent
                   CreatedAtUtc = timestampUtc
                   UpdatedAtUtc = timestampUtc
                   Turns = []
@@ -155,15 +184,19 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                     { Id = turnId
                       Status = TurnStatus.InProgress
                       Items = [ UserMessage(turnId + ":user", userText) ]
-                      Error = None }
+                      Error = None
+                      Usage = None }
                 let titled =
                     if System.String.IsNullOrWhiteSpace thread.Title || thread.Title = "Thread" then
                         titleFromUserText userText
                     else
                         thread.Title
+                let nextFocus =
+                    if thread.Parent.IsSome then session.FocusedThreadId
+                    else Some threadId
                 Ok
                     { replaceThread session (touch timestampUtc { thread with Title = titled; Turns = thread.Turns @ [ turn ] }) with
-                        FocusedThreadId = Some threadId })
+                        FocusedThreadId = nextFocus })
 
     | ItemUpserted(threadId, turnId, item) ->
         requireThread session threadId
@@ -238,6 +271,12 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                 let reason = if System.String.IsNullOrEmpty error then None else Some error
                 Ok(replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Aborted; Error = reason }))))
 
+    | TurnUsageUpdated(threadId, turnId, usage) ->
+        requireThread session threadId
+        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
+        |> Result.map (fun (thread, turn) ->
+            replaceThread session (replaceTurn thread { turn with Usage = Some usage }))
+
     | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
         match session.TryThread threadId with
         | Some _ -> Ok session
@@ -264,6 +303,7 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                               Pinned = false
                               Archived = false
                               ForkedFrom = Some sourceThreadId
+                              Parent = None
                               CreatedAtUtc = timestampUtc
                               UpdatedAtUtc = timestampUtc
                               Turns = List.map (remapTurn threadId) prefix
@@ -386,15 +426,28 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
             match thread.ActiveTurn with
             | Some _ -> Error(TurnAlreadyActive threadId)
             | None ->
-                let remaining = session.Threads |> List.filter (fun item -> item.Id <> threadId)
+                let removedIds =
+                    session.Threads
+                    |> List.choose (fun item ->
+                        if item.Id = threadId then Some item.Id
+                        else
+                            match item.Parent with
+                            | Some p when p.ParentThreadId = threadId -> Some item.Id
+                            | _ -> None)
+                    |> Set.ofList
+                let remaining = session.Threads |> List.filter (fun item -> not (Set.contains item.Id removedIds))
                 let focus =
                     match session.FocusedThreadId with
-                    | Some id when id = threadId -> remaining |> List.tryLast |> Option.map (fun item -> item.Id)
+                    | Some id when Set.contains id removedIds ->
+                        remaining
+                        |> List.filter (fun item -> item.Parent.IsNone)
+                        |> List.tryLast
+                        |> Option.map (fun item -> item.Id)
                     | other -> other
                 Ok
                     { session with
                         Threads = remaining
-                        Changesets = session.Changesets |> List.filter (fun changeset -> changeset.ThreadId <> threadId)
+                        Changesets = session.Changesets |> List.filter (fun changeset -> not (Set.contains changeset.ThreadId removedIds))
                         FocusedThreadId = focus })
 
     | CustomizationsChanged -> Ok session

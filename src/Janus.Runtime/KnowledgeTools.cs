@@ -9,16 +9,26 @@ public sealed partial class WorkspaceTools
     {
         internal string Rendered => "### " + Document.Id + "\n" + Text + (Truncated ? "\n[Content truncated to fit the customization token budget.]" : "");
     }
+    private readonly object _knowledgeLock = new();
     private readonly Dictionary<string, LoadedDocument> _loadedSkills = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LoadedDocument> _loadedMemory = new(StringComparer.Ordinal);
     private readonly Dictionary<string, KnowledgeDocument> _pathRules = new(StringComparer.Ordinal);
 
-    internal string ActiveCustomizationText => string.Join("\n\n", new[]
+    internal string ActiveCustomizationText
     {
-        Render(_loadedSkills, "Loaded Skills (task knowledge; no additional tool permissions):"),
-        Render(_loadedMemory, "Loaded Memory (context only; no additional tool permissions):"),
-        DynamicRulesText()
-    }.Where(text => text.Length > 0));
+        get
+        {
+            lock (_knowledgeLock)
+            {
+                return string.Join("\n\n", new[]
+                {
+                    Render(_loadedSkills, "Loaded Skills (task knowledge; no additional tool permissions):"),
+                    Render(_loadedMemory, "Loaded Memory (context only; no additional tool permissions):"),
+                    DynamicRulesTextLocked()
+                }.Where(text => text.Length > 0));
+            }
+        }
+    }
 
     private ICustomizationAccess Access => _request.Customizations.Access ?? throw new InvalidOperationException("Local customizations are unavailable in this mode.");
 
@@ -82,7 +92,7 @@ public sealed partial class WorkspaceTools
             }
             _cancellationToken.ThrowIfCancellationRequested();
             var result = Access.WriteMemory(scope, name, contents, expectedVersion, _cancellationToken);
-            _loadedMemory.Remove(result.Id);
+            lock (_knowledgeLock) { _loadedMemory.Remove(result.Id); }
             await Observe("WriteMemory", new { result.Id, result.Scope, result.Version, result.Characters, sourceHook }, CommandExecutionStatus.Completed, "Wrote Memory " + result.Id + ".");
             return JsonSerializer.Serialize(result);
         }
@@ -106,13 +116,6 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return await Failure("LoadPathRules", path, ex); }
     }
 
-    public async Task<string> ReadFileAsync(string path)
-    {
-        var rules = await ApplyPathRulesAsync(path);
-        var content = ReadFile(path);
-        return rules.Added ? "Applicable path Rules (guidance only):\n" + rules.Text + "\n\nFile content:\n" + content : content;
-    }
-
     private async Task<string> LoadDocumentAsync(string operation, string target, Func<KnowledgeDocument> read,
         Dictionary<string, LoadedDocument> loaded, int documentTokens, int totalTokens)
     {
@@ -120,13 +123,18 @@ public sealed partial class WorkspaceTools
         {
             _cancellationToken.ThrowIfCancellationRequested();
             var document = read();
-            if (loaded.TryGetValue(document.Id, out var existing) && existing.Document.Version == document.Version)
-                return JsonSerializer.Serialize(new { document.Id, document.Version, alreadyLoaded = true });
-            loaded.Remove(document.Id);
-            var remaining = totalTokens - loaded.Values.Sum(value => CustomizationText.Tokens(value.Rendered + "\n\n")) - 80;
-            if (remaining <= 0) throw new InvalidOperationException("The per-Turn customization content budget is exhausted.");
-            var text = CustomizationText.Limit(Safe(document.Text), Math.Min(remaining, documentTokens), out var truncated);
-            loaded[document.Id] = new(document, text, truncated);
+            string text;
+            bool truncated;
+            lock (_knowledgeLock)
+            {
+                if (loaded.TryGetValue(document.Id, out var existing) && existing.Document.Version == document.Version)
+                    return JsonSerializer.Serialize(new { document.Id, document.Version, alreadyLoaded = true });
+                loaded.Remove(document.Id);
+                var remaining = totalTokens - loaded.Values.Sum(value => CustomizationText.Tokens(value.Rendered + "\n\n")) - 80;
+                if (remaining <= 0) throw new InvalidOperationException("The per-Turn customization content budget is exhausted.");
+                text = CustomizationText.Limit(Safe(document.Text), Math.Min(remaining, documentTokens), out truncated);
+                loaded[document.Id] = new(document, text, truncated);
+            }
             await Observe(operation, new { document.Id, document.Scope, document.Version, characters = text.Length, truncated },
                 CommandExecutionStatus.Completed, $"Loaded {document.Id} ({text.Length} characters{(truncated ? ", truncated" : "")}).");
             return JsonSerializer.Serialize(new { document.Id, document.Scope, document.Version, content = text, truncated });
@@ -139,17 +147,30 @@ public sealed partial class WorkspaceTools
         WorkspacePath.Resolve(_request.Workspace, path);
         if (_request.Customizations.Access is null) return (false, "");
         _cancellationToken.ThrowIfCancellationRequested();
-        var added = false;
-        foreach (var rule in Access.PathRules(path))
+        var newlyAdded = new List<KnowledgeDocument>();
+        string dynamicText;
+        lock (_knowledgeLock)
         {
-            if (!_pathRules.TryAdd(rule.Id, rule)) continue;
-            added = true;
+            foreach (var rule in Access.PathRules(path))
+            {
+                if (_pathRules.TryAdd(rule.Id, rule))
+                {
+                    newlyAdded.Add(rule);
+                }
+            }
+
+            dynamicText = DynamicRulesTextLocked();
+        }
+
+        foreach (var rule in newlyAdded)
+        {
             await Observe("LoadPathRules", new { rule.Id, rule.Scope, rule.Version }, CommandExecutionStatus.Completed, "Loaded path Rule " + rule.Id + ".");
         }
-        return (added, DynamicRulesText());
+
+        return (newlyAdded.Count > 0, dynamicText);
     }
 
-    private string DynamicRulesText()
+    private string DynamicRulesTextLocked()
     {
         var parts = new Stack<string>();
         var budget = CustomizationText.RuleTokens - 60;

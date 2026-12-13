@@ -194,7 +194,7 @@ public class ApprovalPolicyTests
                 WorkMode: WorkModes.Ask,
                 ApprovalPolicy: ApprovalPolicyKind.Bypass);
             await DrainAsync(engine, request);
-            Assert.Equal(["ReadFile"], askBypassClient.ToolNames.ToArray());
+            Assert.Equal(["Glob", "Grep", "ListDir", "ReadFile"], askBypassClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         }
     }
 

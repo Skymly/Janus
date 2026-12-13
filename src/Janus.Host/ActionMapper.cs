@@ -91,6 +91,16 @@ internal static class ActionMapper
             compaction.ThreadId,
             compaction.TurnId,
             Item.NewCompaction(compaction.ItemId, compaction.Summary, compaction.CompactedThroughTurnId)),
+        TurnUsageEvent usage => AhpAction.NewTurnUsageUpdated(
+            usage.ThreadId,
+            usage.TurnId,
+            new TurnUsage(
+                usage.InputTokens,
+                usage.OutputTokens,
+                usage.CachedInputTokens,
+                usage.ContextTokens,
+                usage.ElapsedMs,
+                usage.Iterations)),
         _ => null
     };
 
@@ -137,7 +147,13 @@ internal static class ActionMapper
     };
 
     private static PlanStep ToPlanStep(PlanStepState step) =>
-        new(step.Id, step.Label, ToAhp(step.Status));
+        new(
+            step.Id,
+            step.Label,
+            ToAhp(step.Status),
+            step.BlockedBy is { Count: > 0 } deps ? ListModule.OfSeq(deps) : FSharpList<string>.Empty,
+            string.IsNullOrWhiteSpace(step.Owner) ? Microsoft.FSharp.Core.FSharpOption<string>.None : Microsoft.FSharp.Core.FSharpOption<string>.Some(step.Owner.Trim()),
+            string.IsNullOrWhiteSpace(step.Note) ? Microsoft.FSharp.Core.FSharpOption<string>.None : Microsoft.FSharp.Core.FSharpOption<string>.Some(step.Note.Trim()));
 
     private static AhpCommandStatus ToAhp(CommandExecutionStatus status) => status switch
     {
@@ -158,6 +174,8 @@ internal static class ActionMapper
     {
         RuntimePlanStatus.InProgress => AhpPlanStatus.InProgress,
         RuntimePlanStatus.Completed => AhpPlanStatus.Completed,
+        RuntimePlanStatus.Blocked => AhpPlanStatus.Blocked,
+        RuntimePlanStatus.Failed => AhpPlanStatus.Failed,
         _ => AhpPlanStatus.Pending
     };
 }

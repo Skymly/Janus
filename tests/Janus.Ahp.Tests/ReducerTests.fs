@@ -302,14 +302,14 @@ let planUpsertReplacesStepsOnSameId () =
         Plan(
             "plan1",
             "Ship 0.4",
-            [ { Id = "s1"; Label = "write"; Status = PlanStepStatus.Pending }
-              { Id = "s2"; Label = "diff"; Status = PlanStepStatus.Pending } ])
+            [ PlanStep.create "s1" "write" PlanStepStatus.Pending
+              PlanStep.create "s2" "diff" PlanStepStatus.Pending ])
     let second =
         Plan(
             "plan1",
             "Ship 0.4",
-            [ { Id = "s1"; Label = "write"; Status = PlanStepStatus.Completed }
-              { Id = "s2"; Label = "diff"; Status = PlanStepStatus.InProgress } ])
+            [ PlanStep.create "s1" "write" PlanStepStatus.Completed
+              PlanStep.create "s2" "diff" PlanStepStatus.InProgress ])
     let session =
         Session.empty
         |> fun s -> unwrap (Reducer.reduce s (ThreadCreated("t1", "First", "ws", "coding")))
@@ -415,8 +415,8 @@ let forkCopiesChangesetAndRollbackDropsIt () =
 [<Fact>]
 let codecRoundtripsPlanAndMissingStepsReplayEmpty () =
     let steps =
-        [ { Id = "s1"; Label = "write README"; Status = PlanStepStatus.Completed }
-          { Id = "s2"; Label = "git diff"; Status = PlanStepStatus.Pending } ]
+        [ PlanStep.create "s1" "write README" PlanStepStatus.Completed
+          PlanStep.create "s2" "git diff" PlanStepStatus.Pending ]
     match Codec.ofDto (Codec.toDto (ItemUpserted("t1", "turn1", Plan("p1", "Do 0.4", steps)))) with
     | ItemUpserted("t1", "turn1", Plan("p1", "Do 0.4", decoded)) ->
         Assert.Equal(2, decoded.Length)

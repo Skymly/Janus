@@ -12,12 +12,120 @@ open Janus.Ahp
 open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
-open Janus.App.ComposerSelectors
+
+let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) =
+    match selected with
+    | None -> []
+    | Some thread ->
+        let files = Inspector.files model.Client.Snapshot thread.Id
+        let dismissed = Map.tryFind thread.Id model.Workbench.DismissedChangesetFingerprints
+        match Inspector.changesetStrip files dismissed with
+        | None -> []
+        | Some strip ->
+            [ Border.create [
+                  Border.horizontalAlignment HorizontalAlignment.Stretch
+                  Border.maxWidth 760.
+                  Border.margin (Thickness(24., 2., 24., 0.))
+                  Border.background p.SurfaceRaised
+                  Border.borderBrush p.BorderHairline
+                  Border.borderThickness (Thickness 1.)
+                  Border.cornerRadius Theme.RadiusMd
+                  Border.padding (Thickness(12., 4.))
+                  Border.child (
+                      DockPanel.create [
+                          DockPanel.children [
+                              Button.create [
+                                  DockPanel.dock Dock.Right
+                                  Button.classes [ "btn-icon" ]
+                                  Button.height 24.
+                                  Button.minWidth 24.
+                                  Button.padding (Thickness 2.)
+                                  Button.content (Icons.viewSized 11. Icons.close)
+                                  Control.tip "收起变更摘要"
+                                  automationName<Button> "收起变更摘要"
+                                  Button.onClick (
+                                      (fun _ -> dispatch (DismissChangesetStrip(thread.Id, strip.Fingerprint))),
+                                      SubPatchOptions.OnChangeOf (thread.Id, strip.Fingerprint))
+                              ]
+                              Button.create [
+                                  DockPanel.dock Dock.Right
+                                  Button.classes [ "btn-ghost" ]
+                                  Button.content "查看变更"
+                                  Button.fontSize Theme.typeScaleMicro.Size
+                                  Button.padding (Thickness(8., 2.))
+                                  Button.margin (Thickness(4., 0.))
+                                  automationName<Button> "查看变更"
+                                  Button.onClick (fun _ -> dispatch (SelectWorkspaceTab Chrome.Changes))
+                              ]
+                              StackPanel.create [
+                                  StackPanel.orientation Orientation.Horizontal
+                                  StackPanel.spacing 6.
+                                  StackPanel.verticalAlignment VerticalAlignment.Center
+                                  StackPanel.children [
+                                      Icons.viewSemanticSized 13. Icons.file (p.Muted :> IBrush)
+                                      TextBlock.create [
+                                          TextBlock.text (sprintf "%d 个文件已变更" strip.FileCount)
+                                          TextBlock.foreground p.TextSecondary
+                                          TextBlock.fontSize Theme.typeScaleCaption.Size
+                                          TextBlock.verticalAlignment VerticalAlignment.Center
+                                      ]
+                                      DiffView.badge p strip.Stats
+                                  ]
+                              ]
+                          ]
+                      ]
+                  )
+              ]
+              |> iview ]
+
+let private primaryCtaButton (action: ComposerBar.PrimaryAction) dispatch =
+    match action with
+    | ComposerBar.StopActiveTurn ->
+        Button.create [
+            Button.classes [ "btn-cta-circle" ]
+            Button.content (Icons.viewSized 12. Icons.stop)
+            Control.tip "停止当前轮次（更多操作可强制中断）"
+            automationName<Button> "停止当前轮次"
+            Button.onClick (fun _ -> dispatch StopTurn)
+        ]
+        |> iview
+    | ComposerBar.SteerPrompt ->
+        Button.create [
+            Button.classes [ "btn-cta-circle" ]
+            Button.content (Icons.viewSized 15. Icons.up)
+            Control.tip "追加到当前轮次 / Ctrl+Enter 排队"
+            automationName<Button> "追加"
+            Button.onClick (fun _ -> dispatch Send)
+        ]
+        |> iview
+    | ComposerBar.SendPrompt ->
+        Button.create [
+            Button.classes [ "btn-cta-circle" ]
+            Button.content (Icons.viewSized 15. Icons.up)
+            Control.tip "发送"
+            automationName<Button> "发送"
+            Button.isEnabled true
+            Button.onClick (fun _ -> dispatch Send)
+        ]
+        |> iview
+    | ComposerBar.DisabledSend ->
+        Button.create [
+            Button.classes [ "btn-cta-circle" ]
+            Button.content (Icons.viewSized 15. Icons.up)
+            Control.tip "输入内容后发送"
+            automationName<Button> "发送"
+            Button.isEnabled false
+            Button.onClick (fun _ -> dispatch Send)
+        ]
+        |> iview
 
 let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (pendingOverlay: IView list) =
     let primary = ComposerBar.primary selected
+    let action = ComposerBar.primaryAction selected model.Composer.Text
     let queued = ComposerBar.queued selected
-    let workModePicker, approvalPolicyPicker, modelPicker, modelCapabilityControls = ComposerSelectors.pickers model p dispatch selected
+    let quickInsertButton, workModePicker, approvalPolicyPicker, modelPicker =
+        ComposerSelectors.pickers model p dispatch selected
+
     let contextStrip =
         if not (ComposerBar.canStop selected) && queued.IsEmpty then []
         else
@@ -28,13 +136,14 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                   Border.child (DockPanel.create [
                       DockPanel.children [
                           if not queued.IsEmpty then
-                              for label, action in [ "移除首条", DropQueue; "清空", ClearQueue ] do
+                              for label, queueAction in [ "移除首条", DropQueue; "清空", ClearQueue ] do
                                   Button.create [
                                       DockPanel.dock Dock.Right
+                                      Button.classes [ "btn-ghost" ]
                                       Button.content label
                                       Button.fontSize Theme.typeScaleMicro.Size
                                       Button.padding (Thickness(6., 2.))
-                                      Button.onClick ((fun _ -> dispatch action), SubPatchOptions.OnChangeOf action)
+                                      Button.onClick ((fun _ -> dispatch queueAction), SubPatchOptions.OnChangeOf queueAction)
                                   ] |> iview
                           TextBlock.create [
                               TextBlock.text (if queued.IsEmpty then "执行中 · 可追加指令" else sprintf "排队 %d 条 · %s" queued.Length queued.Head)
@@ -46,6 +155,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                       ]
                   ])
               ] |> iview ]
+
     let input =
         let canQueue = ComposerBar.canQueue selected model.Composer.Text
         let empty = String.IsNullOrWhiteSpace model.Composer.Text
@@ -54,8 +164,8 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
             TextBox.placeHolderText (ComposerBar.inputHint model.Preferences.EnterToSend selected)
             TextBox.text model.Composer.Text
             TextBox.fontSize Theme.typeScaleBody.Size
-            TextBox.minHeight 44.
-            TextBox.maxHeight 160.
+            TextBox.minHeight 42.
+            TextBox.maxHeight 168.
             TextBox.padding (Thickness 4.)
             TextBox.acceptsReturn true
             TextBox.textWrapping TextWrapping.Wrap
@@ -82,6 +192,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
         ]
         |> View.withOutlet (registerFocusTargetOnAttach Composer)
         |> iview
+
     let skillPicker =
         if (ComposerBar.skillQuery model.Composer.Text).IsNone then []
         else
@@ -98,7 +209,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                                       TextBlock.textWrapping TextWrapping.Wrap
                                       TextBlock.maxHeight 42.
                                   ])
-                              Design.Controls.automationName<Button> ("选择 Skill · " + skill.Id)
+                              automationName<Button> ("选择 Skill · " + skill.Id)
                               Button.onClick ((fun _ -> dispatch (ComposerChanged (ComposerBar.selectSkill skill.Id model.Composer.Text)); focusComposerEnd ()), SubPatchOptions.OnChangeOf (skill.Id, model.Composer.Text))
                           ] |> iview
                       if (ComposerBar.skillSuggestions model.Composer.Text model.Catalog.Knowledge).IsEmpty then
@@ -106,6 +217,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                                              TextBlock.foreground p.Muted; TextBlock.textWrapping TextWrapping.Wrap ] |> iview
                   ]
               ] |> iview ]
+
     let composerFlyout =
         MenuFlyout.create [
             MenuFlyout.viewItems [
@@ -131,6 +243,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                 ]
             ]
         ]
+
     let footer =
         Grid.create [
             Grid.columnDefinitions "*,Auto"
@@ -138,88 +251,102 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
             Grid.children [
                 WrapPanel.create [
                     Grid.column 0
-                    WrapPanel.verticalAlignment VerticalAlignment.Bottom
+                    WrapPanel.verticalAlignment VerticalAlignment.Center
                     WrapPanel.itemSpacing 6.
-                    WrapPanel.lineSpacing 6.
-                    WrapPanel.children (workModePicker @ approvalPolicyPicker @ modelPicker @ modelCapabilityControls)
+                    WrapPanel.lineSpacing 4.
+                    WrapPanel.children (quickInsertButton @ workModePicker @ approvalPolicyPicker)
                 ]
                 StackPanel.create [
                     Grid.column 1
                     StackPanel.orientation Orientation.Horizontal
-                    StackPanel.verticalAlignment VerticalAlignment.Bottom
+                    StackPanel.verticalAlignment VerticalAlignment.Center
                     StackPanel.spacing 6.
-                    StackPanel.children [
-                          if ComposerBar.canImplementPlan selected then
-                              match selected with
-                              | Some thread ->
-                                  subtleButton "切到 Code 执行" [
-                                      Button.content "切到 Code 执行"
-                                      Button.fontSize Theme.typeScaleCaption.Size
-                                      Button.height 32.
-                                      Button.padding (Thickness(9., 0.))
-                                      Control.tip "切到 Code 并执行计划"
-                                      Button.onClick ((fun _ -> dispatch (ImplementPlan thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
-                                  ]
-                                  |> iview
-                              | None -> ()
-                          if ComposerBar.canQueue selected model.Composer.Text then
-                              subtleButton "排队" [
-                                  Button.content "排队"
-                                  Button.fontSize Theme.typeScaleCaption.Size
-                                  Button.height 32.
-                                  Button.padding (Thickness(9., 0.))
-                                  Control.tip (
-                                      if model.Preferences.EnterToSend then "当前轮次结束后执行 (Ctrl+Enter)"
-                                      else "当前轮次结束后执行 (Ctrl+Shift+Enter)")
-                                  Button.onClick (fun _ -> dispatch Queue)
-                              ]
-                              |> iview
-                          if ComposerBar.canStop selected then
-                              dangerButton "停止" [
-                                  Button.content (Icons.label Icons.stop "停止")
-                                  Button.fontSize Theme.typeScaleCaption.Size
-                                  Button.height 32.
-                                  Button.padding (Thickness(9., 0.))
-                                  Control.tip "中断正在执行的轮次"
-                                  Button.onClick ((fun _ ->
-                                      match model.SelectedThreadId with
-                                      | Some threadId -> dispatch (Cancel threadId)
-                                      | None -> ()), SubPatchOptions.OnChangeOf (model.SelectedThreadId |> Option.defaultValue ""))
-                              ]
-                              |> iview
-                          primaryButton (if primary = ComposerBar.Steer then "追加" else "发送") [
-                              Button.content (if primary = ComposerBar.Steer then "追加" else "发送")
-                              Button.minWidth 72.
-                              Button.height 32.
-                              Button.cornerRadius Theme.RadiusMd
-                              Button.fontWeight FontWeight.SemiBold
-                              Button.padding (Thickness(12., 0.))
-                              Button.isEnabled (ComposerBar.sendEnabled primary)
-                              Button.onClick (fun _ -> dispatch Send)
-                          ]
-                          |> iview
-                          iconButton "更多输入操作" [
-                              Button.content (Icons.viewSized 16. Icons.more)
-                              Button.height 32.
-                              Button.padding (Thickness(6., 0.))
-                              Control.tip "更多输入操作"
-                              Button.flyout composerFlyout
-                          ]
-                          |> iview
-                    ]
+                    StackPanel.children (
+                        modelPicker
+                        @ [ if ComposerBar.canImplementPlan selected then
+                                match selected with
+                                | Some thread ->
+                                    subtleButton "切到 Code 执行" [
+                                        Button.content "切到 Code 执行"
+                                        Button.fontSize Theme.typeScaleCaption.Size
+                                        Button.height 28.
+                                        Button.padding (Thickness(9., 0.))
+                                        Control.tip "切到 Code 并执行计划"
+                                        Button.onClick ((fun _ -> dispatch (ImplementPlan thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                                    ]
+                                    |> iview
+                                | None -> ()
+                            if ComposerBar.canQueue selected model.Composer.Text then
+                                Button.create [
+                                    Button.classes [ "btn-ghost"; "composer-capsule" ]
+                                    Button.content "排队"
+                                    automationName<Button> "排队"
+                                    Control.tip (
+                                        if model.Preferences.EnterToSend then "当前轮次结束后执行 (Ctrl+Enter)"
+                                        else "当前轮次结束后执行 (Ctrl+Shift+Enter)")
+                                    Button.onClick (fun _ -> dispatch Queue)
+                                ]
+                                |> iview
+                            primaryCtaButton action dispatch
+                            iconButton "更多输入操作" [
+                                Button.content (Icons.viewSized 15. Icons.more)
+                                Button.height 28.
+                                Button.minWidth 28.
+                                Button.padding (Thickness(5., 0.))
+                                Control.tip "更多输入操作"
+                                Button.flyout composerFlyout
+                            ]
+                            |> iview ])
                 ]
             ]
         ]
         |> iview
+
+    let taskBoardOverlay = TaskBoardCard.view model p dispatch selected
+    let changesStrip = changesetSummaryStrip model p dispatch selected
+    let telemetryFooter =
+        match selected with
+        | None -> []
+        | Some thread ->
+            let resolvedContext =
+                thread.ContextWindowTokens
+                |> Option.orElseWith (fun () ->
+                    model.Catalog.ModelDescriptors
+                    |> List.tryFind (fun d ->
+                        match thread.Model with
+                        | Some m -> String.Equals(d.Id, m, StringComparison.OrdinalIgnoreCase)
+                        | None -> d.IsDefault)
+                    |> Option.bind (fun d ->
+                        if d.Capabilities.DefaultContextWindowTokens > 0 then Some d.Capabilities.DefaultContextWindowTokens
+                        else None))
+            let elapsedMs =
+                thread.ActiveTurn
+                |> Option.bind (fun active -> Map.tryFind active.Id model.Timeline.ActiveTurnStartedUtcMs)
+                |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started))
+            match TaskBoardCard.telemetrySummaryWithElapsed thread resolvedContext elapsedMs with
+            | None -> []
+            | Some line ->
+                [ TextBlock.create [
+                      TextBlock.text line
+                      TextBlock.foreground p.Muted
+                      TextBlock.fontSize Theme.typeScaleMicro.Size
+                      TextBlock.horizontalAlignment HorizontalAlignment.Center
+                      TextBlock.margin (Thickness(24., 0., 24., 8.))
+                      automationName<TextBlock> "微型遥测栏"
+                  ]
+                  |> iview ]
+
     StackPanel.create [
         DockPanel.dock Dock.Bottom
         StackPanel.spacing 4.
         StackPanel.children (
             pendingOverlay
+            @ taskBoardOverlay
+            @ changesStrip
             @ [ Border.create [
                     Border.horizontalAlignment HorizontalAlignment.Stretch
-                    Border.maxWidth 820.
-                    Border.margin (Thickness(24., 4., 24., 14.))
+                    Border.maxWidth 760.
+                    Border.margin (Thickness(24., 4., 24., if telemetryFooter.IsEmpty then 14. else 4.))
                     Border.classes [ "composer-frame" ]
                     Border.borderThickness (Thickness 1.)
                     Border.cornerRadius Theme.RadiusComposer
@@ -232,6 +359,6 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                         ]
                     )
                 ]
-                |> iview ])
+                |> iview ]
+            @ telemetryFooter)
     ]
-

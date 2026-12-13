@@ -11,6 +11,7 @@ open Avalonia.Interactivity
 open Avalonia.Layout
 open Avalonia.Markup.Xaml.MarkupExtensions
 open Avalonia.Media
+open Avalonia.Platform
 open Avalonia.Styling
 open Elmish
 open Avalonia.FuncUI.Elmish
@@ -37,10 +38,12 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
 
     do
         base.Title <- Shell.windowTitle
-        base.Width <- 1280.
-        base.Height <- 800.
-        base.MinWidth <- Chrome.minConversationWidth
+        base.Width <- 1360.
+        base.Height <- 840.
+        base.MinWidth <- 640.
         base.MinHeight <- 560.
+        base.ExtendClientAreaToDecorationsHint <- true
+        base.ExtendClientAreaTitleBarHeightHint <- 40.
         Design.Controls.bindResource this Window.FontFamilyProperty "JanusUiFont" |> ignore
         let railStatePath = RailState.defaultPath ()
         let initialRail = RailState.load railStatePath

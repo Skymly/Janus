@@ -32,3 +32,10 @@ let expandAllPatches keys model =
 let collapseAllPatches model =
     { model with Workbench.ExpandedPatches = [] }, Cmd.none
 
+
+let dismissChangesetStrip threadId fingerprint model =
+    { model with
+        Workbench.DismissedChangesetFingerprints =
+            Map.add threadId fingerprint model.Workbench.DismissedChangesetFingerprints },
+    Cmd.none
+

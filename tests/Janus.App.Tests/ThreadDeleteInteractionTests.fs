@@ -105,6 +105,19 @@ module ThreadDeleteInteractionTests =
         |> List.isEmpty
         |> not
 
+    let private automationNameOf (view: IView) =
+        view.Attrs
+        |> List.tryPick (fun attr ->
+            if attr.UniqueName = "Name" || attr.UniqueName.EndsWith(".Name", StringComparison.Ordinal) then
+                match attr.Property with
+                | ValueSome prop ->
+                    match prop.Value with
+                    | :? string as text -> Some text
+                    | _ -> None
+                | ValueNone -> None
+            else
+                None)
+
     let private isRailRowsPanel (view: IView) =
         if view.ViewType <> typeof<StackPanel> then
             false
@@ -114,7 +127,7 @@ module ThreadDeleteInteractionTests =
                 children
                 |> List.exists (fun child ->
                     child.ViewType = typeof<Button>
-                    && (propString "Content" child = Some ">_" || propString "Content" child = Some "⋯"))
+                    && (automationNameOf child = Some "终端" || automationNameOf child = Some "对话操作"))
             not isHeaderActions
             && (children
                 |> List.exists (fun child ->
@@ -131,15 +144,15 @@ module ThreadDeleteInteractionTests =
             false
         else
             let children = childViews view
-            let hasConsole =
+            let hasTerminal =
                 children
                 |> List.exists (fun child ->
-                    child.ViewType = typeof<Button> && propString "Content" child = Some ">_")
+                    child.ViewType = typeof<Button> && automationNameOf child = Some "终端")
             let hasMore =
                 children
                 |> List.exists (fun child ->
-                    child.ViewType = typeof<Button> && propString "Content" child = Some "⋯")
-            hasConsole && hasMore
+                    child.ViewType = typeof<Button> && automationNameOf child = Some "对话操作")
+            hasTerminal && hasMore
 
     let private extractRailPanel (model: Model) dispatch =
         onUiThread (fun () ->
@@ -243,7 +256,7 @@ module ThreadDeleteInteractionTests =
                     panel.Children |> Seq.choose (function
                         | :? Button as button when button.IsVisible -> Option.ofObj (Avalonia.Automation.AutomationProperties.GetName button)
                         | _ -> None) |> Seq.toList
-                Assert.Equal<string list>([ "对话操作"; "控制台"; "工作面板" ], names))
+                Assert.Equal<string list>([ "对话操作"; "终端"; "工作台" ], names))
         }
 
     [<Theory>]

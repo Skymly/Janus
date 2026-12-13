@@ -182,6 +182,50 @@ let modelChoiceLabel (descriptors: ModelDescriptor list) (choice: ModelChoice) =
         |> Option.defaultValue id
     | _ -> string choice
 
+type PrimaryAction =
+    | SendPrompt
+    | SteerPrompt
+    | StopActiveTurn
+    | DisabledSend
+
+let primaryAction (thread: Thread option) (composerText: string) : PrimaryAction =
+    match thread with
+    | None -> DisabledSend
+    | Some t when t.ActiveTurn.IsSome ->
+        if String.IsNullOrWhiteSpace composerText then StopActiveTurn
+        else SteerPrompt
+    | Some _ ->
+        if String.IsNullOrWhiteSpace composerText then DisabledSend
+        else SendPrompt
+
+let unifiedModelLabel (thread: Thread) (descriptors: ModelDescriptor list) (catalog: string list) : string * string =
+    let current, _ = modelChoices thread.Model catalog
+    let defaultModel = descriptors |> List.tryFind (fun d -> d.IsDefault)
+    let baseName, detail =
+        match current.Id, defaultModel with
+        | None, Some d ->
+            let display = if String.IsNullOrWhiteSpace d.DisplayName then d.Id else d.DisplayName
+            display, "默认 · " + d.Id
+        | Some id, _ when current.Available ->
+            let display =
+                descriptors
+                |> List.tryFind (fun d -> String.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
+                |> Option.filter (fun d -> not (String.IsNullOrWhiteSpace d.DisplayName))
+                |> Option.map (fun d -> d.DisplayName)
+                |> Option.defaultValue id
+            display, id
+        | _ ->
+            modelChoiceLabel descriptors current, defaultArg current.Id "默认"
+    let controls = modelControlState thread descriptors
+    let parts =
+        [ yield baseName
+          match controls.ThinkingLevels, controls.EffectiveThinking with
+          | _ :: _, Some level -> yield thinkingLevelLabel level
+          | _ -> ()
+          if controls.FastSupported && controls.EffectiveFast then
+              yield "Fast" ]
+    String.concat " · " parts, detail
+
 let primary (thread: Thread option) =
     match thread with
     | None -> Disabled

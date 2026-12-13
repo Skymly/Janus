@@ -1,0 +1,508 @@
+module Janus.App.TraceView
+
+open System
+open Avalonia
+open Avalonia.Controls
+open Avalonia.Controls.Primitives
+open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
+open Avalonia.Layout
+open Avalonia.Media
+open Janus.Ahp
+open Janus.App.Design.Controls
+open Janus.App.ShellModel
+
+let isCustomizationItem (item: Item) =
+    match item with
+    | ToolCall(_, server, _, _, _, _) ->
+        String.Equals(server, "customizations", StringComparison.OrdinalIgnoreCase)
+    | _ -> false
+
+let isTraceItem (item: Item) =
+    match item with
+    | Reasoning _
+    | CommandExecution _
+    | FileChange _
+    | ToolCall _
+    | Compaction _
+    | Approval _ -> true
+    | UserMessage _
+    | AgentMessage _
+    | Plan _ -> false
+
+let matchesFilter (filter: TraceFilter) (item: Item) =
+    if not (isTraceItem item) then
+        false
+    else
+        match filter with
+        | AllTrace -> true
+        | ReasoningTrace ->
+            match item with
+            | Reasoning _ | Compaction _ -> true
+            | _ -> false
+        | CommandTrace ->
+            match item with
+            | CommandExecution _ -> true
+            | _ -> false
+        | FileTrace ->
+            match item with
+            | FileChange _ -> true
+            | _ -> false
+        | ToolTrace ->
+            match item with
+            | ToolCall _ -> true
+            | _ -> false
+        | ApprovalTrace ->
+            match item with
+            | Approval _ -> true
+            | _ -> false
+        | CustomizationTrace ->
+            isCustomizationItem item
+
+let filterDefinitions : (TraceFilter * string) list =
+    [ AllTrace, "全部"
+      ReasoningTrace, "推理"
+      CommandTrace, "命令"
+      FileTrace, "文件变更"
+      ToolTrace, "工具 / MCP"
+      ApprovalTrace, "审批"
+      CustomizationTrace, "Customizations" ]
+
+let filterCount (thread: Thread) (filter: TraceFilter) : int =
+    thread.Turns
+    |> List.sumBy (fun turn ->
+        turn.Items
+        |> List.filter (matchesFilter filter)
+        |> List.length)
+
+let private categoryLabel (item: Item) =
+    match item with
+    | Reasoning _ -> "推理"
+    | CommandExecution _ -> "命令"
+    | FileChange _ -> "文件变更"
+    | ToolCall _ when isCustomizationItem item -> "Customizations"
+    | ToolCall _ -> "工具 / MCP"
+    | Approval _ -> "审批"
+    | Compaction _ -> "压缩上下文"
+    | _ -> ""
+
+let private categoryGlyph (item: Item) =
+    match item with
+    | Reasoning _ -> Icons.bolt
+    | CommandExecution _ -> Icons.terminal
+    | FileChange _ -> Icons.changes
+    | ToolCall _ when isCustomizationItem item -> Icons.settings
+    | ToolCall _ -> Icons.modeGlyph
+    | Approval _ -> Icons.check
+    | Compaction _ -> Icons.plan
+    | _ -> Icons.ring
+
+let private statusBrush (p: Theme.Palette) (status: string) : IBrush =
+    match status with
+    | "Running" | "InProgress" -> p.RunningDot :> IBrush
+    | "Pending" -> p.Warning :> IBrush
+    | "Failed" | "Declined" -> p.Danger :> IBrush
+    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> p.Success :> IBrush
+    | _ -> p.Muted :> IBrush
+
+let private approvalDecisionDetail (status: ApprovalStatus) =
+    match status with
+    | ApprovalStatus.Pending -> "待审批 (Pending)"
+    | ApprovalStatus.Accepted -> "已允许一次 (Accepted)"
+    | ApprovalStatus.AcceptedForSession -> "已在此对话中允许 (AcceptedForSession)"
+    | ApprovalStatus.AutoApproved -> "自动审批策略放行 (AutoApproved)"
+    | ApprovalStatus.AssistApproved -> "辅助审批放行 (AssistApproved)"
+    | ApprovalStatus.Declined -> "已拒绝 (Declined)"
+
+let private copyPayload (item: Item) =
+    match item with
+    | CommandExecution(_, command, _, output) ->
+        if String.IsNullOrWhiteSpace output then command else command + "\n" + output
+    | ToolCall(_, server, name, arguments, _, output) ->
+        let header = server + "/" + name
+        let parts =
+            [ yield header
+              if not (String.IsNullOrWhiteSpace arguments) then yield arguments
+              if not (String.IsNullOrWhiteSpace output) then yield output ]
+        String.concat "\n" parts
+    | FileChange(_, path, patch, _) ->
+        if String.IsNullOrWhiteSpace patch then path else patch
+    | Reasoning(_, text) -> text
+    | Approval(_, _, kind, summary, status) ->
+        sprintf "[%s] %s · %s" kind (approvalDecisionDetail status) summary
+    | Compaction(_, summary, _) -> summary
+    | _ -> Item.text item
+
+let private monoBlock (p: Theme.Palette) (label: string option) (text: string) (maxH: float) =
+    Border.create [
+        Border.background p.CodeBg
+        Border.borderBrush p.BorderHairline
+        Border.borderThickness (Thickness 1.)
+        Border.cornerRadius Theme.RadiusSm
+        Border.padding (Thickness(10., 8.))
+        Border.child (
+            StackPanel.create [
+                StackPanel.spacing 4.
+                StackPanel.children [
+                    match label with
+                    | Some lbl ->
+                        TextBlock.create [
+                            TextBlock.text lbl
+                            TextBlock.foreground p.Muted
+                            TextBlock.fontSize Theme.typeScaleMicro.Size
+                            TextBlock.fontWeight FontWeight.Medium
+                        ]
+                        |> iview
+                    | None -> ()
+                    ScrollViewer.create [
+                        ScrollViewer.maxHeight maxH
+                        ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
+                        ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                        ScrollViewer.content (
+                            SelectableTextBlock.create [
+                                SelectableTextBlock.text text
+                                SelectableTextBlock.fontFamily Theme.mono
+                                SelectableTextBlock.fontSize Theme.typeScaleMono.Size
+                                SelectableTextBlock.foreground p.TextSecondary
+                            ]
+                        )
+                    ]
+                    |> iview
+                ]
+            ]
+        )
+    ]
+    |> iview
+
+let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
+    let surface = Item.surface item
+    let payload = copyPayload item
+    let statusLabel =
+        if String.IsNullOrWhiteSpace surface.Status then ""
+        else ItemView.statusText surface.Status
+    let titleText =
+        match item with
+        | CommandExecution(_, cmd, _, _) -> cmd
+        | FileChange(_, path, _, _) -> path
+        | ToolCall(_, server, name, _, _, _) -> server + "/" + name
+        | Approval(_, _, kind, summary, _) ->
+            if String.IsNullOrWhiteSpace kind then summary else kind + " · " + summary
+        | Reasoning _ -> "模型推理"
+        | Compaction(_, _, throughTurnId) ->
+            if String.IsNullOrWhiteSpace throughTurnId then "上下文压缩"
+            else "上下文压缩（截至 " + throughTurnId + "）"
+        | _ -> surface.Title
+
+    let bodyViews : IView list =
+        match item with
+        | CommandExecution(_, _, _, output) ->
+            if String.IsNullOrWhiteSpace output then []
+            else [ monoBlock p (Some "输出") output 260. ]
+        | ToolCall(_, _, _, arguments, _, output) ->
+            [ if not (String.IsNullOrWhiteSpace arguments) then
+                  yield monoBlock p (Some "参数 (JSON)") arguments 180.
+              if not (String.IsNullOrWhiteSpace output) then
+                  yield monoBlock p (Some "输出") output 260. ]
+        | FileChange(_, _, patch, _) ->
+            [ DiffView.render p patch ]
+        | Approval(_, approvalId, kind, summary, status) ->
+            [ StackPanel.create [
+                  StackPanel.spacing 4.
+                  StackPanel.children [
+                      TextBlock.create [
+                          TextBlock.text (approvalDecisionDetail status)
+                          TextBlock.foreground (statusBrush p (string status))
+                          TextBlock.fontSize Theme.typeScaleCaption.Size
+                          TextBlock.fontWeight FontWeight.Medium
+                      ]
+                      if not (String.IsNullOrWhiteSpace summary) then
+                          SelectableTextBlock.create [
+                              SelectableTextBlock.text summary
+                              SelectableTextBlock.foreground p.TextSecondary
+                              SelectableTextBlock.fontSize Theme.typeScaleCaption.Size
+                              SelectableTextBlock.textWrapping TextWrapping.Wrap
+                          ]
+                      TextBlock.create [
+                          TextBlock.text (sprintf "审批 ID：%s · 类型：%s" approvalId kind)
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontFamily Theme.mono
+                          TextBlock.fontSize Theme.typeScaleMicro.Size
+                      ]
+                  ]
+              ]
+              |> iview ]
+        | Reasoning(_, text)
+        | Compaction(_, text, _) ->
+            if String.IsNullOrWhiteSpace text then []
+            else
+                [ Border.create [
+                      Border.borderBrush p.LineStrong
+                      Border.borderThickness (Thickness(2., 0., 0., 0.))
+                      Border.padding (Thickness(10., 2., 0., 2.))
+                      Border.child (
+                          SelectableTextBlock.create [
+                              SelectableTextBlock.text text
+                              SelectableTextBlock.foreground p.TextSecondary
+                              SelectableTextBlock.fontSize Theme.typeScaleCaption.Size
+                              SelectableTextBlock.lineHeight 18.
+                              SelectableTextBlock.textWrapping TextWrapping.Wrap
+                          ]
+                      )
+                  ]
+                  |> iview ]
+        | _ -> []
+
+    Border.create [
+        Border.background p.SurfaceRaised
+        Border.borderBrush p.BorderHairline
+        Border.borderThickness (Thickness 1.)
+        Border.cornerRadius Theme.RadiusMd
+        Border.padding (Thickness(12., 10.))
+        Border.child (
+            StackPanel.create [
+                StackPanel.spacing 8.
+                StackPanel.children (
+                    [ DockPanel.create [
+                          DockPanel.children [
+                              Button.create [
+                                  DockPanel.dock Dock.Right
+                                  Button.classes [ "btn-ghost" ]
+                                  Button.content "复制"
+                                  Button.fontSize Theme.typeScaleMicro.Size
+                                  Button.padding (Thickness(7., 2.))
+                                  Design.Controls.automationName<Button> ("复制轨迹输出 · " + surface.Id)
+                                  Button.onClick ((fun _ -> dispatch (CopyText payload)), SubPatchOptions.OnChangeOf payload)
+                              ]
+                              if statusLabel <> "" then
+                                  TextBlock.create [
+                                      DockPanel.dock Dock.Right
+                                      TextBlock.text statusLabel
+                                      TextBlock.foreground (statusBrush p surface.Status)
+                                      TextBlock.fontSize Theme.typeScaleMicro.Size
+                                      TextBlock.fontWeight FontWeight.Medium
+                                      TextBlock.margin (Thickness(8., 0., 8., 0.))
+                                      TextBlock.verticalAlignment VerticalAlignment.Center
+                                  ]
+                              match item with
+                              | FileChange(_, _, patch, _) ->
+                                  DiffView.badge p (DiffView.stats patch)
+                                  |> View.withAttrs [ DockPanel.dock Dock.Right ]
+                              | _ -> ()
+                              StackPanel.create [
+                                  StackPanel.orientation Orientation.Horizontal
+                                  StackPanel.spacing 6.
+                                  StackPanel.verticalAlignment VerticalAlignment.Center
+                                  StackPanel.children [
+                                      Icons.viewSemanticSized 13. (categoryGlyph item) (statusBrush p surface.Status)
+                                      TextBlock.create [
+                                          TextBlock.text (categoryLabel item)
+                                          TextBlock.foreground p.Muted
+                                          TextBlock.fontSize Theme.typeScaleMicro.Size
+                                          TextBlock.fontWeight FontWeight.SemiBold
+                                          TextBlock.verticalAlignment VerticalAlignment.Center
+                                      ]
+                                      SelectableTextBlock.create [
+                                          SelectableTextBlock.text titleText
+                                          SelectableTextBlock.foreground p.Text
+                                          SelectableTextBlock.fontFamily (
+                                              match item with
+                                              | CommandExecution _ | FileChange _ | ToolCall _ -> Theme.mono
+                                              | _ -> Theme.ui)
+                                          SelectableTextBlock.fontSize Theme.typeScaleCaption.Size
+                                          SelectableTextBlock.fontWeight FontWeight.Medium
+                                          SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                          SelectableTextBlock.verticalAlignment VerticalAlignment.Center
+                                      ]
+                                  ]
+                              ]
+                          ]
+                      ]
+                      |> iview ]
+                    @ bodyViews)
+            ]
+        )
+    ]
+    |> View.withKey ("trace:" + surface.Id)
+    |> iview
+
+let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn) (items: Item list) =
+    let promptPreview =
+        Conversation.firstUserText turn
+        |> Option.map (fun s ->
+            let single = s.Replace("\r", "").Replace("\n", " ").Trim()
+            if single.Length > 72 then single.Substring(0, 72) + "…" else single)
+        |> Option.defaultValue ""
+    let turnStatusLabel =
+        match turn.Status with
+        | InProgress -> "执行中"
+        | Completed -> "已完成"
+        | Failed -> "失败"
+        | Aborted -> "已停止"
+    let usageTag =
+        match turn.Usage with
+        | Some u ->
+            let totalTok = u.InputTokens + u.OutputTokens
+            let parts =
+                [ if u.Iterations > 0 then yield sprintf "%d 步" u.Iterations
+                  if totalTok > 0L then yield TaskBoardCard.formatTokens totalTok + " tok"
+                  if u.ElapsedMs >= 1000L then yield TaskBoardCard.formatElapsed u.ElapsedMs ]
+            String.concat " · " parts
+        | None -> ""
+    StackPanel.create [
+        StackPanel.spacing 8.
+        StackPanel.margin (Thickness(0., 0., 0., 14.))
+        StackPanel.children (
+            [ DockPanel.create [
+                  DockPanel.margin (Thickness(2., 0., 2., 2.))
+                  DockPanel.children [
+                      TextBlock.create [
+                          DockPanel.dock Dock.Right
+                          TextBlock.text (if usageTag = "" then turnStatusLabel else usageTag + " · " + turnStatusLabel)
+                          TextBlock.foreground p.Muted
+                          TextBlock.fontSize Theme.typeScaleMicro.Size
+                          TextBlock.verticalAlignment VerticalAlignment.Center
+                      ]
+                      StackPanel.create [
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.spacing 8.
+                          StackPanel.verticalAlignment VerticalAlignment.Center
+                          StackPanel.children [
+                              TextBlock.create [
+                                  TextBlock.text (sprintf "第 %d 轮" (index + 1))
+                                  TextBlock.foreground p.TextSecondary
+                                  TextBlock.fontSize Theme.typeScaleCaption.Size
+                                  TextBlock.fontWeight FontWeight.SemiBold
+                                  TextBlock.verticalAlignment VerticalAlignment.Center
+                              ]
+                              if promptPreview <> "" then
+                                  TextBlock.create [
+                                      TextBlock.text promptPreview
+                                      TextBlock.foreground p.Muted
+                                      TextBlock.fontSize Theme.typeScaleCaption.Size
+                                      TextBlock.maxLines 1
+                                      TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                      TextBlock.verticalAlignment VerticalAlignment.Center
+                                  ]
+                          ]
+                      ]
+                  ]
+              ]
+              |> iview ]
+            @ (items |> List.map (renderTraceItem p dispatch)))
+    ]
+    |> View.withKey ("trace-turn:" + turn.Id)
+    |> iview
+
+let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : IView =
+    match selected with
+    | None ->
+        Border.create [
+            Border.horizontalAlignment HorizontalAlignment.Center
+            Border.verticalAlignment VerticalAlignment.Center
+            Border.child (
+                TextBlock.create [
+                    TextBlock.text "尚未选择对话"
+                    TextBlock.foreground p.Muted
+                    TextBlock.fontSize Theme.typeScaleBody.Size
+                ]
+            )
+        ]
+        |> iview
+    | Some thread ->
+        let activeFilter = model.Timeline.TraceFilter
+        let filterBar =
+            Border.create [
+                DockPanel.dock Dock.Top
+                Border.background p.CanvasBg
+                Border.borderBrush p.BorderHairline
+                Border.borderThickness (Thickness(0., 0., 0., 1.))
+                Border.padding (Thickness(18., 8.))
+                Border.child (
+                    WrapPanel.create [
+                        WrapPanel.orientation Orientation.Horizontal
+                        WrapPanel.itemSpacing 6.
+                        WrapPanel.lineSpacing 6.
+                        WrapPanel.children [
+                            for filter, label in filterDefinitions do
+                                let count = filterCount thread filter
+                                let isActive = activeFilter = filter
+                                let display = if count > 0 then sprintf "%s %d" label count else label
+                                navRowButton isActive ("轨迹筛选 · " + label) [
+                                    Button.content display
+                                    Button.fontSize Theme.typeScaleCaption.Size
+                                    Button.fontWeight (if isActive then FontWeight.SemiBold else FontWeight.Normal)
+                                    Button.padding (Thickness(9., 4.))
+                                    Button.cornerRadius Theme.RadiusSm
+                                    Button.onClick ((fun _ -> dispatch (SetTraceFilter filter)), SubPatchOptions.OnChangeOf filter)
+                                ]
+                                |> iview
+                        ]
+                    ]
+                )
+            ]
+
+        let turnGroups =
+            thread.Turns
+            |> List.mapi (fun idx turn ->
+                let matched = turn.Items |> List.filter (matchesFilter activeFilter)
+                idx, turn, matched)
+            |> List.filter (fun (_, _, items) -> not items.IsEmpty)
+
+        let bodyContent =
+            if turnGroups.IsEmpty then
+                let emptyMessage =
+                    if Inspector.traceCount thread = 0 then "此对话尚无执行轨迹。"
+                    else "当前筛选条件下没有匹配的轨迹记录。"
+                Border.create [
+                    Border.horizontalAlignment HorizontalAlignment.Center
+                    Border.verticalAlignment VerticalAlignment.Center
+                    Border.padding (Thickness(24., 40.))
+                    Border.child (
+                        StackPanel.create [
+                            StackPanel.spacing 10.
+                            StackPanel.horizontalAlignment HorizontalAlignment.Center
+                            StackPanel.children [
+                                TextBlock.create [
+                                    TextBlock.text emptyMessage
+                                    TextBlock.foreground p.Muted
+                                    TextBlock.fontSize Theme.typeScaleBody.Size
+                                    TextBlock.horizontalAlignment HorizontalAlignment.Center
+                                ]
+                                if activeFilter <> AllTrace && Inspector.traceCount thread > 0 then
+                                    subtleButton "查看全部轨迹" [
+                                        Button.content "查看全部"
+                                        Button.horizontalAlignment HorizontalAlignment.Center
+                                        Button.padding (Thickness(12., 5.))
+                                        Button.onClick (fun _ -> dispatch (SetTraceFilter AllTrace))
+                                    ]
+                                    |> iview
+                            ]
+                        ]
+                    )
+                ]
+                |> iview
+            else
+                ScrollViewer.create [
+                    ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                    ScrollViewer.content (
+                        StackPanel.create [
+                            StackPanel.horizontalAlignment HorizontalAlignment.Stretch
+                            StackPanel.maxWidth 760.
+                            StackPanel.margin (Thickness(24., 16., 24., 24.))
+                            StackPanel.spacing 6.
+                            StackPanel.children (
+                                turnGroups
+                                |> List.map (fun (idx, turn, items) -> renderTurnGroup p dispatch idx turn items))
+                        ]
+                    )
+                ]
+                |> iview
+
+        DockPanel.create [
+            DockPanel.children [
+                filterBar |> iview
+                bodyContent
+            ]
+        ]
+        |> iview

@@ -17,6 +17,7 @@ let private thread turns forgotten : Thread =
       Pinned = false
       Archived = false
       ForkedFrom = None
+      Parent = None
       CreatedAtUtc = None
       UpdatedAtUtc = None
       Turns = turns
@@ -28,7 +29,8 @@ let private turn items : Turn =
     { Id = "turn1"
       Status = TurnStatus.Completed
       Items = items
-      Error = None }
+      Error = None
+      Usage = None }
 
 [<Fact>]
 let liveReadsAcceptedForSessionMinusForgotten () =

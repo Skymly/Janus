@@ -28,6 +28,10 @@ public sealed record TurnRequest(
     public bool HostManagesMcp { get; init; }
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }
+    public IReadOnlyList<PlanStepState>? InitialTasks { get; init; }
+    public string? InitialTaskTitle { get; init; }
+    public ISubagentOrchestrator? Subagents { get; init; }
+    public int SubagentDepth { get; init; }
 
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
 

@@ -1,0 +1,256 @@
+module Janus.App.Tests.PhaseFourTests
+
+open System
+open Avalonia.Automation
+open Avalonia.Controls
+open Avalonia.FuncUI.VirtualDom
+open Avalonia.Interactivity
+open Avalonia.LogicalTree
+open Avalonia.Threading
+open Xunit
+open Janus.Runtime
+open Janus.Ahp
+open Janus.App
+open Janus.App.Shell
+open Janus.App.ShellModel
+open Janus.App.Tests.WalkthroughHarness
+
+let private onUiThread (action: unit -> 'T) : 'T =
+    if Dispatcher.UIThread.CheckAccess() then action () else Dispatcher.UIThread.Invoke(Func<'T>(action))
+
+let private descendantsOfType<'T when 'T :> Control> (root: Control) =
+    root.GetLogicalDescendants()
+    |> Seq.choose (function :? 'T as control -> Some control | _ -> None)
+    |> Seq.toList
+
+let private makeThread id title workspace turns =
+    { Id = id
+      Title = title
+      Workspace = workspace
+      Mode = "coding"
+      WorkMode = None
+      ApprovalPolicy = None
+      Model = None
+      ThinkingLevel = None
+      ContextWindowTokens = None
+      FastMode = None
+      Pinned = false
+      Archived = false
+      ForkedFrom = None
+      Parent = None
+      CreatedAtUtc = None
+      UpdatedAtUtc = None
+      Turns = turns
+      QueuedText = []
+      McpBindings = []
+      ForgottenKinds = [] }
+
+[<Fact>]
+let primaryActionStateMachineCoversIdleRunningEmptyAndRunningWithInput () =
+    let idle = makeThread "t1" "Idle" "." []
+    let runningTurn =
+        { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Items = [ UserMessage("u1", "go") ] }
+    let running = makeThread "t2" "Running" "." [ runningTurn ]
+
+    Assert.Equal(ComposerBar.DisabledSend, ComposerBar.primaryAction None "hello")
+    Assert.Equal(ComposerBar.DisabledSend, ComposerBar.primaryAction (Some idle) "")
+    Assert.Equal(ComposerBar.DisabledSend, ComposerBar.primaryAction (Some idle) "   ")
+    Assert.Equal(ComposerBar.SendPrompt, ComposerBar.primaryAction (Some idle) "fix tests")
+    Assert.Equal(ComposerBar.StopActiveTurn, ComposerBar.primaryAction (Some running) "")
+    Assert.Equal(ComposerBar.StopActiveTurn, ComposerBar.primaryAction (Some running) "  ")
+    Assert.Equal(ComposerBar.SteerPrompt, ComposerBar.primaryAction (Some running) "also update docs")
+
+[<Fact>]
+let changesetStripShowsCountsDismissesByFingerprintAndReappearsOnNewChange () =
+    Assert.True((Inspector.changesetStrip [] None).IsNone)
+
+    let firstFiles : Inspector.FileRow list =
+        [ { TurnId = "turn-1"; Path = "src/A.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n-old\n+new1\n+new2" }
+          { TurnId = "turn-1"; Path = "src/B.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n+added" } ]
+    let strip = Inspector.changesetStrip firstFiles None |> Option.get
+    Assert.Equal(2, strip.FileCount)
+    Assert.Equal(3, strip.Stats.Added)
+    Assert.Equal(1, strip.Stats.Removed)
+
+    // Dismissing with current fingerprint hides the strip.
+    Assert.True((Inspector.changesetStrip firstFiles (Some strip.Fingerprint)).IsNone)
+
+    // A new FileChange invalidates the dismissed fingerprint and automatically shows the strip again.
+    let updatedFiles =
+        firstFiles
+        @ [ { TurnId = "turn-2"; Path = "src/C.fs"; Status = "Applied"; Patch = "+more" } ]
+    let reappeared = Inspector.changesetStrip updatedFiles (Some strip.Fingerprint)
+    Assert.True(reappeared.IsSome)
+    Assert.Equal(3, reappeared.Value.FileCount)
+    Assert.Equal(4, reappeared.Value.Stats.Added)
+
+[<Fact>]
+let unifiedModelSelectorCombinesModelThinkingFastAndRemovesStaticContextBox () =
+    task {
+        use harness = new Harness("janus-phase4-model-", ScriptedTurnEngine())
+        let baseModel, _ = init harness.Host harness.Workspace
+        let caps =
+            ModelCapabilities(
+                [| "low"; "medium"; "high" |],
+                "medium",
+                ThinkingWireKind.ReasoningEffort,
+                false,
+                1_000_000,
+                32_000,
+                [| ContextWindowOption(1_000_000, "1M", "固定上下文") |],
+                true,
+                FastWireKind.None,
+                null,
+                "优先速度")
+        let desc = ModelDescriptor("demo/pro", "Demo Pro", "demo", caps, IsDefault = true)
+        let thread =
+            { makeThread "t1" "Model" harness.Workspace [] with
+                Model = Some "demo/pro"
+                ThinkingLevel = Some "high"
+                FastMode = Some true }
+        let label, detail = ComposerBar.unifiedModelLabel thread [ desc ] [ "demo/pro" ]
+        Assert.Equal("Demo Pro · High · Fast", label)
+        Assert.Equal("demo/pro", detail)
+        Assert.False(label.Contains("模型 ·"))
+
+        let model =
+            { baseModel with
+                Catalog =
+                    { baseModel.Catalog with
+                        ModelCatalog = [ "demo/pro" ]
+                        ModelDescriptors = [ desc ] } }
+        let palette = Theme.palette Theme.Dark
+        onUiThread (fun () ->
+            let quick, workMode, approval, modelPicker =
+                ComposerSelectors.pickers model palette ignore (Some thread)
+            Assert.Single(quick) |> ignore
+            Assert.Single(workMode) |> ignore
+            Assert.Single(approval) |> ignore
+            let modelBtnView = Assert.Single(modelPicker)
+            let btn = Assert.IsType<Button>(VirtualDom.create modelBtnView)
+            Assert.Equal("选择模型：Demo Pro · High · Fast", AutomationProperties.GetName(btn))
+            Assert.Contains("btn-ghost", btn.Classes)
+            let flyout = Assert.IsType<MenuFlyout>(btn.Flyout)
+            let headers =
+                flyout.Items
+                |> Seq.choose (function :? MenuItem as item -> Option.ofObj (string item.Header) | _ -> None)
+                |> Seq.toList
+            Assert.Contains(headers, fun h -> h.StartsWith("思考级别"))
+            Assert.Contains(headers, fun h -> h.StartsWith("✓ Fast 模式"))
+            Assert.Contains("管理提供商…", headers)
+            // Single fixed context option must NOT add a submenu or static badge inside the picker.
+            Assert.DoesNotContain(headers, fun h -> h.StartsWith("上下文窗口")))
+    }
+
+[<Fact>]
+let circularPrimaryCtaSwitchesBetweenSendStopAndSteerAndDispatchesCorrectMsgs () =
+    task {
+        use harness = new Harness("janus-phase4-cta-", ScriptedTurnEngine())
+        let baseModel, _ = init harness.Host harness.Workspace
+        let palette = Theme.palette Theme.Dark
+        let idleThread = makeThread "t1" "Idle" harness.Workspace []
+        let runningThread =
+            makeThread "t2" "Running" harness.Workspace
+                [ { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Items = [ UserMessage("u1", "hi") ] } ]
+
+        onUiThread (fun () ->
+            let renderCta model thread =
+                let messages = ResizeArray<Msg>()
+                let view = ComposerView.composer model palette messages.Add (Some thread) []
+                let root = VirtualDom.create view
+                let cta =
+                    descendantsOfType<Button> root
+                    |> List.find (fun b -> b.Classes.Contains("btn-cta-circle"))
+                cta, messages
+
+            let emptySendBtn, emptyMsgs = renderCta { baseModel with Composer.Text = "" } idleThread
+            Assert.Equal("发送", AutomationProperties.GetName(emptySendBtn))
+            Assert.False(emptySendBtn.IsEnabled)
+            Assert.Empty(emptyMsgs)
+
+            let sendBtn, sendMsgs = renderCta { baseModel with Composer.Text = "hello" } idleThread
+            Assert.Equal("发送", AutomationProperties.GetName(sendBtn))
+            Assert.True(sendBtn.IsEnabled)
+            sendBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg list>([ Send ], List.ofSeq sendMsgs)
+
+            let stopBtn, stopMsgs = renderCta { baseModel with Composer.Text = "" } runningThread
+            Assert.Equal("停止当前轮次", AutomationProperties.GetName(stopBtn))
+            Assert.True(stopBtn.IsEnabled)
+            stopBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg list>([ StopTurn ], List.ofSeq stopMsgs)
+
+            let steerBtn, steerMsgs = renderCta { baseModel with Composer.Text = "steer now" } runningThread
+            Assert.Equal("追加", AutomationProperties.GetName(steerBtn))
+            Assert.True(steerBtn.IsEnabled)
+            steerBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg list>([ Send ], List.ofSeq steerMsgs))
+    }
+
+[<Fact>]
+let composerRendersChangesetStripAndMicroTelemetryFooter () =
+    task {
+        use harness = new Harness("janus-phase4-strip-telemetry-", ScriptedTurnEngine())
+        let initial, _ = init harness.Host harness.Workspace
+        let created, _ = update NewThread initial
+        let tid = Option.get created.SelectedThreadId
+
+        // Trigger a FileChange via ScriptedTurnEngine so Snapshot has a real Changeset.
+        let withPrompt = { created with Composer.Text = "Add janus-0.1 to README and show git diff." }
+        let afterSend, _ = update Send withPrompt
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" tid harness.Host)
+        let afterWrite, _ = update (Approve(tid, pendingId "Write" tid harness.Host, true)) afterSend
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" tid harness.Host)
+        let afterCmd, _ = update (Approve(tid, pendingId "RunCommand" tid harness.Host, true)) afterWrite
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn tid))
+        let synced, _ = update Snapshot afterCmd
+        let selected = synced.Client.Snapshot.TryThread tid
+
+        // Pure AHP micro-telemetry check (even when Usage is None).
+        let activeTurn =
+            { Id = "turn-live"
+              Status = InProgress
+              Error = None
+              Usage = None
+              Items =
+                [ UserMessage("u1", "run")
+                  CommandExecution("c1", "dotnet test", CommandStatus.Completed, "ok")
+                  Reasoning("r1", "done") ] }
+        let liveThread = makeThread "t-live" "Live" harness.Workspace [ activeTurn ]
+        let liveLine = TaskBoardCard.telemetrySummaryWithElapsed liveThread (Some 1_000_000) (Some 12_000L)
+        Assert.Equal(Some "1 轮 · 2 步 · 耗时 12 秒 · 1.0M 上下文", liveLine)
+
+        let palette = Theme.palette Theme.Dark
+        onUiThread (fun () ->
+            let messages = ResizeArray<Msg>()
+            let view = ComposerView.composer synced palette messages.Add selected []
+            let root = VirtualDom.create view
+
+            let viewChangesBtn =
+                descendantsOfType<Button> root
+                |> List.find (fun b -> AutomationProperties.GetName(b) = "查看变更")
+            viewChangesBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Contains(SelectWorkspaceTab Chrome.Changes, messages)
+
+            let dismissBtn =
+                descendantsOfType<Button> root
+                |> List.find (fun b -> AutomationProperties.GetName(b) = "收起变更摘要")
+            dismissBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            let dismissedMsg =
+                messages
+                |> Seq.tryPick (function DismissChangesetStrip(id, fp) -> Some(id, fp) | _ -> None)
+            Assert.True(dismissedMsg.IsSome)
+
+            let telemetry =
+                descendantsOfType<TextBlock> root
+                |> List.tryFind (fun tb -> AutomationProperties.GetName(tb) = "微型遥测栏")
+            Assert.True(telemetry.IsSome)
+
+            // Applying DismissChangesetStrip hides the strip on re-render.
+            let id, fp = dismissedMsg.Value
+            let afterDismiss, _ = update (DismissChangesetStrip(id, fp)) synced
+            let dismissedRoot = VirtualDom.create (ComposerView.composer afterDismiss palette ignore selected [])
+            Assert.DoesNotContain(
+                descendantsOfType<Button> dismissedRoot,
+                fun b -> AutomationProperties.GetName(b) = "查看变更"))
+    }

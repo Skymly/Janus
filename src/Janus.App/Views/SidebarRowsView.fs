@@ -136,70 +136,75 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
         |> iview
     else
         let properties = model.RailUi.Rail.VisibleProperties
-        let showStatus = properties.Contains ThreadRail.Status
-        let dotBrush : IBrush =
-            if showStatus && row.HasPendingApproval then p.ApprovalBorder
-            elif showStatus && row.Running then p.RunningDot
-            elif showStatus && row.Queued then p.QueuedDot
-            elif showStatus && row.LastTurnFailed then p.Danger
-            elif row.Selected then p.Accent
-            else p.LineStrong
         let compact = model.RailUi.Rail.CompactView
         let details = ThreadRail.rowDetails model.RailUi.NowUtcMs compact properties row
         let meta = details |> List.map (fun detail -> detail.Value) |> String.concat " · "
         let displayTitle = Strings.displayThreadTitle row.Title
         let tipText = [ displayTitle; row.Workspace; meta ] |> List.filter (String.IsNullOrWhiteSpace >> not) |> String.concat "\n"
+        let liveStatus : (string * IBrush) option =
+            if row.HasPendingApproval then Some ("待审批", p.Warning :> IBrush)
+            elif row.Running then Some ("运行中", p.RunningDot :> IBrush)
+            elif row.Queued then Some ("排队", p.QueuedDot :> IBrush)
+            elif row.LastTurnFailed then Some ("失败", p.Danger :> IBrush)
+            else None
         Button.create [
             automationName<Button> ("对话 · " + displayTitle)
             Button.classes [ (if row.Selected then "nav-row-active" else "nav-row") ]
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
             Button.margin (Thickness((if keyPrefix = "" && model.RailUi.Rail.GroupByWorkspace then 12. else 0.), 1., 0., 1.))
-            let inset = if compact then 3. else 6.
-            Button.padding (Thickness(3., inset, 8., inset))
+            let inset = if compact then 3. else 5.
+            Button.padding (Thickness(8., inset, 6., inset))
             Control.tip tipText
             Button.onClick ((fun _ -> dispatch (SelectThread row.Id)), SubPatchOptions.OnChangeOf row.Id)
             Button.contextMenu (threadRowMenu row dispatch)
             Button.content (
                 Grid.create [
-                    Grid.columnDefinitions "6,12,*,Auto"
+                    Grid.columnDefinitions "*,Auto,Auto"
                     Grid.rowDefinitions "Auto,Auto"
                     Grid.children [
-                        if row.Selected then
-                            Border.create [
-                                Grid.rowSpan 2
-                                Border.width 3.
-                                Border.height 16.
-                                Border.cornerRadius Theme.RadiusFull
-                                Border.background p.Accent
-                                Border.verticalAlignment VerticalAlignment.Center
-                                Border.horizontalAlignment HorizontalAlignment.Left
-                            ]
-                        Border.create [
-                            Grid.column 1
-                            Border.width 6.
-                            Border.height 6.
-                            Border.cornerRadius Theme.RadiusFull
-                            Control.tip (if row.HasPendingApproval then "待审批" elif row.Running then "执行中" elif row.Queued then "已排队" elif row.LastTurnFailed then "失败" else "空闲")
-                            Border.background dotBrush
-                            Border.verticalAlignment VerticalAlignment.Center
-                            Border.horizontalAlignment HorizontalAlignment.Left
-                        ]
                         TextBlock.create [
-                            Grid.column 2
+                            Grid.column 0
                             TextBlock.text displayTitle
-                            TextBlock.foreground p.Text
+                            TextBlock.foreground (if row.Selected then p.Text else p.TextSecondary)
                             TextBlock.fontSize Theme.typeScaleControl.Size
-                            TextBlock.fontWeight (if row.Selected then FontWeight.SemiBold else FontWeight.Normal)
+                            TextBlock.fontWeight (if row.Selected then FontWeight.Medium else FontWeight.Normal)
                             TextBlock.verticalAlignment VerticalAlignment.Center
                             TextBlock.textTrimming TextTrimming.CharacterEllipsis
                             TextBlock.maxLines 1
                         ]
-                        if not details.IsEmpty then railPropertyStrip p compact details
+                        match liveStatus with
+                        | Some (statusLabel, brush) ->
+                            StackPanel.create [
+                                Grid.column 1
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 4.
+                                StackPanel.margin (Thickness(6., 0., 2., 0.))
+                                StackPanel.verticalAlignment VerticalAlignment.Center
+                                StackPanel.children [
+                                    Border.create [
+                                        Border.width 6.
+                                        Border.height 6.
+                                        Border.cornerRadius Theme.RadiusFull
+                                        Border.background brush
+                                        Border.verticalAlignment VerticalAlignment.Center
+                                    ]
+                                    TextBlock.create [
+                                        TextBlock.text statusLabel
+                                        TextBlock.foreground brush
+                                        TextBlock.fontSize Theme.typeScaleMicro.Size
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                                ]
+                            ] |> iview
+                        | None -> ()
+                        if not details.IsEmpty then
+                            railPropertyStrip p compact details
+                            |> View.withAttrs [ Grid.column 0; Grid.columnSpan 3 ]
                         Button.create [
-                            Grid.column 3
+                            Grid.column 2
                             Button.classes [ "btn-icon"; "hover-accessory" ]
-                            Button.content (Icons.viewSized 16. Icons.more)
+                            Button.content (Icons.viewSized 15. Icons.more)
                             Button.fontSize Theme.typeScaleMicro.Size
                             Button.padding (Thickness(4., 1.))
                             Button.margin (Thickness(2., 0., 0., 0.))

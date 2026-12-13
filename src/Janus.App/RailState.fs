@@ -28,7 +28,7 @@ let defaults =
       CompactView = false
       ShowRecentSection = false
       ShowForks = true
-      VisibleProperties = Set.ofList [ ThreadRail.LastUpdated; ThreadRail.Status; ThreadRail.Mode; ThreadRail.ForkOrigin ]
+      VisibleProperties = Set.empty
       WorkspaceOrder = [] }
 
 [<CLIMutable>]

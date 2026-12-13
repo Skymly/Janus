@@ -21,11 +21,25 @@ type WorkbenchState =
       McpCommand: string
       McpArgs: string
       McpReview: McpLaunchReview option
-      ExpandedPatches: string list }
+      ExpandedPatches: string list
+      DismissedChangesetFingerprints: Map<string, string> }
+
+type TraceFilter =
+    | AllTrace
+    | ReasoningTrace
+    | CommandTrace
+    | FileTrace
+    | ToolTrace
+    | ApprovalTrace
+    | CustomizationTrace
 
 type TimelineState =
     { ExpandedItems: Set<string>
-      ExpandedTurnActivities: Set<string> }
+      ExpandedTurnActivities: Set<string>
+      ExpandedBeats: Set<string>
+      CollapsedTaskBoards: Set<string>
+      ActiveTurnStartedUtcMs: Map<string, int64>
+      TraceFilter: TraceFilter }
 
 type RailUiState =
     { Rail: RailState.Persisted
@@ -141,7 +155,11 @@ type Msg =
     | EditTitle
     | RestorePrompt
     | SelectWorkspaceTab of Chrome.WorkspaceTab
+    | SelectCenterView of Chrome.CenterView
+    | SetTraceFilter of TraceFilter
+    | ToggleBeat of string
     | TogglePatch of string
+    | DismissChangesetStrip of threadId: string * fingerprint: string
     | ToggleCommandMenu
     | CloseCommandMenu
     | CommandQueryChanged of string
@@ -189,6 +207,7 @@ type Msg =
     | ToggleSearch
     | ToggleActivityItem of string
     | ToggleTurnActivity of string
+    | ToggleTaskBoard of string
     | ExpandAllPatches of string list
     | CollapseAllPatches
     | NewThreadInWorkspace of string

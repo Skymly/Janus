@@ -37,6 +37,7 @@ let private makeThread id title workspace mode turns =
       Pinned = false
       Archived = false
       ForkedFrom = None
+      Parent = None
       CreatedAtUtc = None
       UpdatedAtUtc = None
       Turns = turns
@@ -48,6 +49,7 @@ let private completedCommandTurn output =
     { Id = "turn-1"
       Status = Completed
       Error = None
+      Usage = None
       Items = [ CommandExecution("command-1", "dotnet test", CommandStatus.Completed, output) ] }
 
 let private descendantsOfType<'T when 'T :> Control> (root: Control) =
@@ -132,7 +134,7 @@ let keyboardRoutingCoversPanesBottomAndOverlayPriority () =
         Assert.Equal(Some ToggleRail, ShellKeyboard.route initial Key.B KeyModifiers.Control)
         Assert.Equal(Some ToggleWorkspace, ShellKeyboard.route initial Key.B (KeyModifiers.Control ||| KeyModifiers.Alt))
         Assert.Equal(Some ToggleBottom, ShellKeyboard.route initial Key.J KeyModifiers.Control)
-        Assert.Equal(None, ShellKeyboard.route initial Key.Oem3 KeyModifiers.Control)
+        Assert.Equal(Some ToggleBottom, ShellKeyboard.route initial Key.Oem3 KeyModifiers.Control)
         Assert.Equal(Some ToggleCommandMenu, ShellKeyboard.route initial Key.K KeyModifiers.Control)
         let palette = { initial with Overlay.CommandMenuOpen = true }
         Assert.Equal(Some CloseCommandMenu, ShellKeyboard.route palette Key.Escape KeyModifiers.None)
@@ -230,7 +232,7 @@ let mountedShellPreservesNativeWorkspaceAndBrowserIdentityAcrossChromeChanges ()
             updateTo (fst (update CloseSettings model))
             updateTo (fst (update ToggleTheme model))
             updateTo (fst (update ToggleTheme model))
-            for tab in [ Chrome.Home; Chrome.Plan; Chrome.Files; Chrome.Browser ] do
+            for tab in [ Chrome.Changes; Chrome.Plan; Chrome.Files; Chrome.Browser ] do
                 updateTo (fst (update (SelectWorkspaceTab tab) model))
             updateTo (fst (update ToggleWorkspace model))
             updateTo (fst (update ToggleWorkspace model))
@@ -351,27 +353,27 @@ let createViewRereadsHostSnapshotWithoutRevisionChange () =
     }
 
 [<Fact>]
-let mountedConsoleCopyUsesTheLatestPayloadForTheSameEntry () =
+let mountedTraceCopyUsesTheLatestPayloadForTheSameEntry () =
     task {
-        use harness = new Harness("janus-phase-one-console-copy-", ScriptedTurnEngine())
+        use harness = new Harness("janus-phase-one-trace-copy-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
-        let model, _ = update ToggleBottom initial
-        let thread output = makeThread "thread-1" "Console" harness.Workspace "coding" [ completedCommandTurn output ]
+        let model, _ = update (SelectCenterView Chrome.Trace) initial
+        let thread output = makeThread "thread-1" "Trace" harness.Workspace "coding" [ completedCommandTurn output ]
         let firstThread = thread "first output"
         let secondThread = thread "second output"
         let palette = Theme.palette Theme.Dark
         onUiThread (fun () ->
             let messages = ResizeArray<Msg>()
-            let firstView = ConsoleView.bottomSlot model palette messages.Add (Some firstThread)
+            let firstView = TraceView.view model palette messages.Add (Some firstThread)
             let root = VirtualDom.create firstView
             let copyButton () =
                 descendantsOfType<Button> root
-                |> Seq.find (fun button -> AutomationProperties.GetName(button) = "复制控制台输出 · command-1")
+                |> Seq.find (fun button -> AutomationProperties.GetName(button) = "复制轨迹输出 · command-1")
             copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Equal<Msg list>([ CopyText "first output" ], List.ofSeq messages)
+            Assert.Equal<Msg list>([ CopyText "dotnet test\nfirst output" ], List.ofSeq messages)
             messages.Clear()
-            let secondView = ConsoleView.bottomSlot model palette messages.Add (Some secondThread)
+            let secondView = TraceView.view model palette messages.Add (Some secondThread)
             VirtualDom.update (root, firstView, secondView)
             copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Equal<Msg list>([ CopyText "second output" ], List.ofSeq messages))
+            Assert.Equal<Msg list>([ CopyText "dotnet test\nsecond output" ], List.ofSeq messages))
     }

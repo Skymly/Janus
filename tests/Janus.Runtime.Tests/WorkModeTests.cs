@@ -35,9 +35,19 @@ public class WorkModeTests
             await DrainAsync(codeEngine, new TurnRequest("t1", "turn-code", workspace, "hi", new CodingLiteMode(), WorkMode: WorkModes.Code));
         }
         Assert.Contains("ReadFile", codeClient.ToolNames);
+        Assert.Contains("ListDir", codeClient.ToolNames);
+        Assert.Contains("Glob", codeClient.ToolNames);
+        Assert.Contains("Grep", codeClient.ToolNames);
         Assert.Contains("WriteFile", codeClient.ToolNames);
+        Assert.Contains("EditFile", codeClient.ToolNames);
         Assert.Contains("RunCommand", codeClient.ToolNames);
+        Assert.Contains("StartBackgroundCommand", codeClient.ToolNames);
+        Assert.Contains("ReadBackgroundCommand", codeClient.ToolNames);
+        Assert.Contains("StopBackgroundCommand", codeClient.ToolNames);
         Assert.Contains("UpdatePlan", codeClient.ToolNames);
+        Assert.Contains("TaskCreate", codeClient.ToolNames);
+        Assert.Contains("TaskUpdate", codeClient.ToolNames);
+        Assert.Contains("TaskList", codeClient.ToolNames);
         Assert.Contains("mcp_echo", codeClient.ToolNames);
         Assert.DoesNotContain("Coding work mode:", codeClient.Instructions, StringComparison.Ordinal);
         Assert.DoesNotContain("Local rules (guidance only; tool permissions are unchanged):", codeClient.Instructions, StringComparison.Ordinal);
@@ -50,7 +60,7 @@ public class WorkModeTests
                 Rules = new StaticRulesSnapshot("RULE-MARKER: write a file", true)
             });
         }
-        Assert.Equal(["ReadFile"], askClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal(["Glob", "Grep", "ListDir", "ReadFile"], askClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Contains("Coding work mode: Ask (read-only)", askClient.Instructions, StringComparison.Ordinal);
         Assert.Contains("Local rules (guidance only; tool permissions are unchanged):\nRULE-MARKER: write a file", askClient.Instructions, StringComparison.Ordinal);
         Assert.Contains("[Some rule text was omitted to fit the Rules character limit.]", askClient.Instructions, StringComparison.Ordinal);
@@ -60,7 +70,9 @@ public class WorkModeTests
         {
             await DrainAsync(planEngine, new TurnRequest("t1", "turn-plan", workspace, "hi", new CodingLiteMode(), WorkMode: WorkModes.Plan));
         }
-        Assert.Equal(["ReadFile", "UpdatePlan"], planClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal(
+            ["Glob", "Grep", "ListDir", "ReadFile", "TaskCreate", "TaskList", "TaskUpdate", "UpdatePlan"],
+            planClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Contains("Coding work mode: Plan (read-only planning)", planClient.Instructions, StringComparison.Ordinal);
 
         var coworkClient = new CapturingChatClient();

@@ -1,162 +1,118 @@
 module Janus.App.WorkspacePanel
 
-open System.IO
+open System
 open Avalonia
-open Avalonia.Automation
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
-open Avalonia.Controls.Shapes
-open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
+open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
+
+let private beginWindowDrag (args: PointerPressedEventArgs) =
+    if not args.Handled && args.GetCurrentPoint(null).Properties.IsLeftButtonPressed then
+        match args.Source with
+        | :? Control as control ->
+            match TopLevel.GetTopLevel control with
+            | :? Window as window -> window.BeginMoveDrag(args)
+            | _ -> ()
+        | _ -> ()
 
 let toggleIcon = Icons.viewSized 16. Icons.pane
 
 let private glyph = function
-    | Chrome.Home -> Icons.pane
     | Chrome.Changes -> Icons.changes
-    | Chrome.Terminal -> Icons.terminal
     | Chrome.Files -> Icons.folderGlyph
-    | Chrome.Browser -> Icons.globe
     | Chrome.Plan -> Icons.plan
-    | Chrome.Thread -> Icons.settings
-
-let private title = function Chrome.Thread -> "对话设置" | tab -> Chrome.tabLabel tab
-
-let private home (p: Theme.Palette) (root: string) changeCount select =
-    let tile index tab =
-        let label = title tab
-        Button.create [
-            Grid.row (index / 2)
-            Grid.column (index % 2)
-            Button.margin 3.
-            Button.padding 12.
-            Button.cornerRadius 8.
-            Button.horizontalAlignment HorizontalAlignment.Stretch
-            Button.horizontalContentAlignment HorizontalAlignment.Stretch
-            Button.classes [ "btn-subtle" ]
-            Design.Controls.automationName<Button> (label)
-            Button.onClick (fun _ -> select tab)
-            Button.content (StackPanel.create [
-                StackPanel.spacing 9.
-                StackPanel.children [
-                    DockPanel.create [
-                        DockPanel.children [
-                            if tab = Chrome.Changes && changeCount > 0 then
-                                TextBlock.create [
-                                    DockPanel.dock Dock.Right
-                                    TextBlock.text (string changeCount)
-                                    TextBlock.foreground p.Accent
-                                    TextBlock.fontSize 11.
-                                ]
-                            Icons.view (glyph tab)
-                            |> View.withAttrs [ Path.horizontalAlignment HorizontalAlignment.Left ]
-                        ]
-                    ]
-                    TextBlock.create [ TextBlock.text label; TextBlock.foreground p.Text; TextBlock.fontSize 13. ]
-                ]
-            ])
-        ] :> IView
-    StackPanel.create [
-        Grid.row 2
-        StackPanel.margin 16.
-        StackPanel.maxWidth 420.
-        StackPanel.verticalAlignment VerticalAlignment.Center
-        StackPanel.spacing 6.
-        StackPanel.children [
-            if not (System.String.IsNullOrWhiteSpace root) then
-                TextBlock.create [
-                    TextBlock.text (DirectoryInfo(root).Name)
-                    TextBlock.fontWeight FontWeight.SemiBold
-                    TextBlock.foreground p.TextSecondary
-                    TextBlock.margin (Thickness(4., 0., 4., 4.))
-                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                    Control.tip root
-                ]
-            Grid.create [
-                Grid.columnDefinitions "*,*"
-                Grid.rowDefinitions "Auto,Auto"
-                Grid.children (Chrome.tools |> List.mapi tile)
-            ]
-            StackPanel.create [
-                StackPanel.orientation Orientation.Horizontal
-                StackPanel.children [
-                    for tab in [Chrome.Plan; Chrome.Thread] do
-                        Button.create [
-                            Button.content (title tab)
-                            Button.fontSize 12.
-                            Button.onClick (fun _ -> select tab)
-                        ]
-                ]
-            ]
-        ]
-    ]
+    | Chrome.Browser -> Icons.globe
 
 let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active changeCount select collapse (details: unit -> IView list) =
+    let winRightSafe = if OperatingSystem.IsWindows() then 138. else 10.
     Grid.create [
-        Grid.background p.Surface
+        Grid.background p.SidebarBg
         Grid.rowDefinitions "Auto,Auto,*"
         Grid.children [
             Border.create [
                 Border.height Theme.headerHeight
-                Border.borderBrush p.Line
+                Border.borderBrush p.BorderHairline
                 Border.borderThickness (Thickness(0., 0., 0., 1.))
-                Border.padding (Thickness(8., 5.))
+                Border.padding (Thickness(10., 4., winRightSafe, 4.))
+                Border.onPointerPressed beginWindowDrag
                 Border.child (DockPanel.create [
                     DockPanel.children [
                         Button.create [
                             DockPanel.dock Dock.Right
                             Button.classes [ "btn-icon" ]
                             Button.content (Icons.viewSized 12. Icons.close)
-                            Control.tip "收起工作面板 (Ctrl+Alt+B)"
-                            Design.Controls.automationName<Button> ("收起工作面板")
+                            Control.tip "收起工作台 (Ctrl+Alt+B)"
+                            Design.Controls.automationName<Button> "收起工作台"
                             Button.onClick (fun _ -> collapse ())
                         ]
-                        if tab <> Chrome.Home then
-                            Button.create [
-                                DockPanel.dock Dock.Left
-                                Button.classes [ "btn-icon" ]
-                                Button.content (Icons.viewSized 16. Icons.back)
-                                Control.tip "返回工作面板"
-                                Design.Controls.automationName<Button> ("返回工作面板")
-                                Button.onClick (fun _ -> select Chrome.Home)
-                            ]
                         TextBlock.create [
-                            TextBlock.text (title tab)
+                            TextBlock.text "工作台"
                             TextBlock.foreground p.Text
+                            TextBlock.fontSize Theme.typeScaleSection.Size
                             TextBlock.fontWeight FontWeight.SemiBold
-                            TextBlock.margin (Thickness(4., 0.))
+                            TextBlock.margin (Thickness(2., 0.))
                             TextBlock.verticalAlignment VerticalAlignment.Center
                         ]
                     ]
                 ])
             ]
-            UniformGrid.create [
+            Border.create [
                 Grid.row 1
-                UniformGrid.rows 1
-                UniformGrid.margin (Thickness(6., 4.))
-                UniformGrid.children [
-                    for target in Chrome.tools @ [ Chrome.Plan; Chrome.Thread ] do
-                        Button.create [
-                            Button.classes ([ "tab-underline" ] @ if tab = target then [ "tab-underline-active" ] else [])
-                            Button.horizontalAlignment HorizontalAlignment.Stretch
-                            Button.horizontalContentAlignment HorizontalAlignment.Center
-                            Button.padding (Thickness(4., 6.))
-                            Button.content (Icons.viewSized 16. (glyph target))
-                            Control.tip (title target)
-                            Design.Controls.automationName<Button> ("切换到" + title target)
-                            Button.onClick (fun _ -> select target)
+                Border.borderBrush p.BorderHairline
+                Border.borderThickness (Thickness(0., 0., 0., 1.))
+                Border.padding (Thickness(6., 0.))
+                Border.child (
+                    UniformGrid.create [
+                        UniformGrid.rows 1
+                        UniformGrid.children [
+                            for target in Chrome.tools do
+                                let label = Chrome.tabLabel target
+                                let isActive = tab = target
+                                Button.create [
+                                    Button.classes ([ "tab-underline" ] @ if isActive then [ "tab-underline-active" ] else [])
+                                    Button.horizontalAlignment HorizontalAlignment.Stretch
+                                    Button.horizontalContentAlignment HorizontalAlignment.Center
+                                    Button.padding (Thickness(4., 7.))
+                                    Control.tip label
+                                    Design.Controls.automationName<Button> ("切换到" + label)
+                                    Button.onClick ((fun _ -> select target), SubPatchOptions.OnChangeOf target)
+                                    Button.content (
+                                        StackPanel.create [
+                                            StackPanel.orientation Orientation.Horizontal
+                                            StackPanel.spacing 4.
+                                            StackPanel.verticalAlignment VerticalAlignment.Center
+                                            StackPanel.children [
+                                                Icons.viewSized 13. (glyph target)
+                                                TextBlock.create [
+                                                    TextBlock.text label
+                                                    TextBlock.fontSize Theme.typeScaleCaption.Size
+                                                    TextBlock.fontWeight (if isActive then FontWeight.SemiBold else FontWeight.Normal)
+                                                    TextBlock.verticalAlignment VerticalAlignment.Center
+                                                ]
+                                                if target = Chrome.Changes && changeCount > 0 then
+                                                    TextBlock.create [
+                                                        TextBlock.text (string changeCount)
+                                                        TextBlock.foreground p.Accent
+                                                        TextBlock.fontSize Theme.typeScaleMicro.Size
+                                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                                    ]
+                                            ]
+                                        ]
+                                    )
+                                ]
                         ]
-                ]
+                    ]
+                )
             ]
             WorkspaceToolsPane.view context
-            if active && tab = Chrome.Home then
-                home p (Map.find context.CurrentId context.Workspaces) changeCount select
-            elif active && context.Tool.IsNone then
+            if active && context.Tool.IsNone then
                 ScrollViewer.create [
                     Grid.row 2
+                    ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
                     ScrollViewer.content (StackPanel.create [
                         StackPanel.margin 12.
                         StackPanel.spacing 10.

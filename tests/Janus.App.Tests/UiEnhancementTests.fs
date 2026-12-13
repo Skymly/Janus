@@ -89,6 +89,7 @@ let private makeThread id title workspace mode turns pinned =
       Pinned = pinned
       Archived = false
       ForkedFrom = None
+      Parent = None
       CreatedAtUtc = None
       UpdatedAtUtc = None
       Turns = turns
@@ -201,10 +202,11 @@ let inspectorPlanDetailsAndConsoleEntriesExtractTurnArtifacts () =
         { Id = "turn1"
           Status = Completed
           Error = None
+          Usage = None
           Items =
             [ CommandExecution("c1", "dotnet test", CommandStatus.Completed, "Passed 10")
               ToolCall("tc1", "fs", "read", """{"path":"README.md","options":{"recursive":true}}""", CommandStatus.Completed, "hello")
-              Plan("p1", "Ship UI", [ { Id = "s1"; Label = "Theme"; Status = Janus.Ahp.PlanStepStatus.Completed }; { Id = "s2"; Label = "Tests"; Status = Janus.Ahp.PlanStepStatus.InProgress } ]) ] }
+              Plan("p1", "Ship UI", [ PlanStep.create "s1" "Theme" Janus.Ahp.PlanStepStatus.Completed; PlanStep.create "s2" "Tests" Janus.Ahp.PlanStepStatus.InProgress ]) ] }
     let t = makeThread "1" "UI" @"C:\Code\Janus" "coding" [ turn ] false
     let plans = Inspector.planDetails t
     Assert.Single(plans) |> ignore
@@ -251,7 +253,9 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
         view model ignore |> ignore
         model <- fst (update (SelectWorkspaceTab Chrome.Plan) model)
         view model ignore |> ignore
-        model <- fst (update (SelectWorkspaceTab Chrome.Thread) model)
+        model <- fst (update (SelectWorkspaceTab Chrome.Files) model)
+        view model ignore |> ignore
+        model <- fst (update (SelectCenterView Chrome.Trace) model)
         view model ignore |> ignore
         model <- fst (update ToggleTheme model)
         view model ignore |> ignore
@@ -424,7 +428,8 @@ let threadRailRelativeTimeQuerySortAndLayoutWork () =
           Items =
             [ UserMessage("u1", "Investigate database lock")
               Approval("ap1", "ap1", "WriteFile", "Write schema.sql", ApprovalStatus.Pending) ]
-          Error = None }
+          Error = None
+          Usage = None }
     let t1 =
         { makeThread "t1" "Zebra task" @"C:\Code\Alpha" "coding" [ runningTurn ] false with
             CreatedAtUtc = Some 100L

@@ -3,34 +3,32 @@ module Janus.App.Chrome
 open Avalonia.Input
 open Janus.Ahp
 
-let minRailWidth = 180.
-let minWorkspaceWidth = 260.
-let defaultRailWidth = 280.
-let defaultWorkspaceWidth = 360.
-let minConversationWidth = 540.
+let minRailWidth = 200.
+let minWorkspaceWidth = 300.
+let defaultRailWidth = 248.
+let defaultWorkspaceWidth = 400.
+let minConversationWidth = 520.
 
 type WorkspaceTab =
-    | Home
     | Changes
-    | Terminal
     | Files
-    | Browser
     | Plan
-    | Thread
+    | Browser
 
-let tools = [ Changes; Terminal; Files; Browser ]
+type CenterView =
+    | Dialog
+    | Trace
+
+let tools = [ Changes; Files; Plan; Browser ]
 
 let modeShell = "模式"
 
 let tabLabel tab =
     match tab with
-    | Home -> "工作面板"
     | Changes -> "变更"
-    | Terminal -> "终端"
     | Files -> "文件"
-    | Browser -> "浏览器"
     | Plan -> "计划"
-    | Thread -> "对话"
+    | Browser -> "浏览器"
 
 type State =
     { RailOpen: bool
@@ -39,6 +37,8 @@ type State =
       RailWidth: float
       WorkspaceWidth: float
       WorkspaceTab: WorkspaceTab
+      WorkspaceTabExplicit: bool
+      CenterView: CenterView
       WindowWidth: float
       CompactRailOpen: bool
       ConsoleHeight: float }
@@ -49,10 +49,12 @@ let defaults =
       BottomOpen = false
       RailWidth = defaultRailWidth
       WorkspaceWidth = defaultWorkspaceWidth
-      WorkspaceTab = Home
-      WindowWidth = 1280.
+      WorkspaceTab = Files
+      WorkspaceTabExplicit = false
+      CenterView = Dialog
+      WindowWidth = 1360.
       CompactRailOpen = false
-      ConsoleHeight = 210. }
+      ConsoleHeight = 220. }
 
 let toggleRail (state: State) =
     { state with RailOpen = not state.RailOpen }
@@ -116,5 +118,5 @@ let isToggleWorkspace (key: Key) (modifiers: KeyModifiers) =
     && not (has KeyModifiers.Shift modifiers)
 
 let consoleHeight windowHeight requested =
-    let maximum = max 100. (min 400. (windowHeight * 0.45))
-    System.Math.Clamp(requested, 100., maximum)
+    let maximum = max 120. (min 420. (windowHeight * 0.45))
+    System.Math.Clamp(requested, 120., maximum)

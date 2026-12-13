@@ -143,12 +143,16 @@ let private stepStatusText status =
     match status with
     | PlanStepStatus.InProgress -> "进行中"
     | PlanStepStatus.Completed -> "已完成"
-    | PlanStepStatus.Pending -> "待开始"
+    | PlanStepStatus.Blocked -> "阻塞"
+    | PlanStepStatus.Failed -> "失败"
+    | PlanStepStatus.Pending -> "待处理"
 
 let private stepMarker (p: Theme.Palette) status =
     match status with
     | PlanStepStatus.InProgress -> Icons.statusGlyph, (p.RunningDot :> IBrush)
     | PlanStepStatus.Completed -> Icons.check, (p.Success :> IBrush)
+    | PlanStepStatus.Blocked -> Icons.statusGlyph, (p.Warning :> IBrush)
+    | PlanStepStatus.Failed -> Icons.close, (p.Danger :> IBrush)
     | PlanStepStatus.Pending -> Icons.ring, (p.Muted :> IBrush)
 
 let private planStepRow (p: Theme.Palette) (step: PlanStep) =
@@ -156,26 +160,52 @@ let private planStepRow (p: Theme.Palette) (step: PlanStep) =
     let textBrush : IBrush =
         match step.Status with
         | PlanStepStatus.Completed -> p.Muted :> IBrush
+        | PlanStepStatus.Failed -> p.Danger :> IBrush
         | _ -> p.Text :> IBrush
+    let metaParts =
+        [ match step.Owner with
+          | Some owner when not (String.IsNullOrWhiteSpace owner) -> yield owner
+          | _ -> ()
+          if not step.BlockedBy.IsEmpty then
+              yield "等待 " + String.concat ", " step.BlockedBy
+          match step.Note with
+          | Some note when not (String.IsNullOrWhiteSpace note) -> yield note
+          | _ -> () ]
     Grid.create [
         Grid.columnDefinitions "18,*,Auto"
         Grid.children [
-            Icons.viewSemantic marker markerBrush |> View.withAttrs [ Grid.column 0 ]
-            SelectableTextBlock.create [
+            Icons.viewSemantic marker markerBrush |> View.withAttrs [ Grid.column 0; Control.verticalAlignment VerticalAlignment.Top; Control.margin (Thickness(0., 3., 0., 0.)) ]
+            StackPanel.create [
                 Grid.column 1
-                SelectableTextBlock.text step.Label
-                SelectableTextBlock.foreground textBrush
-                SelectableTextBlock.fontSize 13.
-                SelectableTextBlock.textWrapping TextWrapping.Wrap
-                SelectableTextBlock.verticalAlignment VerticalAlignment.Center
+                StackPanel.spacing 2.
+                StackPanel.children [
+                    SelectableTextBlock.create [
+                        SelectableTextBlock.text step.Label
+                        SelectableTextBlock.foreground textBrush
+                        SelectableTextBlock.fontSize 13.
+                        SelectableTextBlock.textWrapping TextWrapping.Wrap
+                        SelectableTextBlock.verticalAlignment VerticalAlignment.Center
+                    ]
+                    if not metaParts.IsEmpty then
+                        TextBlock.create [
+                            TextBlock.text (String.concat " · " metaParts)
+                            TextBlock.foreground p.Muted
+                            TextBlock.fontSize 11.
+                            TextBlock.textWrapping TextWrapping.Wrap
+                        ]
+                ]
             ]
             TextBlock.create [
                 Grid.column 2
                 TextBlock.text (stepStatusText step.Status)
-                TextBlock.foreground p.Muted
+                TextBlock.foreground (
+                    match step.Status with
+                    | PlanStepStatus.Blocked -> p.Warning :> IBrush
+                    | PlanStepStatus.Failed -> p.Danger :> IBrush
+                    | _ -> p.Muted :> IBrush)
                 TextBlock.fontSize 11.
-                TextBlock.margin (Thickness(10., 0., 0., 0.))
-                TextBlock.verticalAlignment VerticalAlignment.Center
+                TextBlock.margin (Thickness(10., 2., 0., 0.))
+                TextBlock.verticalAlignment VerticalAlignment.Top
             ]
         ]
     ]
@@ -191,10 +221,10 @@ let private planView (p: Theme.Palette) (surface: ItemSurface) (steps: PlanStep 
         if steps.IsEmpty then 0.
         else float completed / float steps.Length
     framed
-        p.Card
-        p.Line
+        p.SurfaceRaised
+        p.BorderHairline
         (Thickness 1.)
-        10.
+        Theme.RadiusLg
         (Thickness(13., 10.))
         (StackPanel.create [
             StackPanel.spacing 7.
@@ -474,18 +504,18 @@ let viewStyled
     | UserText ->
         Border.create [
             Border.horizontalAlignment HorizontalAlignment.Right
-            Border.maxWidth 640.
+            Border.maxWidth 620.
             Border.background p.UserBubble
-            Border.borderBrush p.UserBubbleBorder
+            Border.borderBrush p.BorderHairline
             Border.borderThickness (Thickness 1.)
-            Border.cornerRadius 14.
+            Border.cornerRadius Theme.RadiusBubble
             Border.padding (Thickness(14., 10.))
             Border.child (
                 SelectableTextBlock.create [
                     SelectableTextBlock.text surface.Detail
                     SelectableTextBlock.foreground p.Text
-                    SelectableTextBlock.fontSize 14.
-                    SelectableTextBlock.lineHeight 21.
+                    SelectableTextBlock.fontSize Theme.typeScaleBody.Size
+                    SelectableTextBlock.lineHeight Theme.typeScaleBody.LineHeight
                     SelectableTextBlock.textWrapping TextWrapping.Wrap
                 ]
             )
@@ -494,39 +524,8 @@ let viewStyled
     | AgentText ->
         Border.create [
             Border.background Brushes.Transparent
-            Border.padding (Thickness(0., 4.))
-            Border.child (
-                StackPanel.create [
-                    StackPanel.spacing 6.
-                    StackPanel.children [
-                        DockPanel.create [
-                            DockPanel.children [
-                                StackPanel.create [
-                                    StackPanel.orientation Orientation.Horizontal
-                                    StackPanel.spacing 6.
-                                    StackPanel.children [
-                                        Border.create [
-                                            Border.width 7.
-                                            Border.height 7.
-                                            Border.cornerRadius 4.
-                                            Border.background p.Accent
-                                            Border.verticalAlignment VerticalAlignment.Center
-                                        ]
-                                        TextBlock.create [
-                                            TextBlock.text (roleLabel surface)
-                                            TextBlock.foreground p.Accent
-                                            TextBlock.fontSize 11.5
-                                            TextBlock.fontWeight FontWeight.SemiBold
-                                            TextBlock.verticalAlignment VerticalAlignment.Center
-                                        ]
-                                    ]
-                                ]
-                            ]
-                        ]
-                        MarkdownView.render p onCopy surface.Detail
-                    ]
-                ]
-            )
+            Border.padding (Thickness(0., 2.))
+            Border.child (MarkdownView.render p onCopy surface.Detail)
         ]
         |> iview
     | ApprovalView when block.Pending ->

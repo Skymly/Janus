@@ -29,9 +29,9 @@ public sealed class CodingLiteMode : IMode
 
     public string Instructions =>
         "You are a coding agent working in a single workspace folder. " +
-        "Read files, edit files, and run shell commands to complete the user's task. " +
+        "Explore with ListDir/Glob/Grep/ReadFile, make surgical changes with EditFile (or WriteFile for new files), and run shell commands to complete the user's task. " +
         "Prefer small, reviewable changes. Do not work outside the workspace. " +
-        "For multi-step tasks, call UpdatePlan first and keep the steps current as you work.";
+        "For multi-step tasks, track tasks on the live Task Board (TaskCreate/TaskUpdate or UpdatePlan) and keep statuses current as you work.";
 
     public string DefaultWorkspace => string.Empty;
 
@@ -45,9 +45,9 @@ public sealed class CoWorkMode : IMode
     public string Instructions =>
         "You are a coworker helping the user in their personal workspace. " +
         "This is not a coding agent. " +
-        "Read files, edit files, and run shell commands to complete the user's task. " +
+        "Explore with ListDir/Glob/Grep/ReadFile, edit files with EditFile/WriteFile, and run shell commands to complete the user's task. " +
         "Prefer small, reviewable changes. Do not work outside the workspace. " +
-        "For multi-step tasks, call UpdatePlan first and keep the steps current as you work.";
+        "For multi-step tasks, track tasks on the live Task Board (TaskCreate/TaskUpdate or UpdatePlan) and keep statuses current as you work.";
 
     public string DefaultWorkspace { get; } =
         Path.Combine(

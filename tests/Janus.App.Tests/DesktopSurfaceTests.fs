@@ -22,6 +22,7 @@ let private thread title mode turns queued =
       Pinned = false
       Archived = false
       ForkedFrom = None
+      Parent = None
       CreatedAtUtc = None
       UpdatedAtUtc = None
       Turns = turns
@@ -33,7 +34,8 @@ let private turn id status items =
     { Id = id
       Status = status
       Items = items
-      Error = None }
+      Error = None
+      Usage = None }
 
 [<Fact>]
 let itemViewCoversEveryRoleAndPendingOnlyWhenActionable () =
@@ -46,7 +48,7 @@ let itemViewCoversEveryRoleAndPendingOnlyWhenActionable () =
           Approval("ap", "ap1", "WriteFile", "write", ApprovalStatus.Pending)
           ToolCall("t", "env", "echo", "hi", CommandStatus.Completed, "ok")
           Compaction("k", "sum", "turn1")
-          Plan("p", "Edit", [ { Id = "s1"; Label = "Write"; Status = PlanStepStatus.Completed } ]) ]
+          Plan("p", "Edit", [ PlanStep.create "s1" "Write" PlanStepStatus.Completed ]) ]
     let roles =
         items
         |> List.map (fun item -> (ItemView.block item true).Surface.Role)
@@ -153,10 +155,64 @@ let inspectorListsChangesetFilesAndMcpBindings () =
                 [ { Id = "n1"
                     Status = Completed
                     Items =
-                        [ Plan("p", "Edit", [ { Id = "s1"; Label = "Write"; Status = PlanStepStatus.Completed } ]) ]
-                    Error = None } ] }
+                        [ Plan("p", "Edit", [ PlanStep.create "s1" "Write" PlanStepStatus.Completed ]) ]
+                    Error = None
+                    Usage = None } ] }
     Assert.Equal("Edit", (Inspector.plans withPlan).Head.Title)
     Assert.Equal("Write · Completed", (Inspector.plans withPlan).Head.Steps.Head)
+
+[<Fact>]
+let taskBoardCardSummarizesCountsElapsedAndPulse () =
+    let steps =
+        [ PlanStep.create "t1" "盘点现有脚本" PlanStepStatus.Completed
+          PlanStep.create "t2" "生成逻辑类存根" PlanStepStatus.InProgress
+          PlanStep.create "t3" "配置层重写" PlanStepStatus.Pending
+          PlanStep.create "t4" "编译验证" PlanStepStatus.Blocked ]
+    Assert.Equal("1 已完成 · 1 进行中 · 1 待处理 · 1 阻塞", TaskBoardCard.summaryLine steps)
+    Assert.Equal("45 秒", TaskBoardCard.formatElapsed 45_000L)
+    Assert.Equal("5 分 17 秒", TaskBoardCard.formatElapsed 317_000L)
+    Assert.Equal("正在推进：生成逻辑类存根，用时 5 分 17 秒…", TaskBoardCard.pulseText steps (Some 317_000L))
+    Assert.Equal("深度执行中…", TaskBoardCard.pulseText [] None)
+    Assert.Equal("850", TaskBoardCard.formatTokens 850L)
+    Assert.Equal("14.2K", TaskBoardCard.formatTokens 14_200L)
+    Assert.Equal("1.5M", TaskBoardCard.formatTokens 1_500_000L)
+    let usageTurn =
+        { Id = "n1"
+          Status = Completed
+          Items = []
+          Error = None
+          Usage =
+            Some
+                { InputTokens = 10_000L
+                  OutputTokens = 2_000L
+                  CachedInputTokens = 8_000L
+                  ContextTokens = 10_000L
+                  ElapsedMs = 3_000L
+                  Iterations = 3 } }
+    let t = thread "Alpha" "coding" [ usageTurn ] []
+    Assert.Equal(Some "1 轮 3 步 · 12.0K tok · 缓存命中 80% · 上下文 10%", TaskBoardCard.telemetrySummary t (Some 100_000))
+
+[<Fact>]
+let threadRailHidesSubagentsAndInspectorListsSubagentRows () =
+    let parent = thread "Parent" "coding" [ turn "n1" InProgress [] ] []
+    let child =
+        { thread "Subagent · explorer" "coding" [ turn "sn1" InProgress [] ] [] with
+            Id = "sub-1"
+            Parent =
+                Some
+                    { ParentThreadId = parent.Id
+                      ParentTurnId = "n1"
+                      TaskId = Some "t1"
+                      Role = "explorer" } }
+    let session = { Session.empty with Threads = [ parent; child ] }
+    let railRows = ThreadRail.rows session (Some parent.Id) "" false
+    Assert.Equal(1, railRows.Length)
+    Assert.Equal(parent.Id, railRows.Head.Id)
+    let subs = Inspector.subagents session parent.Id
+    Assert.Equal(1, subs.Length)
+    Assert.Equal("explorer", subs.Head.Role)
+    Assert.Equal("Running", subs.Head.Status)
+    Assert.Equal(Some "t1", subs.Head.TaskId)
 
 [<Fact>]
 let initComposerIsEmptyAndViewRendersEmptyAndBusySurfaces () =
@@ -229,9 +285,10 @@ let sidebarNeighborFollowsFilterPinAndArchive () =
 
 [<Fact>]
 let chineseShellsKeepCodingNamesInEnglish () =
-    Assert.Equal("对话", Chrome.tabLabel Chrome.Thread)
     Assert.Equal("变更", Chrome.tabLabel Chrome.Changes)
+    Assert.Equal("文件", Chrome.tabLabel Chrome.Files)
     Assert.Equal("计划", Chrome.tabLabel Chrome.Plan)
+    Assert.Equal("浏览器", Chrome.tabLabel Chrome.Browser)
     Assert.Equal("模式", Chrome.modeShell)
     Assert.Equal("Coding", ThreadRail.modeLabel "coding")
     Assert.Equal("CoWork", ThreadRail.modeLabel "cowork")

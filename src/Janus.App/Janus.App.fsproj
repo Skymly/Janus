@@ -19,6 +19,7 @@
     <Compile Include="DiffView.fs" />
     <Compile Include="ItemView.fs" />
     <Compile Include="Conversation.fs" />
+    <Compile Include="ConversationTimeline.fs" />
     <Compile Include="ComposerBar.fs" />
     <Compile Include="ThreadRail.fs" />
     <Compile Include="RailState.fs" />
@@ -54,6 +55,8 @@
     <Compile Include="Views\FeedbackView.fs" />
     <Compile Include="Views\ShellLayout.fs" />
     <Compile Include="Views\ComposerSelectors.fs" />
+    <Compile Include="Views\TaskBoardCard.fs" />
+    <Compile Include="Views\TraceView.fs" />
     <Compile Include="Views\ConversationView.fs" />
     <Compile Include="Views\ComposerView.fs" />
     <Compile Include="Views\ThreadInspectorView.fs" />

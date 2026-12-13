@@ -72,7 +72,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 }
             }
         }
-        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins);
+        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);

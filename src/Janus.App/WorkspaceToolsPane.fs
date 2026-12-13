@@ -190,9 +190,8 @@ type Host() as this =
                 match tool with
                 | Chrome.Browser -> BrowserPane()
                 | _ when not (Directory.Exists root) ->
-                    TextBlock(Text = "工作区文件夹不可用，请在对话设置中选择文件夹。", Margin = Thickness(12.), TextWrapping = TextWrapping.Wrap)
+                    TextBlock(Text = "工作区文件夹不可用，请先选择有效的本地工作区文件夹。", Margin = Thickness(12.), TextWrapping = TextWrapping.Wrap)
                 | Chrome.Files -> WorkspaceFiles.Pane(root)
-                | Chrome.Terminal -> new TerminalPane(root)
                 | _ -> invalidArg "tool" "Expected a local workspace tool."
             panes <- panes.Add(key, pane)
             this.Children.Add pane
@@ -213,4 +212,57 @@ let view context =
         Grid.row 2
         Grid.isVisible context.Tool.IsSome
         AttrBuilder<Host>.CreateProperty(Host.ContextProperty, Some context, ValueNone)
+    ]
+
+type TerminalContext =
+    { Workspaces: Map<string, string>
+      CurrentId: string
+      Active: bool }
+
+// Keep PTY terminals attached while hidden so collapsing the bottom drawer or opening Settings preserves running shells.
+type TerminalHost() as this =
+    inherit Grid()
+    static let contextProperty = AvaloniaProperty.Register<TerminalHost, TerminalContext option>("TerminalContext", None)
+    let mutable panes : Map<string * string, Control> = Map.empty
+    let remove key (pane: Control) =
+        match box pane with
+        | :? IDisposable as disposable -> disposable.Dispose()
+        | _ -> ()
+        this.Children.Remove pane |> ignore
+        panes <- Map.remove key panes
+    let show (context: TerminalContext) =
+        let current =
+            if context.Active then
+                context.Workspaces.TryFind context.CurrentId
+                |> Option.map (fun root -> context.CurrentId, root)
+            else None
+        for KeyValue((id, root) as key, pane) in panes do
+            if context.Workspaces.TryFind id <> Some root || (pane :? TextBlock && Some key <> current) then remove key pane
+            else pane.IsVisible <- Some key = current
+        match current with
+        | Some ((_, root) as key) when not (panes.ContainsKey key) ->
+            let pane : Control =
+                if String.IsNullOrWhiteSpace root || not (Directory.Exists root) then
+                    let text = TextBlock(Text = "当前对话没有可用的本地工作区目录，请点击右上角「选择工作区」后再启动终端。", Margin = Thickness(12.), TextWrapping = TextWrapping.Wrap)
+                    Design.Controls.bindTextTone text "TextMuted" |> ignore
+                    text
+                else
+                    new TerminalPane(root)
+            panes <- panes.Add(key, pane)
+            this.Children.Add pane
+        | _ -> ()
+    static member ContextProperty = contextProperty
+    override _.OnPropertyChanged change =
+        base.OnPropertyChanged change
+        if change.Property = contextProperty then this.GetValue(contextProperty) |> Option.iter show
+    override _.OnDetachedFromVisualTree e =
+        for KeyValue(key, pane) in panes do remove key pane
+        base.OnDetachedFromVisualTree e
+    override _.OnAttachedToVisualTree e =
+        base.OnAttachedToVisualTree e
+        this.GetValue(contextProperty) |> Option.iter show
+
+let terminalView (context: TerminalContext) =
+    ViewBuilder.Create<TerminalHost> [
+        AttrBuilder<TerminalHost>.CreateProperty(TerminalHost.ContextProperty, Some context, ValueNone)
     ]

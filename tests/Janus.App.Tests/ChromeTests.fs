@@ -31,6 +31,7 @@ let private thread title mode =
       Pinned = false
       Archived = false
       ForkedFrom = None
+      Parent = None
       CreatedAtUtc = None
       UpdatedAtUtc = None
       Turns = []
@@ -44,8 +45,8 @@ let chromeDefaultsOpenRailWithWorkspaceAndBottomCollapsed () =
     Assert.True(chrome.RailOpen)
     Assert.False(chrome.WorkspaceOpen)
     Assert.False(chrome.BottomOpen)
-    Assert.Equal(280., chrome.RailWidth)
-    Assert.Equal(360., chrome.WorkspaceWidth)
+    Assert.Equal(248., chrome.RailWidth)
+    Assert.Equal(400., chrome.WorkspaceWidth)
 
 [<Fact>]
 let chromeToggleAndClampStayOnThisWindow () =
@@ -202,15 +203,15 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
         use other = harness.Host.Subscribe()
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
-        Assert.Equal(Chrome.Home, a.Chrome.WorkspaceTab)
+        Assert.Equal(Chrome.Files, a.Chrome.WorkspaceTab)
         a <- fst (update (SelectWorkspaceTab Chrome.Plan) a)
         Assert.Equal(Chrome.Plan, a.Chrome.WorkspaceTab)
-        Assert.Equal(Chrome.Home, b.Chrome.WorkspaceTab)
+        Assert.Equal(Chrome.Files, b.Chrome.WorkspaceTab)
         a <- fst (update (TogglePatch "n1:README.md") a)
         Assert.Equal<string list>([ "n1:README.md" ], a.Workbench.ExpandedPatches)
         Assert.Equal<string list>([], b.Workbench.ExpandedPatches)
         a <- fst (update NewThread a)
-        a <- fst (update (SelectWorkspaceTab Chrome.Thread) a)
+        a <- fst (update (SelectWorkspaceTab Chrome.Changes) a)
         view a ignore |> ignore
         view b ignore |> ignore
     }
@@ -220,7 +221,7 @@ let workspaceCommandsOpenTheirToolAndCollapseKeepsItSelected () =
     task {
         use harness = new Harness("janus-workspace-panel-", ScriptedTurnEngine())
         let model, _ = init harness.Host harness.Workspace
-        for id, tool in [ "open-changes", Chrome.Changes; "open-terminal", Chrome.Terminal
+        for id, tool in [ "open-changes", Chrome.Changes; "open-plan", Chrome.Plan
                           "open-files", Chrome.Files; "open-browser", Chrome.Browser ] do
             let opened, _ = update (RunCommand id) model
             Assert.True(opened.Chrome.WorkspaceOpen)
@@ -228,6 +229,8 @@ let workspaceCommandsOpenTheirToolAndCollapseKeepsItSelected () =
             let collapsed, _ = update ToggleWorkspace opened
             Assert.False(collapsed.Chrome.WorkspaceOpen)
             Assert.Equal(tool, (fst (update ToggleWorkspace collapsed)).Chrome.WorkspaceTab)
+        let terminalOpened, _ = update (RunCommand "open-terminal") model
+        Assert.True(terminalOpened.Chrome.BottomOpen)
     }
 
 [<Theory>]
@@ -265,7 +268,7 @@ let workspaceFilesListDirectoriesFirstAndBoundTextPreviews () =
 [<Fact>]
 let commandMenuFiltersAndNewThreadHitsExistingMsg () =
     task {
-        Assert.Equal(21, CommandMenu.catalog.Length)
+        Assert.Equal(22, CommandMenu.catalog.Length)
         Assert.True(CommandMenu.isSettings Key.OemComma KeyModifiers.Control)
         Assert.False(CommandMenu.isSettings Key.OemComma KeyModifiers.None)
         Assert.Equal("Ctrl+,", (CommandMenu.filtered "settings").Head.Keys)
