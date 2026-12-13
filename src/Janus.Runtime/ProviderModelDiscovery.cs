@@ -12,7 +12,7 @@ public sealed record ProviderModelDiscoveryResult(bool Ok, string Message, IRead
 
 public static class ProviderModelDiscovery
 {
-    private enum ModelListService { OpenAiCompatible, OpenRouter, OpenCodeGo, DeepSeek }
+    private enum ModelListService { OpenAiCompatible, OpenRouter, OpenCodeGo, DeepSeek, GoogleGemini, Anthropic }
 
     private const int MaxResponseBytes = 8 * 1024 * 1024;
     private const string InvalidModelList = "提供商返回的内容不符合 OpenAI 兼容模型列表格式，可手动添加模型。";
@@ -79,11 +79,26 @@ public static class ProviderModelDiscovery
     }
 
     public static Task<ProviderModelDiscoveryResult> ListAsync(string? baseUrl, string? apiKey, CancellationToken cancellationToken) =>
-        ListAsync(baseUrl, apiKey, Client, cancellationToken);
+        ListAsync(baseUrl, apiKey, headers: null, Client, cancellationToken);
+
+    public static Task<ProviderModelDiscoveryResult> ListAsync(
+        string? baseUrl,
+        string? apiKey,
+        IReadOnlyDictionary<string, string>? headers,
+        CancellationToken cancellationToken) =>
+        ListAsync(baseUrl, apiKey, headers, Client, cancellationToken);
+
+    internal static Task<ProviderModelDiscoveryResult> ListAsync(
+        string? baseUrl,
+        string? apiKey,
+        HttpClient http,
+        CancellationToken cancellationToken) =>
+        ListAsync(baseUrl, apiKey, headers: null, http, cancellationToken);
 
     internal static async Task<ProviderModelDiscoveryResult> ListAsync(
         string? baseUrl,
         string? apiKey,
+        IReadOnlyDictionary<string, string>? headers,
         HttpClient http,
         CancellationToken cancellationToken)
     {
@@ -113,6 +128,23 @@ public static class ProviderModelDiscovery
                 if (!string.IsNullOrEmpty(key))
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                }
+
+                if (IsService(endpoint, "api.anthropic.com"))
+                {
+                    request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                }
+
+                if (headers is { Count: > 0 })
+                {
+                    foreach (var (name, value) in headers)
+                    {
+                        if (ProviderCatalog.IsValidHeaderName(name) && ProviderCatalog.IsValidHeaderValue(value))
+                        {
+                            request.Headers.Remove(name);
+                            request.Headers.TryAddWithoutValidation(name, value);
+                        }
+                    }
                 }
 
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
@@ -297,6 +329,11 @@ public static class ProviderModelDiscovery
             var id = isModelsCatalog
                 ? Text(item, "slug") ?? Text(item, "id") ?? StripModelsPrefix(Text(item, "name"))
                 : Text(item, "id");
+            if (service == ModelListService.GoogleGemini && id is not null && StripModelsPrefix(id) is { } strippedGeminiId)
+            {
+                id = strippedGeminiId;
+            }
+
             if (id is null || !IsChatCandidate(item, id, service) || !ids.Add(id))
             {
                 continue;
@@ -469,7 +506,10 @@ public static class ProviderModelDiscovery
         || id.StartsWith("omni-moderation", StringComparison.OrdinalIgnoreCase)
         || id.StartsWith("whisper-", StringComparison.OrdinalIgnoreCase)
         || id.StartsWith("tts-", StringComparison.OrdinalIgnoreCase)
-        || id.StartsWith("dall-e-", StringComparison.OrdinalIgnoreCase);
+        || id.StartsWith("dall-e-", StringComparison.OrdinalIgnoreCase)
+        || id.StartsWith("imagen-", StringComparison.OrdinalIgnoreCase)
+        || id.StartsWith("veo-", StringComparison.OrdinalIgnoreCase)
+        || id.Equals("aqa", StringComparison.OrdinalIgnoreCase);
 
     private static JsonElement Property(JsonElement item, string property) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(property, out var value) ? value : default;
@@ -504,6 +544,16 @@ public static class ProviderModelDiscovery
             && endpoint.AbsolutePath is GoModelsPath or ZenGoModelsPath or InferenceModelsPath or ZenModelsPath)
         {
             return ModelListService.OpenCodeGo;
+        }
+
+        if (IsService(endpoint, "generativelanguage.googleapis.com"))
+        {
+            return ModelListService.GoogleGemini;
+        }
+
+        if (IsService(endpoint, "api.anthropic.com"))
+        {
+            return ModelListService.Anthropic;
         }
 
         return IsService(endpoint, "api.deepseek.com") && endpoint.AbsolutePath is "/models" or "/v1/models"

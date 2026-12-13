@@ -10,6 +10,8 @@ public sealed record ModelSettings(string ApiKey, string Model, string? BaseUrl,
 {
     internal bool IsPilot { get; init; }
     internal bool IsCatalog { get; init; }
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+    public int? TimeoutMs { get; init; }
 
     public override string ToString() =>
         (ProviderId ?? "custom") + "/" + Model;
@@ -110,6 +112,11 @@ public static class ChatClientFactory
             options.Endpoint = new Uri(settings.BaseUrl);
         }
 
+        if (settings.TimeoutMs is int timeoutMs && timeoutMs > 0)
+        {
+            options.NetworkTimeout = TimeSpan.FromMilliseconds(timeoutMs);
+        }
+
         if (settings.IsPilot
             && settings.ProviderId is not null
             && ProviderPilots.TryGet(settings.ProviderId, out var pilot)
@@ -144,6 +151,11 @@ public static class ChatClientFactory
             else
             {
                 options.AddPolicy(new DefaultUserAgentPolicy("Janus/1.0"), PipelinePosition.BeforeTransport);
+            }
+
+            if (settings.Headers is { Count: > 0 })
+            {
+                options.AddPolicy(new CustomHeadersPolicy(settings.Headers), PipelinePosition.BeforeTransport);
             }
         }
 
@@ -552,7 +564,13 @@ public static class ChatClientFactory
             return null;
         }
 
-        return new ModelSettings(key, model, baseUrl, providerId) { IsCatalog = true };
+        var headers = ProviderCatalog.ExpandHeaders(definition.Headers, resolution.Env);
+        return new ModelSettings(key, model, baseUrl, providerId)
+        {
+            IsCatalog = true,
+            Headers = headers,
+            TimeoutMs = definition.TimeoutMs
+        };
     }
 
     public static string? ResolveProviderCredential(ProviderResolution resolution, ProviderDefinition definition, string? baseUrl) =>

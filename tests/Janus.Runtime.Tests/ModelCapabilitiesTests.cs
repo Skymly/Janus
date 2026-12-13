@@ -415,6 +415,67 @@ public class ModelCapabilitiesTests
         Assert.Null(body["reasoning_effort"]);
     }
 
+    [Fact]
+    public void ResolvesExpandedOpenCodeModelBaselinesAndMultiSegmentAggregatorIds()
+    {
+        var devstral = ModelCapabilityRegistry.Resolve("mistral", "devstral-latest");
+        Assert.Equal(256_000, devstral.DefaultContextWindowTokens);
+        Assert.Equal(32_768, devstral.MaxOutputTokens);
+
+        var magistral = ModelCapabilityRegistry.Resolve("mistral", "magistral-medium-latest");
+        Assert.Equal(["low", "medium", "high"], magistral.ThinkingLevels);
+        Assert.Equal(ThinkingWireKind.ReasoningEffort, magistral.ThinkingWire);
+
+        var commandA = ModelCapabilityRegistry.Resolve("cohere", "command-a-03-2025");
+        Assert.Equal(256_000, commandA.DefaultContextWindowTokens);
+
+        var sonar = ModelCapabilityRegistry.Resolve("perplexity", "sonar-reasoning-pro");
+        Assert.Equal(["low", "medium", "high"], sonar.ThinkingLevels);
+
+        var gptOss = ModelCapabilityRegistry.Resolve("cerebras", "gpt-oss-120b");
+        Assert.Equal(131_072, gptOss.DefaultContextWindowTokens);
+        Assert.Equal(["low", "medium", "high"], gptOss.ThinkingLevels);
+
+        var llama4 = ModelCapabilityRegistry.Resolve("groq", "meta-llama/llama-4-scout-17b-16e-instruct");
+        Assert.Equal(1_000_000, llama4.DefaultContextWindowTokens);
+
+        var fireworksDeepSeek = ModelCapabilityRegistry.Resolve("fireworks", "accounts/fireworks/models/deepseek-v3");
+        Assert.True(fireworksDeepSeek.RequiresReasoningReplay);
+        Assert.Equal(128_000, fireworksDeepSeek.DefaultContextWindowTokens);
+
+        var routerClaude = ModelCapabilityRegistry.Resolve("openrouter", "anthropic/claude-sonnet-4-6");
+        Assert.Equal(["off", "low", "medium", "high", "max"], routerClaude.ThinkingLevels);
+        Assert.Equal(200_000, routerClaude.DefaultContextWindowTokens);
+
+        var hfQwen = ModelCapabilityRegistry.Resolve("huggingface", "Qwen/Qwen3-Coder-480B-A35B-Instruct");
+        Assert.Equal(1_000_000, hfQwen.DefaultContextWindowTokens);
+    }
+
+    [Fact]
+    public async Task ChatClientAppliesCustomHeadersFromModelSettings()
+    {
+        var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var settings = new ModelSettings("sk-test", "claude-sonnet-4-6", "https://gateway.example.test/v1", "gateway")
+        {
+            Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["HTTP-Referer"] = "https://janus.local",
+                ["X-Title"] = "Janus",
+                ["Host"] = "forbidden.example"
+            },
+            TimeoutMs = 45_000
+        };
+
+        using var client = ChatClientFactory.CreateChatClient(settings, "thread-1", effectiveOptions: null, http);
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
+
+        var headers = Assert.Single(handler.Headers);
+        Assert.Equal("https://janus.local", headers["HTTP-Referer"]);
+        Assert.Equal("Janus", headers["X-Title"]);
+        Assert.False(headers.ContainsKey("Host"));
+    }
+
     private static async Task<List<RuntimeEvent>> DrainAsync(ITurnEngine engine, TurnRequest request)
     {
         var events = new List<RuntimeEvent>();
@@ -464,11 +525,13 @@ public class ModelCapabilitiesTests
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
+        public List<Dictionary<string, string>> Headers { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
             Bodies.Add(body);
+            Headers.Add(request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase));
             const string payload = """
                 {
                   "id": "chatcmpl-test",

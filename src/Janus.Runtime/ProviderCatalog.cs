@@ -29,6 +29,8 @@ public sealed record ProviderDefinition(
     public string? Notes { get; init; }
     public string? LocalCredentialId { get; init; }
     public ProviderUsageOptions? Usage { get; init; }
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+    public int? TimeoutMs { get; init; }
 }
 
 public sealed record ProviderCatalog(
@@ -715,6 +717,18 @@ public sealed record ProviderCatalog(
             Replace(obj, "env", provider.EnvNames.Count == 0 ? null : JsonSerializer.SerializeToNode(provider.EnvNames), "env_key", "envKey");
         }
 
+        var normalizedHeaders = NormalizeHeaders(provider.Headers);
+        var originalHeaders = NormalizeHeaders(original?.Headers);
+        if (Update(obj, "headers", HeadersNode(normalizedHeaders), HeadersNode(originalHeaders)))
+        {
+            RemoveNestedAliases(obj, "headers");
+        }
+
+        if (Update(obj, "timeout", JsonValue.Create(provider.TimeoutMs), JsonValue.Create(original?.TimeoutMs), "timeoutMs", "timeout_ms"))
+        {
+            RemoveNestedAliases(obj, "timeout");
+        }
+
         if (SameContent(provider.Models, original?.Models))
         {
             return;
@@ -833,6 +847,140 @@ public sealed record ProviderCatalog(
         {
             obj[key] = value;
         }
+    }
+
+    private static readonly HashSet<string> ForbiddenHeaderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Host",
+        "Content-Length",
+        "Transfer-Encoding",
+        "Connection",
+        "Keep-Alive",
+        "Upgrade",
+        "TE",
+        "Trailer",
+        "Proxy-Authorization",
+        "Proxy-Connection"
+    };
+
+    public static bool IsValidHeaderName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var trimmed = name.Trim();
+        if (trimmed.Length != name.Length || trimmed.Length > 128 || ForbiddenHeaderNames.Contains(trimmed))
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            var isTokenChar =
+                (ch >= '0' && ch <= '9')
+                || (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || ch is '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
+            if (!isTokenChar)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool IsValidHeaderValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 4096)
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (ch < 0x20 || ch == 0x7F)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static IReadOnlyDictionary<string, string>? ExpandHeaders(
+        IReadOnlyDictionary<string, string>? headers,
+        Func<string, string?> env)
+    {
+        if (headers is null || headers.Count == 0)
+        {
+            return null;
+        }
+
+        var resolved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawName, rawValue) in headers)
+        {
+            var name = rawName?.Trim();
+            if (!IsValidHeaderName(name))
+            {
+                continue;
+            }
+
+            var expanded = Expand(rawValue, env);
+            if (!IsValidHeaderValue(expanded))
+            {
+                continue;
+            }
+
+            resolved[name!] = expanded!;
+        }
+
+        return resolved.Count == 0 ? null : resolved;
+    }
+
+    private static IReadOnlyDictionary<string, string>? NormalizeHeaders(IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null || headers.Count == 0)
+        {
+            return null;
+        }
+
+        var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawName, rawValue) in headers)
+        {
+            var name = rawName?.Trim();
+            var value = rawValue?.Trim();
+            if (IsValidHeaderName(name) && IsValidHeaderValue(value))
+            {
+                normalized[name!] = value!;
+            }
+        }
+
+        return normalized.Count == 0 ? null : normalized;
+    }
+
+    private static JsonObject? HeadersNode(IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null || headers.Count == 0)
+        {
+            return null;
+        }
+
+        var obj = new JsonObject();
+        foreach (var (key, value) in headers)
+        {
+            obj[key] = value;
+        }
+
+        return obj;
     }
 
     public static bool IsLoopback(string? baseUrl) =>
@@ -973,8 +1121,31 @@ public sealed record ProviderCatalog(
             Website = Text(obj["website"]) ?? Text(obj["websiteUrl"]),
             Notes = Text(obj["notes"]),
             LocalCredentialId = Text(obj["localCredentialId"]),
-            Usage = ReadUsage(obj["usage"])
+            Usage = ReadUsage(obj["usage"]),
+            Headers = ReadHeaders(obj["headers"] ?? options?["headers"] ?? settings?["headers"]),
+            TimeoutMs = PositiveInt(obj["timeout"] ?? obj["timeoutMs"] ?? obj["timeout_ms"] ?? options?["timeout"] ?? settings?["timeout"])
         };
+    }
+
+    private static IReadOnlyDictionary<string, string>? ReadHeaders(JsonNode? node)
+    {
+        if (node is not JsonObject obj)
+        {
+            return null;
+        }
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (rawName, rawValue) in obj)
+        {
+            var name = rawName.Trim();
+            var value = Text(rawValue);
+            if (IsValidHeaderName(name) && IsValidHeaderValue(value))
+            {
+                headers[name] = value!;
+            }
+        }
+
+        return headers.Count == 0 ? null : headers;
     }
 
     private static ProviderUsageOptions? ReadUsage(JsonNode? node)
@@ -1041,13 +1212,16 @@ public sealed record ProviderCatalog(
 
     private static ModelCapabilityOverrides? ReadModelCapabilities(JsonObject model)
     {
+        var limit = model["limit"] as JsonObject;
         var thinkingLevels = ReadStringArray(model["thinkingLevels"] ?? model["reasoningLevels"] ?? model["reasoning_levels"]);
         var defaultThinkingLevel = Text(model["defaultThinkingLevel"] ?? model["defaultReasoningLevel"]);
         var thinkingWire = ReadEnum<ThinkingWireKind>(model["thinkingWire"]);
         var requiresReasoningReplay = ReadBool(model["requiresReasoningReplay"]);
-        var maxOutputTokens = PositiveInt(model["maxOutputTokens"] ?? model["max_output_tokens"]);
-        var defaultContextWindow = PositiveInt(model["defaultContextWindow"] ?? model["default_context_window"]);
-        var contextWindows = ReadContextWindows(model["contextWindows"] ?? model["context_windows"], model["contextWindow"] ?? model["context_window"]);
+        var maxOutputTokens = PositiveInt(model["maxOutputTokens"] ?? model["max_output_tokens"] ?? limit?["output"]);
+        var defaultContextWindow = PositiveInt(model["defaultContextWindow"] ?? model["default_context_window"] ?? limit?["context"]);
+        var contextWindows = ReadContextWindows(
+            model["contextWindows"] ?? model["context_windows"],
+            model["contextWindow"] ?? model["context_window"] ?? limit?["context"]);
 
         bool? fastSupported = null;
         FastWireKind? fastWire = null;

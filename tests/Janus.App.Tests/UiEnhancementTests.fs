@@ -863,3 +863,65 @@ let inlineUsageFormattingShowsBalancesRemainingQuotasResetCountdownsAndErrors ()
             customOpts
             (ProviderUsageResult(true, "已更新用量。", [| ProviderUsageRow("Credits", "12.5 USD") |]))
     Assert.Equal("Credits 12.5 USD", customSummary.Lines[0].Segments |> List.map (fun s -> s.Text) |> String.concat "")
+
+[<Fact>]
+let expandedOpenCodeProviderPresetsAndEditorConfigHelpersAreValid () =
+    Assert.True(ProviderPresets.all.Length >= 55)
+    let presetIds = ProviderPresets.all |> List.map (fun p -> p.Id.ToLowerInvariant())
+    Assert.Equal(presetIds.Length, (presetIds |> List.distinct).Length)
+    for preset in ProviderPresets.all do
+        Assert.Contains(preset.Category, ProviderPresets.categories)
+        Assert.False(String.IsNullOrWhiteSpace preset.BadgeText)
+        Assert.NotEmpty(preset.Variants)
+        let variantKeys = preset.Variants |> List.map (fun v -> v.Key.ToLowerInvariant())
+        Assert.Equal(variantKeys.Length, (variantKeys |> List.distinct).Length)
+        for v in preset.Variants do
+            Assert.False(String.IsNullOrWhiteSpace v.BaseUrl)
+            if not (ProviderEditor.hasUrlPlaceholder v.BaseUrl) then
+                Assert.True(ProviderModelDiscovery.TryGetEndpoint(v.BaseUrl, ref null), sprintf "Invalid preset base URL: %s (%s)" v.BaseUrl preset.Id)
+
+    for expectedId in [ "anthropic"; "google"; "mistral"; "cohere"; "perplexity"; "qianfan"; "cerebras"; "deepinfra"; "huggingface"; "vercel"; "nebius"; "novita"; "baseten"; "chutes"; "venice"; "sambanova"; "hyperbolic"; "302ai"; "zenmux"; "requesty"; "helicone"; "friendli"; "ppio"; "infini-ai"; "azure"; "cloudflare"; "google-vertex"; "scaleway"; "ovhcloud"; "gitee-ai"; "litellm"; "sglang"; "localai" ] do
+        Assert.True(ProviderPresets.all |> List.exists (fun p -> p.Id = expectedId), sprintf "Missing expected preset '%s'" expectedId)
+
+    let anthropic = ProviderPresets.search "claude" None |> List.find (fun p -> p.Id = "anthropic")
+    Assert.Equal("https://api.anthropic.com/v1", anthropic.Variants.Head.BaseUrl)
+    let gemini = ProviderPresets.search "gemini" None |> List.find (fun p -> p.Id = "google")
+    Assert.Equal("https://generativelanguage.googleapis.com/v1beta/openai", gemini.Variants.Head.BaseUrl)
+    let ollama = ProviderPresets.all |> List.find (fun p -> p.Id = "ollama")
+    Assert.Equal(2, ollama.Variants.Length)
+    let qwen = ProviderPresets.all |> List.find (fun p -> p.Id = "qwencloud")
+    Assert.Equal(4, qwen.Variants.Length)
+    let volc = ProviderPresets.all |> List.find (fun p -> p.Id = "volcengine")
+    Assert.Equal(3, volc.Variants.Length)
+    let router = ProviderPresets.all |> List.find (fun p -> p.Id = "openrouter")
+    Assert.Equal(2, router.Variants.Length)
+
+    Assert.True(ProviderEditor.hasUrlPlaceholder "https://<resource>.openai.azure.com/openai/v1")
+    Assert.False(ProviderEditor.hasUrlPlaceholder "https://api.anthropic.com/v1")
+
+    match ProviderEditor.parseHeadersText "HTTP-Referer: https://janus.local\nX-Title: Janus\nX-Token: {env:MY_TOKEN}" with
+    | Ok (Some map) ->
+        Assert.Equal(3, map.Count)
+        Assert.Equal("https://janus.local", map["HTTP-Referer"])
+        Assert.Equal("{env:MY_TOKEN}", map["X-Token"])
+        Assert.Contains("HTTP-Referer: https://janus.local", ProviderEditor.formatHeadersText map)
+    | other -> failwithf "Expected parsed headers, got %A" other
+
+    Assert.Equal(Ok None, ProviderEditor.parseHeadersText "  \n  ")
+    match ProviderEditor.parseHeadersText "Host: forbidden.example" with
+    | Error _ -> ()
+    | Ok _ -> failwith "Expected forbidden Host header to be rejected"
+    match ProviderEditor.parseHeadersText "MalformedLineWithoutColon" with
+    | Error _ -> ()
+    | Ok _ -> failwith "Expected malformed header line to be rejected"
+
+    Assert.Equal(Ok(Nullable 120_000), ProviderEditor.parseTimeoutSeconds "120")
+    Assert.Equal(Ok(Nullable 1_500), ProviderEditor.parseTimeoutSeconds "1.5")
+    Assert.Equal(Ok(Nullable()), ProviderEditor.parseTimeoutSeconds "")
+    Assert.Equal("120", ProviderEditor.formatTimeoutSeconds (Nullable 120_000))
+    match ProviderEditor.parseTimeoutSeconds "0" with
+    | Error _ -> ()
+    | Ok _ -> failwith "Expected zero timeout to be rejected"
+    match ProviderEditor.parseTimeoutSeconds "9999" with
+    | Error _ -> ()
+    | Ok _ -> failwith "Expected excessive timeout to be rejected"

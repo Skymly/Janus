@@ -374,6 +374,65 @@ public class ProviderModelDiscoveryTests
         Assert.Equal(["glm-5.3", "glm-5.3-flash"], zhipu.Models.Select(m => m.Id));
     }
 
+    [Fact]
+    public async Task SendsCustomHeadersAndNormalizesGeminiAndAnthropicModelDiscovery()
+    {
+        using var geminiHttp = new HttpClient(new ProbeHandler((request, _) =>
+        {
+            Assert.Equal("https://generativelanguage.googleapis.com/v1beta/openai/models", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer gm-key", request.Headers.Authorization!.ToString());
+            Assert.Equal("Janus", request.Headers.GetValues("X-Title").Single());
+            return Task.FromResult(Json("""
+                { "object": "list", "data": [
+                  { "id": "models/gemini-2.5-pro", "object": "model" },
+                  { "id": "models/gemini-2.5-flash", "object": "model" },
+                  { "id": "models/imagen-3.0-generate-002", "object": "model" },
+                  { "id": "models/veo-2.0-generate-001", "object": "model" },
+                  { "id": "models/aqa", "object": "model" },
+                  { "id": "models/text-embedding-004", "object": "model" }
+                ] }
+                """));
+        }));
+
+        var customHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["X-Title"] = "Janus",
+            ["Host"] = "forbidden.example"
+        };
+        var gemini = await ProviderModelDiscovery.ListAsync(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gm-key",
+            customHeaders,
+            geminiHttp,
+            CancellationToken.None);
+        Assert.True(gemini.Ok, gemini.Message);
+        Assert.Equal(["gemini-2.5-pro", "gemini-2.5-flash"], gemini.Models.Select(m => m.Id));
+
+        using var anthropicHttp = new HttpClient(new ProbeHandler((request, _) =>
+        {
+            Assert.Equal("https://api.anthropic.com/v1/models", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer ant-key", request.Headers.Authorization!.ToString());
+            Assert.Equal("2023-06-01", request.Headers.GetValues("anthropic-version").Single());
+            Assert.Equal("ws-123", request.Headers.GetValues("anthropic-workspace-id").Single());
+            return Task.FromResult(Json("""
+                { "data": [
+                  { "id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6" },
+                  { "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6" }
+                ] }
+                """));
+        }));
+
+        var anthropic = await ProviderModelDiscovery.ListAsync(
+            "https://api.anthropic.com/v1",
+            "ant-key",
+            new Dictionary<string, string> { ["anthropic-workspace-id"] = "ws-123" },
+            anthropicHttp,
+            CancellationToken.None);
+        Assert.True(anthropic.Ok, anthropic.Message);
+        Assert.Equal(["claude-sonnet-4-6", "claude-opus-4-6"], anthropic.Models.Select(m => m.Id));
+        Assert.Equal("Claude Sonnet 4.6", anthropic.Models[0].Name);
+    }
+
     private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) { Content = new StringContent(text) };
 
     private sealed class ProbeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handle) : HttpMessageHandler

@@ -418,6 +418,76 @@ public static class ModelCapabilityRegistry
             return StaticCapabilities(256_000, 65_536);
         }
 
+        if (bareModelId.StartsWith("gpt-4o", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(128_000, 16_384);
+        }
+
+        if (bareModelId.StartsWith("gpt-oss-", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(131_072, 32_768, ["low", "medium", "high"], ThinkingWireKind.ReasoningEffort);
+        }
+
+        if (bareModelId.StartsWith("codestral", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("devstral", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(256_000, 32_768);
+        }
+
+        if (bareModelId.StartsWith("magistral", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(128_000, 32_768, ["low", "medium", "high"], ThinkingWireKind.ReasoningEffort);
+        }
+
+        if (bareModelId.StartsWith("mistral-", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("ministral", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(128_000, 32_768);
+        }
+
+        if (bareModelId.StartsWith("command-a", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(256_000, 8_192);
+        }
+
+        if (bareModelId.StartsWith("command-r", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(128_000, 4_096);
+        }
+
+        if (bareModelId.StartsWith("sonar-reasoning", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("sonar-deep-research", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(128_000, 16_384, ["low", "medium", "high"], ThinkingWireKind.ReasoningEffort);
+        }
+
+        if (bareModelId.StartsWith("sonar-pro", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(200_000, 8_192);
+        }
+
+        if (bareModelId.Equals("sonar", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(128_000, 8_192);
+        }
+
+        if (bareModelId.StartsWith("llama-4", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(1_000_000, 32_768);
+        }
+
+        if (bareModelId.StartsWith("llama-3.3", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("llama-3.1", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(131_072, 32_768);
+        }
+
+        if (bareModelId.StartsWith("qwen3-", StringComparison.OrdinalIgnoreCase)
+            || bareModelId.StartsWith("qwq-", StringComparison.OrdinalIgnoreCase))
+        {
+            return StaticCapabilities(131_072, 32_768);
+        }
+
         return new ModelCapabilities(
             ThinkingLevels: [],
             DefaultThinkingLevel: null,
@@ -596,7 +666,7 @@ public static class ModelCapabilityRegistry
             return string.Empty;
         }
 
-        var slash = modelId.IndexOf('/');
+        var slash = modelId.LastIndexOf('/');
         return slash >= 0 && slash + 1 < modelId.Length ? modelId[(slash + 1)..].Trim() : modelId.Trim();
     }
 }

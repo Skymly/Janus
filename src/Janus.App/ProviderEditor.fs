@@ -2,6 +2,7 @@ module Janus.App.ProviderEditor
 
 open System
 open System.Collections.Generic
+open System.Globalization
 open System.IO
 open System.Text.Json
 open System.Text.RegularExpressions
@@ -140,6 +141,65 @@ let private positiveInt (value: string) =
     match Int32.TryParse value with
     | true, tokens when tokens > 0 -> Some tokens
     | _ -> None
+
+let hasUrlPlaceholder (value: string | null) =
+    Regex.IsMatch(clean value, "<[^>]+>")
+
+let formatHeadersText (headers: IReadOnlyDictionary<string, string> | null) =
+    match headers with
+    | Null -> ""
+    | NonNull map when map.Count = 0 -> ""
+    | NonNull map ->
+        map
+        |> Seq.map (fun kv -> sprintf "%s: %s" kv.Key kv.Value)
+        |> String.concat Environment.NewLine
+
+let parseHeadersText (raw: string | null) : Result<IReadOnlyDictionary<string, string> option, string> =
+    let text = clean raw
+    if text = "" then
+        Ok None
+    else
+        let lines = text.Split([| '\r'; '\n' |], StringSplitOptions.RemoveEmptyEntries)
+        let result = Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        let mutable err : string option = None
+        for line in lines do
+            if err.IsNone then
+                let trimmed = line.Trim()
+                if trimmed <> "" then
+                    let colon = trimmed.IndexOf(':')
+                    if colon <= 0 then
+                        err <- Some "自定义请求头格式无效：请每行填写「Header-Name: Value」。"
+                    else
+                        let name = trimmed.Substring(0, colon).Trim()
+                        let value = trimmed.Substring(colon + 1).Trim()
+                        if not (ProviderCatalog.IsValidHeaderName name) then
+                            err <- Some(sprintf "自定义请求头名称「%s」无效或受限。" name)
+                        elif not (ProviderCatalog.IsValidHeaderValue value) then
+                            err <- Some(sprintf "自定义请求头「%s」的值不能为空或包含控制字符。" name)
+                        else
+                            result[name] <- value
+        match err with
+        | Some message -> Error message
+        | None when result.Count = 0 -> Ok None
+        | None -> Ok(Some(result :> IReadOnlyDictionary<string, string>))
+
+let formatTimeoutSeconds (timeoutMs: Nullable<int>) =
+    if timeoutMs.HasValue && timeoutMs.Value > 0 then
+        let seconds = float timeoutMs.Value / 1000.0
+        seconds.ToString("0.###", CultureInfo.InvariantCulture)
+    else
+        ""
+
+let parseTimeoutSeconds (raw: string | null) : Result<Nullable<int>, string> =
+    let text = clean raw
+    if text = "" then
+        Ok(Nullable())
+    else
+        match Double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture) with
+        | true, seconds when Double.IsFinite seconds && seconds >= 1.0 && seconds <= 3600.0 ->
+            Ok(Nullable(int (Math.Round(seconds * 1000.0))))
+        | _ ->
+            Error "请求超时须为 1 至 3600 之间的正数（秒），留空使用默认值。"
 
 let private configuredContext (caps: ModelCapabilityOverrides | null) =
     match caps with
@@ -427,6 +487,7 @@ let showModelPicker
     (owner: Window)
     (baseUrl: string | null)
     (apiKey: string | null)
+    (headers: IReadOnlyDictionary<string, string> | null)
     (initialFetched: ProviderModel array)
     (configuredIds: string list)
     (presetModels: ProviderPresets.PresetModel list)
@@ -591,7 +652,7 @@ let showModelPicker
             statusLabel.Text <- "正在从供应商刷新模型列表…"
             task {
                 try
-                    let! result = ProviderModelDiscovery.ListAsync(baseUrl, apiKey, token)
+                    let! result = ProviderModelDiscovery.ListAsync(baseUrl, apiKey, headers, token)
                     if not token.IsCancellationRequested then
                         if result.Ok then
                             fetched <- result.Models |> Seq.toArray
@@ -795,6 +856,27 @@ let buildFormView
     apiKeyBox.IsEnabled <- if isBuiltIn then PilotKeyStore.CanSaveLocally else ProviderCredentialStore.CanSaveLocally
     let envBox = entry "密钥环境变量" "例如 COMPANY_API_KEY" originalEnv
     envBox.IsReadOnly <- isBuiltIn
+    let initialHeaders =
+        match originalOpt with
+        | Some provider -> formatHeadersText provider.Headers
+        | None -> ""
+    let headersBox =
+        TextBox(
+            Text = initialHeaders,
+            PlaceholderText = "每行一项，例如\nHTTP-Referer: https://example.com\nX-Title: Janus\nX-Custom-Auth: {env:CUSTOM_HEADER_TOKEN}",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 68.,
+            MaxHeight = 140.,
+            FontFamily = Theme.mono
+        )
+    headersBox.Classes.Add "field-input"
+    AutomationProperties.SetName(headersBox, "自定义请求头")
+    let initialTimeout =
+        match originalOpt with
+        | Some provider -> formatTimeoutSeconds provider.TimeoutMs
+        | None -> ""
+    let timeoutBox = entry "请求超时（秒）" "留空使用默认超时，例如 120" initialTimeout
 
     let keyState = hint ""
     let status = hint ""
@@ -1034,7 +1116,8 @@ let buildFormView
                 else "密钥使用 Windows DPAPI 加密保存于本机；本地回环服务可留空。"
 
     let definition (models: IReadOnlyDictionary<string, ProviderModel>) (defaultModel: string | null)
-                   (credentialId: string | null) (usageOptions: ProviderUsageOptions | null) =
+                   (credentialId: string | null) (usageOptions: ProviderUsageOptions | null)
+                   (headers: IReadOnlyDictionary<string, string> | null) (timeoutMs: Nullable<int>) =
         let keepStoredKey = sameEndpoint initialUrl urlBox.Text && clearKey.IsChecked <> Nullable true
         let envNames =
             match originalOpt with
@@ -1051,7 +1134,9 @@ let buildFormView
             Website = optional (clean websiteBox.Text),
             Notes = optional (clean notesBox.Text),
             LocalCredentialId = (if not (isNull credentialId) then credentialId elif keepStoredKey then originalCredential else null),
-            Usage = usageOptions
+            Usage = usageOptions,
+            Headers = headers,
+            TimeoutMs = timeoutMs
         )
 
     let connection () : (string | null) * (string | null) =
@@ -1066,12 +1151,20 @@ let buildFormView
                     | _ -> null
             pilot.BaseUrl, key
         | None ->
-            let draft = definition (Dictionary<string, ProviderModel>()) null null null
+            let draft = definition (Dictionary<string, ProviderModel>()) null null null null (Nullable())
             let key : string | null =
                 match optional (clean apiKeyBox.Text) with
                 | NonNull entered -> entered
                 | Null -> ChatClientFactory.ResolveProviderCredential(ProviderResolution.FromProcess(ProviderCatalog.Empty), draft, draft.BaseUrl)
             draft.BaseUrl, key
+
+    let resolvedCustomHeaders () : Result<IReadOnlyDictionary<string, string> | null, string> =
+        if isBuiltIn then Ok null
+        else
+            match parseHeadersText headersBox.Text with
+            | Error err -> Error err
+            | Ok None -> Ok null
+            | Ok (Some map) -> Ok(ProviderCatalog.ExpandHeaders(map, Func<string, string | null>(Environment.GetEnvironmentVariable)))
 
     let originalUsage = match originalOpt with Some provider -> provider.Usage | None -> null
     let usageEditor = ProviderUsageView.editorWithLayout token (fun () -> optional (clean urlBox.Text)) connection originalUsage true
@@ -1121,10 +1214,14 @@ let buildFormView
 
     let openPickerDialog () =
         let baseUrl, key = connection ()
+        let headers =
+            match resolvedCustomHeaders () with
+            | Ok h -> h
+            | Error _ -> null
         let configured = [ for row in rows -> clean row.Id.Text ] |> List.filter (fun s -> s <> "")
         let presetModels = activeVariant |> Option.map (fun v -> v.Models) |> Option.defaultValue []
         task {
-            let! selection = showModelPicker owner baseUrl key fetchedModels configured presetModels (clean idBox.Text)
+            let! selection = showModelPicker owner baseUrl key headers fetchedModels configured presetModels (clean idBox.Text)
             match selection with
             | Some (latest, chosen) when not token.IsCancellationRequested ->
                 applyPickerResults latest chosen
@@ -1134,29 +1231,33 @@ let buildFormView
     let runFetch (openDialogOnSuccess: bool) =
         if not busy then
             let baseUrl, key = connection ()
-            match endpoint baseUrl with
-            | None -> report true "请输入 HTTPS API 地址，或使用 HTTP 回环地址连接本机服务。"
-            | Some _ ->
-                setBusy true
-                report false "正在从供应商拉取完整模型列表…"
-                task {
-                    try
-                        let! result = ProviderModelDiscovery.ListAsync(baseUrl, key, token)
-                        if not token.IsCancellationRequested then
-                            if not result.Ok then
-                                report true result.Message
-                            else
-                                fetchedModels <- result.Models |> Seq.toArray
-                                discovered <- fetchedModels |> Array.map (fun m -> m.Id, m) |> Map.ofArray
-                                fetchBtn.Content <- sprintf "选择模型 (%d)" fetchedModels.Length
-                                refreshModelsBtn.IsVisible <- true
-                                report false result.Message
-                                if openDialogOnSuccess && fetchedModels.Length > 0 then
-                                    setBusy false
-                                    openPickerDialog ()
-                    finally
-                        if not token.IsCancellationRequested then setBusy false
-                } |> ignore
+            if hasUrlPlaceholder baseUrl then
+                report true "请先替换 API 地址中的占位符（如 <resource>、<account_id>、<project>）。"
+            else
+                match endpoint baseUrl, resolvedCustomHeaders () with
+                | None, _ -> report true "请输入 HTTPS API 地址，或使用 HTTP 回环地址连接本机服务。"
+                | _, Error headerErr -> report true headerErr
+                | Some _, Ok headers ->
+                    setBusy true
+                    report false "正在从供应商拉取完整模型列表…"
+                    task {
+                        try
+                            let! result = ProviderModelDiscovery.ListAsync(baseUrl, key, headers, token)
+                            if not token.IsCancellationRequested then
+                                if not result.Ok then
+                                    report true result.Message
+                                else
+                                    fetchedModels <- result.Models |> Seq.toArray
+                                    discovered <- fetchedModels |> Array.map (fun m -> m.Id, m) |> Map.ofArray
+                                    fetchBtn.Content <- sprintf "选择模型 (%d)" fetchedModels.Length
+                                    refreshModelsBtn.IsVisible <- true
+                                    report false result.Message
+                                    if openDialogOnSuccess && fetchedModels.Length > 0 then
+                                        setBusy false
+                                        openPickerDialog ()
+                        finally
+                            if not token.IsCancellationRequested then setBusy false
+                    } |> ignore
 
     fetchBtn.Click.Add(fun _ ->
         if fetchedModels.Length > 0 then openPickerDialog () else runFetch true)
@@ -1197,9 +1298,28 @@ let buildFormView
         updateKeyState ()
         usageEditor.Refresh ())
 
+    let currentKeyUrl () =
+        match activeVariant with
+        | Some v when not (String.IsNullOrWhiteSpace v.KeyUrl) -> Some v.KeyUrl
+        | _ ->
+            match pilotOpt with
+            | Some p when p.Id = "openai" -> Some "https://platform.openai.com/api-keys"
+            | Some p when p.Id = "deepseek" -> Some "https://platform.deepseek.com/api_keys"
+            | Some _ -> Some "https://opencode.ai/console"
+            | None -> None
+
+    let getKeyLink =
+        let b = button "获取 API Key ↗" (fun () ->
+            match currentKeyUrl () with
+            | Some linkUrl -> openLink owner linkUrl
+            | None -> ())
+        b.IsVisible <- (currentKeyUrl ()).IsSome
+        b
+
     // Helper bar at top: Preset bar + Version pills
     let presetBarHost = StackPanel(Spacing = 8.)
     let rec buildPresetBar () =
+        getKeyLink.IsVisible <- (currentKeyUrl ()).IsSome
         presetBarHost.Children.Clear()
         match presetOpt with
         | Some preset ->
@@ -1314,23 +1434,6 @@ let buildFormView
     buildPresetBar ()
 
     // Action buttons for connection & credentials
-    let getKeyLink =
-        let urlOpt =
-            match activeVariant with
-            | Some v when not (String.IsNullOrWhiteSpace v.KeyUrl) -> Some v.KeyUrl
-            | _ ->
-                match pilotOpt with
-                | Some p when p.Id = "openai" -> Some "https://platform.openai.com/api-keys"
-                | Some p when p.Id = "deepseek" -> Some "https://platform.deepseek.com/api_keys"
-                | Some _ -> Some "https://opencode.ai/console"
-                | None -> None
-        match urlOpt with
-        | Some linkUrl ->
-            let b = button "获取 API Key ↗" (fun () -> openLink owner linkUrl)
-            b.IsVisible <- true
-            b
-        | None -> Button(IsVisible = false)
-
     let verifyPilotBtn = button "验证当前凭证" (fun () ->
         match pilotOpt with
         | Some pilot when not busy ->
@@ -1481,15 +1584,19 @@ let buildFormView
             let issue =
                 if invalidId then Some "提供商 ID 须以字母或数字开头，最多 64 个字符，且请避开内置提供商 ID。"
                 elif originalOpt.IsNone && String.IsNullOrWhiteSpace nameBox.Text then Some "请输入显示名称。"
+                elif hasUrlPlaceholder urlBox.Text then Some "请先替换 API 地址中的占位符（如 <resource>、<account_id>、<project>）。"
                 elif not legacyAddress && (endpoint urlBox.Text).IsNone then Some "请输入 HTTPS API 地址，或使用 HTTP 回环地址连接本机服务。"
                 elif clean envBox.Text <> originalEnv && (envNames |> Array.exists (fun v -> not (Regex.IsMatch(v, "^[A-Za-z_][A-Za-z0-9_]*$")))) then
                     Some "环境变量名称可使用字母、数字和下划线，多个名称用逗号分隔。"
                 elif invalidModels then Some "请至少保留或添加一个模型，并填写不重复的模型 ID 与正整数上下文窗口。"
                 elif not (isNull key) && not (PilotKeyStore.IsValidKey key) then Some "密钥格式无效，请检查空格和特殊字符。"
                 else None
-            match issue, usageEditor.Read() with
-            | Some errMsg, _ | None, Error errMsg -> report true errMsg
-            | None, Ok usageDraft ->
+            match issue, parseHeadersText headersBox.Text, parseTimeoutSeconds timeoutBox.Text, usageEditor.Read() with
+            | Some errMsg, _, _, _
+            | None, Error errMsg, _, _
+            | None, Ok _, Error errMsg, _
+            | None, Ok _, Ok _, Error errMsg -> report true errMsg
+            | None, Ok parsedHeaders, Ok parsedTimeout, Ok usageDraft ->
                 let models = Dictionary<string, ProviderModel>(StringComparer.OrdinalIgnoreCase)
                 for row in rows do
                     let m = modelValue row
@@ -1514,7 +1621,7 @@ let buildFormView
                                 | Some uid -> ProviderUsageView.withCredential options uid
                                 | None -> options)
                             |> Option.toObj
-                        let draft = definition models chosenDefault (Option.toObj credentialId) usage
+                        let draft = definition models chosenDefault (Option.toObj credentialId) usage (Option.toObj parsedHeaders) parsedTimeout
                         try
                             ProviderCatalog.SaveProvider(draft, Option.toObj originalOpt, path)
                             let cleaned = forgetReplacedCredentials [ draft.LocalCredentialId; usageCredential draft.Usage ]
@@ -1567,6 +1674,8 @@ let buildFormView
         advancedLayout.Children.Add(field "官网链接（可选）" websiteBox)
         advancedLayout.Children.Add(field "提供商 ID" idBox)
         advancedLayout.Children.Add(field "密钥环境变量（可选，逗号分隔）" envBox)
+        advancedLayout.Children.Add(field "自定义请求头（可选，支持 {env:VAR} 展开）" headersBox)
+        advancedLayout.Children.Add(field "请求超时（可选，单位秒）" timeoutBox)
         advancedLayout.Children.Add usageEditor.Control
     let advancedExpander = Expander(Header = "高级选项", Content = advancedLayout, HorizontalAlignment = HorizontalAlignment.Stretch)
     advancedExpander.IsVisible <- not isBuiltIn

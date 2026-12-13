@@ -220,6 +220,32 @@ internal sealed class DefaultUserAgentPolicy(string userAgent) : PipelinePolicy
     }
 }
 
+internal sealed class CustomHeadersPolicy(IReadOnlyDictionary<string, string> headers) : PipelinePolicy
+{
+    public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        ProcessNext(message, pipeline, currentIndex);
+    }
+
+    public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        Apply(message);
+        await ProcessNextAsync(message, pipeline, currentIndex).ConfigureAwait(false);
+    }
+
+    private void Apply(PipelineMessage message)
+    {
+        foreach (var (name, value) in headers)
+        {
+            if (ProviderCatalog.IsValidHeaderName(name) && ProviderCatalog.IsValidHeaderValue(value))
+            {
+                message.Request.Headers.Set(name, value);
+            }
+        }
+    }
+}
+
 internal static class OpenCodeSession
 {
     public static string ForThread(string threadId)

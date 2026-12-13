@@ -38,15 +38,21 @@ let private summarizeModels (models: seq<string>) =
         if items.Length > 5 then sprintf "%d 个模型：%s …" items.Length preview
         else sprintf "%d 个模型：%s" items.Length preview
 
-let private presetBadgeForUrl (baseUrl: string | null) (fallbackName: string) =
+let private presetBadgeForProvider (providerId: string | null) (baseUrl: string | null) (fallbackName: string) =
     let url = match baseUrl with Null -> "" | NonNull s -> s
+    let pid = match providerId with Null -> "" | NonNull s -> s.Trim()
     let matched =
         ProviderPresets.all
         |> List.tryFind (fun p ->
-            p.Variants
-            |> List.exists (fun v ->
-                not (String.IsNullOrWhiteSpace v.BaseUrl)
-                && url.StartsWith(v.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
+            (pid <> ""
+             && (String.Equals(p.Id, pid, StringComparison.OrdinalIgnoreCase)
+                 || p.Variants |> List.exists (fun v -> String.Equals(v.SuggestedId, pid, StringComparison.OrdinalIgnoreCase))))
+            || (not (String.IsNullOrWhiteSpace url)
+                && p.Variants
+                   |> List.exists (fun v ->
+                       not (String.IsNullOrWhiteSpace v.BaseUrl)
+                       && not (v.BaseUrl.Contains('<'))
+                       && url.StartsWith(v.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))))
     match matched with
     | Some p -> p.BadgeText
     | None ->
@@ -74,7 +80,9 @@ let private withUsage (provider: ProviderDefinition) (usage: ProviderUsageOption
         Website = provider.Website,
         Notes = provider.Notes,
         LocalCredentialId = provider.LocalCredentialId,
-        Usage = usage
+        Usage = usage,
+        Headers = provider.Headers,
+        TimeoutMs = provider.TimeoutMs
     )
 
 type private CardConfig =
@@ -317,7 +325,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                 let badgeText =
                     match ProviderPresets.findByPilotId item.Pilot.Id with
                     | Some (preset, _) -> preset.BadgeText
-                    | None -> presetBadgeForUrl item.Pilot.BaseUrl item.Pilot.Name
+                    | None -> presetBadgeForProvider item.Pilot.Id item.Pilot.BaseUrl item.Pilot.Name
                 let state =
                     if item.ShadowedByCustomProvider then "由同 ID 的自定义连接接管"
                     elif item.HasSavedKey then "已保存本机密钥"
@@ -391,9 +399,10 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                     | NonNull notes when not (String.IsNullOrWhiteSpace notes) ->
                         sprintf "%s  ·  %s  ·  %s" connection modelSummary notes
                     | _ -> sprintf "%s  ·  %s" connection modelSummary
-                let badgeText = presetBadgeForUrl provider.BaseUrl name
+                let badgeText = presetBadgeForProvider provider.Id provider.BaseUrl name
                 let providerConn () : (string | null) * (string | null) =
                     provider.BaseUrl, ChatClientFactory.ResolveProviderCredential(loaded, provider, provider.BaseUrl)
+                let providerHeaders = ProviderCatalog.ExpandHeaders(provider.Headers, loaded.Env)
                 renderCard
                     { BadgeText = badgeText
                       Name = name
@@ -411,7 +420,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                           task {
                               let sw = Stopwatch.StartNew()
                               let _, key = providerConn ()
-                              let! res = ProviderModelDiscovery.ListAsync(provider.BaseUrl, key, token)
+                              let! res = ProviderModelDiscovery.ListAsync(provider.BaseUrl, key, providerHeaders, token)
                               sw.Stop()
                               if res.Ok then return true, sprintf "已连通：%d 个模型，耗时 %d ms" res.Models.Count sw.ElapsedMilliseconds
                               else return false, "✗ " + res.Message
@@ -446,7 +455,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
         Grid.SetColumn(title, 1)
         topHeader.Children.Add title
 
-        let searchBox = TextBox(Text = searchQuery, PlaceholderText = "搜索供应商预设，例如 opencode、kimi、智谱、siliconflow、openrouter…", MinHeight = 36.)
+        let searchBox = TextBox(Text = searchQuery, PlaceholderText = "搜索供应商预设，例如 anthropic、gemini、mistral、openrouter、cerebras、azure、ollama…", MinHeight = 36.)
         AutomationProperties.SetName(searchBox, "搜索供应商预设")
 
         let leftRail = StackPanel(Spacing = 4.)

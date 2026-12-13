@@ -792,6 +792,82 @@ public class ProviderCatalogTests
         Assert.True(JsonElement.DeepEquals(before.RootElement, after.RootElement));
     }
 
+    [Fact]
+    public void ParsesExpandsAndSavesOpenCodeHeadersTimeoutAndModelLimits()
+    {
+        const string json = """
+            {
+              "provider": {
+                "gateway": {
+                  "name": "Gateway",
+                  "options": {
+                    "baseURL": "https://gateway.example.test/v1",
+                    "apiKey": "{env:GW_KEY}",
+                    "timeout": 120000,
+                    "headers": {
+                      "HTTP-Referer": "https://janus.local",
+                      "X-Auth-Token": "{env:GW_HEADER_TOKEN}",
+                      "X-Missing": "{env:UNSET_TOKEN}",
+                      "Host": "evil.example"
+                    }
+                  },
+                  "models": {
+                    "claude-sonnet-4-6": {
+                      "name": "Claude Sonnet 4.6",
+                      "limit": { "context": 200000, "output": 64000 }
+                    }
+                  }
+                }
+              },
+              "model": "gateway/claude-sonnet-4-6"
+            }
+            """;
+
+        var catalog = ProviderCatalog.Parse(json);
+        var provider = catalog.Providers["gateway"];
+        Assert.Equal(120_000, provider.TimeoutMs);
+        Assert.NotNull(provider.Headers);
+        Assert.Equal("https://janus.local", provider.Headers!["HTTP-Referer"]);
+        Assert.Equal("{env:GW_HEADER_TOKEN}", provider.Headers["X-Auth-Token"]);
+        Assert.False(provider.Headers.ContainsKey("Host"));
+
+        var modelCaps = provider.Models["claude-sonnet-4-6"].Capabilities;
+        Assert.NotNull(modelCaps);
+        Assert.Equal(200_000, modelCaps!.DefaultContextWindowTokens);
+        Assert.Equal(64_000, modelCaps.MaxOutputTokens);
+
+        var env = new Dictionary<string, string?>
+        {
+            ["GW_KEY"] = "sk-gw",
+            ["GW_HEADER_TOKEN"] = "hdr-secret"
+        };
+        var settings = ChatClientFactory.Resolve(ProviderResolution.Isolated(env, catalog));
+        Assert.NotNull(settings);
+        Assert.Equal(120_000, settings!.TimeoutMs);
+        Assert.NotNull(settings.Headers);
+        Assert.Equal("https://janus.local", settings.Headers!["HTTP-Referer"]);
+        Assert.Equal("hdr-secret", settings.Headers["X-Auth-Token"]);
+        Assert.False(settings.Headers.ContainsKey("X-Missing"));
+        Assert.DoesNotContain("hdr-secret", settings.ToString());
+
+        using var file = new CatalogTestFile(json);
+        var loaded = ProviderCatalog.Load(file.Path).Providers["gateway"];
+        var updated = loaded with
+        {
+            TimeoutMs = 90_000,
+            Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["X-Title"] = "Janus"
+            }
+        };
+        ProviderCatalog.SaveProvider(updated, loaded, file.Path);
+
+        var reloaded = ProviderCatalog.Load(file.Path).Providers["gateway"];
+        Assert.Equal(90_000, reloaded.TimeoutMs);
+        Assert.Single(reloaded.Headers!);
+        Assert.Equal("Janus", reloaded.Headers!["X-Title"]);
+    }
+
     private sealed class CatalogTestFile : IDisposable
     {
         public CatalogTestFile(string? contents = null)
