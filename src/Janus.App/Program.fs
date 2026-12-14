@@ -43,7 +43,8 @@ type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) a
         base.MinWidth <- 640.
         base.MinHeight <- 560.
         base.ExtendClientAreaToDecorationsHint <- true
-        base.ExtendClientAreaTitleBarHeightHint <- 40.
+        base.ExtendClientAreaTitleBarHeightHint <- Theme.headerHeight
+        DesignStyles.integratedTitleBar this
         Design.Controls.bindResource this Window.FontFamilyProperty "JanusUiFont" |> ignore
         let railStatePath =
             match dataDirectory with

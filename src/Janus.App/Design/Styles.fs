@@ -3,6 +3,7 @@ namespace Janus.App
 open System
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Controls.Chrome
 open Avalonia.Controls.Presenters
 open Avalonia.Data
 open Avalonia.Input
@@ -12,6 +13,17 @@ open Avalonia.Media
 open Avalonia.Styling
 
 module DesignStyles =
+    let integratedTitleBar (window: Window) =
+        // Keep the native window title for the taskbar, but let the sidebar draw the brand.
+        match window.FindResource(typeof<WindowDrawnDecorations>) with
+        | :? ControlTheme as fluent ->
+            let theme = ControlTheme(typeof<WindowDrawnDecorations>, BasedOn = fluent)
+            let title = Style(fun x -> x.Nesting().Class(":has-titlebar").Template().OfType<Panel>().Name("PART_TitleTextPanel"))
+            title.Setters.Add(Setter(Visual.IsVisibleProperty, false))
+            theme.Children.Add(title)
+            window.WindowDecorationsTheme <- theme
+        | _ -> ()
+
     let private dyn (key: string) = DynamicResourceExtension(key) :> obj
 
     let private add (styles: Styles) (style: Style) = styles.Add(style)

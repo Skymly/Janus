@@ -6,6 +6,8 @@ open Avalonia.Controls
 open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
+open Avalonia.Input
+open Avalonia.Interactivity
 open Avalonia.Markup.Xaml.MarkupExtensions
 
 module Controls =
@@ -13,6 +15,19 @@ module Controls =
         AttrBuilder<'T>.CreateProperty(AutomationProperties.NameProperty, name, ValueNone)
 
     let inline iview (value: IView) = value
+
+    let windowDragRegion : IAttr<Border> =
+        Border.onPointerPressed (fun args ->
+            // FuncUI subscribes to both phases. Moving during tunneling steals the button's release.
+            if args.Route = RoutingStrategies.Bubble && not args.Handled && args.GetCurrentPoint(null).Properties.IsLeftButtonPressed then
+                match args.Source with
+                | :? Control as control ->
+                    match TopLevel.GetTopLevel control with
+                    | :? Window as window ->
+                        args.Handled <- true
+                        window.BeginMoveDrag(args)
+                    | _ -> ()
+                | _ -> ())
 
     let bindResource (control: Control) (property: AvaloniaProperty<'T>) (key: string) =
         control.ClearValue(property)

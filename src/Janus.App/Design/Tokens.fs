@@ -208,6 +208,8 @@ let RadiusComposer = 18.
 let RadiusFull = 999.
 
 let headerHeight = 40.
+// Fluent draws four Windows caption buttons (including fullscreen) plus the gap to app controls.
+let windowsCaptionInset = 188. + Space3
 let cardRadius = RadiusLg
 let controlRadius = RadiusMd
 let gap = Space2

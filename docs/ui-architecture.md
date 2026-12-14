@@ -43,8 +43,9 @@
   - `ExtendClientAreaToDecorationsHint = true`
   - `ExtendClientAreaTitleBarHeightHint = 40.`（Windows / Linux / macOS 统一安全高度）
 - 左侧栏顶部与主画布顶栏顶部共享同一 40px 标题栏高度带：
-  - 空白背景区域承载原生窗口拖拽（`IsHitTestVisible = true` 的透明拖动区），交互控件显式位于其上层；
-  - Windows 右上角预留 `138px` 系统最小化/最大化/关闭按钮安全内边距（`ExtendClientAreaChromeHints = PreferSystemChrome`）；macOS 左上角预留交通灯 `72px` 安全内边距。
+  - 主窗口保留任务栏标题，隐藏 Fluent 窗口装饰中的重复标题文字。左侧栏负责显示 Janus 品牌。
+  - 顶栏只在鼠标按下事件冒泡且子控件未处理时启动窗口拖动，保证按钮和标题编辑框优先响应。
+  - Windows 下靠右的顶栏（主画布、工作台或窄窗独占的侧栏）使用 `Theme.windowsCaptionInset` 预留 200 个逻辑像素，容纳全屏、最小化、最大化、关闭和间隔。macOS 左上角保留 72 个逻辑像素的交通灯安全区。
 - 默认窗口尺寸：`1360 × 840`，最小尺寸：`640 × 560`。
 
 ### 2.2 四区空间布局图

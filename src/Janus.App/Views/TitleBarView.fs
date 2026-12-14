@@ -12,15 +12,6 @@ open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
 
-let private beginWindowDrag (args: PointerPressedEventArgs) =
-    if not args.Handled && args.GetCurrentPoint(null).Properties.IsLeftButtonPressed then
-        match args.Source with
-        | :? Control as control ->
-            match TopLevel.GetTopLevel control with
-            | :? Window as window -> window.BeginMoveDrag(args)
-            | _ -> ()
-        | _ -> ()
-
 let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (changeCount: int) =
     let headerInfo = Chrome.header selected
     let displayTitle = Strings.displayThreadTitle headerInfo.Title
@@ -274,7 +265,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
             |> iview
 
     let winRightSafe =
-        if OperatingSystem.IsWindows() && not model.Chrome.WorkspaceOpen then 152. else 12.
+        if OperatingSystem.IsWindows() && not model.Chrome.WorkspaceOpen then Theme.windowsCaptionInset else Theme.Space3
     let macLeftSafe =
         if OperatingSystem.IsMacOS() && not railVisible then 72. else 12.
 
@@ -326,7 +317,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                   Border.background p.CanvasBg
                   Border.height Theme.headerHeight
                   Border.padding (Thickness(macLeftSafe, 4., winRightSafe, 4.))
-                  Border.onPointerPressed beginWindowDrag
+                  windowDragRegion
                   Border.child (
                       DockPanel.create [
                           DockPanel.children (

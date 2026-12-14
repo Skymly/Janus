@@ -17,15 +17,6 @@ open Janus.App.ShellServices
 open Janus.App.SidebarRowsView
 open Janus.App.SidebarOptionsView
 
-let private beginWindowDrag (args: PointerPressedEventArgs) =
-    if not args.Handled && args.GetCurrentPoint(null).Properties.IsLeftButtonPressed then
-        match args.Source with
-        | :? Control as control ->
-            match TopLevel.GetTopLevel control with
-            | :? Window as window -> window.BeginMoveDrag(args)
-            | _ -> ()
-        | _ -> ()
-
 let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
     let hasFilterOrArchive = hasRailFilter model || model.RailUi.ShowArchived
     let workspaces = workspaceChoicesFor session model
@@ -139,6 +130,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
         |> iview
 
     let macLeftInset = if OperatingSystem.IsMacOS() then 72. else 10.
+    let rightInset = if OperatingSystem.IsWindows() && model.Chrome.CompactRailOpen then Theme.windowsCaptionInset else 10.
 
     Border.create [
         Border.background p.SidebarBg
@@ -153,9 +145,9 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                             Border.create [
                                 Border.height Theme.headerHeight
                                 Border.margin (Thickness(-10., 0., -10., 0.))
-                                Border.padding (Thickness(macLeftInset, 0., 10., 0.))
+                                Border.padding (Thickness(macLeftInset, 0., rightInset, 0.))
                                 Border.background Brushes.Transparent
-                                Border.onPointerPressed beginWindowDrag
+                                windowDragRegion
                                 Border.child (
                                     DockPanel.create [
                                         DockPanel.children [

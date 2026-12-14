@@ -6,18 +6,8 @@ open Avalonia.Controls
 open Avalonia.Controls.Primitives
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
-open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
-
-let private beginWindowDrag (args: PointerPressedEventArgs) =
-    if not args.Handled && args.GetCurrentPoint(null).Properties.IsLeftButtonPressed then
-        match args.Source with
-        | :? Control as control ->
-            match TopLevel.GetTopLevel control with
-            | :? Window as window -> window.BeginMoveDrag(args)
-            | _ -> ()
-        | _ -> ()
 
 let toggleIcon = Icons.viewSized 16. Icons.pane
 
@@ -28,7 +18,7 @@ let private glyph = function
     | Chrome.Browser -> Icons.globe
 
 let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active changeCount select collapse (details: unit -> IView list) =
-    let winRightSafe = if OperatingSystem.IsWindows() then 152. else 10.
+    let winRightSafe = if OperatingSystem.IsWindows() then Theme.windowsCaptionInset else 10.
     Grid.create [
         Grid.background p.SidebarBg
         Grid.rowDefinitions "Auto,Auto,*"
@@ -38,7 +28,7 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                 Border.borderBrush p.BorderHairline
                 Border.borderThickness (Thickness(0., 0., 0., 1.))
                 Border.padding (Thickness(10., 4., winRightSafe, 4.))
-                Border.onPointerPressed beginWindowDrag
+                Design.Controls.windowDragRegion
                 Border.child (DockPanel.create [
                     DockPanel.children [
                         Button.create [

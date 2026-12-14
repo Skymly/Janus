@@ -6,10 +6,12 @@ open Avalonia.Automation
 open Avalonia.Controls
 open Avalonia.FuncUI.Types
 open Avalonia.FuncUI.VirtualDom
+open Avalonia.Headless
 open Avalonia.Input
 open Avalonia.Interactivity
 open Avalonia.Layout
 open Avalonia.LogicalTree
+open Avalonia.Styling
 open Avalonia.Themes.Fluent
 open Avalonia.Threading
 open Avalonia.VisualTree
@@ -143,6 +145,77 @@ let keyboardRoutingCoversPanesBottomAndOverlayPriority () =
         let settings = { palette with Overlay.SettingsOpen = true }
         Assert.Equal(Some CloseSettings, ShellKeyboard.route settings Key.Escape KeyModifiers.None)
         Assert.Equal(None, ShellKeyboard.route settings Key.K KeyModifiers.Control)
+    }
+
+[<Fact>]
+let integratedTitleBarReservesCaptionSpaceAndRoutesPaneButtonClicks () =
+    task {
+        use harness = new Harness("janus-title-bar-", ScriptedTurnEngine())
+        harness.Host.CreateThread("Thread", "", "cowork") |> ignore
+        onUiThread (fun () ->
+            let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
+            try
+                window.Styles.Add(FluentTheme())
+                Theme.applyResourceValues window.Resources Theme.Dark
+                DesignStyles.register window.Styles
+                // Our headless test host has no global animation clock.
+                let noTransitions = Style(fun x -> x.OfType<Button>())
+                noTransitions.Setters.Add(Setter(Button.TransitionsProperty, Animation.Transitions()))
+                window.Styles.Add(noTransitions)
+                window.Show()
+                window.UpdateLayout()
+                let button name =
+                    descendantsOfType<Button> window
+                    |> List.find (fun b -> AutomationProperties.GetName b = name)
+                // The headless platform has no managed caption overlay or global input manager.
+                // Route both phases through the hit control, including the outer drag region.
+                use pointer = new Pointer(1, PointerType.Mouse, true)
+                let press point =
+                    window.UpdateLayout()
+                    window.MouseMove(point)
+                    let hit = Assert.IsAssignableFrom<Control>(window.InputHitTest(point))
+                    let down = PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed)
+                    let args = PointerPressedEventArgs(hit, pointer, window, point, 0UL, down, KeyModifiers.None)
+                    hit.RaiseEvent(args)
+                    Assert.True(args.Handled)
+                    hit
+                let click name =
+                    let target = button name
+                    let center = target.TranslatePoint(Point(target.Bounds.Width / 2., target.Bounds.Height / 2.), window).Value
+                    let hit = press center
+                    Assert.True(target.IsPressed, name)
+                    let up = PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased)
+                    hit.RaiseEvent(PointerReleasedEventArgs(hit, pointer, window, center, 1UL, up, KeyModifiers.None, MouseButton.Left))
+                    window.UpdateLayout()
+                let checkCaptionSpace name =
+                    if OperatingSystem.IsWindows() then
+                        let target = button name
+                        let edge = target.TranslatePoint(Point(target.Bounds.Width, 0.), window).Value.X
+                        // Fluent displays fullscreen, minimize, maximize and close on Windows.
+                        Assert.True(window.Bounds.Width - edge >= 188., name)
+                checkCaptionSpace "工作台"
+                // The gap just before the toggle is still draggable.
+                let toggle = button "对话侧栏"
+                press (toggle.TranslatePoint(Point(-4., toggle.Bounds.Height / 2.), window).Value) |> ignore
+                Assert.True((button "新对话").IsEffectivelyVisible)
+                click "对话侧栏"
+                Assert.False((button "新对话").IsEffectivelyVisible)
+                click "对话侧栏"
+                Assert.True((button "新对话").IsEffectivelyVisible)
+                click "工作台"
+                Assert.True((button "收起工作台").IsEffectivelyVisible)
+                checkCaptionSpace "收起工作台"
+                click "收起工作台"
+                Assert.False((button "收起工作台").IsEffectivelyVisible)
+                window.Width <- window.MinWidth
+                window.MouseMove(Point())
+                window.UpdateLayout()
+                Assert.False((button "新对话").IsEffectivelyVisible)
+                click "对话侧栏"
+                Assert.True((button "新对话").IsEffectivelyVisible)
+                checkCaptionSpace "对话视图选项"
+            finally
+                window.Close())
     }
 
 [<Fact>]
