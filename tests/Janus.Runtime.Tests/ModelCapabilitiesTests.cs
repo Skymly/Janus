@@ -35,7 +35,7 @@ public class ModelCapabilitiesTests
         Assert.Equal([1_000_000], goFlash.ContextWindows.Select(w => w.Tokens).ToArray());
         Assert.Equal("1M", goFlash.ContextWindows[0].Label);
         Assert.Equal(384_000, goFlash.MaxOutputTokens);
-        Assert.Null(ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high", 1_000_000, true), goFlash).ThinkingLevel);
+        Assert.Equal("high", ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high", 1_000_000, true), goFlash).ThinkingLevel);
         Assert.False(goFlash.FastSupported);
 
         var hy3 = ModelCapabilityRegistry.Resolve("opencode-go", "hy3");
@@ -210,7 +210,7 @@ public class ModelCapabilitiesTests
         Assert.Equal("high", ChatClientFactory.ResolveCapabilities(resolution, "gpt-5.4-mini")?.DefaultThinkingLevel);
         Assert.Equal("high", ChatClientFactory.ResolveCapabilities(resolution, "openai/gpt-5.4-mini")?.DefaultThinkingLevel);
         Assert.Equal("low", ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/hy3")?.DefaultThinkingLevel);
-        Assert.Null(ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/deepseek-v4.1-flash")?.DefaultThinkingLevel);
+        Assert.Equal("none", ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/deepseek-v4.1-flash")?.DefaultThinkingLevel);
     }
 
     [Fact]
@@ -319,7 +319,7 @@ public class ModelCapabilitiesTests
             Assert.Contains(events, ev => ev is AgentMessageEvent m && m.Text == "final answer");
         }
 
-        // DeepSeek with RequiresReasoningReplay=true must omit reasoning_effort and service_tier
+        // DeepSeek effort is applied by the transport, never via generic ChatOptions.
         var deepseekCaps = ModelCapabilityRegistry.Resolve("opencode-go", "deepseek-v4.1-flash");
         var dsClient = new ReasoningCaptureChatClient();
         await using (var engine = new CodingLiteTurnEngine(dsClient))
@@ -379,7 +379,7 @@ public class ModelCapabilitiesTests
         // DeepSeek pilot must still pin thinking disabled and not inject reasoning_effort
         var goSettings = new ModelSettings("go-test", "deepseek-v4.1-flash", "https://opencode.ai/inference/go/openai/v1", "opencode-go") { IsPilot = true };
         var goCaps = ModelCapabilityRegistry.Resolve("opencode-go", "deepseek-v4.1-flash");
-        var goEff = ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high", 128_000, true), goCaps);
+        var goEff = ModelCapabilityRegistry.ResolveEffective(new ModelOptions(null, 128_000, true), goCaps);
         var goClient = ChatClientFactory.CreateChatClient(goSettings, "t1", goEff, http);
         await goClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
 
@@ -522,7 +522,82 @@ public class ModelCapabilitiesTests
         }
     }
 
-    private sealed class RecordingHandler : HttpMessageHandler
+    [Theory]
+    [InlineData(false, "deepseek", "deepseek-flash", "low")]
+    [InlineData(true, "opencode-go", "deepseek-v4.1-flash", "max")]
+    [InlineData(true, "deepseek", "deepseek-flash", "high")]
+    public async Task ThinkingReplaysToolCalls(bool stream, string provider, string model, string level)
+    {
+        const string events = """
+            data: {"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"one"}}]}
+
+            data: {"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"two","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"test","arguments":"{}"}}]}}]}
+
+            data: {"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """;
+        const string response = """
+            {"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"onetwo","tool_calls":[{"id":"call_1","type":"function","function":{"name":"test","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+            """;
+        var handler = new RecordingHandler(stream ? events : response, stream);
+        using var http = PilotTransport.CreateClient(handler);
+        var url = ProviderPilots.All.Single(p => p.Id == provider).BaseUrl;
+        var settings = new ModelSettings("test", model, url, provider) { IsPilot = true };
+        var caps = ModelCapabilityRegistry.Resolve(provider, model, null, url);
+        Assert.Equal(["none", "low", "high", "max"], caps.ThinkingLevels);
+        var effective = ModelCapabilityRegistry.ResolveEffective(new ModelOptions(level), caps);
+        using var client = ChatClientFactory.CreateChatClient(settings, "t", effective, http);
+        List<ChatMessage> messages = [new(ChatRole.User, "hi")];
+        var result = stream
+            ? await client.GetStreamingResponseAsync(messages).ToChatResponseAsync()
+            : await client.GetResponseAsync(messages);
+        messages.AddRange(result.Messages);
+        messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call_1", "ok")]));
+        await client.GetResponseAsync(messages);
+        var body = JsonNode.Parse(handler.Bodies.Last())!;
+        Assert.Equal("enabled", body["thinking"]!["type"]!.GetValue<string>());
+        Assert.Equal(level, body["reasoning_effort"]!.GetValue<string>());
+        Assert.Equal("onetwo", body["messages"]![1]!["reasoning_content"]?.GetValue<string>());
+        Assert.Null(body["messages"]![0]!["reasoning_content"]);
+    }
+
+    [Fact]
+    public async Task ThinkingReplaysPlainReplyOnlyWhenItRemainsInContext()
+    {
+        const string response = """
+            {"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"private","content":"partial"},"finish_reason":"stop"}]}
+            """;
+        var handler = new RecordingHandler(response);
+        using var http = new HttpClient(handler);
+        var settings = new ModelSettings("test", "deepseek-v4.1-flash", "https://api.deepseek.com/v1", "custom");
+        var caps = ModelCapabilityRegistry.Resolve(settings.ProviderId, settings.Model, null, settings.BaseUrl);
+        var effective = ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), caps);
+        using var client = ChatClientFactory.CreateChatClient(settings, "t", effective, http);
+        List<ChatMessage> messages = [new(ChatRole.User, "hi")];
+        messages.AddRange((await client.GetResponseAsync(messages)).Messages);
+        messages.Add(new ChatMessage(ChatRole.User, "continue"));
+        await client.GetResponseAsync(messages);
+        Assert.Equal("private", JsonNode.Parse(handler.Bodies.Last())!["messages"]![1]!["reasoning_content"]?.GetValue<string>());
+        messages[1] = new ChatMessage(ChatRole.Assistant, "summary");
+        await client.GetResponseAsync(messages);
+        Assert.Null(JsonNode.Parse(handler.Bodies.Last())!["messages"]![1]!["reasoning_content"]);
+    }
+
+    [Fact]
+    public void DeepSeekReplayRequiresAKnownEndpointAndSupportsConfiguredDefaults()
+    {
+        var configured = new ModelCapabilityOverrides(ThinkingLevels: ["medium"], DefaultThinkingLevel: "max");
+        var direct = ModelCapabilityRegistry.Resolve("custom", "deepseek-v4.1-flash", configured, "https://api.deepseek.com/v1");
+        Assert.Equal("max", ModelCapabilityRegistry.ResolveEffective(null, direct).ThinkingLevel);
+        Assert.Equal("none", ModelCapabilityRegistry.ResolveEffective(new ModelOptions("none"), direct).ThinkingLevel);
+        var proxy = ModelCapabilityRegistry.Resolve("deepseek", "deepseek-v4.1-flash", configured, "https://example.com/v1");
+        Assert.Empty(proxy.ThinkingLevels);
+        Assert.Null(ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), proxy).ThinkingLevel);
+    }
+
+    private sealed class RecordingHandler(string? first = null, bool stream = false) : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
         public List<Dictionary<string, string>> Headers { get; } = [];
@@ -532,6 +607,12 @@ public class ModelCapabilitiesTests
             var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
             Bodies.Add(body);
             Headers.Add(request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase));
+            if (Bodies.Count == 1 && first is not null)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(first, Encoding.UTF8, stream ? "text/event-stream" : "application/json")
+                };
+
             const string payload = """
                 {
                   "id": "chatcmpl-test",

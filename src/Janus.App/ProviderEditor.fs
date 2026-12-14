@@ -432,7 +432,7 @@ type private ModelRow =
       Original: ProviderModel option
       mutable ThinkingLevels: string array
       mutable RequestedThinking: string option
-      mutable RequiresReplay: bool
+      mutable FixedLevels: string array option
       mutable Capabilities: ModelCapabilityOverrides | null }
 
 let private modelGrid () =
@@ -735,8 +735,12 @@ let private attachReasoningFlyout (row: ModelRow) (onChanged: unit -> unit) =
         syncing <- true
         checkPanel.Children.Clear()
         let active = HashSet<string>(row.ThinkingLevels, StringComparer.OrdinalIgnoreCase)
-        for level in canonicalThinkingLevels do
+        let levels = defaultArg row.FixedLevels row.ThinkingLevels
+        for level in defaultArg row.FixedLevels canonicalThinkingLevels do
             let cb = CheckBox(Content = level, IsChecked = Nullable(active.Contains level))
+            if row.FixedLevels.IsSome then
+                cb.IsChecked <- Nullable true
+                cb.IsEnabled <- false
             cb.IsCheckedChanged.Add(fun _ ->
                 if not syncing then
                     let next =
@@ -752,7 +756,7 @@ let private attachReasoningFlyout (row: ModelRow) (onChanged: unit -> unit) =
                     onChanged ())
             checkPanel.Children.Add cb
 
-        setThinkingChoices defaultCombo row.ThinkingLevels null row.RequestedThinking
+        setThinkingChoices defaultCombo levels null row.RequestedThinking
         syncing <- false
 
     defaultCombo.SelectionChanged.Add(fun _ ->
@@ -933,18 +937,20 @@ let buildFormView
         let modelId = clean row.Id.Text
         let baseUrl = optional (clean urlBox.Text)
         let wire = ModelCapabilityRegistry.Resolve(clean idBox.Text, modelId, null, baseUrl)
-        row.RequiresReplay <- wire.RequiresReasoningReplay
-        row.ThinkingButton.IsEnabled <- not wire.RequiresReasoningReplay
+        let blocked = wire.RequiresReasoningReplay && not wire.SupportsThinkingReplay
+        row.FixedLevels <- if wire.SupportsThinkingReplay then Some wire.ThinkingLevels else None
+        row.ThinkingButton.IsEnabled <- not blocked
         let effectiveLevels =
-            if wire.RequiresReasoningReplay then [||]
+            if blocked then [||]
+            elif wire.SupportsThinkingReplay then wire.ThinkingLevels
             elif row.ThinkingLevels.Length > 0 then row.ThinkingLevels
             elif wire.ThinkingWire = ThinkingWireKind.MiniMaxThinking then wire.ThinkingLevels
             else [||]
         let effectiveDefault =
-            if wire.RequiresReasoningReplay then None
+            if blocked then None
             else row.RequestedThinking |> Option.orElse (Option.ofObj wire.DefaultThinkingLevel)
-        row.ThinkingButton.Content <- formatReasoningLevelsLabel effectiveLevels row.RequestedThinking wire.RequiresReasoningReplay
-        if wire.RequiresReasoningReplay then
+        row.ThinkingButton.Content <- formatReasoningLevelsLabel effectiveLevels row.RequestedThinking blocked
+        if blocked then
             ToolTip.SetTip(row.ThinkingButton, "该模型需要多轮思考回传，不支持手动配置思考等级。")
         elif wire.ThinkingWire = ThinkingWireKind.MiniMaxThinking then
             ToolTip.SetTip(row.ThinkingButton, "MiniMax 直连模型：none 表示关闭，high 表示自适应思考。")
@@ -996,7 +1002,7 @@ let buildFormView
               Original = model
               ThinkingLevels = configuredThinking capabilities
               RequestedThinking = configuredDefault capabilities |> Option.ofObj
-              RequiresReplay = false
+              FixedLevels = None
               Capabilities = capabilities }
 
         attachReasoningFlyout row (fun () -> refreshRowThinking row)

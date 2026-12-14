@@ -119,7 +119,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                         |> Option.defaultValue "默认"
                     let subItems =
                         [ MenuItem.create [
-                              MenuItem.header "跟随模型默认"
+                              MenuItem.header (if thread.ThinkingLevel.IsNone then "✓ 跟随模型默认" else "跟随模型默认")
                               MenuItem.isEnabled thread.ThinkingLevel.IsSome
                               MenuItem.onClick (
                                   (fun _ -> dispatch (ResetThinkingLevel thread.Id)),
@@ -127,7 +127,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                           ] |> iview
                           for level in levels do
                               MenuItem.create [
-                                  MenuItem.header (ComposerBar.thinkingLevelLabel level)
+                                  MenuItem.header ((if thread.ThinkingLevel = Some level then "✓ " else "") + ComposerBar.thinkingLevelLabel level)
                                   MenuItem.isEnabled (thread.ThinkingLevel <> Some level)
                                   MenuItem.onClick (
                                       (fun _ -> dispatch (SetThinkingLevel(thread.Id, level))),
@@ -180,8 +180,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
 
             let capabilityItems = thinkingMenuItem @ contextMenuItem @ fastMenuItem
             let allMenuItems =
-                modelMenuItems
-                @ (if capabilityItems.IsEmpty then [] else (Separator.create [] |> iview) :: capabilityItems)
+                (if capabilityItems.IsEmpty then [] else capabilityItems @ [ Separator.create [] |> iview ])
+                @ modelMenuItems
                 @ [ Separator.create [] |> iview
                     MenuItem.create [
                         MenuItem.header "管理提供商…"

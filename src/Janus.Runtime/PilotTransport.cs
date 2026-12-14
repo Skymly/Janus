@@ -172,7 +172,7 @@ internal static class PilotTransport
                 return;
             }
 
-            root["thinking"] = new JsonObject
+            root["thinking"] ??= new JsonObject
             {
                 ["type"] = "disabled"
             };
@@ -265,16 +265,20 @@ internal static class OpenCodeSession
 
 internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string? serviceTier, string? thinkingType) : PipelinePolicy
 {
+    private readonly DeepSeekReplay? _replay = thinkingType == "enabled" ? new() : null;
+
     public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
     {
         Apply(message);
         ProcessNext(message, pipeline, currentIndex);
+        _replay?.Observe(message);
     }
 
     public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
     {
         await ApplyAsync(message).ConfigureAwait(false);
         await ProcessNextAsync(message, pipeline, currentIndex).ConfigureAwait(false);
+        _replay?.Observe(message);
     }
 
     private void Apply(PipelineMessage message)
@@ -322,6 +326,7 @@ internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string?
             return null;
         }
 
+        _replay?.Restore(root);
         var changed = false;
         if (!string.IsNullOrWhiteSpace(reasoningEffort))
         {

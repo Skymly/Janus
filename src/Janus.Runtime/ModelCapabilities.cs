@@ -28,7 +28,10 @@ public sealed record ModelCapabilities(
     bool FastSupported,
     FastWireKind FastWire,
     string? FastModelId,
-    string? FastHint);
+    string? FastHint)
+{
+    public bool SupportsThinkingReplay => ThinkingWire == ThinkingWireKind.DeepSeekThinking && ThinkingLevels.Length > 0;
+}
 
 public sealed record ModelCapabilityOverrides(
     string[]? ThinkingLevels = null,
@@ -121,7 +124,25 @@ public static class ModelCapabilityRegistry
         var bare = BareModelId(modelId);
         var isDirectMiniMaxEndpoint = IsDirectMiniMaxEndpoint(baseUrl);
         var baseline = MatchPreset(bare, IsDirectMiniMaxM3(modelId, baseUrl), isDirectMiniMaxEndpoint);
+        if (baseline.ThinkingWire == ThinkingWireKind.DeepSeekThinking
+            && IsReplayRoute(providerId, modelId, baseUrl))
+        {
+            baseline = baseline with { ThinkingLevels = ["none", "low", "high", "max"], DefaultThinkingLevel = "none" };
+        }
         return ApplyOverrides(baseline, overrides);
+    }
+
+    internal static bool IsReplayRoute(string? providerId, string model, string? baseUrl)
+    {
+        if (model.ToLowerInvariant() is not ("deepseek-flash" or "deepseek-v4.1-flash" or "deepseek-v4-flash" or "deepseek-v4-pro"))
+            return false;
+        if (baseUrl is null)
+            return providerId is "deepseek" or "opencode-go";
+        return Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort
+            && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+            && (uri.IdnHost, uri.AbsolutePath.TrimEnd('/')) is
+                ("api.deepseek.com", "" or "/v1") or ("opencode.ai", "/inference/go/openai/v1");
     }
 
     internal static bool IsDirectMiniMaxM3(string modelId, string? baseUrl) =>
@@ -528,7 +549,8 @@ public static class ModelCapabilityRegistry
         }
 
         var isNativeMiniMax = baseline.ThinkingWire == ThinkingWireKind.MiniMaxThinking;
-        var useBaselineThinking = isNativeMiniMax || overrides.ThinkingWire == ThinkingWireKind.MiniMaxThinking;
+        var useBaselineThinking = baseline.ThinkingWire == ThinkingWireKind.DeepSeekThinking
+            || isNativeMiniMax || overrides.ThinkingWire == ThinkingWireKind.MiniMaxThinking;
         var thinkingLevels = !useBaselineThinking && overrides.ThinkingLevels is { Length: > 0 } customLevels
             ? customLevels.Where(IsCanonicalThinkingLevel).Select(l => l.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
             : baseline.ThinkingLevels;
@@ -597,7 +619,7 @@ public static class ModelCapabilityRegistry
 
     private static string? ResolveThinking(string? requested, ModelCapabilities caps)
     {
-        if (caps.RequiresReasoningReplay || caps.ThinkingLevels.Length == 0)
+        if ((caps.RequiresReasoningReplay && !caps.SupportsThinkingReplay) || caps.ThinkingLevels.Length == 0)
         {
             return null;
         }

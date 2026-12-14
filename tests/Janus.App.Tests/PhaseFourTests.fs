@@ -143,6 +143,35 @@ let unifiedModelSelectorCombinesModelThinkingFastAndRemovesStaticContextBox () =
     }
 
 [<Fact>]
+let deepSeekPickerOffersSupportedLevelsAndResetsTheCurrentThread () =
+    task {
+        use harness = new Harness("janus-thinking-", ScriptedTurnEngine())
+        let initial, _ = init harness.Host harness.Workspace
+        let id = "opencode-go/deepseek-v4.1-flash"
+        let caps = ModelCapabilityRegistry.Resolve("opencode-go", "deepseek-v4.1-flash")
+        let desc = ModelDescriptor(id, "DeepSeek V4.1 Flash", "opencode-go", caps, IsDefault = true)
+        let model =
+            { initial with Catalog = { initial.Catalog with ModelCatalog = [ id ]; ModelDescriptors = [ desc ] } }
+        let thread = { makeThread "t1" "Model" harness.Workspace [] with ThinkingLevel = Some "high" }
+        onUiThread (fun () ->
+            let sent = ResizeArray<Msg>()
+            let _, _, _, buttons = ComposerSelectors.pickers model (Theme.palette Theme.Dark) sent.Add (Some thread)
+            let button = Assert.IsType<Button>(VirtualDom.create (Assert.Single buttons))
+            Assert.Equal("选择模型：DeepSeek V4.1 Flash · High", AutomationProperties.GetName button)
+            let menu = Assert.IsType<MenuFlyout>(button.Flyout)
+            let thinking = Assert.IsType<MenuItem>(menu.Items[0])
+            Assert.Equal("思考级别 · High", string thinking.Header)
+            let items = thinking.Items |> Seq.cast<MenuItem> |> Seq.toList
+            Assert.Equal<string list>([ "跟随模型默认"; "Off"; "Low"; "✓ High"; "Max" ], items |> List.map (fun item -> string item.Header))
+            Assert.False(items[3].IsEnabled)
+            items[4].RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent))
+            items[0].RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent))
+            match List.ofSeq sent with
+            | [ SetThinkingLevel("t1", "max"); ResetThinkingLevel "t1" ] -> ()
+            | _ -> failwith "Unexpected thinking selection")
+    }
+
+[<Fact>]
 let circularPrimaryCtaSwitchesBetweenSendStopAndSteerAndDispatchesCorrectMsgs () =
     task {
         use harness = new Harness("janus-phase4-cta-", ScriptedTurnEngine())

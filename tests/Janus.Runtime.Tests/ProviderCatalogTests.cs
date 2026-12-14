@@ -670,7 +670,7 @@ public class ProviderCatalogTests
     [Theory]
     [InlineData("openai/unknown", "low")]
     [InlineData("openai/gpt-5.4-mini", "xhigh")]
-    [InlineData("opencode-go/deepseek-v4.1-flash", "high")]
+    [InlineData("opencode-go/deepseek-v4.1-flash", "medium")]
     public void UnsupportedBuiltInThinkingDefaultDoesNotChangeFile(string modelId, string level)
     {
         const string originalJson = "{\"providers\":{\"custom\":{\"models\":{\"model\":\"Example\"}}}}";

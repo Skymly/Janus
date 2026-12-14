@@ -174,13 +174,20 @@ public static class ChatClientFactory
                     _ => null
                 }
                 : null;
+        var thinkingType = miniMaxThinking;
+        if (effectiveOptions is { ThinkingWire: ThinkingWireKind.DeepSeekThinking, ThinkingLevel: { } effort }
+            && ModelCapabilityRegistry.IsReplayRoute(settings.ProviderId, wireModel, options.Endpoint?.AbsoluteUri))
+        {
+            wireThinking = effort is "low" or "high" or "max" ? effort : null;
+            thinkingType = wireThinking is null ? "disabled" : "enabled";
+        }
         var wireTier = effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority }
             ? "priority"
             : null;
-        if (wireThinking is not null || wireTier is not null || miniMaxThinking is not null)
+        if (wireThinking is not null || wireTier is not null || thinkingType is not null)
         {
             options.AddPolicy(
-                new ModelRequestOptionsPolicy(wireThinking, wireTier, miniMaxThinking),
+                new ModelRequestOptionsPolicy(wireThinking, wireTier, thinkingType),
                 PipelinePosition.BeforeTransport);
         }
 

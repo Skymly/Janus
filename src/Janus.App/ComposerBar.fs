@@ -141,7 +141,7 @@ let modelControlState (thread: Thread) (descriptors: ModelDescriptor list) =
             |> List.tryFind (fun o -> o.Tokens = effective.ContextWindowTokens)
             |> Option.orElse (List.tryHead contextOptions)
         { ThinkingLevels =
-              if caps.RequiresReasoningReplay || caps.ThinkingWire = ThinkingWireKind.None then []
+              if (caps.RequiresReasoningReplay && not caps.SupportsThinkingReplay) || caps.ThinkingWire = ThinkingWireKind.None then []
               else Array.toList caps.ThinkingLevels
           EffectiveThinking = Option.ofObj effective.ThinkingLevel
           ContextOptions = contextOptions

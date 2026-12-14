@@ -316,7 +316,7 @@ public sealed record ProviderCatalog(
 
         level = NonEmpty(level)?.ToLowerInvariant();
         var capabilities = ModelCapabilityRegistry.Resolve(pilot.Id, modelId[(pilot.Id.Length + 1)..]);
-        if (level is not null && (capabilities.RequiresReasoningReplay || !capabilities.ThinkingLevels.Contains(level)))
+        if (level is not null && ((capabilities.RequiresReasoningReplay && !capabilities.SupportsThinkingReplay) || !capabilities.ThinkingLevels.Contains(level)))
         {
             throw new ArgumentException("The built-in model does not support this thinking level.", nameof(level));
         }
