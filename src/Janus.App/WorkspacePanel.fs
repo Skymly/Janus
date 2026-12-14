@@ -28,7 +28,7 @@ let private glyph = function
     | Chrome.Browser -> Icons.globe
 
 let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active changeCount select collapse (details: unit -> IView list) =
-    let winRightSafe = if OperatingSystem.IsWindows() then 138. else 10.
+    let winRightSafe = if OperatingSystem.IsWindows() then 152. else 10.
     Grid.create [
         Grid.background p.SidebarBg
         Grid.rowDefinitions "Auto,Auto,*"

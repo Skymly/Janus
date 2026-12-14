@@ -71,7 +71,7 @@ let createView () =
             memoRail session dispatch railKey (fun () ->
                 SidebarView.rail model p dispatch session)
         let changeCount =
-            selected |> Option.map (fun thread -> (Inspector.files session thread.Id).Length) |> Option.defaultValue 0
+            selected |> Option.map (fun thread -> Inspector.distinctFileCount session thread.Id) |> Option.defaultValue 0
         let inspector = WorkbenchView.view model p dispatch session selected changeCount
         let header = TitleBarView.view model p dispatch selected changeCount
         let bottomSlot = ConsoleView.bottomSlot model p dispatch selected
@@ -184,8 +184,10 @@ let subscriptions (model: Model) : Sub<Msg> =
     let hasActiveSelectedTurn =
         model.SelectedThreadId
         |> Option.bind model.Client.Snapshot.TryThread
-        |> Option.bind (fun thread -> thread.ActiveTurn)
-        |> Option.isSome
+        |> Option.map (fun thread ->
+            thread.ActiveTurn.IsSome
+            || (Inspector.subagents model.Client.Snapshot thread.Id |> List.exists (fun s -> s.Status = "Running")))
+        |> Option.defaultValue false
 
     [ [ "snapshot" ], snapshotSub
       [ "rail-clock" ], clockSub

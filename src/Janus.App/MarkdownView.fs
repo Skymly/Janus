@@ -254,7 +254,7 @@ let parseBlocks (markdown: string) : Block list =
         flushPara ()
         List.ofSeq blocks
 
-let private renderInline (p: Theme.Palette) (span: InlineSpan) : IView =
+let private renderInline (p: Theme.Palette) (baseSize: float) (span: InlineSpan) : IView =
     match span with
     | Text t ->
         Run.create [
@@ -276,30 +276,27 @@ let private renderInline (p: Theme.Palette) (span: InlineSpan) : IView =
     | Strike t ->
         Run.create [ Run.text t; Inline.textDecorations TextDecorations.Strikethrough ] |> iview
     | Code t ->
-        InlineUIContainer.create [
-            InlineUIContainer.child (Border.create [
-                Border.background p.InlineCodeBg
-                Border.padding (Thickness(4., 0.))
-                Border.cornerRadius 3.
-                Border.child (TextBlock.create [
-                    TextBlock.text t
-                    TextBlock.fontSize 13.
-                    TextBlock.fontFamily Theme.mono
-                    TextBlock.foreground p.Text
-                    TextBlock.textWrapping TextWrapping.Wrap
-                ])
-            ])
-        ] |> iview
+        Run.create [
+            Run.text t
+            TextElement.background p.InlineCodeBg
+            TextElement.fontFamily Theme.mono
+            TextElement.fontSize (max 11.5 (baseSize - 1.5))
+            TextElement.foreground p.Text
+        ]
+        |> iview
     | Link(label, url) ->
         match safeLink url with
         | None -> Run.create [ Run.text label ] |> iview
         | Some uri ->
             InlineUIContainer.create [
+                Inline.baselineAlignment BaselineAlignment.Center
                 InlineUIContainer.child (HyperlinkButton.create [
                     HyperlinkButton.content label
                     HyperlinkButton.navigateUri uri
+                    HyperlinkButton.fontSize baseSize
                     HyperlinkButton.padding 0.
                     HyperlinkButton.minHeight 0.
+                    HyperlinkButton.verticalAlignment VerticalAlignment.Center
                     HyperlinkButton.foreground p.Info
                     Control.tip uri.AbsoluteUri
                 ])
@@ -312,7 +309,7 @@ let private inlineTextBlock (p: Theme.Palette) (size: float) (weight: FontWeight
         SelectableTextBlock.foreground fg
         SelectableTextBlock.textWrapping TextWrapping.Wrap
         SelectableTextBlock.lineHeight (size * 1.56)
-        TextBlock.inlines (spans |> List.map (renderInline p))
+        TextBlock.inlines (spans |> List.map (renderInline p size))
     ]
     |> iview
 

@@ -28,16 +28,26 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         : this(dataDirectory, engine, providers, request => request.Remote is { } remote
             ? new McpHttpClient(request.Name, remote.Url, remote.Transport == "sse", request.Environment)
             : ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
-            request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace))
+            request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace),
+            harnessSettings: null)
+    {
+    }
+
+    public JanusHost(string dataDirectory, ITurnEngine engine, HarnessRuntimeSettings harnessSettings, Func<ProviderResolution>? providers = null)
+        : this(dataDirectory, engine, providers, request => request.Remote is { } remote
+            ? new McpHttpClient(request.Name, remote.Url, remote.Transport == "sse", request.Environment)
+            : ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
+            request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace),
+            harnessSettings)
     {
     }
 
     internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<string, string?, string, IMcpClient?> startMcp)
-        : this(dataDirectory, engine, providers, request => startMcp(request.Command, request.Arguments, request.Name))
+        : this(dataDirectory, engine, providers, request => startMcp(request.Command, request.Arguments, request.Name), harnessSettings: null)
     {
     }
 
-    internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<McpStartRequest, IMcpClient?> startMcp)
+    internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<McpStartRequest, IMcpClient?> startMcp, HarnessRuntimeSettings? harnessSettings = null)
     {
         _dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(dataDirectory);
@@ -72,7 +82,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 }
             }
         }
-        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate);
+        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate, harnessSettings);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);

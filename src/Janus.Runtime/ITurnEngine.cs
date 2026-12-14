@@ -32,6 +32,7 @@ public sealed record TurnRequest(
     public string? InitialTaskTitle { get; init; }
     public ISubagentOrchestrator? Subagents { get; init; }
     public int SubagentDepth { get; init; }
+    public IReadOnlyList<string>? AllowedWritePaths { get; init; }
 
     public IReadOnlyList<HistoryItem> Prior => History ?? [];
 

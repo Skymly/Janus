@@ -61,6 +61,7 @@ let rec update (msg: Msg) (model: Model) =
     | Rollback threadId -> ThreadActions.rollback threadId model
     | RollbackTwo threadId -> ThreadActions.rollbackTwo threadId model
     | Retry threadId -> ThreadActions.retry threadId model
+    | ContinueTurn threadId -> ThreadActions.continueTurn threadId model
     | Compact threadId -> ThreadActions.compact threadId model
     | ToggleRail -> ChromeActions.toggleRail model
     | ToggleWorkspace -> ChromeActions.toggleWorkspace model

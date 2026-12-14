@@ -205,7 +205,7 @@ let RadiusBubble = 16.
 let RadiusComposer = 18.
 let RadiusFull = 999.
 
-let headerHeight = 48.
+let headerHeight = 40.
 let cardRadius = RadiusLg
 let controlRadius = RadiusMd
 let gap = Space2

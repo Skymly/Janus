@@ -19,9 +19,17 @@ internal static class PilotTransport
         var inner = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
-            UseCookies = false
+            UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
+            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always
         };
-        return new HttpClient(new PilotTransformHandler(inner), disposeHandler: true);
+        return new HttpClient(new PilotTransformHandler(inner), disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
     }
 
     private static readonly Uri GoChatEndpoint = new(

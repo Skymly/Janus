@@ -106,27 +106,40 @@ let private describeToolBlock (surface: ItemSurface) (running: bool) =
     elif String.Equals(server, "subagent", StringComparison.OrdinalIgnoreCase)
          || lowerName.Contains("subagent")
          || lowerName.Contains("delegate") then
-        let role = tryJsonStringProperty surface.Kind [ "role"; "title"; "taskId" ]
-        match running, role with
-        | true, Some r -> "正在委派子任务 · " + clipText 32 r
-        | true, None -> "正在执行子任务…"
-        | false, Some r -> "已委派子任务 · " + clipText 32 r
-        | false, None -> "已委派子任务"
+        if lowerName = "spawnsubagents" then
+            if running then "正在并发派发子代理…" else "已并发派发子代理"
+        elif lowerName = "waitsubagents" then
+            if running then "正在等待子代理汇总…" else "已汇总子代理结果"
+        elif lowerName = "listsubagents" then
+            if running then "正在查看子代理状态…" else "已查看子代理状态"
+        elif lowerName = "cancelsubagent" then
+            if running then "正在停止子代理…" else "已停止子代理"
+        else
+            let role = tryJsonStringProperty surface.Kind [ "role"; "title"; "taskId" ]
+            match running, role with
+            | true, Some r -> "正在委派子任务 · " + clipText 32 r
+            | true, None -> "正在执行子任务…"
+            | false, Some r -> "已委派子任务 · " + clipText 32 r
+            | false, None -> "已委派子任务"
     else
         let label = clipText 40 surface.Title
         if running then "正在调用工具 · " + label
         else "已调用工具 · " + label
 
 let private combineFileStats (blocks: ItemView.Block list) : DiffView.DiffStats =
-    blocks
-    |> List.fold
+    let latestByPath = System.Collections.Generic.Dictionary<string, ItemView.Block>(StringComparer.OrdinalIgnoreCase)
+    for block in blocks do
+        if block.Surface.Role = FileEdit && block.Surface.Status <> "Declined" then
+            let key =
+                if String.IsNullOrWhiteSpace block.Surface.Path then block.Surface.Id
+                else block.Surface.Path.Trim().Replace('\\', '/')
+            latestByPath[key] <- block
+    latestByPath.Values
+    |> Seq.fold
         (fun (acc: DiffView.DiffStats) block ->
-            if block.Surface.Role = FileEdit then
-                let s = DiffView.stats block.Surface.Detail
-                { Added = acc.Added + s.Added
-                  Removed = acc.Removed + s.Removed }
-            else
-                acc)
+            let s = DiffView.stats block.Surface.Detail
+            { Added = acc.Added + s.Added
+              Removed = acc.Removed + s.Removed })
         { Added = 0; Removed = 0 }
 
 let beatSummary (blocks: ItemView.Block list) : string =
@@ -179,17 +192,29 @@ let beatSummary (blocks: ItemView.Block list) : string =
             let mutable tools = 0
             let mutable compacts = 0
             let mutable approvals = 0
+            let distinctFiles = System.Collections.Generic.List<string>()
+            let seenFileKeys = System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
             for b in many do
                 match b.Surface.Role with
                 | Thought -> thoughts <- thoughts + 1
                 | CommandLine -> commands <- commands + 1
-                | FileEdit -> files <- files + 1
+                | FileEdit ->
+                    files <- files + 1
+                    let rawPath =
+                        if String.IsNullOrWhiteSpace b.Surface.Path then b.Surface.Title
+                        else b.Surface.Path
+                    let key = rawPath.Trim().Replace('\\', '/')
+                    if seenFileKeys.Add key then
+                        distinctFiles.Add (rawPath.Trim())
                 | ToolUse -> tools <- tools + 1
                 | Compact -> compacts <- compacts + 1
                 | ApprovalView -> approvals <- approvals + 1
                 | _ -> ()
             if files = count then
-                sprintf "已修改 %d 个文件" files
+                if distinctFiles.Count = 1 then
+                    sprintf "修改了 %s（%d 次）" (clipText 44 distinctFiles[0]) count
+                else
+                    sprintf "已修改 %d 个文件" (max 1 distinctFiles.Count)
             elif commands = count then
                 sprintf "已运行 %d 条命令" commands
             elif tools = count then

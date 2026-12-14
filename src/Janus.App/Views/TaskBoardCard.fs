@@ -13,137 +13,45 @@ open Janus.Ahp
 open Janus.App.Design.Controls
 open Janus.App.ShellModel
 
-type Counts =
-    { Completed: int
-      InProgress: int
-      Pending: int
-      Blocked: int
-      Failed: int }
+type Counts = TaskBoard.Counts
+type TaskReadiness = TaskBoard.TaskReadiness
 
-let counts (steps: PlanStep list) : Counts =
-    steps
-    |> List.fold
-        (fun acc step ->
-            match step.Status with
-            | PlanStepStatus.Completed -> { acc with Completed = acc.Completed + 1 }
-            | PlanStepStatus.InProgress -> { acc with InProgress = acc.InProgress + 1 }
-            | PlanStepStatus.Blocked -> { acc with Blocked = acc.Blocked + 1 }
-            | PlanStepStatus.Failed -> { acc with Failed = acc.Failed + 1 }
-            | PlanStepStatus.Pending -> { acc with Pending = acc.Pending + 1 })
-        { Completed = 0; InProgress = 0; Pending = 0; Blocked = 0; Failed = 0 }
+let counts = TaskBoard.counts
+let summaryLine = TaskBoard.summaryLine
+let hasDependencies = TaskBoard.hasDependencies
+let readinessSummary = TaskBoard.readinessSummary
+let evaluateStep = TaskBoard.evaluateStep
+let readySteps = TaskBoard.readySteps
+let linkSubagents = TaskBoard.linkSubagents
+let subagentSummaryLine = TaskBoard.subagentSummaryLine
+let formatElapsed = TaskBoard.formatElapsed
+let formatTokens = TaskBoard.formatTokens
+let telemetrySummaryWithElapsed = TaskBoard.telemetrySummaryWithElapsed
+let telemetrySummary = TaskBoard.telemetrySummary
+let activeStepLabel = TaskBoard.activeStepLabel
+let pulseText = TaskBoard.pulseText
 
-let summaryLine (steps: PlanStep list) : string =
-    let c = counts steps
-    let parts =
-        [ if c.Completed > 0 || (c.InProgress = 0 && c.Pending = 0 && c.Blocked = 0 && c.Failed = 0) then
-              yield sprintf "%d 已完成" c.Completed
-          if c.InProgress > 0 then
-              yield sprintf "%d 进行中" c.InProgress
-          if c.Pending > 0 then
-              yield sprintf "%d 待处理" c.Pending
-          if c.Blocked > 0 then
-              yield sprintf "%d 阻塞" c.Blocked
-          if c.Failed > 0 then
-              yield sprintf "%d 失败" c.Failed ]
-    String.concat " · " parts
+let anchoredPlanId (session: Session) (thread: Thread) : string option =
+    match Inspector.latestPlan thread, Inspector.latestPlanId thread with
+    | Some plan, Some id ->
+        let hasUnfinished = plan.Steps |> List.exists (fun s -> s.Status <> PlanStepStatus.Completed)
+        let children = Inspector.subagents session thread.Id
+        if thread.ActiveTurn.IsSome || hasUnfinished || not children.IsEmpty then Some id
+        else None
+    | _ -> None
 
-let formatElapsed (elapsedMs: int64) : string =
-    let totalSeconds = max 0L (elapsedMs / 1000L)
-    if totalSeconds < 60L then
-        sprintf "%d 秒" totalSeconds
-    else
-        let minutes = totalSeconds / 60L
-        let seconds = totalSeconds % 60L
-        if seconds = 0L then sprintf "%d 分" minutes
-        else sprintf "%d 分 %d 秒" minutes seconds
-
-let formatTokens (tokens: int64) : string =
-    let value = max 0L tokens
-    if value >= 1_000_000L then sprintf "%.1fM" (float value / 1_000_000.)
-    elif value >= 1_000L then sprintf "%.1fK" (float value / 1_000.)
-    else string value
-
-let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int option) (elapsedMs: int64 option) : string option =
-    let latestTurn =
-        thread.ActiveTurn
-        |> Option.orElseWith (fun () -> thread.Turns |> List.tryLast)
-    let elapsedPart =
-        match thread.ActiveTurn, elapsedMs with
-        | Some _, Some ms when ms >= 1000L -> Some ("耗时 " + formatElapsed ms)
-        | _ -> None
-    let contextLabel =
-        contextWindowTokens
-        |> Option.filter (fun ctx -> ctx > 0)
-        |> Option.map (fun ctx -> formatTokens (int64 ctx) + " 上下文")
-    match latestTurn with
-    | None ->
-        let parts =
-            [ match contextLabel with Some c -> yield c | None -> ()
-              if String.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase) then
-                  yield "Shift+Tab 切换工作模式" ]
-        if parts.IsEmpty then None
-        else Some (String.concat " · " parts)
-    | Some turn ->
-        let turnCount = thread.Turns.Length
-        match turn.Usage with
-        | None ->
-            let stepCount = Inspector.traceCount thread
-            let parts =
-                [ yield (if stepCount > 0 then sprintf "%d 轮 · %d 步" turnCount stepCount else sprintf "%d 轮" turnCount)
-                  match elapsedPart with Some e -> yield e | None -> ()
-                  match contextLabel with Some c -> yield c | None -> () ]
-            if parts.IsEmpty then None
-            else Some (String.concat " · " parts)
-        | Some usage ->
-            let totalTok = usage.InputTokens + usage.OutputTokens
-            let parts =
-                [ yield sprintf "%d 轮 %d 步" turnCount (max 1 usage.Iterations)
-                  match elapsedPart with Some e -> yield e | None -> ()
-                  if totalTok > 0L then
-                      yield formatTokens totalTok + " tok"
-                  if usage.InputTokens > 0L && usage.CachedInputTokens > 0L then
-                      let hitPct = min 100 (int (usage.CachedInputTokens * 100L / usage.InputTokens))
-                      if hitPct > 0 then
-                          yield sprintf "缓存命中 %d%%" hitPct
-                  match contextWindowTokens with
-                  | Some ctx when ctx > 0 && usage.ContextTokens > 0L ->
-                      let pct = min 100 (int (usage.ContextTokens * 100L / int64 ctx))
-                      yield sprintf "上下文 %d%%" pct
-                  | Some ctx when ctx > 0 ->
-                      yield formatTokens (int64 ctx) + " 上下文"
-                  | _ -> () ]
-            if parts.IsEmpty then None
-            else Some (String.concat " · " parts)
-
-let telemetrySummary (thread: Thread) (contextWindowTokens: int option) : string option =
-    telemetrySummaryWithElapsed thread contextWindowTokens None
-
-let activeStepLabel (steps: PlanStep list) : string option =
-    steps
-    |> List.tryFind (fun step -> step.Status = PlanStepStatus.InProgress)
-    |> Option.map (fun step -> step.Label)
-
-let pulseText (activeSteps: PlanStep list) (elapsedMs: int64 option) : string =
-    let prefix =
-        match activeStepLabel activeSteps with
-        | Some label ->
-            let clipped = if label.Length > 36 then label.Substring(0, 36) + "…" else label
-            "正在推进：" + clipped
-        | None -> "深度执行中"
-    match elapsedMs with
-    | Some ms when ms >= 1000L -> sprintf "%s，用时 %s…" prefix (formatElapsed ms)
-    | _ -> prefix + "…"
+let private dot (size: float) (fill: IBrush) =
+    Ellipse.create [
+        Ellipse.width size
+        Ellipse.height size
+        Ellipse.fill fill
+        Ellipse.verticalAlignment VerticalAlignment.Center
+        Ellipse.horizontalAlignment HorizontalAlignment.Center
+    ] |> iview
 
 let private statusDot (p: Theme.Palette) (status: PlanStepStatus) =
     match status with
-    | PlanStepStatus.Completed ->
-        Ellipse.create [
-            Ellipse.width 7.
-            Ellipse.height 7.
-            Ellipse.fill p.Success
-            Ellipse.verticalAlignment VerticalAlignment.Center
-            Ellipse.horizontalAlignment HorizontalAlignment.Center
-        ] |> iview
+    | PlanStepStatus.Completed -> dot 7. p.Success
     | PlanStepStatus.InProgress ->
         Ellipse.create [
             Ellipse.width 9.
@@ -154,83 +62,21 @@ let private statusDot (p: Theme.Palette) (status: PlanStepStatus) =
             Ellipse.verticalAlignment VerticalAlignment.Center
             Ellipse.horizontalAlignment HorizontalAlignment.Center
         ] |> iview
-    | PlanStepStatus.Blocked ->
-        Ellipse.create [
-            Ellipse.width 7.
-            Ellipse.height 7.
-            Ellipse.fill p.Warning
-            Ellipse.verticalAlignment VerticalAlignment.Center
-            Ellipse.horizontalAlignment HorizontalAlignment.Center
-        ] |> iview
-    | PlanStepStatus.Failed ->
-        Ellipse.create [
-            Ellipse.width 7.
-            Ellipse.height 7.
-            Ellipse.fill p.Danger
-            Ellipse.verticalAlignment VerticalAlignment.Center
-            Ellipse.horizontalAlignment HorizontalAlignment.Center
-        ] |> iview
-    | PlanStepStatus.Pending ->
-        Ellipse.create [
-            Ellipse.width 5.
-            Ellipse.height 5.
-            Ellipse.fill p.Muted
-            Ellipse.verticalAlignment VerticalAlignment.Center
-            Ellipse.horizontalAlignment HorizontalAlignment.Center
-        ] |> iview
+    | PlanStepStatus.Blocked -> dot 7. p.Warning
+    | PlanStepStatus.Failed -> dot 7. p.Danger
+    | PlanStepStatus.Pending -> dot 5. p.Muted
 
-let private stepRow (p: Theme.Palette) (step: PlanStep) =
-    let labelBrush : IBrush =
-        match step.Status with
-        | PlanStepStatus.Completed -> p.TextSecondary :> IBrush
-        | PlanStepStatus.Pending -> p.Muted :> IBrush
-        | PlanStepStatus.Failed -> p.Danger :> IBrush
-        | PlanStepStatus.Blocked -> p.Warning :> IBrush
-        | PlanStepStatus.InProgress -> p.Text :> IBrush
-    let meta =
-        [ match step.Owner with
-          | Some owner when not (String.IsNullOrWhiteSpace owner) -> yield owner
-          | _ -> ()
-          if not step.BlockedBy.IsEmpty then
-              yield "等待 " + String.concat ", " step.BlockedBy
-          match step.Note with
-          | Some note when not (String.IsNullOrWhiteSpace note) -> yield note
-          | _ -> () ]
-    Grid.create [
-        Grid.columnDefinitions "18,*"
-        Grid.margin (Thickness(2., 2., 2., 2.))
-        Grid.children [
-            Border.create [
-                Grid.column 0
-                Border.width 14.
-                Border.height 18.
-                Border.verticalAlignment VerticalAlignment.Top
-                Border.child (statusDot p step.Status)
-            ]
-            StackPanel.create [
-                Grid.column 1
-                StackPanel.spacing 1.
-                StackPanel.children [
-                    TextBlock.create [
-                        TextBlock.text step.Label
-                        TextBlock.foreground labelBrush
-                        TextBlock.fontSize Theme.typeScaleControl.Size
-                        TextBlock.fontWeight (if step.Status = PlanStepStatus.InProgress then FontWeight.Medium else FontWeight.Normal)
-                        TextBlock.textWrapping TextWrapping.Wrap
-                        TextBlock.verticalAlignment VerticalAlignment.Center
-                    ]
-                    if not meta.IsEmpty then
-                        TextBlock.create [
-                            TextBlock.text (String.concat " · " meta)
-                            TextBlock.foreground p.Muted
-                            TextBlock.fontSize Theme.typeScaleMicro.Size
-                            TextBlock.textWrapping TextWrapping.Wrap
-                        ]
-                ]
-            ]
-        ]
-    ]
-    |> iview
+let private readinessDot (p: Theme.Palette) (showReadiness: bool) (readiness: TaskReadiness) =
+    match readiness with
+    | TaskBoard.Done -> statusDot p PlanStepStatus.Completed
+    | TaskBoard.Active -> statusDot p PlanStepStatus.InProgress
+    | TaskBoard.Ready ->
+        if showReadiness then dot 6. p.Accent
+        else statusDot p PlanStepStatus.Pending
+    | TaskBoard.DepBlocked _
+    | TaskBoard.Blocked -> statusDot p PlanStepStatus.Blocked
+    | TaskBoard.Failed -> statusDot p PlanStepStatus.Failed
+    | TaskBoard.WaitingOn _ -> statusDot p PlanStepStatus.Pending
 
 let private subagentDot (p: Theme.Palette) (status: string) =
     match status with
@@ -240,13 +86,197 @@ let private subagentDot (p: Theme.Palette) (status: string) =
     | "Aborted" -> statusDot p PlanStepStatus.Blocked
     | _ -> statusDot p PlanStepStatus.Pending
 
-let private subagentStatusText (status: string) =
-    match status with
-    | "Running" -> "运行中"
-    | "Completed" -> "已完成"
-    | "Failed" -> "失败"
-    | "Aborted" -> "已停止"
-    | _ -> "待启动"
+let private liveSubagentElapsed (model: Model) (session: Session) (sub: Inspector.SubagentRow) : int64 option =
+    if sub.Status = "Running" then
+        session.TryThread sub.Id
+        |> Option.bind (fun t -> t.ActiveTurn)
+        |> Option.bind (fun turn -> Map.tryFind turn.Id model.Timeline.ActiveTurnStartedUtcMs)
+        |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started))
+        |> Option.orElse sub.ElapsedMs
+    else
+        sub.ElapsedMs
+
+let private subagentActionRow
+    (model: Model)
+    (session: Session)
+    (p: Theme.Palette)
+    dispatch
+    (automationPrefix: string)
+    (showTaskBadge: bool)
+    (sub: Inspector.SubagentRow)
+    =
+    let elapsed = liveSubagentElapsed model session sub
+    let metrics = TaskBoard.subagentMetricsText sub elapsed
+    let detail = TaskBoard.subagentDetailLine sub
+    let headerText =
+        if showTaskBadge then
+            sprintf "%s%s · %s"
+                sub.Role
+                (sub.TaskId |> Option.map (sprintf " · %s") |> Option.defaultValue "")
+                metrics
+        else
+            sprintf "%s · %s" sub.Role metrics
+    let tooltip =
+        match sub.OutputSummary with
+        | Some summary -> sprintf "点击进入子对话（%s）\n%s" sub.Title summary
+        | None -> sprintf "点击进入子对话（%s）\n%s" sub.Title sub.ProgressText
+    Button.create [
+        Button.horizontalAlignment HorizontalAlignment.Stretch
+        Button.horizontalContentAlignment HorizontalAlignment.Stretch
+        Button.classes [ "btn-ghost" ]
+        Button.padding (Thickness(6., 4.))
+        Design.Controls.automationName<Button> (automationPrefix + sub.Id)
+        Control.tip tooltip
+        Button.onClick ((fun _ -> dispatch (SelectThread sub.Id)), SubPatchOptions.OnChangeOf sub.Id)
+        Button.content (
+            DockPanel.create [
+                DockPanel.children [
+                    TextBlock.create [
+                        DockPanel.dock Dock.Right
+                        TextBlock.text "查看 →"
+                        TextBlock.foreground p.Muted
+                        TextBlock.fontSize Theme.typeScaleMicro.Size
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.margin (Thickness(8., 0., 0., 0.))
+                    ]
+                    StackPanel.create [
+                        StackPanel.spacing 2.
+                        StackPanel.children [
+                            StackPanel.create [
+                                StackPanel.orientation Orientation.Horizontal
+                                StackPanel.spacing 6.
+                                StackPanel.verticalAlignment VerticalAlignment.Center
+                                StackPanel.children [
+                                    subagentDot p sub.Status
+                                    TextBlock.create [
+                                        TextBlock.text headerText
+                                        TextBlock.foreground (if sub.Status = "Running" then p.RunningDot else p.TextSecondary)
+                                        TextBlock.fontSize Theme.typeScaleMicro.Size
+                                        TextBlock.fontWeight (if sub.Status = "Running" then FontWeight.Medium else FontWeight.Normal)
+                                        TextBlock.maxLines 1
+                                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                                ]
+                            ]
+                            match detail with
+                            | Some text when not (String.IsNullOrWhiteSpace text) ->
+                                TextBlock.create [
+                                    TextBlock.text text
+                                    TextBlock.foreground p.Muted
+                                    TextBlock.fontSize Theme.typeScaleMicro.Size
+                                    TextBlock.maxLines 1
+                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                    TextBlock.margin (Thickness(13., 0., 0., 0.))
+                                ]
+                            | _ -> ()
+                        ]
+                    ]
+                ]
+            ]
+        )
+    ]
+    |> View.withKey (automationPrefix + sub.Id)
+    |> iview
+
+let private stepRow
+    (model: Model)
+    (session: Session)
+    (p: Theme.Palette)
+    dispatch
+    (showReadiness: bool)
+    (allSteps: PlanStep list)
+    (children: Inspector.SubagentRow list)
+    (step: PlanStep)
+    =
+    let readiness = evaluateStep allSteps step
+    let linked = linkSubagents step children
+    let labelBrush : IBrush =
+        match readiness with
+        | TaskBoard.Done -> p.TextSecondary :> IBrush
+        | TaskBoard.Failed -> p.Danger :> IBrush
+        | TaskBoard.Blocked | TaskBoard.DepBlocked _ -> p.Warning :> IBrush
+        | TaskBoard.Active -> p.Text :> IBrush
+        | TaskBoard.Ready -> if showReadiness then p.Text :> IBrush else p.TextSecondary :> IBrush
+        | TaskBoard.WaitingOn _ -> p.Muted :> IBrush
+    let meta =
+        [ match step.Owner with
+          | Some owner when not (String.IsNullOrWhiteSpace owner) && linked.IsEmpty -> yield owner
+          | _ -> ()
+          match readiness with
+          | TaskBoard.WaitingOn deps -> yield "等待 " + String.concat ", " deps
+          | TaskBoard.DepBlocked deps -> yield "前置受阻 · " + String.concat ", " deps
+          | _ -> ()
+          match step.Note with
+          | Some note when not (String.IsNullOrWhiteSpace note) -> yield note
+          | _ -> () ]
+    let metaBrush : IBrush =
+        match readiness with
+        | TaskBoard.DepBlocked _ -> p.Warning :> IBrush
+        | _ -> p.Muted :> IBrush
+    Grid.create [
+        Grid.columnDefinitions "18,*"
+        Grid.margin (Thickness(2., 2., 2., 2.))
+        Grid.children [
+            Border.create [
+                Grid.column 0
+                Border.width 14.
+                Border.height 18.
+                Border.verticalAlignment VerticalAlignment.Top
+                Border.child (readinessDot p showReadiness readiness)
+            ]
+            StackPanel.create [
+                Grid.column 1
+                StackPanel.spacing 2.
+                StackPanel.children (
+                    [ DockPanel.create [
+                          DockPanel.children [
+                              if showReadiness && readiness = TaskBoard.Ready then
+                                  Border.create [
+                                      DockPanel.dock Dock.Right
+                                      Border.background p.SurfaceAlt
+                                      Border.cornerRadius Theme.RadiusXs
+                                      Border.padding (Thickness(6., 1.))
+                                      Border.margin (Thickness(6., 0., 0., 0.))
+                                      Border.verticalAlignment VerticalAlignment.Center
+                                      Border.child (
+                                          TextBlock.create [
+                                              TextBlock.text "可执行"
+                                              TextBlock.foreground p.Accent
+                                              TextBlock.fontSize Theme.typeScaleMicro.Size
+                                              TextBlock.fontWeight FontWeight.Medium
+                                          ]
+                                      )
+                                  ]
+                                  |> iview
+                              TextBlock.create [
+                                  TextBlock.text step.Label
+                                  TextBlock.foreground labelBrush
+                                  TextBlock.fontSize Theme.typeScaleControl.Size
+                                  TextBlock.fontWeight (if readiness = TaskBoard.Active then FontWeight.Medium else FontWeight.Normal)
+                                  TextBlock.textWrapping TextWrapping.Wrap
+                                  TextBlock.verticalAlignment VerticalAlignment.Center
+                              ]
+                              |> iview
+                          ]
+                      ]
+                      |> iview ]
+                    @ (if meta.IsEmpty then []
+                       else
+                           [ TextBlock.create [
+                                 TextBlock.text (String.concat " · " meta)
+                                 TextBlock.foreground metaBrush
+                                 TextBlock.fontSize Theme.typeScaleMicro.Size
+                                 TextBlock.textWrapping TextWrapping.Wrap
+                             ]
+                             |> iview ])
+                    @ (linked
+                       |> List.map (subagentActionRow model session p dispatch "任务子代理 · " false)))
+            ]
+        ]
+    ]
+    |> View.withKey ("step:" + step.Id)
+    |> iview
 
 let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : IView list =
     match selected with
@@ -262,7 +292,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
             | None -> false
         let showCard =
             match latestPlan with
-            | Some _ when activeTurn.IsSome || hasUnfinished -> true
+            | Some _ when activeTurn.IsSome || hasUnfinished || not children.IsEmpty -> true
             | _ -> false
         let parentBanner =
             match thread.Parent with
@@ -272,6 +302,21 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                     session.TryThread parentRef.ParentThreadId
                     |> Option.map (fun pt -> pt.Title)
                     |> Option.defaultValue "父对话"
+                let parentTaskLabel = Inspector.subagentParentTaskLabel session parentRef
+                let childStatus =
+                    match thread.Turns |> List.tryLast with
+                    | None -> "排队中"
+                    | Some t ->
+                        match t.Status with
+                        | InProgress -> "运行中"
+                        | Completed -> "已完成"
+                        | Failed -> "失败"
+                        | Aborted -> "已停止"
+                let taskSegment =
+                    match parentRef.TaskId, parentTaskLabel with
+                    | Some tid, Some label -> sprintf " · %s %s" tid label
+                    | Some tid, None -> sprintf " · %s" tid
+                    | _ -> ""
                 [ Border.create [
                       Border.background p.SurfaceRaised
                       Border.borderBrush p.BorderHairline
@@ -292,10 +337,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                   ]
                                   |> iview
                                   TextBlock.create [
-                                      TextBlock.text (
-                                          sprintf "正在查看子代理 · %s%s"
-                                              parentRef.Role
-                                              (parentRef.TaskId |> Option.map (sprintf " (%s)") |> Option.defaultValue ""))
+                                      TextBlock.text (sprintf "正在查看子代理 · %s · %s%s" parentRef.Role childStatus taskSegment)
                                       TextBlock.foreground p.TextSecondary
                                       TextBlock.fontSize Theme.typeScaleCaption.Size
                                       TextBlock.verticalAlignment VerticalAlignment.Center
@@ -317,49 +359,40 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                       Border.cornerRadius Theme.RadiusMd
                       Border.padding (Thickness(10., 6.))
                       Border.child (
-                          WrapPanel.create [
-                              WrapPanel.orientation Orientation.Horizontal
-                              WrapPanel.itemSpacing 6.
-                              WrapPanel.lineSpacing 4.
-                              WrapPanel.children (
-                                  [ TextBlock.create [
-                                        TextBlock.text (sprintf "子代理 (%d)" children.Length)
-                                        TextBlock.foreground p.Muted
-                                        TextBlock.fontSize Theme.typeScaleMicro.Size
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                        TextBlock.margin (Thickness(0., 0., 4., 0.))
-                                    ]
-                                    |> iview ]
-                                  @ (children
-                                     |> List.map (fun sub ->
-                                         let label =
-                                             sprintf "%s%s · %s"
-                                                 sub.Role
-                                                 (sub.TaskId |> Option.map (sprintf " %s") |> Option.defaultValue "")
-                                                 (subagentStatusText sub.Status)
-                                         Button.create [
-                                             Button.classes [ "btn-ghost" ]
-                                             Button.padding (Thickness(6., 2.))
-                                             Design.Controls.automationName<Button> ("查看子代理 · " + sub.Id)
-                                             Control.tip ("点击查看子代理完整轨迹：" + sub.Title)
-                                             Button.onClick ((fun _ -> dispatch (SelectThread sub.Id)), SubPatchOptions.OnChangeOf sub.Id)
-                                             Button.content (
-                                                 StackPanel.create [
-                                                     StackPanel.orientation Orientation.Horizontal
-                                                     StackPanel.spacing 5.
-                                                     StackPanel.children [
-                                                         subagentDot p sub.Status
-                                                         TextBlock.create [
-                                                             TextBlock.text label
-                                                             TextBlock.foreground p.TextSecondary
-                                                             TextBlock.fontSize Theme.typeScaleMicro.Size
-                                                             TextBlock.verticalAlignment VerticalAlignment.Center
-                                                         ]
-                                                     ]
-                                                 ]
-                                             )
-                                         ]
-                                         |> iview)))
+                          StackPanel.create [
+                              StackPanel.spacing 4.
+                              StackPanel.children [
+                                  DockPanel.create [
+                                      DockPanel.children [
+                                          TextBlock.create [
+                                              DockPanel.dock Dock.Right
+                                              TextBlock.text (subagentSummaryLine children)
+                                              TextBlock.foreground p.Muted
+                                              TextBlock.fontSize Theme.typeScaleMicro.Size
+                                              TextBlock.verticalAlignment VerticalAlignment.Center
+                                          ]
+                                          TextBlock.create [
+                                              TextBlock.text (sprintf "子代理 (%d)" children.Length)
+                                              TextBlock.foreground p.TextSecondary
+                                              TextBlock.fontSize Theme.typeScaleMicro.Size
+                                              TextBlock.fontWeight FontWeight.SemiBold
+                                              TextBlock.verticalAlignment VerticalAlignment.Center
+                                          ]
+                                      ]
+                                  ]
+                                  ScrollViewer.create [
+                                      ScrollViewer.maxHeight 148.
+                                      ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+                                      ScrollViewer.content (
+                                          StackPanel.create [
+                                              StackPanel.spacing 2.
+                                              StackPanel.children (
+                                                  children
+                                                  |> List.map (subagentActionRow model session p dispatch "查看子代理 · " true))
+                                          ]
+                                      )
+                                  ]
+                              ]
                           ]
                       )
                   ]
@@ -379,7 +412,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                       StackPanel.spacing 7.
                       StackPanel.margin (Thickness(4., 0., 4., 2.))
                       StackPanel.children [
-                          Icons.viewSemantic Icons.statusGlyph p.RunningDot
+                          Icons.viewSemantic Icons.runningGlyph p.RunningDot
                           TextBlock.create [
                               TextBlock.text (pulseText steps elapsedMs)
                               TextBlock.foreground p.RunningDot
@@ -391,12 +424,22 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                       ]
                   ]
                   |> iview ]
+        let latestTurnStopped =
+            activeTurn.IsNone
+            && (match List.tryLast thread.Turns with
+                | Some t when t.Status = Failed || t.Status = Aborted -> true
+                | _ -> false)
         let boardCard =
             match latestPlan with
             | Some plan when showCard ->
                 let collapsed = Set.contains thread.Id model.Timeline.CollapsedTaskBoards
                 let chevron = if collapsed then Icons.forward else Icons.chevronDown
                 let headerSummary = summaryLine plan.Steps
+                let showReadiness = not latestTurnStopped && hasDependencies plan.Steps
+                let readyHint =
+                    if latestTurnStopped then Some ("已中断", p.Muted :> IBrush)
+                    elif showReadiness then readinessSummary plan.Steps |> Option.map (fun h -> h, (p.Accent :> IBrush))
+                    else None
                 [ Border.create [
                       Border.background p.SurfaceRaised
                       Border.borderBrush p.BorderHairline
@@ -418,16 +461,38 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                             DockPanel.create [
                                                 DockPanel.children [
                                                     Icons.viewSized 12. chevron |> View.withAttrs [ DockPanel.dock Dock.Right ]
+                                                    match readyHint with
+                                                    | Some (hint, hintBrush) ->
+                                                        TextBlock.create [
+                                                            DockPanel.dock Dock.Right
+                                                            TextBlock.text hint
+                                                            TextBlock.foreground hintBrush
+                                                            TextBlock.fontSize Theme.typeScaleMicro.Size
+                                                            TextBlock.fontWeight FontWeight.Medium
+                                                            TextBlock.margin (Thickness(8., 0., 8., 0.))
+                                                            TextBlock.verticalAlignment VerticalAlignment.Center
+                                                        ]
+                                                        |> iview
+                                                    | None -> ()
                                                     StackPanel.create [
                                                         StackPanel.orientation Orientation.Horizontal
                                                         StackPanel.spacing 8.
                                                         StackPanel.children [
                                                             Icons.viewSemantic Icons.plan p.TextSecondary
                                                             TextBlock.create [
-                                                                TextBlock.text "任务"
+                                                                TextBlock.text (
+                                                                    if String.IsNullOrWhiteSpace plan.Title
+                                                                       || String.Equals(plan.Title, "Plan", StringComparison.OrdinalIgnoreCase)
+                                                                       || plan.Title = "任务" then
+                                                                        "任务"
+                                                                    else
+                                                                        plan.Title)
                                                                 TextBlock.foreground p.Text
                                                                 TextBlock.fontSize Theme.typeScaleControl.Size
                                                                 TextBlock.fontWeight FontWeight.Medium
+                                                                TextBlock.maxWidth 340.
+                                                                TextBlock.maxLines 1
+                                                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                                                 TextBlock.verticalAlignment VerticalAlignment.Center
                                                             ]
                                                             TextBlock.create [
@@ -446,13 +511,13 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                   @ (if collapsed then []
                                      else
                                          [ ScrollViewer.create [
-                                               ScrollViewer.maxHeight 180.
+                                               ScrollViewer.maxHeight 200.
                                                ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
                                                ScrollViewer.content (
                                                    StackPanel.create [
                                                        StackPanel.spacing 4.
                                                        StackPanel.margin (Thickness(0., 2., 0., 0.))
-                                                       StackPanel.children (plan.Steps |> List.map (stepRow p))
+                                                       StackPanel.children (plan.Steps |> List.map (stepRow model session p dispatch showReadiness plan.Steps children))
                                                    ]
                                                )
                                            ]
@@ -467,7 +532,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
         else
             [ StackPanel.create [
                   StackPanel.horizontalAlignment HorizontalAlignment.Stretch
-                  StackPanel.maxWidth 820.
+                  StackPanel.maxWidth 760.
                   StackPanel.margin (Thickness(24., 4., 24., 2.))
                   StackPanel.spacing 6.
                   StackPanel.children combined

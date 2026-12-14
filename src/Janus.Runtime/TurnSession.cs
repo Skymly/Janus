@@ -20,6 +20,7 @@ public sealed class TurnSession : IAsyncDisposable
     public TurnRequest Request { get; }
     public ApprovalGate Approvals { get; }
     public Task Completion => _loop;
+    public bool IsCancellationRequested => _cts.IsCancellationRequested;
 
     public void Cancel() => _cts.Cancel();
 

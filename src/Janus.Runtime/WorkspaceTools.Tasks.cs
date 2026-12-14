@@ -4,6 +4,118 @@ using System.Text.Json;
 
 namespace Janus.Runtime;
 
+internal enum TaskSchedulingState
+{
+    Completed,
+    InProgress,
+    Ready,
+    WaitingOnDependencies,
+    BlockedByDependency,
+    Blocked,
+    Failed
+}
+
+internal sealed record TaskEvaluation(
+    PlanStepState Step,
+    TaskSchedulingState State,
+    IReadOnlyList<string> UnmetDependencies,
+    IReadOnlyList<string> BlockedDependencies);
+
+internal static class TaskBoardGraph
+{
+    internal static IReadOnlyList<TaskEvaluation> Evaluate(IReadOnlyList<PlanStepState> steps)
+    {
+        if (steps.Count == 0)
+        {
+            return [];
+        }
+
+        var byId = new Dictionary<string, PlanStepState>(StringComparer.OrdinalIgnoreCase);
+        foreach (var step in steps)
+        {
+            byId[step.Id] = step;
+        }
+
+        var evaluations = new List<TaskEvaluation>(steps.Count);
+        foreach (var step in steps)
+        {
+            switch (step.Status)
+            {
+                case PlanStepStatus.Completed:
+                    evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.Completed, [], []));
+                    break;
+                case PlanStepStatus.InProgress:
+                    evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.InProgress, [], []));
+                    break;
+                case PlanStepStatus.Blocked:
+                    evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.Blocked, [], []));
+                    break;
+                case PlanStepStatus.Failed:
+                    evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.Failed, [], []));
+                    break;
+                default:
+                    var deps = step.BlockedBy;
+                    if (deps is null || deps.Count == 0)
+                    {
+                        evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.Ready, [], []));
+                        break;
+                    }
+
+                    var unmet = new List<string>();
+                    var blockedDeps = new List<string>();
+                    foreach (var dep in deps)
+                    {
+                        if (string.Equals(dep, step.Id, StringComparison.OrdinalIgnoreCase))
+                        {
+                            unmet.Add(dep);
+                            blockedDeps.Add(dep);
+                            continue;
+                        }
+
+                        if (!byId.TryGetValue(dep, out var target))
+                        {
+                            unmet.Add(dep);
+                            continue;
+                        }
+
+                        if (target.Status == PlanStepStatus.Completed)
+                        {
+                            continue;
+                        }
+
+                        unmet.Add(dep);
+                        if (target.Status is PlanStepStatus.Failed or PlanStepStatus.Blocked)
+                        {
+                            blockedDeps.Add(dep);
+                        }
+                    }
+
+                    if (blockedDeps.Count > 0)
+                    {
+                        evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.BlockedByDependency, unmet, blockedDeps));
+                    }
+                    else if (unmet.Count > 0)
+                    {
+                        evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.WaitingOnDependencies, unmet, []));
+                    }
+                    else
+                    {
+                        evaluations.Add(new TaskEvaluation(step, TaskSchedulingState.Ready, [], []));
+                    }
+                    break;
+            }
+        }
+
+        return evaluations;
+    }
+
+    internal static IReadOnlyList<string> GetReadyTaskIds(IReadOnlyList<PlanStepState> steps) =>
+        Evaluate(steps)
+            .Where(e => e.State == TaskSchedulingState.Ready)
+            .Select(e => e.Step.Id)
+            .ToArray();
+}
+
 public sealed partial class WorkspaceTools
 {
     private readonly object _taskBoardLock = new();
@@ -53,16 +165,33 @@ public sealed partial class WorkspaceTools
                     return string.Empty;
                 }
 
+                var evaluations = TaskBoardGraph.Evaluate(_taskBoard);
                 var sb = new StringBuilder();
                 sb.Append("Current Task Board — ").Append(_taskBoardTitle)
                   .AppendLine(" (authoritative progress; keep statuses accurate as you work):");
-                foreach (var step in _taskBoard)
+                var readyIds = new List<string>();
+                foreach (var eval in evaluations)
                 {
+                    var step = eval.Step;
                     sb.Append("- [").Append(FormatTaskStatus(step.Status)).Append("] ")
                       .Append(step.Id).Append(": ").Append(step.Label);
                     if (step.BlockedBy is { Count: > 0 } deps)
                     {
                         sb.Append(" (blockedBy: ").Append(string.Join(", ", deps)).Append(')');
+                    }
+
+                    switch (eval.State)
+                    {
+                        case TaskSchedulingState.Ready:
+                            readyIds.Add(step.Id);
+                            sb.Append(" [ready]");
+                            break;
+                        case TaskSchedulingState.WaitingOnDependencies:
+                            sb.Append(" [waiting: ").Append(string.Join(", ", eval.UnmetDependencies)).Append(']');
+                            break;
+                        case TaskSchedulingState.BlockedByDependency:
+                            sb.Append(" [blocked-by-dep: ").Append(string.Join(", ", eval.BlockedDependencies)).Append(']');
+                            break;
                     }
 
                     if (!string.IsNullOrWhiteSpace(step.Owner))
@@ -73,6 +202,17 @@ public sealed partial class WorkspaceTools
                     if (!string.IsNullOrWhiteSpace(step.Note))
                     {
                         sb.Append(" — ").Append(step.Note);
+                    }
+
+                    sb.AppendLine();
+                }
+
+                if (readyIds.Count > 0)
+                {
+                    sb.Append("Ready tasks (all dependencies satisfied): ").Append(string.Join(", ", readyIds));
+                    if (readyIds.Count > 1 && _request.Subagents is not null)
+                    {
+                        sb.Append(" (independent ready tasks can run in parallel via SpawnSubagents)");
                     }
 
                     sb.AppendLine();
@@ -147,7 +287,8 @@ public sealed partial class WorkspaceTools
             id = created.Id,
             label = created.Label,
             status = FormatTaskStatus(created.Status),
-            total = snapshot.Length
+            total = snapshot.Length,
+            readyTaskIds = TaskBoardGraph.GetReadyTaskIds(snapshot)
         });
     }
 
@@ -211,11 +352,12 @@ public sealed partial class WorkspaceTools
             id = updated.Id,
             label = updated.Label,
             status = FormatTaskStatus(updated.Status),
-            note = updated.Note
+            note = updated.Note,
+            readyTaskIds = TaskBoardGraph.GetReadyTaskIds(snapshot)
         });
     }
 
-    [Description("List all tasks currently tracked on the live Task Board.")]
+    [Description("List all tasks currently tracked on the live Task Board, including ready tasks whose BlockedBy dependencies are satisfied.")]
     public Task<string> TaskListAsync()
     {
         lock (_taskBoardLock)
@@ -226,6 +368,166 @@ public sealed partial class WorkspaceTools
             }
 
             return Task.FromResult(ActiveTaskBoardText);
+        }
+    }
+
+    internal async Task LinkSubagentsToTaskBoardAsync(IReadOnlyList<SubagentStatus> spawned)
+    {
+        if (spawned.Count == 0)
+        {
+            return;
+        }
+
+        string boardTitle;
+        PlanStepState[]? snapshot = null;
+
+        lock (_taskBoardLock)
+        {
+            if (_taskBoard.Count == 0)
+            {
+                return;
+            }
+
+            var changed = false;
+            foreach (var sub in spawned)
+            {
+                if (string.IsNullOrWhiteSpace(sub.TaskId))
+                {
+                    continue;
+                }
+
+                var index = _taskBoard.FindIndex(t => string.Equals(t.Id, sub.TaskId.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (index < 0)
+                {
+                    continue;
+                }
+
+                var existing = _taskBoard[index];
+                var nextStatus = existing.Status == PlanStepStatus.Pending && sub.State == "running"
+                    ? PlanStepStatus.InProgress
+                    : existing.Status;
+                var ownerTag = $"{sub.Role}:{sub.SubagentId}";
+                var nextNote = existing.Note;
+                if (sub.State == "queued" && string.IsNullOrWhiteSpace(nextNote))
+                {
+                    nextNote = $"已排队等待子代理槽位 ({sub.Role})";
+                }
+                else if (sub.State == "running" && string.IsNullOrWhiteSpace(nextNote))
+                {
+                    nextNote = $"子代理 {sub.Role} 执行中";
+                }
+
+                var updated = existing with
+                {
+                    Status = nextStatus,
+                    Owner = ownerTag,
+                    Note = nextNote
+                };
+                if (!updated.Equals(existing))
+                {
+                    _taskBoard[index] = updated;
+                    changed = true;
+                }
+            }
+
+            boardTitle = _taskBoardTitle;
+            if (changed)
+            {
+                _usedStructuredTaskTools = true;
+                snapshot = _taskBoard.ToArray();
+            }
+        }
+
+        if (snapshot is not null)
+        {
+            await EmitTaskBoardAsync(boardTitle, snapshot).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task RecordSubagentOutcomesToTaskBoardAsync(IReadOnlyList<SubagentStatus> statuses)
+    {
+        if (statuses.Count == 0)
+        {
+            return;
+        }
+
+        string boardTitle;
+        PlanStepState[]? snapshot = null;
+
+        lock (_taskBoardLock)
+        {
+            if (_taskBoard.Count == 0)
+            {
+                return;
+            }
+
+            var changed = false;
+            foreach (var sub in statuses)
+            {
+                if (string.IsNullOrWhiteSpace(sub.TaskId))
+                {
+                    continue;
+                }
+
+                var index = _taskBoard.FindIndex(t => string.Equals(t.Id, sub.TaskId.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (index < 0)
+                {
+                    continue;
+                }
+
+                var existing = _taskBoard[index];
+                var nextStatus = existing.Status;
+                string? nextNote = existing.Note;
+                if (sub.State == "running")
+                {
+                    if (existing.Status == PlanStepStatus.Pending)
+                    {
+                        nextStatus = PlanStepStatus.InProgress;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(sub.ResultSummary))
+                    {
+                        nextNote = $"[{sub.Role} 进行中] {ClipSingleLine(sub.ResultSummary, 140)}";
+                    }
+                }
+                else if (sub.State is "completed" or "failed" or "aborted")
+                {
+                    var tag = sub.State switch
+                    {
+                        "completed" => $"{sub.Role} 已完成",
+                        "failed" => $"{sub.Role} 失败",
+                        _ => $"{sub.Role} 已停止"
+                    };
+                    var summary = string.IsNullOrWhiteSpace(sub.ResultSummary)
+                        ? null
+                        : ClipSingleLine(sub.ResultSummary, 160);
+                    nextNote = summary is null ? $"[{tag}]" : $"[{tag}] {summary}";
+                }
+
+                var updated = existing with
+                {
+                    Status = nextStatus,
+                    Owner = string.IsNullOrWhiteSpace(existing.Owner) ? $"{sub.Role}:{sub.SubagentId}" : existing.Owner,
+                    Note = nextNote
+                };
+                if (!updated.Equals(existing))
+                {
+                    _taskBoard[index] = updated;
+                    changed = true;
+                }
+            }
+
+            boardTitle = _taskBoardTitle;
+            if (changed)
+            {
+                _usedStructuredTaskTools = true;
+                snapshot = _taskBoard.ToArray();
+            }
+        }
+
+        if (snapshot is not null)
+        {
+            await EmitTaskBoardAsync(boardTitle, snapshot).ConfigureAwait(false);
         }
     }
 
@@ -257,6 +559,12 @@ public sealed partial class WorkspaceTools
 
     private static string? CleanOptional(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string ClipSingleLine(string text, int maxChars)
+    {
+        var compact = string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return compact.Length <= maxChars ? compact : compact[..maxChars] + "…";
+    }
 
     private static string FormatTaskStatus(PlanStepStatus status) => status switch
     {

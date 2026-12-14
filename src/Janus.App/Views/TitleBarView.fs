@@ -173,6 +173,28 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
         ]
         |> iview
 
+    let backToParentBtn =
+        match selected |> Option.bind (fun t -> t.Parent) with
+        | None -> []
+        | Some parentRef ->
+            let parentTitle =
+                model.Client.Snapshot.TryThread parentRef.ParentThreadId
+                |> Option.map (fun pt -> Strings.displayThreadTitle pt.Title)
+                |> Option.defaultValue "父对话"
+            [ Button.create [
+                  DockPanel.dock Dock.Left
+                  Button.classes [ "btn-ghost" ]
+                  Button.content "← 返回父对话"
+                  Button.fontSize Theme.typeScaleCaption.Size
+                  Button.padding (Thickness(6., 3.))
+                  Button.margin (Thickness(0., 0., 6., 0.))
+                  Button.verticalAlignment VerticalAlignment.Center
+                  Control.tip ("返回父对话：" + parentTitle)
+                  Design.Controls.automationName<Button> "顶栏返回父对话"
+                  Button.onClick ((fun _ -> dispatch (SelectThread parentRef.ParentThreadId)), SubPatchOptions.OnChangeOf parentRef.ParentThreadId)
+              ]
+              |> iview ]
+
     let titleContent =
         if headerInfo.Empty then
             TextBlock.create [
@@ -252,7 +274,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
             |> iview
 
     let winRightSafe =
-        if OperatingSystem.IsWindows() && not model.Chrome.WorkspaceOpen then 138. else 12.
+        if OperatingSystem.IsWindows() && not model.Chrome.WorkspaceOpen then 152. else 12.
     let macLeftSafe =
         if OperatingSystem.IsMacOS() && not railVisible then 72. else 12.
 
@@ -307,11 +329,10 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                   Border.onPointerPressed beginWindowDrag
                   Border.child (
                       DockPanel.create [
-                          DockPanel.children [
-                              railToggleBtn
-                              headerActions
-                              titleContent
-                          ]
+                          DockPanel.children (
+                              [ railToggleBtn ]
+                              @ backToParentBtn
+                              @ [ headerActions; titleContent ])
                       ]
                   )
               ]

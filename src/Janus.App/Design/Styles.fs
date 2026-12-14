@@ -180,12 +180,22 @@ module DesignStyles =
 
         let accessory = Style(fun x -> x.OfType<Button>().Class("hover-accessory"))
         accessory.Setters.Add(Setter(Button.OpacityProperty, 0.))
+        accessory.Setters.Add(Setter(InputElement.IsHitTestVisibleProperty, false))
         add styles accessory
         for state in [ ":pointerover"; ":focus-within" ] do
-            for container in [ "nav-row"; "nav-row-active"; "workspace-row" ] do
+            for container, overlayBg in
+                [ "nav-row", "JanusSurfaceHoverBrush"
+                  "nav-row-active", "JanusSurfaceSelectedBrush"
+                  "workspace-row", "JanusSurfaceHoverBrush" ] do
                 let reveal = Style(fun x -> x.Class(container).Class(state).Descendant().OfType<Button>().Class("hover-accessory"))
                 reveal.Setters.Add(Setter(Button.OpacityProperty, 1.))
+                reveal.Setters.Add(Setter(InputElement.IsHitTestVisibleProperty, true))
+                reveal.Setters.Add(Setter(Button.BackgroundProperty, dyn overlayBg))
                 add styles reveal
+                let hide = Style(fun x -> x.Class(container).Class(state).Descendant().Class("hide-on-hover"))
+                hide.Setters.Add(Setter(Visual.OpacityProperty, 0.))
+                add styles hide
+        presenterState styles [ "hover-accessory" ] ":pointerover" "JanusSurfacePressedBrush" (dyn "JanusTextPrimaryBrush")
 
         for className, active in [ "tab-underline", false; "tab-underline-active", true ] do
             buttonStyle styles [ className ] None [

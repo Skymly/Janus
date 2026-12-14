@@ -1,4 +1,7 @@
+using System.ClientModel;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
@@ -9,6 +12,7 @@ namespace Janus.Runtime;
 public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 {
     private const int MaxConcurrentReadTools = 6;
+    private const int MaxTransientStreamRetries = 2;
 
     private static readonly HashSet<string> ConcurrencySafeReadTools = new(StringComparer.Ordinal)
     {
@@ -17,6 +21,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         "Glob",
         "Grep",
         "TaskList",
+        "ListSubagents",
         "LoadSkill",
         "ReadSkillResource",
         "ReadMemory",
@@ -112,6 +117,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 tools.Add(AIFunctionFactory.Create(ctx.WriteFileAsync, "WriteFile", "Create or overwrite a workspace file with full contents."));
                 tools.Add(AIFunctionFactory.Create(ctx.EditFileAsync, "EditFile", "Edit an existing workspace file by replacing exact oldText with newText."));
+                tools.Add(AIFunctionFactory.Create(ctx.MultiEditFileAsync, "MultiEditFile", "Apply multiple sequential exact-text edits to a single existing workspace file atomically in one call."));
             }
 
             if (workMode is null || workMode.AllowRunCommand)
@@ -124,20 +130,23 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             if (workMode is null || workMode.AllowUpdatePlan)
             {
-                tools.Add(AIFunctionFactory.Create(ctx.UpdatePlanAsync, "UpdatePlan", "Replace the current Task Board / plan with a formatted list of steps."));
+                tools.Add(AIFunctionFactory.Create(ctx.UpdatePlanAsync, "UpdatePlan", "Replace the entire Task Board with a list of steps (supports Markdown '- [x]'/'- [ ]' or 'id | label | status'). Prefer TaskCreate/TaskUpdate when tasks already exist."));
                 tools.Add(AIFunctionFactory.Create(ctx.TaskCreateAsync, "TaskCreate", "Create a structured task item on the live Task Board."));
                 tools.Add(AIFunctionFactory.Create(ctx.TaskUpdateAsync, "TaskUpdate", "Update status, label, note, dependencies, or owner of a task on the live Task Board."));
                 tools.Add(AIFunctionFactory.Create(ctx.TaskListAsync, "TaskList", "List all tasks currently on the live Task Board."));
             }
 
-            if (request.Subagents is not null
+            var subagentsEnabled = request.Subagents is not null
                 && request.SubagentDepth < _harness.MaxSubagentDepth
-                && (workMode is null || workMode.AllowUpdatePlan))
+                && (workMode is null || workMode.AllowUpdatePlan);
+            if (subagentsEnabled)
             {
-                tools.Add(AIFunctionFactory.Create(ctx.SpawnSubagentAsync, "SpawnSubagent", "Spawn a controlled subagent (explorer/worker/verifier) with an isolated context window."));
-                tools.Add(AIFunctionFactory.Create(ctx.WaitSubagentsAsync, "WaitSubagents", "Wait for spawned subagents to finish and read their result summaries."));
+                tools.Add(AIFunctionFactory.Create(ctx.SpawnSubagentAsync, "SpawnSubagent", "Spawn a controlled subagent (researcher/explorer/worker/verifier) with an isolated context window and optional writablePaths."));
+                tools.Add(AIFunctionFactory.Create(ctx.SpawnSubagentsAsync, "SpawnSubagents", "Fan out multiple subagents concurrently with bounded concurrency and optional wait/join summary."));
+                tools.Add(AIFunctionFactory.Create(ctx.WaitSubagentsAsync, "WaitSubagents", "Wait for spawned subagents to finish and retrieve a structured batch result summary."));
+                tools.Add(AIFunctionFactory.Create(ctx.ListSubagentsAsync, "ListSubagents", "List all subagents spawned in this turn with live status and summary."));
                 tools.Add(AIFunctionFactory.Create(ctx.MessageSubagentAsync, "MessageSubagent", "Send a steer message to an active subagent."));
-                tools.Add(AIFunctionFactory.Create(ctx.CancelSubagentAsync, "CancelSubagent", "Cancel a running subagent."));
+                tools.Add(AIFunctionFactory.Create(ctx.CancelSubagentAsync, "CancelSubagent", "Cancel a running or queued subagent."));
             }
 
             if (request.Customizations.Access is not null)
@@ -201,7 +210,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var chatOptions = new ChatOptions
             {
                 Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
-                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText),
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText, subagentsEnabled),
                 Tools = tools
             };
             if (effectiveOptions is { ThinkingLevel: { Length: > 0 } level, ThinkingWire: ThinkingWireKind.ReasoningEffort })
@@ -217,10 +226,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 chatOptions.AdditionalProperties["service_tier"] = "priority";
             }
 
-            var agentText = new StringBuilder();
-            var agentItemId = request.TurnId + ":agent";
-            var reasoningText = new StringBuilder();
-            var reasoningItemId = request.TurnId + ":reasoning";
+            var agentSegmentIndex = 0;
+            var anyAgentEmitted = false;
+            var reasoningSegmentIndex = 0;
+            var iterationBudgetWarned = false;
+            var finalWrapUpOnly = false;
             var functions = tools.OfType<AIFunction>().ToDictionary(tool => tool.Name, StringComparer.Ordinal);
             var iteration = 0;
             var contextWindow = _harness.ContextWindowTokens ?? effectiveOptions?.ContextWindowTokens;
@@ -248,7 +258,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
                 // Loaded knowledge and live Task Board belong to this Turn even when earlier tool messages are compacted.
                 chatOptions.Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
-                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText);
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText, subagentsEnabled);
+                chatOptions.Tools = finalWrapUpOnly ? [] : tools;
                 var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
                 var estimatedMessages = inputBudget > 0 ? LoopCompaction.EstimateMessages(messages) : 0;
 
@@ -308,31 +319,69 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
                 }
 
+                var agentSegmentText = new StringBuilder();
+                var agentItemId = agentSegmentIndex == 0
+                    ? request.TurnId + ":agent"
+                    : request.TurnId + ":agent:" + agentSegmentIndex;
+                var reasoningSegmentText = new StringBuilder();
+                var reasoningItemId = reasoningSegmentIndex == 0
+                    ? request.TurnId + ":reasoning"
+                    : request.TurnId + ":reasoning:" + reasoningSegmentIndex;
+
                 var updates = new List<ChatResponseUpdate>();
-                await foreach (var update in _client.GetStreamingResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false))
+                var streamAttempt = 0;
+                while (true)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    updates.Add(update);
-                    foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
+                    updates.Clear();
+                    agentSegmentText.Clear();
+                    reasoningSegmentText.Clear();
+                    try
                     {
-                        if (!string.IsNullOrEmpty(reasoning.Text))
+                        await foreach (var update in _client.GetStreamingResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false))
                         {
-                            reasoningText.Append(reasoning.Text);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            updates.Add(update);
+                            foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
+                            {
+                                if (!string.IsNullOrEmpty(reasoning.Text))
+                                {
+                                    reasoningSegmentText.Append(reasoning.Text);
+                                    await writer.WriteAsync(
+                                        new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, reasoningSegmentText.ToString()),
+                                        cancellationToken).ConfigureAwait(false);
+                                }
+                            }
+
+                            if (string.IsNullOrEmpty(update.Text))
+                            {
+                                continue;
+                            }
+
+                            anyAgentEmitted = true;
+                            agentSegmentText.Append(update.Text);
                             await writer.WriteAsync(
-                                new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, reasoningText.ToString()),
+                                new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, agentSegmentText.ToString()),
                                 cancellationToken).ConfigureAwait(false);
                         }
-                    }
 
-                    if (string.IsNullOrEmpty(update.Text))
+                        break;
+                    }
+                    catch (Exception ex) when (streamAttempt < MaxTransientStreamRetries && IsTransientStreamException(ex, cancellationToken))
                     {
-                        continue;
+                        streamAttempt++;
+                        var delay = streamAttempt == 1 ? TimeSpan.FromMilliseconds(600) : TimeSpan.FromMilliseconds(1500);
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                     }
+                }
 
-                    agentText.Append(update.Text);
-                    await writer.WriteAsync(
-                        new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, agentText.ToString()),
-                        cancellationToken).ConfigureAwait(false);
+                if (agentSegmentText.Length > 0)
+                {
+                    agentSegmentIndex++;
+                }
+
+                if (reasoningSegmentText.Length > 0)
+                {
+                    reasoningSegmentIndex++;
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -381,10 +430,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         continue;
                     }
 
-                    if (agentText.Length == 0)
+                    if (!anyAgentEmitted)
                     {
                         await writer.WriteAsync(
-                            new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, "Turn finished."),
+                            new AgentMessageEvent(request.ThreadId, request.TurnId, request.TurnId + ":agent", "Turn finished."),
                             cancellationToken).ConfigureAwait(false);
                     }
 
@@ -415,6 +464,28 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         messages.Add(new ChatMessage(ChatRole.User, stallNudge));
                     }
                 }
+
+                if (maxIterations >= 12)
+                {
+                    var remaining = maxIterations - iteration;
+                    var warnAt = Math.Min(8, maxIterations / 5);
+                    if (!iterationBudgetWarned && remaining <= warnAt && remaining > 1)
+                    {
+                        iterationBudgetWarned = true;
+                        messages.Add(new ChatMessage(
+                            ChatRole.User,
+                            $"You have {remaining} iteration(s) remaining in this Turn's budget ({iteration}/{maxIterations} used). " +
+                            "Batch remaining edits cleanly with MultiEditFile, verify critical behavior, update the Task Board statuses accurately, and prepare a concise summary before the Turn ends."));
+                    }
+                    else if (!finalWrapUpOnly && remaining == 1)
+                    {
+                        finalWrapUpOnly = true;
+                        messages.Add(new ChatMessage(
+                            ChatRole.User,
+                            $"This is the final wrap-up iteration of this Turn ({iteration}/{maxIterations} used; tools are now disabled). " +
+                            "Provide a clear, structured summary of what is completed, verified test/build results, and exact remaining next steps so the user can continue seamlessly."));
+                    }
+                }
             }
 
             await writer.WriteAsync(
@@ -438,6 +509,43 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             ctx.Dispose();
             writer.TryComplete();
         }
+    }
+
+    internal static bool IsTransientStreamException(Exception ex, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        var current = ex;
+        while (current is not null)
+        {
+            switch (current)
+            {
+                case HttpIOException:
+                case IOException:
+                case SocketException:
+                case TimeoutException:
+                    return true;
+                case HttpRequestException httpEx:
+                    return httpEx.StatusCode is null
+                        or HttpStatusCode.RequestTimeout
+                        or HttpStatusCode.TooManyRequests
+                        or HttpStatusCode.InternalServerError
+                        or HttpStatusCode.BadGateway
+                        or HttpStatusCode.ServiceUnavailable
+                        or HttpStatusCode.GatewayTimeout;
+                case ClientResultException clientEx:
+                    return clientEx.Status is 0 or 408 or 429 or 500 or 502 or 503 or 504;
+                case TaskCanceledException when !cancellationToken.IsCancellationRequested:
+                    return true;
+            }
+
+            current = current.InnerException;
+        }
+
+        return false;
     }
 
     private static async Task<object?[]> InvokeToolBatchAsync(

@@ -13,6 +13,7 @@
     <Compile Include="TurnRowTests.fs" />
     <Compile Include="WorkbenchTests.fs" />
     <Compile Include="DesktopSurfaceTests.fs" />
+    <Compile Include="TaskBoardSubagentTests.fs" />
     <Compile Include="ChromeTests.fs" />
     <Compile Include="UiEnhancementTests.fs" />
     <Compile Include="CustomizationsTests.fs" />

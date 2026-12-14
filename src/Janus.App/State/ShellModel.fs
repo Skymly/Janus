@@ -141,6 +141,7 @@ type Msg =
     | Rollback of threadId: string
     | RollbackTwo of threadId: string
     | Retry of threadId: string
+    | ContinueTurn of threadId: string
     | Compact of threadId: string
     | ToggleRail
     | ToggleWorkspace

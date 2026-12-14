@@ -9,7 +9,7 @@ public sealed record HarnessRuntimeSettings(
     int MaxSubagentDepth = HarnessRuntimeSettings.DefaultMaxSubagentDepth,
     int MaxConcurrentSubagents = HarnessRuntimeSettings.DefaultMaxConcurrentSubagents)
 {
-    public const int DefaultMaxIterations = 60;
+    public const int DefaultMaxIterations = 120;
     public const int DefaultMaxCompletionNudges = 2;
     public const int DefaultStallThreshold = 3;
     public const int DefaultMaxSubagentDepth = 1;

@@ -10,7 +10,32 @@ namespace Janus.Host;
 internal sealed class TurnDirector : IAsyncDisposable
 {
     private sealed record ForwardedApproval(string ChildThreadId, string ChildTurnId, string ParentThreadId, string ParentTurnId, ApprovalKind Kind);
-    private sealed record SubagentEntry(string ChildThreadId, string ParentThreadId, string ParentTurnId, string Role, string? TaskId, Stopwatch Watch);
+    private sealed class SubagentEntry(
+        string childThreadId,
+        string parentThreadId,
+        string parentTurnId,
+        string role,
+        string? taskId,
+        string childPrompt,
+        int parentDepth,
+        IReadOnlyList<string>? canonicalWritablePaths,
+        IReadOnlyList<string>? relativeWritablePaths)
+    {
+        public string ChildThreadId { get; } = childThreadId;
+        public string ParentThreadId { get; } = parentThreadId;
+        public string ParentTurnId { get; } = parentTurnId;
+        public string Role { get; } = role;
+        public string? TaskId { get; } = taskId;
+        public string ChildPrompt { get; } = childPrompt;
+        public int ParentDepth { get; } = parentDepth;
+        public IReadOnlyList<string>? CanonicalWritablePaths { get; } = canonicalWritablePaths;
+        public IReadOnlyList<string>? RelativeWritablePaths { get; } = relativeWritablePaths;
+        public Stopwatch Watch { get; } = new();
+        public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Started { get; set; }
+        public bool Finished { get; set; }
+        public bool CancelledBeforeStart { get; set; }
+    }
 
     private readonly ITurnEngine _engine;
     private readonly HostModelCatalog _models;
@@ -23,8 +48,11 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly HookRegistry _hooks;
     private readonly PluginCatalog _plugins;
     private readonly SemaphoreSlim? _hostGate;
+    private readonly HarnessRuntimeSettings? _harnessSettings;
     private readonly Dictionary<string, TurnSession> _active = new();
     private readonly Dictionary<string, List<SubagentEntry>> _subagentsByParentTurn = new();
+    private readonly Dictionary<string, SubagentEntry> _subagentsByChildThreadId = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cancelledParentTurns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ForwardedApproval> _forwardedApprovals = new();
 
     public TurnDirector(
@@ -37,7 +65,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         ScopedMcpRegistry scopedMcp,
         HookRegistry hooks,
         PluginCatalog plugins,
-        SemaphoreSlim? hostGate = null)
+        SemaphoreSlim? hostGate = null,
+        HarnessRuntimeSettings? harnessSettings = null)
     {
         _engine = engine;
         _models = models;
@@ -50,15 +79,27 @@ internal sealed class TurnDirector : IAsyncDisposable
         _hooks = hooks;
         _plugins = plugins;
         _hostGate = hostGate;
+        _harnessSettings = harnessSettings;
     }
 
+    private HarnessRuntimeSettings EffectiveHarnessSettings =>
+        _harnessSettings ?? HarnessRuntimeSettings.FromEnvironment();
+
+    internal int MaxConcurrentSubagents => Math.Max(1, EffectiveHarnessSettings.MaxConcurrentSubagents);
+
     public bool TryStart(string threadId, string text, out string? error) =>
-        TryStart(threadId, text, forceCompact: false, subagentDepth: 0, out error);
+        TryStart(threadId, text, forceCompact: false, subagentDepth: 0, allowedWritePaths: null, out error);
 
     public bool TryStart(string threadId, string text, bool forceCompact, out string? error) =>
-        TryStart(threadId, text, forceCompact, subagentDepth: 0, out error);
+        TryStart(threadId, text, forceCompact, subagentDepth: 0, allowedWritePaths: null, out error);
 
-    internal bool TryStart(string threadId, string text, bool forceCompact, int subagentDepth, out string? error)
+    internal bool TryStart(
+        string threadId,
+        string text,
+        bool forceCompact,
+        int subagentDepth,
+        IReadOnlyList<string>? allowedWritePaths,
+        out string? error)
     {
         error = null;
         var thread = _session().TryThreadOrNull(threadId);
@@ -125,7 +166,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         var approvals = CreateGate(thread, pack);
         var scoped = _scopedMcp.Snapshot(thread, plugins);
         var (initialTaskTitle, initialTasks) = LatestTaskBoard(thread);
-        var harnessSettings = HarnessRuntimeSettings.FromEnvironment();
+        var harnessSettings = EffectiveHarnessSettings;
         ISubagentOrchestrator? subagents = !external && _hostGate is not null && subagentDepth < harnessSettings.MaxSubagentDepth
             ? new HostSubagentOrchestrator(this, _hostGate, threadId, turnId, subagentDepth)
             : null;
@@ -155,7 +196,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             InitialTaskTitle = initialTaskTitle,
             InitialTasks = initialTasks,
             Subagents = subagents,
-            SubagentDepth = subagentDepth
+            SubagentDepth = subagentDepth,
+            AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null
         };
         var liveTurn = new TurnSession(_engine, request, approvals, _onEvent);
         _active[threadId] = liveTurn;
@@ -370,6 +412,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             _active.Remove(ev.ThreadId);
             CancelChildrenForParentTurn(ev.TurnId);
             DiscardForwardedApprovalsForChild(ev.ThreadId, ev.TurnId);
+            OnSubagentTurnEnded(ev.ThreadId);
             ConsumeQueue(ev.ThreadId);
         }
     }
@@ -382,20 +425,53 @@ internal sealed class TurnDirector : IAsyncDisposable
         out SubagentStatus? status,
         out string? error)
     {
-        status = null;
+        if (!TrySpawnSubagents(parentThreadId, parentTurnId, parentDepth, [spec], out var statuses, out error)
+            || statuses is null
+            || statuses.Count == 0)
+        {
+            status = null;
+            return false;
+        }
+
+        status = statuses[0];
+        return true;
+    }
+
+    internal bool TrySpawnSubagents(
+        string parentThreadId,
+        string parentTurnId,
+        int parentDepth,
+        IReadOnlyList<SubagentSpec> specs,
+        out IReadOnlyList<SubagentStatus>? statuses,
+        out string? error)
+    {
+        statuses = null;
+        if (specs is null || specs.Count == 0)
+        {
+            error = "At least one subagent specification is required.";
+            return false;
+        }
+
         var parent = _session().TryThreadOrNull(parentThreadId);
-        if (parent is null || parent.ActiveTurnOrNull?.Id != parentTurnId)
+        if (parent is null
+            || parent.ActiveTurnOrNull?.Id != parentTurnId
+            || _cancelledParentTurns.Contains(parentTurnId)
+            || !_active.TryGetValue(parentThreadId, out var parentLive)
+            || parentLive.IsCancellationRequested)
         {
             error = "Parent turn is no longer active.";
             return false;
         }
 
-        var settings = HarnessRuntimeSettings.FromEnvironment();
+        var settings = EffectiveHarnessSettings;
         if (parentDepth >= settings.MaxSubagentDepth)
         {
             error = $"Max subagent recursion depth ({settings.MaxSubagentDepth}) reached.";
             return false;
         }
+
+        var maxConcurrent = Math.Max(1, settings.MaxConcurrentSubagents);
+        var maxTotalPerTurn = Math.Max(maxConcurrent * 8, 32);
 
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
         {
@@ -403,88 +479,175 @@ internal sealed class TurnDirector : IAsyncDisposable
             _subagentsByParentTurn[parentTurnId] = children;
         }
 
-        var runningCount = children.Count(c => _active.ContainsKey(c.ChildThreadId));
-        if (runningCount >= settings.MaxConcurrentSubagents)
+        if (children.Count + specs.Count > maxTotalPerTurn)
         {
-            error = $"Max concurrent subagents ({settings.MaxConcurrentSubagents}) reached for this turn.";
+            error = $"Max subagents per turn ({maxTotalPerTurn}) exceeded.";
             return false;
         }
 
-        var role = HostSubagentOrchestrator.NormalizeRole(spec.Role);
-        var childWorkMode = HostSubagentOrchestrator.ResolveChildWorkMode(parent, spec, out var childMode);
-        var childId = "sub-" + Guid.NewGuid().ToString("N")[..12];
-        var title = string.IsNullOrWhiteSpace(spec.TaskId)
-            ? $"Subagent · {role}"
-            : $"Subagent · {role} ({spec.TaskId.Trim()})";
-        var parentRef = new SubagentRef(
-            parentThreadId,
-            parentTurnId,
-            string.IsNullOrWhiteSpace(spec.TaskId) ? FSharpOption<string>.None : FSharpOption<string>.Some(spec.TaskId.Trim()),
-            role);
+        var parentWorkspace = string.IsNullOrWhiteSpace(parent.Workspace)
+            ? Modes.Resolve(parent.Mode).DefaultWorkspace
+            : parent.Workspace;
+        var parentAllowedPaths = parentLive.Request.AllowedWritePaths;
 
-        _apply(AhpAction.NewSubagentThreadCreated(childId, title, parent.Workspace, childMode, parentRef));
-        if (string.Equals(childMode, "coding", StringComparison.OrdinalIgnoreCase))
+        // Pre-validate every spec before mutating session state so batch fan-out is atomic on invalid paths.
+        var prepared = new List<(SubagentSpec Spec, string Role, WorkModeDescriptor ChildWorkMode, string ChildMode, IReadOnlyList<string>? CanonicalPaths, IReadOnlyList<string>? RelativePaths)>(specs.Count);
+        for (var i = 0; i < specs.Count; i++)
         {
-            _apply(AhpAction.NewThreadWorkModeSet(childId, FSharpOption<string>.Some(childWorkMode.Id)));
-        }
-
-        if (!string.IsNullOrWhiteSpace(parent.ApprovalPolicyOrNull))
-        {
-            _apply(AhpAction.NewThreadApprovalPolicySet(childId, FSharpOption<string>.Some(parent.ApprovalPolicyOrNull)));
-        }
-
-        var childModel = ResolveSubagentModel(parent, spec.ModelTier);
-        if (!string.IsNullOrWhiteSpace(childModel))
-        {
-            _apply(AhpAction.NewThreadModelSet(childId, FSharpOption<string>.Some(childModel)));
-        }
-
-        if (parent.ThinkingLevelOrNull is not null || parent.ContextWindowTokensOrNull.HasValue || parent.FastModeOrNull.HasValue)
-        {
-            _apply(AhpAction.NewThreadModelOptionsSet(childId, parent.ThinkingLevel, parent.ContextWindowTokens, parent.FastMode));
-        }
-
-        var childPrompt = HostSubagentOrchestrator.BuildChildPrompt(spec);
-        if (!TryStart(childId, childPrompt, forceCompact: false, subagentDepth: parentDepth + 1, out error))
-        {
-            return false;
-        }
-
-        if (_active.TryGetValue(parentThreadId, out var parentLive) && _active.TryGetValue(childId, out var childLive))
-        {
-            foreach (var kind in Enum.GetValues<ApprovalKind>())
+            var spec = specs[i];
+            if (string.IsNullOrWhiteSpace(spec.Prompt))
             {
-                if (parentLive.Approvals.IsGranted(parentThreadId, kind))
+                error = $"Subagent prompt at index {i} cannot be empty.";
+                return false;
+            }
+
+            var role = HostSubagentOrchestrator.NormalizeRole(spec.Role);
+            var childWorkMode = HostSubagentOrchestrator.ResolveChildWorkMode(parent, spec, out var childMode);
+
+            IReadOnlyList<string>? canonicalPaths = null;
+            IReadOnlyList<string>? relativePaths = null;
+            if (!HostSubagentOrchestrator.IsReadOnlyRole(role) && childWorkMode.AllowWriteFile)
+            {
+                if (spec.WritablePaths is { Count: > 0 })
                 {
-                    childLive.Approvals.Grant(childId, kind);
+                    if (string.IsNullOrWhiteSpace(parentWorkspace))
+                    {
+                        error = "Cannot apply writablePaths without a workspace directory.";
+                        return false;
+                    }
+
+                    try
+                    {
+                        canonicalPaths = Janus.Runtime.WorkspacePath.NormalizeAllowedPaths(parentWorkspace, spec.WritablePaths);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        error = $"Invalid writablePaths for {role}: {ex.Message}";
+                        return false;
+                    }
+
+                    if (parentAllowedPaths is { Count: > 0 })
+                    {
+                        foreach (var candidate in canonicalPaths)
+                        {
+                            if (!Janus.Runtime.WorkspacePath.IsAllowedWritePath(parentWorkspace, candidate, parentAllowedPaths))
+                            {
+                                error = $"Subagent writablePaths cannot exceed parent allowed write paths.";
+                                return false;
+                            }
+                        }
+                    }
+
+                    relativePaths = Janus.Runtime.WorkspacePath.FormatRelativePaths(parentWorkspace, canonicalPaths);
+                }
+                else if (parentAllowedPaths is { Count: > 0 })
+                {
+                    canonicalPaths = parentAllowedPaths;
+                    relativePaths = string.IsNullOrWhiteSpace(parentWorkspace)
+                        ? parentAllowedPaths
+                        : Janus.Runtime.WorkspacePath.FormatRelativePaths(parentWorkspace, parentAllowedPaths);
                 }
             }
+
+            prepared.Add((spec, role, childWorkMode, childMode, canonicalPaths, relativePaths));
         }
 
-        var watch = Stopwatch.StartNew();
-        var entry = new SubagentEntry(childId, parentThreadId, parentTurnId, role, parentRef.TaskIdOrNull, watch);
-        children.Add(entry);
-        status = HostSubagentOrchestrator.ProjectStatus(_session().TryThreadOrNull(childId), childId, role, parentRef.TaskIdOrNull, watch);
+        var createdEntries = new List<SubagentEntry>(prepared.Count);
+        foreach (var item in prepared)
+        {
+            var childId = "sub-" + Guid.NewGuid().ToString("N")[..12];
+            var title = string.IsNullOrWhiteSpace(item.Spec.TaskId)
+                ? $"Subagent · {item.Role}"
+                : $"Subagent · {item.Role} ({item.Spec.TaskId.Trim()})";
+            var parentRef = new SubagentRef(
+                parentThreadId,
+                parentTurnId,
+                string.IsNullOrWhiteSpace(item.Spec.TaskId) ? FSharpOption<string>.None : FSharpOption<string>.Some(item.Spec.TaskId.Trim()),
+                item.Role);
+
+            _apply(AhpAction.NewSubagentThreadCreated(childId, title, parent.Workspace, item.ChildMode, parentRef));
+            if (string.Equals(item.ChildMode, "coding", StringComparison.OrdinalIgnoreCase))
+            {
+                _apply(AhpAction.NewThreadWorkModeSet(childId, FSharpOption<string>.Some(item.ChildWorkMode.Id)));
+            }
+
+            if (!string.IsNullOrWhiteSpace(parent.ApprovalPolicyOrNull))
+            {
+                _apply(AhpAction.NewThreadApprovalPolicySet(childId, FSharpOption<string>.Some(parent.ApprovalPolicyOrNull)));
+            }
+
+            var childModel = ResolveSubagentModel(parent, item.Spec.ModelTier);
+            if (!string.IsNullOrWhiteSpace(childModel))
+            {
+                _apply(AhpAction.NewThreadModelSet(childId, FSharpOption<string>.Some(childModel)));
+            }
+
+            if (parent.ThinkingLevelOrNull is not null || parent.ContextWindowTokensOrNull.HasValue || parent.FastModeOrNull.HasValue)
+            {
+                _apply(AhpAction.NewThreadModelOptionsSet(childId, parent.ThinkingLevel, parent.ContextWindowTokens, parent.FastMode));
+            }
+
+            var childPrompt = HostSubagentOrchestrator.BuildChildPrompt(item.Spec, item.RelativePaths);
+            var entry = new SubagentEntry(
+                childId,
+                parentThreadId,
+                parentTurnId,
+                item.Role,
+                parentRef.TaskIdOrNull,
+                childPrompt,
+                parentDepth,
+                item.CanonicalPaths,
+                item.RelativePaths);
+            children.Add(entry);
+            _subagentsByChildThreadId[childId] = entry;
+            createdEntries.Add(entry);
+        }
+
+        DrainSubagentQueue(parentThreadId, parentTurnId);
+
+        var session = _session();
+        statuses = createdEntries
+            .Select(entry => ProjectSubagentEntry(session, children, entry))
+            .ToArray();
         error = null;
         return true;
     }
 
-    internal List<Task> GetSubagentCompletionTasks(string parentThreadId, string parentTurnId, IReadOnlyList<string> subagentIds)
+    internal IReadOnlyList<string> GetSubagentIds(string parentThreadId, string parentTurnId)
+    {
+        if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
+        {
+            return [];
+        }
+
+        return children.Select(c => c.ChildThreadId).ToArray();
+    }
+
+    internal List<Task> GetSubagentCompletionTasks(
+        string parentThreadId,
+        string parentTurnId,
+        IReadOnlyList<string> subagentIds,
+        out bool anyAlreadyFinished)
     {
         var tasks = new List<Task>();
+        anyAlreadyFinished = false;
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
         {
             return tasks;
         }
 
-        var owned = new HashSet<string>(children.Select(c => c.ChildThreadId), StringComparer.Ordinal);
+        var byId = children.ToDictionary(c => c.ChildThreadId, StringComparer.Ordinal);
         foreach (var rawId in subagentIds)
         {
             var id = rawId?.Trim();
-            if (string.IsNullOrEmpty(id) || !owned.Contains(id)) continue;
-            if (_active.TryGetValue(id, out var live))
+            if (string.IsNullOrEmpty(id) || !byId.TryGetValue(id, out var entry)) continue;
+            if (entry.Finished || entry.Completion.Task.IsCompleted)
             {
-                tasks.Add(live.Completion);
+                anyAlreadyFinished = true;
+            }
+            else
+            {
+                tasks.Add(entry.Completion.Task);
             }
         }
 
@@ -493,9 +656,8 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     internal IReadOnlyList<SubagentStatus> ReadSubagentStatuses(string parentThreadId, string parentTurnId, IReadOnlyList<string> subagentIds)
     {
-        var byId = _subagentsByParentTurn.TryGetValue(parentTurnId, out var children)
-            ? children.ToDictionary(c => c.ChildThreadId, StringComparer.Ordinal)
-            : new Dictionary<string, SubagentEntry>(StringComparer.Ordinal);
+        var children = _subagentsByParentTurn.TryGetValue(parentTurnId, out var list) ? list : [];
+        var byId = children.ToDictionary(c => c.ChildThreadId, StringComparer.Ordinal);
         var session = _session();
         var results = new List<SubagentStatus>();
         foreach (var rawId in subagentIds)
@@ -503,7 +665,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             var id = rawId?.Trim() ?? string.Empty;
             if (byId.TryGetValue(id, out var entry))
             {
-                results.Add(HostSubagentOrchestrator.ProjectStatus(session.TryThreadOrNull(id), id, entry.Role, entry.TaskId, entry.Watch));
+                results.Add(ProjectSubagentEntry(session, children, entry));
             }
             else
             {
@@ -523,7 +685,7 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         var session = _session();
         return children
-            .Select(c => HostSubagentOrchestrator.ProjectStatus(session.TryThreadOrNull(c.ChildThreadId), c.ChildThreadId, c.Role, c.TaskId, c.Watch))
+            .Select(c => ProjectSubagentEntry(session, children, c))
             .ToArray();
     }
 
@@ -537,31 +699,189 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
+        if (!entry.Started && !entry.Finished)
+        {
+            error = $"Subagent '{subagentId}' is queued and has not started yet.";
+            return false;
+        }
+
         if (!TrySteer(subagentId, message, out error))
         {
             return false;
         }
 
-        status = HostSubagentOrchestrator.ProjectStatus(_session().TryThreadOrNull(subagentId), subagentId, entry.Role, entry.TaskId, entry.Watch);
+        status = ProjectSubagentEntry(_session(), children, entry);
         return true;
     }
 
     internal bool TryCancelSubagent(string parentThreadId, string parentTurnId, string subagentId, out string? error)
     {
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children)
-            || !children.Any(c => string.Equals(c.ChildThreadId, subagentId, StringComparison.Ordinal)))
+            || children.FirstOrDefault(c => string.Equals(c.ChildThreadId, subagentId, StringComparison.Ordinal)) is not { } entry)
         {
             error = $"Subagent '{subagentId}' not found for this turn.";
             return false;
         }
 
-        if (_active.TryGetValue(subagentId, out var live))
+        if (!entry.Started && !entry.Finished)
+        {
+            AbortQueuedSubagent(entry, "Cancelled before start.");
+        }
+        else if (_active.TryGetValue(subagentId, out var live))
         {
             live.Cancel();
         }
 
         error = null;
         return true;
+    }
+
+    private void OnSubagentTurnEnded(string childThreadId)
+    {
+        if (!_subagentsByChildThreadId.TryGetValue(childThreadId, out var entry))
+        {
+            return;
+        }
+
+        entry.Watch.Stop();
+        entry.Finished = true;
+        entry.Completion.TrySetResult(true);
+        DrainSubagentQueue(entry.ParentThreadId, entry.ParentTurnId);
+    }
+
+    private void DrainSubagentQueue(string parentThreadId, string parentTurnId)
+    {
+        if (_cancelledParentTurns.Contains(parentTurnId))
+        {
+            return;
+        }
+
+        var parent = _session().TryThreadOrNull(parentThreadId);
+        if (parent is null
+            || parent.ActiveTurnOrNull?.Id != parentTurnId
+            || !_active.TryGetValue(parentThreadId, out var parentLive)
+            || parentLive.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
+        {
+            return;
+        }
+
+        var maxConcurrent = MaxConcurrentSubagents;
+        var runningCount = children.Count(c => c.Started && !c.Finished && _active.ContainsKey(c.ChildThreadId));
+
+        foreach (var entry in children)
+        {
+            if (runningCount >= maxConcurrent)
+            {
+                break;
+            }
+
+            if (entry.Started || entry.Finished || entry.CancelledBeforeStart)
+            {
+                continue;
+            }
+
+            if (StartSubagentEntry(entry, parentLive))
+            {
+                runningCount++;
+            }
+        }
+    }
+
+    private bool StartSubagentEntry(SubagentEntry entry, TurnSession parentLive)
+    {
+        entry.Started = true;
+        entry.Watch.Start();
+        if (!TryStart(
+                entry.ChildThreadId,
+                entry.ChildPrompt,
+                forceCompact: false,
+                subagentDepth: entry.ParentDepth + 1,
+                allowedWritePaths: entry.CanonicalWritablePaths,
+                out var error))
+        {
+            entry.Watch.Stop();
+            entry.Finished = true;
+            var failTurnId = Guid.NewGuid().ToString("N");
+            var started = AhpAction.NewTurnStarted(entry.ChildThreadId, failTurnId, entry.ChildPrompt);
+            if (!Reducer.reduce(_session(), started).IsError)
+            {
+                _apply(started);
+                _apply(AhpAction.NewTurnFailed(entry.ChildThreadId, failTurnId, error ?? "Unable to start subagent."));
+            }
+
+            entry.Completion.TrySetResult(true);
+            return false;
+        }
+
+        if (_active.TryGetValue(entry.ChildThreadId, out var childLive))
+        {
+            foreach (var kind in Enum.GetValues<ApprovalKind>())
+            {
+                if (parentLive.Approvals.IsGranted(entry.ParentThreadId, kind))
+                {
+                    childLive.Approvals.Grant(entry.ChildThreadId, kind);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void AbortQueuedSubagent(SubagentEntry entry, string reason)
+    {
+        if (entry.Finished)
+        {
+            return;
+        }
+
+        entry.CancelledBeforeStart = true;
+        entry.Finished = true;
+        var turnId = Guid.NewGuid().ToString("N");
+        var started = AhpAction.NewTurnStarted(entry.ChildThreadId, turnId, entry.ChildPrompt);
+        if (!Reducer.reduce(_session(), started).IsError)
+        {
+            _apply(started);
+            _apply(AhpAction.NewTurnAborted(entry.ChildThreadId, turnId, reason));
+        }
+
+        entry.Completion.TrySetResult(true);
+    }
+
+    private static SubagentStatus ProjectSubagentEntry(Session session, List<SubagentEntry> siblings, SubagentEntry entry)
+    {
+        int? queuePosition = null;
+        if (!entry.Started && !entry.Finished && !entry.CancelledBeforeStart)
+        {
+            var pos = 0;
+            foreach (var s in siblings)
+            {
+                if (!s.Started && !s.Finished && !s.CancelledBeforeStart)
+                {
+                    pos++;
+                    if (ReferenceEquals(s, entry))
+                    {
+                        queuePosition = pos;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return HostSubagentOrchestrator.ProjectStatus(
+            session.TryThreadOrNull(entry.ChildThreadId),
+            entry.ChildThreadId,
+            entry.Role,
+            entry.TaskId,
+            entry.Watch,
+            started: entry.Started,
+            cancelledBeforeStart: entry.CancelledBeforeStart,
+            queuePosition: queuePosition,
+            relativeWritablePaths: entry.RelativeWritablePaths);
     }
 
     private string? ResolveSubagentModel(AhpThread parent, string? modelTier)
@@ -631,6 +951,7 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     private void CancelChildrenForParentTurn(string parentTurnId)
     {
+        _cancelledParentTurns.Add(parentTurnId);
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
         {
             return;
@@ -638,7 +959,11 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         foreach (var entry in children)
         {
-            if (_active.TryGetValue(entry.ChildThreadId, out var childLive))
+            if (!entry.Started && !entry.Finished)
+            {
+                AbortQueuedSubagent(entry, "Parent turn interrupted.");
+            }
+            else if (_active.TryGetValue(entry.ChildThreadId, out var childLive))
             {
                 childLive.Cancel();
             }

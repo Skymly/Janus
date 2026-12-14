@@ -199,7 +199,7 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option
 
 let private beatIcon (p: Theme.Palette) (beat: ConversationTimeline.ActivityBeat) : Geometry * IBrush =
     if beat.Running then
-        Icons.statusGlyph, (p.RunningDot :> IBrush)
+        Icons.runningGlyph, (p.RunningDot :> IBrush)
     else
         match beat.Blocks with
         | [ single ] ->
@@ -306,7 +306,15 @@ let renderActivityBeat
 
 let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread) (section: Conversation.TurnSection) =
     let turn = section.Turn
-    let segments = ConversationTimeline.segment turn.Id section.Blocks
+    let anchoredPlan = TaskBoardCard.anchoredPlanId model.Client.Snapshot thread
+    let visibleBlocks =
+        match anchoredPlan with
+        | Some planId ->
+            section.Blocks
+            |> List.filter (fun block ->
+                not (block.Surface.Role = PlanView && block.Surface.Id = planId))
+        | None -> section.Blocks
+    let segments = ConversationTimeline.segment turn.Id visibleBlocks
     let hasRunningBeat =
         segments
         |> List.exists (function
@@ -332,7 +340,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                   StackPanel.spacing 7.
                   StackPanel.margin (Thickness(2., 2., 0., 0.))
                   StackPanel.children [
-                      Icons.viewSemanticSized 12. Icons.statusGlyph p.RunningDot
+                      Icons.viewSemanticSized 12. Icons.runningGlyph p.RunningDot
                       TextBlock.create [
                           TextBlock.text headline
                           TextBlock.foreground p.RunningDot
@@ -379,7 +387,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
 
     let footerActions =
         let replyText = Conversation.lastAgentText turn
-        if not section.CanFork && not section.CanRetry && replyText.IsNone then
+        if not section.CanFork && not section.CanRetry && not section.CanContinue && replyText.IsNone then
             []
         else
             [ StackPanel.create [
@@ -387,6 +395,17 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                   StackPanel.spacing 4.
                   StackPanel.margin (Thickness(0., 2., 0., 4.))
                   StackPanel.children [
+                      if section.CanContinue then
+                          Button.create [
+                              Button.content "继续执行"
+                              Button.fontSize Theme.typeScaleMicro.Size
+                              Button.classes [ "btn-subtle" ]
+                              Button.padding (Thickness(10., 3.))
+                              Design.Controls.automationName<Button> "继续执行"
+                              Control.tip "基于当前工作区与任务板进度继续推进未完成任务"
+                              Button.onClick ((fun _ -> dispatch (ContinueTurn thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                          ]
+                          |> iview
                       match replyText with
                       | Some txt ->
                           Button.create [

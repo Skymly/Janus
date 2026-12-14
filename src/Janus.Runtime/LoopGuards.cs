@@ -13,6 +13,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         "Glob",
         "Grep",
         "TaskList",
+        "ListSubagents",
         "LoadSkill",
         "ReadSkillResource",
         "ReadMemory",
@@ -147,26 +148,12 @@ internal static class CompletionGate
             return null;
         }
 
-        var completedIds = new HashSet<string>(
-            tasks.Where(t => t.Status == PlanStepStatus.Completed).Select(t => t.Id),
-            StringComparer.OrdinalIgnoreCase);
-
         var open = new List<PlanStepState>();
-        foreach (var task in tasks)
+        foreach (var eval in TaskBoardGraph.Evaluate(tasks))
         {
-            if (task.Status == PlanStepStatus.InProgress)
+            if (eval.State is TaskSchedulingState.InProgress or TaskSchedulingState.Ready)
             {
-                open.Add(task);
-            }
-            else if (task.Status == PlanStepStatus.Pending)
-            {
-                var ready = task.BlockedBy is null
-                    || task.BlockedBy.Count == 0
-                    || task.BlockedBy.All(dep => completedIds.Contains(dep));
-                if (ready)
-                {
-                    open.Add(task);
-                }
+                open.Add(eval.Step);
             }
         }
 

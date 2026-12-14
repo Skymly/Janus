@@ -11,6 +11,8 @@ public sealed partial class WorkspaceTools
     private readonly IReadOnlyList<IMcpClient> _mcp;
     private readonly WorkspaceToolLimits _limits;
     private readonly IApprovalJudge? _judge;
+    private readonly object _fileBaselineLock = new();
+    private readonly Dictionary<string, string?> _turnFileBaselines = new(StringComparer.OrdinalIgnoreCase);
 
     public WorkspaceTools(
         TurnRequest request,
@@ -154,6 +156,13 @@ public sealed partial class WorkspaceTools
             return "File writes are unavailable in this work mode.";
         }
         var full = WorkspacePath.Resolve(_request.Workspace, path);
+        if (!WorkspacePath.IsAllowedWritePath(_request.Workspace, full, _request.AllowedWritePaths))
+        {
+            _toolOutcome = ToolOutcome.Failed;
+            var allowed = string.Join(", ", WorkspacePath.FormatRelativePaths(_request.Workspace,
+                WorkspacePath.NormalizeAllowedPaths(_request.Workspace, _request.AllowedWritePaths)));
+            return $"Write denied: '{path}' is outside the allowed writable paths ({allowed}).";
+        }
         var rules = await ApplyPathRulesAsync(path);
         if (rules.Added)
         {
@@ -163,12 +172,12 @@ public sealed partial class WorkspaceTools
         using (await WorkspacePathLock.AcquireAsync(full, _cancellationToken).ConfigureAwait(false))
         {
             var before = File.Exists(full) ? await File.ReadAllTextAsync(full, _cancellationToken) : null;
-            var diff = UnifiedDiff.Build(path, before, contents);
-            var patch = string.IsNullOrEmpty(diff.Patch) ? contents : diff.Patch;
+            var stepDiff = UnifiedDiff.Build(path, before, contents);
+            var stepPatch = string.IsNullOrEmpty(stepDiff.Patch) ? contents : stepDiff.Patch;
             var approvalId = Guid.NewGuid().ToString("N");
             var ctx = new ApprovalContext(
                 ApprovalKind.WriteFile,
-                before is null ? $"Write {path} (+{diff.Added})" : UnifiedDiff.SummaryLine("Write", path, diff),
+                before is null ? $"Write {path} (+{stepDiff.Added})" : UnifiedDiff.SummaryLine("Write", path, stepDiff),
                 _request.Workspace,
                 Path: path);
             var (allowed, denial) = await ApproveAsync(ctx, approvalId);
@@ -176,7 +185,7 @@ public sealed partial class WorkspaceTools
             {
                 _toolOutcome = ToolOutcome.Declined;
                 await _emit(new FileChangeEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, patch, FileChangeStatus.Declined));
+                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, stepPatch, FileChangeStatus.Declined));
                 return denial ?? "User declined the write.";
             }
 
@@ -187,9 +196,28 @@ public sealed partial class WorkspaceTools
             }
 
             await File.WriteAllTextAsync(full, contents);
+            var baseline = RecordFileBaseline(full, before);
+            var netDiff = UnifiedDiff.Build(path, baseline, contents);
+            var netPatch = string.IsNullOrEmpty(netDiff.Patch)
+                ? (baseline is null ? contents : string.Empty)
+                : netDiff.Patch;
             await _emit(new FileChangeEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":file", path, patch, FileChangeStatus.Applied));
+                _request.ThreadId, _request.TurnId, approvalId + ":file", path, netPatch, FileChangeStatus.Applied));
             return "Wrote " + path;
+        }
+    }
+
+    private string? RecordFileBaseline(string fullPath, string? before)
+    {
+        lock (_fileBaselineLock)
+        {
+            if (_turnFileBaselines.TryGetValue(fullPath, out var existing))
+            {
+                return existing;
+            }
+
+            _turnFileBaselines[fullPath] = before;
+            return before;
         }
     }
 
@@ -408,7 +436,7 @@ public sealed partial class WorkspaceTools
         return (decision != ApprovalDecision.Decline, null);
     }
 
-    private static IReadOnlyList<PlanStepState> ParsePlanSteps(string steps)
+    internal static IReadOnlyList<PlanStepState> ParsePlanSteps(string steps)
     {
         var parsed = new List<PlanStepState>();
         if (string.IsNullOrWhiteSpace(steps))
@@ -416,34 +444,144 @@ public sealed partial class WorkspaceTools
             return parsed;
         }
 
-        foreach (var raw in steps.Split(new[] { '\r', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        var hasNewlines = steps.IndexOfAny(['\r', '\n']) >= 0;
+        var separators = hasNewlines ? new[] { '\r', '\n' } : new[] { '\r', '\n', ';' };
+        foreach (var raw in steps.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var parts = raw.Split(new[] { '|', '\t', ':' }, 3, StringSplitOptions.TrimEntries);
-            if (parts.Length == 1)
+            var line = raw;
+            PlanStepStatus? checkboxStatus = null;
+            if (TryStripMarkdownChecklist(line, out var strippedLabel, out var parsedCheckboxStatus))
             {
-                parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[0], PlanStepStatus.Pending));
+                line = strippedLabel;
+                checkboxStatus = parsedCheckboxStatus;
+            }
+            else if (line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal))
+            {
+                line = line[2..].Trim();
+            }
+
+            if (string.IsNullOrWhiteSpace(line))
+            {
                 continue;
             }
 
-            if (parts.Length == 2)
+            if (checkboxStatus is not null)
             {
-                var status = NormalizeStepStatus(parts[0]);
+                parsed.Add(new PlanStepState("s" + (parsed.Count + 1), line, checkboxStatus.Value));
+                continue;
+            }
+
+            var pipeOrTab = line.Split(['|', '\t'], 3, StringSplitOptions.TrimEntries);
+            if (pipeOrTab.Length == 3)
+            {
+                parsed.Add(new PlanStepState(pipeOrTab[0], pipeOrTab[1], NormalizeStepStatus(pipeOrTab[2]) ?? PlanStepStatus.Pending));
+                continue;
+            }
+
+            if (pipeOrTab.Length == 2)
+            {
+                var status = NormalizeStepStatus(pipeOrTab[0]);
                 if (status is not null)
                 {
-                    parsed.Add(new PlanStepState("s" + (parsed.Count + 1), parts[1], status.Value));
+                    parsed.Add(new PlanStepState("s" + (parsed.Count + 1), pipeOrTab[1], status.Value));
                 }
                 else
                 {
-                    parsed.Add(new PlanStepState(parts[0], parts[1], PlanStepStatus.Pending));
+                    parsed.Add(new PlanStepState(pipeOrTab[0], pipeOrTab[1], PlanStepStatus.Pending));
                 }
 
                 continue;
             }
 
-            parsed.Add(new PlanStepState(parts[0], parts[1], NormalizeStepStatus(parts[2]) ?? PlanStepStatus.Pending));
+            var colonIdx = line.IndexOf(':');
+            if (colonIdx > 0 && colonIdx < line.Length - 1)
+            {
+                var head = line[..colonIdx].Trim();
+                var tail = line[(colonIdx + 1)..].Trim();
+                var status = NormalizeStepStatus(head);
+                if (status is not null)
+                {
+                    parsed.Add(new PlanStepState("s" + (parsed.Count + 1), tail, status.Value));
+                    continue;
+                }
+
+                if (IsCompactStepId(head))
+                {
+                    var secondColon = tail.LastIndexOf(':');
+                    if (secondColon > 0 && secondColon < tail.Length - 1)
+                    {
+                        var maybeStatus = NormalizeStepStatus(tail[(secondColon + 1)..].Trim());
+                        if (maybeStatus is not null)
+                        {
+                            parsed.Add(new PlanStepState(head, tail[..secondColon].Trim(), maybeStatus.Value));
+                            continue;
+                        }
+                    }
+
+                    parsed.Add(new PlanStepState(head, tail, PlanStepStatus.Pending));
+                    continue;
+                }
+            }
+
+            parsed.Add(new PlanStepState("s" + (parsed.Count + 1), line, PlanStepStatus.Pending));
         }
 
         return parsed;
+    }
+
+    private static bool TryStripMarkdownChecklist(string raw, out string label, out PlanStepStatus status)
+    {
+        var s = raw.AsSpan().TrimStart();
+        if (s.StartsWith("- ") || s.StartsWith("* ") || s.StartsWith("+ "))
+        {
+            s = s[2..].TrimStart();
+        }
+        else
+        {
+            var digits = 0;
+            while (digits < s.Length && char.IsAsciiDigit(s[digits])) digits++;
+            if (digits > 0 && digits + 1 < s.Length && (s[digits] == '.' || s[digits] == ')') && s[digits + 1] == ' ')
+            {
+                s = s[(digits + 2)..].TrimStart();
+            }
+        }
+
+        if (s.Length >= 3 && s[0] == '[' && s[2] == ']')
+        {
+            var marker = s[1];
+            PlanStepStatus? mapped = marker switch
+            {
+                'x' or 'X' or '✓' or '✔' => PlanStepStatus.Completed,
+                '~' or '>' or '/' or '-' => PlanStepStatus.InProgress,
+                '!' => PlanStepStatus.Blocked,
+                ' ' => PlanStepStatus.Pending,
+                _ => null
+            };
+            if (mapped is not null)
+            {
+                status = mapped.Value;
+                label = s[3..].Trim().ToString();
+                return true;
+            }
+        }
+
+        label = raw;
+        status = PlanStepStatus.Pending;
+        return false;
+    }
+
+    private static bool IsCompactStepId(string token)
+    {
+        if (token.Length is 0 or > 24) return false;
+        foreach (var ch in token)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('.' or '_' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static PlanStepStatus? NormalizeStepStatus(string value) => value.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant() switch

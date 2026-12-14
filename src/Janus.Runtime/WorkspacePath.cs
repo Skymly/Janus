@@ -36,6 +36,80 @@ internal static class WorkspacePath
         return full.StartsWith(prefix, comparison);
     }
 
+    internal static IReadOnlyList<string> NormalizeAllowedPaths(string workspace, IReadOnlyList<string>? rawPaths)
+    {
+        if (rawPaths is null || rawPaths.Count == 0)
+        {
+            return [];
+        }
+
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparer);
+        var normalized = new List<string>(rawPaths.Count);
+        foreach (var raw in rawPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var resolved = Resolve(workspace, raw.Trim());
+            if (seen.Add(resolved))
+            {
+                normalized.Add(resolved);
+            }
+        }
+
+        return normalized;
+    }
+
+    internal static IReadOnlyList<string> FormatRelativePaths(string workspace, IReadOnlyList<string> canonicalPaths)
+    {
+        if (canonicalPaths.Count == 0)
+        {
+            return [];
+        }
+
+        var root = CanonicalDirectory(workspace);
+        var result = new string[canonicalPaths.Count];
+        for (var i = 0; i < canonicalPaths.Count; i++)
+        {
+            var rel = Path.GetRelativePath(root, canonicalPaths[i]).Replace('\\', '/');
+            result[i] = string.IsNullOrEmpty(rel) ? "." : rel;
+        }
+
+        return result;
+    }
+
+    internal static bool IsAllowedWritePath(string workspace, string canonicalTargetFullPath, IReadOnlyList<string>? allowedPaths)
+    {
+        if (allowedPaths is null || allowedPaths.Count == 0)
+        {
+            return true;
+        }
+
+        foreach (var entry in allowedPaths)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+            {
+                continue;
+            }
+
+            var allowedCanonical = Path.IsPathRooted(entry)
+                ? Canonicalize(Path.GetFullPath(entry))
+                : Resolve(workspace, entry);
+            if (IsInside(allowedCanonical, canonicalTargetFullPath))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool PathsOverlap(string canonicalA, string canonicalB) =>
+        IsInside(canonicalA, canonicalB) || IsInside(canonicalB, canonicalA);
+
     private static string Canonicalize(string fullPath)
     {
         return Canonicalize(fullPath, 0);

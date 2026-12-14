@@ -122,9 +122,14 @@ public class CodingLiteTurnEngineTests
         Assert.Single(events.OfType<TurnCompletedEvent>());
         Assert.All(events, ev => Assert.Equal("turn1", ev.TurnId));
         Assert.Contains(events, e => e is ReasoningEvent { Text: "checking" });
-        Assert.Contains(events, e => e is AgentMessageEvent { Text: "Reading. " });
-        Assert.Contains(events, e => e is AgentMessageEvent { Text: "Reading. Finished." });
-        Assert.Contains(events, e => e is FileChangeEvent file && file.Status == FileChangeStatus.Applied);
+        var agentMessages = events.OfType<AgentMessageEvent>().ToList();
+        Assert.Contains(agentMessages, e => e.ItemId == "turn1:agent" && e.Text == "Reading. ");
+        Assert.Contains(agentMessages, e => e.ItemId == "turn1:agent:1" && e.Text == "Finished.");
+        var firstAgentIdx = events.FindIndex(e => e is AgentMessageEvent { ItemId: "turn1:agent", Text: "Reading. " });
+        var fileChangeIdx = events.FindIndex(e => e is FileChangeEvent { Status: FileChangeStatus.Applied });
+        var finalAgentIdx = events.FindIndex(e => e is AgentMessageEvent { ItemId: "turn1:agent:1", Text: "Finished." });
+        Assert.True(firstAgentIdx >= 0 && firstAgentIdx < fileChangeIdx && fileChangeIdx < finalAgentIdx,
+            $"Expected chronological interleaving agent({firstAgentIdx}) < file({fileChangeIdx}) < finalAgent({finalAgentIdx}).");
     }
 
     [Fact]
@@ -475,6 +480,289 @@ public class CodingLiteTurnEngineTests
         }
 
         yield return new TextContent("Finished.");
+    }
+
+    [Fact]
+    public void TurnInstructionsIncludesPlatformShellEnvironmentGuidance()
+    {
+        var instructions = TurnInstructions.Build(new CodingLiteMode(), "Requested provider ID: fake\nRequested model ID: test", WorkModes.Default);
+        Assert.Contains("ListDir, Glob, Grep, and ReadFile", instructions, StringComparison.Ordinal);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains("cmd.exe /c", instructions, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains("/bin/sh -lc", instructions, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task SoftIterationBudgetWarningInjectsNudgeBeforeMaxIterations()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-budget-nudge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "notes.txt"), "hello");
+        var approvals = new ApprovalGate();
+        var sawBudgetWarning = false;
+        RecordingLoopClient? client = null;
+        client = new RecordingLoopClient((round, options) =>
+        {
+            var latestMessages = client!.Samples[^1].Messages;
+            if (latestMessages.Any(m => m.Role == ChatRole.User && (m.Text ?? "").Contains("remaining in this Turn's budget", StringComparison.Ordinal)))
+            {
+                sawBudgetWarning = true;
+                return [new TextContent("Wrapped up cleanly before budget exhaustion.")];
+            }
+
+            var readTool = options?.Tools?
+                .OfType<AIFunction>()
+                .Select(t => t.Name)
+                .FirstOrDefault(n => n.Contains("ReadFile", StringComparison.OrdinalIgnoreCase))
+                ?? "ReadFile";
+            return
+            [
+                new FunctionCallContent(
+                    $"call-read-{round}",
+                    readTool,
+                    new Dictionary<string, object?> { ["path"] = "notes.txt" })
+            ];
+        });
+
+        var engine = new CodingLiteTurnEngine(client, harness: new HarnessRuntimeSettings(12, null, null, StallThreshold: 0));
+        var request = new TurnRequest("t1", "turn-budget", workspace, "inspect", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.True(sawBudgetWarning, "Expected engine to inject a soft iteration budget warning before hitting MaxIterations.");
+        Assert.Contains(events, e => e is TurnCompletedEvent);
+        Assert.DoesNotContain(events, e => e is TurnFailedEvent);
+        Assert.Contains(events, e => e is AgentMessageEvent { Text: "Wrapped up cleanly before budget exhaustion." });
+    }
+
+    [Fact]
+    public async Task RepeatedFileEditsEmitCumulativeNetTurnDiff()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-net-diff-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var events = new List<RuntimeEvent>();
+        var request = new TurnRequest("t1", "turn-diff", workspace, "build file", new CodingLiteMode());
+        var tools = new WorkspaceTools(request, approvals, ev =>
+        {
+            events.Add(ev);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        var writeResult = await tools.WriteFileAsync("engine.js", "const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;");
+        Assert.Equal("Wrote engine.js", writeResult);
+
+        var editResult = await tools.EditFileAsync("engine.js", "const b = 2;", "const b = 20;");
+        Assert.Equal("Edited engine.js (+1 -1)", editResult);
+
+        var applied = events.OfType<FileChangeEvent>().Where(e => e.Status == FileChangeStatus.Applied).ToList();
+        Assert.Equal(2, applied.Count);
+        var latestPatch = applied[^1].Patch;
+        Assert.Contains("--- /dev/null", latestPatch, StringComparison.Ordinal);
+        Assert.Contains("+const a = 1;", latestPatch, StringComparison.Ordinal);
+        Assert.Contains("+const b = 20;", latestPatch, StringComparison.Ordinal);
+        Assert.Contains("+const d = 4;", latestPatch, StringComparison.Ordinal);
+        Assert.DoesNotContain("-const b = 2;", latestPatch, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ParsePlanStepsSupportsMarkdownChecklistsAndPreservesColons()
+    {
+        var input = string.Join('\n',
+            "- [x] 运行现有测试，记录 7 项失败",
+            "- [~] 正在修复马蹩腿逻辑",
+            "- [!] 等待外部依赖",
+            "- [ ] 修改 js/xiangqi.js: 视角走法, FEN 构造与回合",
+            "in_progress: Write README",
+            "t6 | Final verification | completed");
+
+        var steps = WorkspaceTools.ParsePlanSteps(input);
+        Assert.Equal(6, steps.Count);
+        Assert.Equal((PlanStepStatus.Completed, "运行现有测试，记录 7 项失败"), (steps[0].Status, steps[0].Label));
+        Assert.Equal((PlanStepStatus.InProgress, "正在修复马蹩腿逻辑"), (steps[1].Status, steps[1].Label));
+        Assert.Equal((PlanStepStatus.Blocked, "等待外部依赖"), (steps[2].Status, steps[2].Label));
+        Assert.Equal((PlanStepStatus.Pending, "修改 js/xiangqi.js: 视角走法, FEN 构造与回合"), (steps[3].Status, steps[3].Label));
+        Assert.Equal((PlanStepStatus.InProgress, "Write README"), (steps[4].Status, steps[4].Label));
+        Assert.Equal(("t6", PlanStepStatus.Completed, "Final verification"), (steps[5].Id, steps[5].Status, steps[5].Label));
+    }
+
+    [Fact]
+    public async Task MultiEditFileAppliesMultipleEditsAtomicallyAndRollsBackOnError()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-multiedit-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var filePath = Path.Combine(workspace, "game.js");
+        await File.WriteAllTextAsync(filePath, "const a = 1;\nconst b = 2;\nconst c = 3;");
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.WriteFile);
+        var events = new List<RuntimeEvent>();
+        var request = new TurnRequest("t1", "turn-multi", workspace, "batch edit", new CodingLiteMode());
+        var tools = new WorkspaceTools(request, approvals, ev =>
+        {
+            events.Add(ev);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        var failResult = await tools.MultiEditFileAsync("game.js",
+        [
+            new FileEditReplacement("const a = 1;", "const a = 10;"),
+            new FileEditReplacement("const missing = 99;", "const missing = 0;")
+        ]);
+        Assert.Contains("MultiEdit failed at edit #2/2", failResult, StringComparison.Ordinal);
+        Assert.Equal("const a = 1;\nconst b = 2;\nconst c = 3;", await File.ReadAllTextAsync(filePath));
+        Assert.Empty(events.OfType<FileChangeEvent>());
+
+        var okResult = await tools.MultiEditFileAsync("game.js",
+        [
+            new FileEditReplacement("const a = 1;", "const a = 10;"),
+            new FileEditReplacement("const b = 2;", "const b = 20;"),
+            new FileEditReplacement("const c = 3;", "const c = 30;")
+        ]);
+        Assert.Contains("3 edits", okResult, StringComparison.Ordinal);
+        Assert.Equal("const a = 10;\nconst b = 20;\nconst c = 30;", await File.ReadAllTextAsync(filePath));
+        Assert.Single(events.OfType<FileChangeEvent>());
+    }
+
+    [Fact]
+    public async Task FinalIterationDisablesToolsForGracefulWrapUp()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-final-wrapup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "notes.txt"), "hello");
+        var approvals = new ApprovalGate();
+        var sawFinalWrapUpNotice = false;
+        var finalToolsCount = -1;
+        RecordingLoopClient? client = null;
+        client = new RecordingLoopClient((round, options) =>
+        {
+            var latestMessages = client!.Samples[^1].Messages;
+            if (latestMessages.Any(m => m.Role == ChatRole.User && (m.Text ?? "").Contains("final wrap-up iteration", StringComparison.OrdinalIgnoreCase)))
+            {
+                sawFinalWrapUpNotice = true;
+                finalToolsCount = options?.Tools?.Count ?? -1;
+                return [new TextContent("Summary of completed work and remaining steps.")];
+            }
+
+            var readTool = options?.Tools?
+                .OfType<AIFunction>()
+                .Select(t => t.Name)
+                .FirstOrDefault(n => n.Contains("ReadFile", StringComparison.OrdinalIgnoreCase))
+                ?? "ReadFile";
+            return
+            [
+                new FunctionCallContent(
+                    $"call-read-{round}",
+                    readTool,
+                    new Dictionary<string, object?> { ["path"] = "notes.txt" })
+            ];
+        });
+
+        var engine = new CodingLiteTurnEngine(client, harness: new HarnessRuntimeSettings(12, null, null, StallThreshold: 0));
+        var request = new TurnRequest("t1", "turn-wrapup", workspace, "long task", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.True(sawFinalWrapUpNotice);
+        Assert.Equal(0, finalToolsCount);
+        Assert.Equal(12, client.Samples.Count);
+        Assert.Contains(events, e => e is TurnCompletedEvent);
+        Assert.DoesNotContain(events, e => e is TurnFailedEvent);
+        Assert.Contains(events, e => e is AgentMessageEvent { Text: "Summary of completed work and remaining steps." });
+    }
+
+    [Fact]
+    public async Task TransientStreamDropRetriesAutomaticallyAndCompletesTurn()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "janus-stream-retry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        var approvals = new ApprovalGate();
+        var client = new FlakyStreamChatClient();
+        var engine = new CodingLiteTurnEngine(client);
+        var request = new TurnRequest("t1", "turn-retry", workspace, "hello", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+        {
+            events.Add(ev);
+        }
+
+        Assert.Equal(2, client.Attempts);
+        Assert.Contains(events, e => e is TurnCompletedEvent);
+        Assert.DoesNotContain(events, e => e is TurnFailedEvent);
+        var agentMessages = events.OfType<AgentMessageEvent>().ToList();
+        Assert.Equal("turn-retry:agent", agentMessages[^1].ItemId);
+        Assert.Equal("Recovered cleanly after stream drop.", agentMessages[^1].Text);
+    }
+
+    [Fact]
+    public void IsTransientStreamExceptionClassifiesTransientVsFatalErrors()
+    {
+        using var cts = new CancellationTokenSource();
+        Assert.True(CodingLiteTurnEngine.IsTransientStreamException(
+            new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely."), cts.Token));
+        Assert.True(CodingLiteTurnEngine.IsTransientStreamException(
+            new HttpRequestException("Bad gateway", null, System.Net.HttpStatusCode.BadGateway), cts.Token));
+        Assert.True(CodingLiteTurnEngine.IsTransientStreamException(
+            new HttpRequestException("Rate limited", null, System.Net.HttpStatusCode.TooManyRequests), cts.Token));
+        Assert.True(CodingLiteTurnEngine.IsTransientStreamException(new IOException("Connection reset"), cts.Token));
+
+        Assert.False(CodingLiteTurnEngine.IsTransientStreamException(
+            new HttpRequestException("Unauthorized", null, System.Net.HttpStatusCode.Unauthorized), cts.Token));
+        Assert.False(CodingLiteTurnEngine.IsTransientStreamException(
+            new HttpRequestException("Bad request", null, System.Net.HttpStatusCode.BadRequest), cts.Token));
+        Assert.False(CodingLiteTurnEngine.IsTransientStreamException(new InvalidOperationException("bug"), cts.Token));
+
+        cts.Cancel();
+        Assert.False(CodingLiteTurnEngine.IsTransientStreamException(
+            new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely."), cts.Token));
+    }
+
+    private sealed class FlakyStreamChatClient : IChatClient
+    {
+        public int Attempts { get; private set; }
+        public ChatClientMetadata Metadata { get; } = new("flaky-stream");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Attempts++;
+            if (Attempts == 1)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "Partial dropped...");
+                await Task.Yield();
+                throw new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely.");
+            }
+
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "Recovered cleanly after stream drop.");
+            await Task.CompletedTask;
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? Metadata : null;
+
+        public void Dispose() { }
     }
 
     private sealed class RecordingLoopClient(Func<int, ChatOptions?, IEnumerable<AIContent>> respond) : IChatClient

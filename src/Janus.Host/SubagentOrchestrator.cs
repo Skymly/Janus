@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using Janus.Ahp;
 using Janus.Runtime;
-using Microsoft.FSharp.Core;
 using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Host;
@@ -13,17 +12,40 @@ internal sealed class HostSubagentOrchestrator(
     string parentTurnId,
     int parentDepth) : ISubagentOrchestrator
 {
+    public int MaxConcurrency => director.MaxConcurrentSubagents;
+
     public async Task<SubagentStatus> SpawnAsync(SubagentSpec spec, CancellationToken cancellationToken)
     {
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!director.TrySpawnSubagent(parentThreadId, parentTurnId, parentDepth, spec, out var status, out var error) || status is null)
+            if (!director.TrySpawnSubagents(parentThreadId, parentTurnId, parentDepth, [spec], out var statuses, out var error)
+                || statuses is null
+                || statuses.Count == 0)
             {
                 throw new InvalidOperationException(error ?? "Unable to spawn subagent.");
             }
 
-            return status;
+            return statuses[0];
+        }
+        finally
+        {
+            hostGate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<SubagentStatus>> SpawnBatchAsync(IReadOnlyList<SubagentSpec> specs, CancellationToken cancellationToken)
+    {
+        await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!director.TrySpawnSubagents(parentThreadId, parentTurnId, parentDepth, specs, out var statuses, out var error)
+                || statuses is null)
+            {
+                throw new InvalidOperationException(error ?? "Unable to spawn subagents.");
+            }
+
+            return statuses;
         }
         finally
         {
@@ -36,43 +58,65 @@ internal sealed class HostSubagentOrchestrator(
         int? timeoutMs,
         CancellationToken cancellationToken)
     {
+        var batch = await WaitBatchAsync(subagentIds, timeoutMs, waitForAll: true, cancellationToken).ConfigureAwait(false);
+        return batch.Results;
+    }
+
+    public async Task<SubagentBatchSummary> WaitBatchAsync(
+        IReadOnlyList<string>? subagentIds,
+        int? timeoutMs,
+        bool waitForAll,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> targetIds;
         List<Task> waitTasks;
+        bool anyAlreadyFinished;
+        int maxConcurrency;
+
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            waitTasks = director.GetSubagentCompletionTasks(parentThreadId, parentTurnId, subagentIds);
+            maxConcurrency = director.MaxConcurrentSubagents;
+            targetIds = subagentIds is { Count: > 0 }
+                ? subagentIds
+                : director.GetSubagentIds(parentThreadId, parentTurnId);
+            waitTasks = director.GetSubagentCompletionTasks(parentThreadId, parentTurnId, targetIds, out anyAlreadyFinished);
         }
         finally
         {
             hostGate.Release();
         }
 
-        if (waitTasks.Count > 0)
+        var timedOut = false;
+        if (waitTasks.Count > 0 && (waitForAll || !anyAlreadyFinished))
         {
-            var all = Task.WhenAll(waitTasks);
+            var waitTarget = waitForAll ? Task.WhenAll(waitTasks) : (Task)Task.WhenAny(waitTasks);
             if (timeoutMs is int ms && ms > 0)
             {
                 using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 delayCts.CancelAfter(ms);
                 try
                 {
-                    await all.WaitAsync(delayCts.Token).ConfigureAwait(false);
+                    await waitTarget.WaitAsync(delayCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // Return current snapshot statuses on timeout so parent can inspect or cancel.
+                    timedOut = true;
                 }
             }
             else
             {
-                await all.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await waitTarget.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
 
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return director.ReadSubagentStatuses(parentThreadId, parentTurnId, subagentIds);
+            var statuses = targetIds.Count == 0
+                ? Array.Empty<SubagentStatus>()
+                : director.ReadSubagentStatuses(parentThreadId, parentTurnId, targetIds);
+            return SubagentBatchSummary.FromStatuses(statuses, timedOut, maxConcurrency);
         }
         finally
         {
@@ -127,6 +171,9 @@ internal sealed class HostSubagentOrchestrator(
         }
     }
 
+    internal static bool IsReadOnlyRole(string role) =>
+        role is "explorer" or "researcher";
+
     internal static WorkModeDescriptor ResolveChildWorkMode(AhpThread parent, SubagentSpec spec, out string resolvedMode)
     {
         var parentIsCoWork = string.Equals(parent.Mode, "cowork", StringComparison.OrdinalIgnoreCase);
@@ -135,11 +182,7 @@ internal sealed class HostSubagentOrchestrator(
             : WorkModeRank(WorkModes.Resolve(parent.WorkModeOrNull));
 
         var role = NormalizeRole(spec.Role);
-        var roleRank = role switch
-        {
-            "explorer" => 0,
-            _ => 2
-        };
+        var roleRank = IsReadOnlyRole(role) ? 0 : 2;
 
         var requestedRank = !string.IsNullOrWhiteSpace(spec.WorkMode) && WorkModes.TryResolve(spec.WorkMode, out var explicitMode) && explicitMode is not null
             ? WorkModeRank(explicitMode)
@@ -148,7 +191,7 @@ internal sealed class HostSubagentOrchestrator(
         var effectiveRank = Math.Min(parentRank, Math.Min(roleRank, requestedRank));
         if (effectiveRank <= 0)
         {
-            // Force coding + Ask so explorer/read-only subagents can never write or run commands, even under CoWork.
+            // Force coding + Ask so explorer/researcher/read-only subagents can never write or run commands, even under CoWork.
             resolvedMode = "coding";
             return WorkModes.Ask;
         }
@@ -163,26 +206,53 @@ internal sealed class HostSubagentOrchestrator(
         return WorkModes.Code;
     }
 
-    internal static string BuildChildPrompt(SubagentSpec spec)
+    internal static string BuildChildPrompt(SubagentSpec spec, IReadOnlyList<string>? relativeWritablePaths = null)
     {
         var role = NormalizeRole(spec.Role);
         var prefix = role switch
         {
+            "researcher" => "[Subagent Role: Researcher (read-only)] Investigate the workspace thoroughly and return a concise, factual report with exact file paths, symbols, and findings. Do not attempt to modify files.\n\n",
             "explorer" => "[Subagent Role: Explorer (read-only)] Inspect the workspace thoroughly and return a concise, factual report with exact file paths and findings. Do not attempt to modify files.\n\n",
-            "verifier" => "[Subagent Role: Verifier] Verify the requested changes, inspect code/tests or run allowed verification commands, and report concrete pass/fail evidence.\n\n",
+            "verifier" => "[Subagent Role: Verifier] Verify the requested behavior, inspect code/tests or run allowed verification commands, and report concrete pass/fail evidence.\n\n",
             _ => "[Subagent Role: Worker] Complete the assigned subtask cleanly within the workspace and summarize what you changed and verified.\n\n"
         };
-        return prefix + spec.Prompt.Trim();
+
+        var scopeNotice = !IsReadOnlyRole(role) && relativeWritablePaths is { Count: > 0 }
+            ? $"[Allowed Write Paths] You may only create or modify files inside: {string.Join(", ", relativeWritablePaths)}. Do not edit files outside this scope.\n\n"
+            : string.Empty;
+
+        return prefix + scopeNotice + spec.Prompt.Trim();
     }
 
     internal static string NormalizeRole(string? role) =>
         string.IsNullOrWhiteSpace(role) ? "explorer" : role.Trim().ToLowerInvariant();
 
-    internal static SubagentStatus ProjectStatus(AhpThread? thread, string fallbackId, string fallbackRole, string? fallbackTaskId, Stopwatch? watch)
+    internal static SubagentStatus ProjectStatus(
+        AhpThread? thread,
+        string fallbackId,
+        string fallbackRole,
+        string? fallbackTaskId,
+        Stopwatch? watch,
+        bool started = true,
+        bool cancelledBeforeStart = false,
+        int? queuePosition = null,
+        IReadOnlyList<string>? relativeWritablePaths = null)
     {
+        var paths = relativeWritablePaths is { Count: > 0 } ? relativeWritablePaths : null;
+        if (cancelledBeforeStart)
+        {
+            return new SubagentStatus(fallbackId, fallbackRole, fallbackTaskId, "aborted", "Cancelled before start.", 0, 0, paths);
+        }
+
+        if (!started)
+        {
+            var note = queuePosition is int pos ? $"Queued (position {pos}) waiting for a concurrency slot." : "Queued waiting for a concurrency slot.";
+            return new SubagentStatus(fallbackId, fallbackRole, fallbackTaskId, "queued", note, 0, 0, paths, queuePosition);
+        }
+
         if (thread is null)
         {
-            return new SubagentStatus(fallbackId, fallbackRole, fallbackTaskId, "unknown", null, 0, watch?.ElapsedMilliseconds ?? 0);
+            return new SubagentStatus(fallbackId, fallbackRole, fallbackTaskId, "unknown", null, 0, watch?.ElapsedMilliseconds ?? 0, paths);
         }
 
         var parentRef = thread.ParentOrNull;
@@ -190,7 +260,7 @@ internal sealed class HostSubagentOrchestrator(
         var taskId = parentRef?.TaskIdOrNull ?? fallbackTaskId;
         var latestTurn = thread.Turns.Length > 0 ? thread.Turns[^1] : null;
         var state = latestTurn is null
-            ? "pending"
+            ? "queued"
             : latestTurn.Status.IsInProgress ? "running"
             : latestTurn.Status.IsCompleted ? "completed"
             : latestTurn.Status.IsFailed ? "failed"
@@ -212,11 +282,38 @@ internal sealed class HostSubagentOrchestrator(
             {
                 summary = latestTurn.ErrorOrNull;
             }
+
+            if (summary is null && latestTurn.Status.IsInProgress)
+            {
+                summary = SummarizeLiveProgress(latestTurn);
+            }
         }
 
         var steps = latestTurn?.UsageOrNull?.Iterations ?? 0;
         var elapsed = latestTurn?.UsageOrNull?.ElapsedMs ?? watch?.ElapsedMilliseconds ?? 0;
-        return new SubagentStatus(thread.Id, role, taskId, state, summary, steps, elapsed);
+        return new SubagentStatus(thread.Id, role, taskId, state, summary, steps, elapsed, paths);
+    }
+
+    private static string? SummarizeLiveProgress(Turn turn)
+    {
+        for (var i = turn.Items.Length - 1; i >= 0; i--)
+        {
+            switch (turn.Items[i])
+            {
+                case Item.Approval approval when approval.status.IsPending:
+                    return $"Waiting for approval: {approval.summary}";
+                case Item.CommandExecution cmd:
+                    return cmd.status.IsRunning ? $"Running command: {cmd.command}" : $"Ran command: {cmd.command}";
+                case Item.FileChange file:
+                    return $"Updated file: {file.path}";
+                case Item.ToolCall tool:
+                    return $"Called tool: {tool.server}/{tool.name}";
+                case Item.Reasoning:
+                    return "Analyzing...";
+            }
+        }
+
+        return null;
     }
 
     private static int WorkModeRank(WorkModeDescriptor mode) =>

@@ -3,7 +3,7 @@ namespace Janus.Runtime;
 internal static class TurnInstructions
 {
     internal static string Build(IMode mode, string route, WorkModeDescriptor? workMode = null, StaticRulesSnapshot? rules = null,
-        CustomizationSnapshot? customizations = null, string activeKnowledge = "", string activeTaskBoard = "")
+        CustomizationSnapshot? customizations = null, string activeKnowledge = "", string activeTaskBoard = "", bool subagentsAvailable = false)
     {
         var workSection = workMode is not null && !string.IsNullOrWhiteSpace(workMode.Instructions)
             ? "\n\n" + workMode.Instructions
@@ -16,10 +16,22 @@ internal static class TurnInstructions
             "Read or search Memory when relevant; persist Memory only when the user asks to remember a preference or lesson. " +
             "Never store credentials. LoadPathRules before commands that access known workspace files.\n" + customizations.IndexText +
             (activeKnowledge.Length == 0 ? "" : "\n\n" + activeKnowledge);
+        var orchestrationSection = subagentsAvailable
+            ? "\n\nSubagent orchestration is available: for independent subtasks (such as read-only research, verification, or disjoint path edits), " +
+              "prefer fanning out in parallel via SpawnSubagents (or multiple SpawnSubagent calls) with roles 'researcher'/'explorer' (read-only), " +
+              "'verifier' (verification/testing), or 'worker' (optionally scoped via writablePaths). Link each subagent to its Task Board taskId when applicable, " +
+              "and collect structured results with WaitSubagents."
+            : string.Empty;
+        var envSection = OperatingSystem.IsWindows()
+            ? "\n\nExecution environment: Windows (RunCommand executes via cmd.exe /c). " +
+              "Use cmd.exe syntax (chain commands with '&&' or '&', not ';'; do not rely on POSIX commands like ls/which/pwd/uname). " +
+              "Prefer ListDir, Glob, Grep, and ReadFile over shell commands for workspace inspection."
+            : "\n\nExecution environment: Unix/POSIX shell (RunCommand executes via /bin/sh -lc). " +
+              "Prefer ListDir, Glob, Grep, and ReadFile over shell commands for workspace inspection.";
         var taskBoardSection = string.IsNullOrWhiteSpace(activeTaskBoard)
             ? string.Empty
             : "\n\n" + activeTaskBoard;
-        return "You are the assistant running in Janus.\n" + mode.Instructions + workSection + rulesSection + knowledgeSection + taskBoardSection + "\n\n" +
+        return "You are the assistant running in Janus.\n" + mode.Instructions + envSection + workSection + rulesSection + knowledgeSection + orchestrationSection + taskBoardSection + "\n\n" +
             "Routing selected by Janus for this Turn:\n" + route + "\n" +
             "When asked about your identity, distinguish Janus (the application) from the provider and model requested for this Turn. " +
             "Use the routing above rather than guesses or earlier replies. A requested ID is not proof of the backend, its developer, or the client interface. " +

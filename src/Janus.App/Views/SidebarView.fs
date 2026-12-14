@@ -219,6 +219,8 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                             ]
                             Border.create [
                                 Border.background p.SurfaceHover
+                                Border.borderBrush p.BorderSubtle
+                                Border.borderThickness (Thickness 1.)
                                 Border.cornerRadius Theme.RadiusMd
                                 Border.height 34.
                                 Border.child (
@@ -227,8 +229,8 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                                         Grid.children [
                                             Button.create [
                                                 Grid.column 0
-                                                Button.classes [ "btn-ghost" ]
-                                                Button.height 34.
+                                                Button.classes [ "btn-subtle" ]
+                                                Button.height 32.
                                                 Button.cornerRadius (CornerRadius(Theme.RadiusMd, 0., 0., Theme.RadiusMd))
                                                 Button.horizontalAlignment HorizontalAlignment.Stretch
                                                 Button.horizontalContentAlignment HorizontalAlignment.Left
@@ -243,12 +245,12 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                                             Border.create [
                                                 Grid.column 1
                                                 Border.background p.BorderSubtle
-                                                Border.margin (Thickness(0., 7.))
+                                                Border.margin (Thickness(0., 6.))
                                             ]
                                             Button.create [
                                                 Grid.column 2
-                                                Button.classes [ "btn-ghost" ]
-                                                Button.height 34.
+                                                Button.classes [ "btn-subtle" ]
+                                                Button.height 32.
                                                 Button.width 28.
                                                 Button.cornerRadius (CornerRadius(0., Theme.RadiusMd, Theme.RadiusMd, 0.))
                                                 Button.padding (Thickness(0.))

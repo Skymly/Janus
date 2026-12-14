@@ -149,9 +149,9 @@ let private stepStatusText status =
 
 let private stepMarker (p: Theme.Palette) status =
     match status with
-    | PlanStepStatus.InProgress -> Icons.statusGlyph, (p.RunningDot :> IBrush)
+    | PlanStepStatus.InProgress -> Icons.runningGlyph, (p.RunningDot :> IBrush)
     | PlanStepStatus.Completed -> Icons.check, (p.Success :> IBrush)
-    | PlanStepStatus.Blocked -> Icons.statusGlyph, (p.Warning :> IBrush)
+    | PlanStepStatus.Blocked -> Icons.blockedGlyph, (p.Warning :> IBrush)
     | PlanStepStatus.Failed -> Icons.close, (p.Danger :> IBrush)
     | PlanStepStatus.Pending -> Icons.ring, (p.Muted :> IBrush)
 

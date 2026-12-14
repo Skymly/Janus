@@ -331,7 +331,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                       TextBlock.foreground p.Muted
                       TextBlock.fontSize Theme.typeScaleMicro.Size
                       TextBlock.horizontalAlignment HorizontalAlignment.Center
-                      TextBlock.margin (Thickness(24., 0., 24., 8.))
+                      TextBlock.margin (Thickness(24., 2., 24., 10.))
                       automationName<TextBlock> "微型遥测栏"
                   ]
                   |> iview ]

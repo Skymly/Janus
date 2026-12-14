@@ -323,6 +323,24 @@ let retry threadId model =
         | _ -> notifyInfo "Nothing to retry." model, Cmd.none
 
 
+let continueTurn threadId model =
+    match model.Client.FindThread threadId with
+    | null -> notifyFailure "Thread missing." model, Cmd.none
+    | thread when thread.ActiveTurn.IsSome ->
+        notifyInfo "A turn is already in progress." model, Cmd.none
+    | thread ->
+        let hasUnfinished =
+            Inspector.latestPlan thread
+            |> Option.map (fun p -> p.CompletedCount < p.TotalCount)
+            |> Option.defaultValue false
+        match List.tryLast thread.Turns with
+        | Some turn when (turn.Status = Failed || turn.Status = Aborted || (turn.Status = Completed && hasUnfinished)) ->
+            let prompt = "继续完成上一个未完成的任务：基于当前工作区已有文件与任务板进度继续推进，无需重做已完成部分，完成后进行验证并汇报结果。"
+            let ok, status = HostCommand.startTurn model.Client threadId prompt
+            reportResult ok status model, Cmd.none
+        | _ -> notifyInfo "Nothing to continue." model, Cmd.none
+
+
 let compact threadId model =
     let ok, status = HostCommand.compact model.Client threadId
     reportResult ok status model, Cmd.none

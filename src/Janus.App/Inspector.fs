@@ -18,6 +18,12 @@ let files (session: Session) threadId =
               Status = string file.Status
               Patch = file.Patch }))
 
+let distinctFileCount (session: Session) threadId =
+    files session threadId
+    |> List.map (fun f -> f.Path.Trim().Replace('\\', '/').ToLowerInvariant())
+    |> List.distinct
+    |> List.length
+
 let diffTotals (fileRows: FileRow list) : DiffView.DiffStats =
     fileRows
     |> List.fold
@@ -90,11 +96,36 @@ let plans (thread: Thread) =
                     |> List.map (fun step -> step.Label + " · " + string step.Status) }
         | _ -> None)
 
+let normalizePlanStep (step: PlanStep) : PlanStep =
+    let raw = step.Label.Trim()
+    let mutable s = raw
+    if s.StartsWith("- ", System.StringComparison.Ordinal) || s.StartsWith("* ", System.StringComparison.Ordinal) || s.StartsWith("+ ", System.StringComparison.Ordinal) then
+        s <- s.Substring(2).TrimStart()
+    if s.Length >= 3 && s[0] = '[' && s[2] = ']' then
+        let parsed =
+            match s[1] with
+            | 'x' | 'X' | '✓' | '✔' -> Some PlanStepStatus.Completed
+            | '~' | '>' | '/' | '-' -> Some PlanStepStatus.InProgress
+            | '!' -> Some PlanStepStatus.Blocked
+            | ' ' -> Some PlanStepStatus.Pending
+            | _ -> None
+        match parsed with
+        | Some status ->
+            let cleaned = s.Substring(3).Trim()
+            let nextStatus = if step.Status = PlanStepStatus.Pending then status else step.Status
+            { step with
+                Label = if System.String.IsNullOrWhiteSpace cleaned then step.Label else cleaned
+                Status = nextStatus }
+        | None -> step
+    else
+        step
+
 let planDetails (thread: Thread) : PlanDetail list =
     thread.Turns
     |> List.collect (fun turn -> turn.Items)
     |> List.choose (function
-        | Plan(_, title, steps) ->
+        | Plan(_, title, rawSteps) ->
+            let steps = rawSteps |> List.map normalizePlanStep
             let completed =
                 steps
                 |> List.filter (fun s -> s.Status = PlanStepStatus.Completed)
@@ -111,21 +142,98 @@ let latestPlan (thread: Thread) : PlanDetail option =
     |> List.filter (fun plan -> not plan.Steps.IsEmpty)
     |> List.tryLast
 
+let latestPlanId (thread: Thread) : string option =
+    thread.Turns
+    |> List.collect (fun turn -> turn.Items)
+    |> List.choose (function
+        | Plan(id, _, steps) when not steps.IsEmpty -> Some id
+        | _ -> None)
+    |> List.tryLast
+
 type SubagentRow =
     { Id: string
       Title: string
       Role: string
       TaskId: string option
+      ParentTurnId: string
       Status: string
-      Iterations: int }
+      Iterations: int
+      ElapsedMs: int64 option
+      ProgressText: string
+      OutputSummary: string option
+      ToolCallCount: int
+      FileChangeCount: int }
+
+let private clipSingleLine (maxLen: int) (text: string) =
+    if System.String.IsNullOrWhiteSpace text then
+        ""
+    else
+        let compact =
+            text.Split([| '\r'; '\n' |], System.StringSplitOptions.RemoveEmptyEntries)
+            |> Array.map (fun s -> s.Trim())
+            |> Array.filter (fun s -> s.Length > 0)
+            |> String.concat " "
+        if compact.Length <= maxLen then compact
+        else compact.Substring(0, maxLen) + "…"
+
+let private latestOutputSummary (turn: Turn) : string option =
+    let agentText =
+        turn.Items
+        |> List.rev
+        |> List.tryPick (function
+            | AgentMessage(_, text) when not (System.String.IsNullOrWhiteSpace text) ->
+                Some (clipSingleLine 140 text)
+            | _ -> None)
+    match agentText with
+    | Some _ -> agentText
+    | None ->
+        turn.Error
+        |> Option.filter (fun e -> not (System.String.IsNullOrWhiteSpace e))
+        |> Option.map (clipSingleLine 140)
+
+let private liveProgressSummary (turn: Turn) (iterations: int) (toolCount: int) (fileCount: int) : string =
+    match turn.Status with
+    | InProgress ->
+        let activeItem =
+            turn.Items
+            |> List.rev
+            |> List.tryPick (function
+                | Approval(_, _, _, summary, ApprovalStatus.Pending) ->
+                    Some ("等待审批 · " + clipSingleLine 48 summary)
+                | CommandExecution(_, cmd, CommandStatus.Running, _) ->
+                    Some ("正在运行命令 · " + clipSingleLine 48 cmd)
+                | CommandExecution(_, cmd, _, _) ->
+                    Some ("已运行命令 · " + clipSingleLine 48 cmd)
+                | FileChange(_, path, _, _) ->
+                    Some ("修改了 " + clipSingleLine 48 path)
+                | ToolCall(_, _, name, _, CommandStatus.Running, _) ->
+                    Some ("正在调用 " + clipSingleLine 36 name)
+                | ToolCall(_, _, name, _, _, _) ->
+                    Some ("已调用 " + clipSingleLine 36 name)
+                | Reasoning(_, _) ->
+                    Some "正在分析推理…"
+                | AgentMessage(_, text) when not (System.String.IsNullOrWhiteSpace text) ->
+                    Some ("正在输出 · " + clipSingleLine 56 text)
+                | _ -> None)
+        match activeItem with
+        | Some text -> text
+        | None -> if iterations > 0 then sprintf "执行中 · 第 %d 步" iterations else "执行中…"
+    | Completed ->
+        let parts =
+            [ if iterations > 0 then yield sprintf "%d 步" iterations
+              if fileCount > 0 then yield sprintf "改 %d 文件" fileCount
+              if toolCount > 0 then yield sprintf "%d 工具" toolCount ]
+        if parts.IsEmpty then "已完成" else String.concat " · " parts
+    | Failed -> "执行失败"
+    | Aborted -> "已停止"
 
 let subagents (session: Session) (parentThreadId: string) : SubagentRow list =
     session.SubagentsFor parentThreadId
     |> List.map (fun child ->
-        let role, taskId =
+        let role, taskId, parentTurnId =
             match child.Parent with
-            | Some p -> p.Role, p.TaskId
-            | None -> "worker", None
+            | Some p -> p.Role, p.TaskId, p.ParentTurnId
+            | None -> "worker", None, ""
         let latest = child.Turns |> List.tryLast
         let status =
             match latest with
@@ -141,12 +249,55 @@ let subagents (session: Session) (parentThreadId: string) : SubagentRow list =
             |> Option.bind (fun t -> t.Usage)
             |> Option.map (fun u -> u.Iterations)
             |> Option.defaultValue 0
+        let elapsedMs =
+            latest
+            |> Option.bind (fun t -> t.Usage)
+            |> Option.map (fun u -> u.ElapsedMs)
+            |> Option.filter (fun ms -> ms > 0L)
+        let toolCount =
+            match latest with
+            | None -> 0
+            | Some t ->
+                t.Items
+                |> List.filter (function ToolCall _ | CommandExecution _ -> true | _ -> false)
+                |> List.length
+        let fileCount =
+            match latest with
+            | None -> 0
+            | Some t ->
+                t.Items
+                |> List.filter (function FileChange _ -> true | _ -> false)
+                |> List.length
+        let progressText =
+            match latest with
+            | None -> "排队等待并发槽位"
+            | Some t -> liveProgressSummary t iterations toolCount fileCount
+        let outputSummary =
+            latest |> Option.bind latestOutputSummary
         { Id = child.Id
           Title = child.Title
           Role = role
           TaskId = taskId
+          ParentTurnId = parentTurnId
           Status = status
-          Iterations = iterations })
+          Iterations = iterations
+          ElapsedMs = elapsedMs
+          ProgressText = progressText
+          OutputSummary = outputSummary
+          ToolCallCount = toolCount
+          FileChangeCount = fileCount })
+
+let subagentParentTaskLabel (session: Session) (parentRef: SubagentRef) : string option =
+    match parentRef.TaskId with
+    | None -> None
+    | Some taskId when System.String.IsNullOrWhiteSpace taskId -> None
+    | Some taskId ->
+        session.TryThread parentRef.ParentThreadId
+        |> Option.bind latestPlan
+        |> Option.bind (fun plan ->
+            plan.Steps
+            |> List.tryFind (fun step -> System.String.Equals(step.Id, taskId.Trim(), System.StringComparison.OrdinalIgnoreCase))
+            |> Option.map (fun step -> step.Label))
 
 type ConsoleEntry =
     { Id: string

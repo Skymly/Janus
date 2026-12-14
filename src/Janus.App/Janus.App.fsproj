@@ -25,6 +25,7 @@
     <Compile Include="RailState.fs" />
     <Compile Include="UserPreferences.fs" />
     <Compile Include="Inspector.fs" />
+    <Compile Include="TaskBoard.fs" />
     <Compile Include="Chrome.fs" />
     <Compile Include="WorkspaceFiles.fs" />
     <Compile Include="WorkspaceToolsPane.fs" />

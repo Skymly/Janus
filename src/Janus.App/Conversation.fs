@@ -7,7 +7,8 @@ type TurnSection =
       Headline: string
       Blocks: ItemView.Block list
       CanFork: bool
-      CanRetry: bool }
+      CanRetry: bool
+      CanContinue: bool }
 
 let firstUserText (turn: Turn) =
     turn.Items
@@ -47,6 +48,34 @@ let private canRetry (thread: Thread) (turn: Turn) busy =
     && (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed)
     && (firstUserText turn).IsSome
 
+let private isStepCompleted (s: PlanStep) =
+    if s.Status = PlanStepStatus.Completed then
+        true
+    else
+        let t = s.Label.TrimStart()
+        t.StartsWith("- [x]", System.StringComparison.OrdinalIgnoreCase)
+        || t.StartsWith("* [x]", System.StringComparison.OrdinalIgnoreCase)
+        || t.StartsWith("[x]", System.StringComparison.OrdinalIgnoreCase)
+
+let private hasUnfinishedPlan (thread: Thread) =
+    thread.Turns
+    |> List.collect (fun t -> t.Items)
+    |> List.choose (function
+        | Plan(_, _, steps) when not steps.IsEmpty -> Some steps
+        | _ -> None)
+    |> List.tryLast
+    |> Option.map (List.exists (fun s -> not (isStepCompleted s)))
+    |> Option.defaultValue false
+
+let private canContinue (thread: Thread) (turn: Turn) busy =
+    not busy
+    && (match List.tryLast thread.Turns with
+        | Some last when last.Id = turn.Id -> true
+        | _ -> false)
+    && (turn.Status = Failed
+        || turn.Status = Aborted
+        || (turn.Status = Completed && hasUnfinishedPlan thread))
+
 let section (thread: Thread) (turn: Turn) : TurnSection =
     let busy = thread.ActiveTurn.IsSome
     let actionable =
@@ -57,7 +86,8 @@ let section (thread: Thread) (turn: Turn) : TurnSection =
       Headline = TurnRow.headline turn
       Blocks = turn.Items |> List.map (fun item -> ItemView.block item actionable)
       CanFork = not busy && turn.Status = Completed
-      CanRetry = canRetry thread turn busy }
+      CanRetry = canRetry thread turn busy
+      CanContinue = canContinue thread turn busy }
 
 let sections (thread: Thread) =
     thread.Turns |> List.map (section thread)

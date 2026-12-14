@@ -90,7 +90,7 @@ let railPropertyStrip (p: Theme.Palette) compact (details: ThreadRail.RowDetail 
 
     WrapPanel.create [
         Grid.row 1
-        Grid.column 2
+        Grid.column 0
         Grid.columnSpan 2
         WrapPanel.itemSpacing 6.
         WrapPanel.lineSpacing 1.
@@ -160,7 +160,7 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
             Button.contextMenu (threadRowMenu row dispatch)
             Button.content (
                 Grid.create [
-                    Grid.columnDefinitions "*,Auto,Auto"
+                    Grid.columnDefinitions "*,Auto"
                     Grid.rowDefinitions "Auto,Auto"
                     Grid.children [
                         TextBlock.create [
@@ -177,9 +177,10 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
                         | Some (statusLabel, brush) ->
                             StackPanel.create [
                                 Grid.column 1
+                                StackPanel.classes [ "hide-on-hover" ]
                                 StackPanel.orientation Orientation.Horizontal
                                 StackPanel.spacing 4.
-                                StackPanel.margin (Thickness(6., 0., 2., 0.))
+                                StackPanel.margin (Thickness(6., 0., 0., 0.))
                                 StackPanel.verticalAlignment VerticalAlignment.Center
                                 StackPanel.children [
                                     Border.create [
@@ -200,15 +201,18 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
                         | None -> ()
                         if not details.IsEmpty then
                             railPropertyStrip p compact details
-                            |> View.withAttrs [ Grid.column 0; Grid.columnSpan 3 ]
                         Button.create [
-                            Grid.column 2
+                            Grid.row 0
+                            Grid.column 0
+                            Grid.columnSpan 2
+                            Button.horizontalAlignment HorizontalAlignment.Right
+                            Button.verticalAlignment VerticalAlignment.Center
                             Button.classes [ "btn-icon"; "hover-accessory" ]
+                            Button.height 22.
+                            Button.minWidth 24.
                             Button.content (Icons.viewSized 15. Icons.more)
                             Button.fontSize Theme.typeScaleMicro.Size
-                            Button.padding (Thickness(4., 1.))
-                            Button.margin (Thickness(2., 0., 0., 0.))
-                            Button.verticalAlignment VerticalAlignment.Center
+                            Button.padding (Thickness(4., 0.))
                             Control.tip "对话操作"
                             Button.onClick (fun args -> args.Handled <- true)
                             Button.flyout (threadRowFlyout row dispatch)
@@ -225,39 +229,15 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Thre
     let chevron = if collapsed then Icons.forward else Icons.chevronDown
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
     let groupHeader =
-        DockPanel.create [
-            DockPanel.classes [ "workspace-row" ]
-            DockPanel.margin (Thickness(2., 6., 2., 1.))
-            DockPanel.children [
-                StackPanel.create [
-                    DockPanel.dock Dock.Right
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.spacing 1.
-                    StackPanel.verticalAlignment VerticalAlignment.Center
-                    StackPanel.children [
-                        Button.create [
-                            Button.classes [ "btn-icon"; "hover-accessory" ]
-                            Button.content (Icons.viewSized 16. Icons.more)
-                            Button.fontSize Theme.typeScaleMicro.Size
-                            Button.padding (Thickness(5., 1.))
-                            Control.tip "工作区操作"
-                            Button.flyout (workspaceGroupFlyout model dispatch group previous following)
-                        ]
-                        Button.create [
-                            Button.classes [ "btn-icon"; "hover-accessory" ]
-                            Button.content (Icons.viewSized 14. Icons.plus)
-                            Button.fontSize Theme.typeScaleCaption.Size
-                            Button.padding (Thickness(5., 1.))
-                            Control.tip ("在此新建对话: " + group.Name)
-                            Button.onClick ((fun _ -> dispatch (NewThreadInWorkspace targetWs)), SubPatchOptions.OnChangeOf targetWs)
-                        ]
-                    ]
-                ]
+        Grid.create [
+            Grid.classes [ "workspace-row" ]
+            Grid.margin (Thickness(2., 6., 2., 1.))
+            Grid.children [
                 Button.create [
                     Button.classes [ "nav-row" ]
                     Button.horizontalAlignment HorizontalAlignment.Stretch
                     Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                    Button.padding (Thickness(4., 3.))
+                    Button.padding (Thickness(4., 3., 6., 3.))
                     Control.tip (if String.IsNullOrWhiteSpace group.FullPath then group.Name else group.FullPath)
                     Button.onClick ((fun _ -> dispatch (ToggleWorkspaceGroup group.Key)), SubPatchOptions.OnChangeOf group.Key)
                     Button.content (
@@ -277,6 +257,7 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Thre
                                 if collapsed && (group.HasRunning || group.HasPendingApproval) then
                                     Border.create [
                                         Grid.column 2
+                                        Border.classes [ "hide-on-hover" ]
                                         Border.width 6.
                                         Border.height 6.
                                         Border.cornerRadius Theme.RadiusFull
@@ -287,6 +268,7 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Thre
                                 if not group.IsEmpty then
                                     TextBlock.create [
                                         Grid.column 3
+                                        TextBlock.classes [ "hide-on-hover" ]
                                         TextBlock.margin (Thickness(4., 0., 0., 0.))
                                         TextBlock.text (sprintf "%d" group.Rows.Length)
                                         TextBlock.foreground p.Muted
@@ -296,6 +278,35 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Thre
                             ]
                         ]
                     )
+                ]
+                StackPanel.create [
+                    StackPanel.horizontalAlignment HorizontalAlignment.Right
+                    StackPanel.verticalAlignment VerticalAlignment.Center
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 1.
+                    StackPanel.margin (Thickness(0., 0., 2., 0.))
+                    StackPanel.children [
+                        Button.create [
+                            Button.classes [ "btn-icon"; "hover-accessory" ]
+                            Button.height 24.
+                            Button.minWidth 24.
+                            Button.content (Icons.viewSized 15. Icons.more)
+                            Button.fontSize Theme.typeScaleMicro.Size
+                            Button.padding (Thickness(4., 0.))
+                            Control.tip "工作区操作"
+                            Button.flyout (workspaceGroupFlyout model dispatch group previous following)
+                        ]
+                        Button.create [
+                            Button.classes [ "btn-icon"; "hover-accessory" ]
+                            Button.height 24.
+                            Button.minWidth 24.
+                            Button.content (Icons.viewSized 13. Icons.plus)
+                            Button.fontSize Theme.typeScaleCaption.Size
+                            Button.padding (Thickness(4., 0.))
+                            Control.tip ("在此新建对话: " + group.Name)
+                            Button.onClick ((fun _ -> dispatch (NewThreadInWorkspace targetWs)), SubPatchOptions.OnChangeOf targetWs)
+                        ]
+                    ]
                 ]
             ]
         ]
