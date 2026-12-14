@@ -5,6 +5,8 @@
   <ItemGroup>
     <Compile Include="ThreadQueue.fs" />
     <Compile Include="Types.fs" />
+    <Compile Include="TurnDiagnostics.fs" />
+    <Compile Include="GoalProgress.fs" />
     <Compile Include="ThreadGrants.fs" />
     <Compile Include="ThreadMcp.fs" />
     <Compile Include="Reducer.fs" />

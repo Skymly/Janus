@@ -58,8 +58,10 @@
     <Compile Include="Views\ComposerSelectors.fs" />
     <Compile Include="Views\TaskBoardCard.fs" />
     <Compile Include="Views\TraceView.fs" />
+    <Compile Include="Views\TurnOutcome.fs" />
     <Compile Include="Views\ConversationView.fs" />
     <Compile Include="Views\ComposerView.fs" />
+    <Compile Include="Views\ChangeReviewView.fs" />
     <Compile Include="Views\ThreadInspectorView.fs" />
     <Compile Include="Views\SidebarRowsView.fs" />
     <Compile Include="Views\SidebarOptionsView.fs" />
@@ -68,6 +70,7 @@
     <Compile Include="Views\TitleBarView.fs" />
     <Compile Include="Views\ConsoleView.fs" />
     <Compile Include="Views\SettingsViewAdapter.fs" />
+    <Compile Include="Views\CenterView.fs" />
     <Compile Include="Shell.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

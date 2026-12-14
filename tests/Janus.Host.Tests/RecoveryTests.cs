@@ -1,0 +1,143 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
+using Janus.Runtime;
+
+namespace Janus.Host.Tests;
+
+public sealed class RecoveryTests
+{
+    private const string Goal = "Build an offline reader with search and selectable fonts";
+
+    private sealed class Capture : ITurnEngine
+    {
+        public Channel<TurnRequest> Received { get; } = Channel.CreateUnbounded<TurnRequest>();
+        public Channel<RuntimeEvent> Events { get; } = Channel.CreateUnbounded<RuntimeEvent>();
+
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals,
+            SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            Received.Writer.TryWrite(request);
+            await foreach (var e in Events.Reader.ReadAllAsync(cancellationToken))
+            {
+                yield return e;
+                if (e is TurnFailedEvent or TurnCompletedEvent or TurnAbortedEvent) yield break;
+            }
+        }
+
+        public Task<TurnRequest> Next() => Received.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        public async Task Finish(IAhpClient client, RuntimeEvent end)
+        {
+            Events.Writer.TryWrite(end);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (client.FindThread(end.ThreadId)?.Turns.LastOrDefault() is not { } last ||
+                   last.Id != end.TurnId || last.Status.IsInProgress)
+                await Task.Delay(10, timeout.Token);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryAfterRestartPreservesScopeWithoutReplayingFailedTools(bool remote)
+    {
+        using var files = new KnowledgeFixture();
+        var engine = new Capture();
+        string id;
+        TurnRequest first;
+        await using (var host = new JanusHost(files.Data, engine))
+        {
+            id = host.CreateThread("test", files.Workspace);
+            Assert.True(host.TryStartTurn(id, Goal, out _));
+            first = await engine.Next();
+            Assert.True(host.Steer(id, "Use only local fonts", out _));
+            engine.Events.Writer.TryWrite(new PlanUpdatedEvent(id, first.TurnId, "plan", "reader",
+            [
+                new("a", "index", PlanStepStatus.Completed, Note: "unit tests passed"),
+                new("b", "fonts", PlanStepStatus.Pending, ["a"], "worker")
+            ]));
+            engine.Events.Writer.TryWrite(new CommandExecutionEvent(id, first.TurnId, "c", "PRIVATE_COMMAND",
+                CommandExecutionStatus.Completed, "PRIVATE_OUTPUT"));
+            await engine.Finish(host, new TurnFailedEvent(id, first.TurnId, "ResponseEnded"));
+        }
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        await using var owner = await LocalAhp.ListenAsync(files.Data, engine, port);
+        await using var attached = remote ? await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port) : null;
+        var client = attached?.Client ?? owner.Client;
+        Assert.True(client.TryRecoverTurn(id, first.TurnId, false, out var error), error);
+        Assert.False(owner.Client.TryRecoverTurn(id, first.TurnId, false, out _));
+        var next = await engine.Next();
+        Assert.Empty(next.Prior);
+        Assert.Contains(Goal, next.UserText);
+        Assert.Contains("Use only local fonts", next.UserText);
+        Assert.Contains("ResponseEnded", next.UserText);
+        Assert.DoesNotContain("PRIVATE_", next.UserText);
+        Assert.Equal(first.ApprovalPolicy, next.ApprovalPolicy);
+        Assert.Collection(next.InitialTasks!,
+            a => { Assert.Equal(PlanStepStatus.Completed, a.Status); Assert.Equal("unit tests passed", a.Note); },
+            b => { Assert.Equal("a", Assert.Single(b.BlockedBy!)); Assert.Equal("worker", b.Owner); });
+        await engine.Finish(client, new TurnFailedEvent(id, next.TurnId, "budget exhausted"));
+        Assert.False(client.TryRecoverTurn(id, first.TurnId, false, out _));
+        Assert.True(client.CompactThread(id, out error), error);
+        var compact = await engine.Next();
+        engine.Events.Writer.TryWrite(new CompactionEvent(id, compact.TurnId, "sum", "short", first.TurnId));
+        await engine.Finish(client, new TurnCompletedEvent(id, compact.TurnId));
+        Assert.True(client.TryRecoverTurn(id, compact.TurnId, false, out error), error);
+        var resumed = await engine.Next();
+        Assert.Equal(2, resumed.InitialTasks!.Count);
+        var prompt = ModelContext.Build(resumed with { ForceCompact = true }, "compressed").Messages.Last().Text;
+        Assert.Contains(Goal, prompt);
+        Assert.Contains("budget exhausted", prompt);
+        Assert.DoesNotContain("PRIVATE_", prompt);
+        Assert.True(client.StopTurn(id, out error), error);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!client.FindThread(id)!.Turns.Last().Status.IsAborted) await Task.Delay(10, timeout.Token);
+        Assert.True(client.TryRecoverTurn(id, resumed.TurnId, true, out error), error);
+        var retry = await engine.Next();
+        Assert.Contains(Goal, retry.UserText);
+        Assert.Equal(Goal, retry.UserText);
+        Assert.NotEqual(resumed.UserText, retry.UserText);
+        Assert.Null(retry.InitialTasks);
+        await engine.Finish(client, new TurnCompletedEvent(id, retry.TurnId));
+        Assert.True(client.TryStartTurn(id, "Independent new task", out error), error);
+        var fresh = await engine.Next();
+        Assert.Null(fresh.InitialTasks);
+        Assert.DoesNotContain("PRIVATE_", string.Join(" ", fresh.Prior));
+        await engine.Finish(client, new TurnFailedEvent(id, fresh.TurnId, "cancelled"));
+        Assert.True(client.TryRecoverTurn(id, fresh.TurnId, false, out error), error);
+        var unrelated = await engine.Next();
+        Assert.DoesNotContain(Goal, unrelated.UserText);
+        Assert.Null(unrelated.InitialTasks);
+        await engine.Finish(client, new TurnCompletedEvent(id, unrelated.TurnId));
+    }
+
+    [Fact]
+    public async Task ConcurrentRecoveryCanStartOnlyOneForegroundTurnAndDoesNotChangeOtherThreads()
+    {
+        using var files = new KnowledgeFixture();
+        var engine = new Capture();
+        await using var host = new JanusHost(files.Data, engine);
+        var id = host.CreateThread("one", files.Workspace);
+        var other = host.CreateThread("other", files.Workspace);
+        Assert.True(host.TryStartTurn(id, Goal, out _));
+        var first = await engine.Next();
+        await engine.Finish(host, new TurnFailedEvent(id, first.TurnId, "ResponseEnded"));
+        Assert.False(host.TryRecoverTurn(other, first.TurnId, false, out _));
+        using var client = host.Subscribe();
+        var contenders = new IAhpClient[] { host, client };
+        var replies = await Task.WhenAll(contenders.Select(c =>
+            Task.Run(() => c.TryRecoverTurn(id, first.TurnId, false, out _))));
+        Assert.Single(replies, success => success);
+        var next = await engine.Next();
+        Assert.Contains(Goal, next.UserText);
+        Assert.Empty(host.FindThread(other)!.Turns);
+        await engine.Finish(host, new TurnCompletedEvent(id, next.TurnId));
+        Assert.False(host.TryRecoverTurn(id, next.TurnId, false, out _));
+    }
+}

@@ -110,6 +110,7 @@ let traceViewFiltersAllSevenCategoriesFromAuthoritativeAhpTurns () =
         { Id = "turn-1"
           Status = Completed
           Error = None
+          Origin = None
           Usage = None
           Items =
             [ UserMessage("u1", "hi")
@@ -199,6 +200,7 @@ let dialogRemovesJanusPrefixExpandsBeatsToTraceAndKeepsApprovalAnchored () =
                 { Id = "turn-1"
                   Status = InProgress
                   Error = None
+                  Origin = None
                   Usage = None
                   Items =
                     [ UserMessage("u1", "开始检查")

@@ -76,6 +76,8 @@ public class AhpMethodsTests
         Assert.Equal(
             [
                 AhpMethods.ThreadCreate,
+                AhpMethods.WorkspaceReview,
+                AhpMethods.TurnRecover,
                 AhpMethods.TurnStart,
                 AhpMethods.TurnQueue,
                 AhpMethods.TurnQueueClear,

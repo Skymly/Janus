@@ -36,6 +36,8 @@ type SubagentRefDto =
 
 type ActionDto =
     { Type: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Intent: string | null
       ThreadId: string
       Title: string
       Workspace: string
@@ -118,6 +120,7 @@ let emptyDto =
       Mode = ""
       Steps = ""
       StepsJson = null
+      Intent = null
       CompactedThroughTurnId = ""
       Usage = null
       Parent = null
@@ -173,6 +176,7 @@ let private hasRichStepMetadata (steps: PlanStep list) =
         || step.Owner.IsSome
         || step.Note.IsSome
         || step.Status = PlanStepStatus.Blocked
+        || step.Label.Contains("\t") || step.Label.Contains("\n")
         || step.Status = PlanStepStatus.Failed)
 
 let private encodeStepsJson (steps: PlanStep list) : string | null =
@@ -252,7 +256,11 @@ let private decodeSteps (stepsText: string) (stepsJson: string | null) =
                               BlockedBy = blockedBy
                               Owner = owner
                               Note = note }
-                        Some step)
+                        // Structured status wins, including an explicit Pending. Old TSV used
+                        // Pending as the fallback for an unparsed Markdown checkbox.
+                        let normalized = PlanStep.normalize step
+                        if String.IsNullOrWhiteSpace dto.Status then Some normalized
+                        else Some { normalized with Status = step.Status })
                 |> Array.toList
         with _ ->
             decodeStepsLegacy stepsText
@@ -411,6 +419,8 @@ let toDto action =
                   ParentTurnId = parent.ParentTurnId
                   TaskId = Option.toObj parent.TaskId
                   Role = parent.Role } }
+    | TurnStartedWithIntent(threadId, turnId, userText, intent) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText; Intent = intent }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
     | ItemUpserted(threadId, turnId, item) ->
@@ -549,7 +559,10 @@ let ofDto dto =
                   TaskId = Option.ofObj p.TaskId
                   Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
         SubagentThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode, parent)
-    | "TurnStarted" -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
+    | "TurnStarted" ->
+        match dto.Intent with
+        | null | "" -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
+        | intent -> TurnStartedWithIntent(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text, intent)
     | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto (actionDtoFromItem dto))
     | "ApprovalResolved" ->
         ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, parseDecision dto.Accepted dto.Decision)
@@ -617,7 +630,13 @@ type TurnDto =
       Error: string | null
       Items: ItemDto[]
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
-      Usage: TurnUsageDto | null }
+      Usage: TurnUsageDto | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Intent: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      FirstPlan: ItemDto | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      PreviousWorkspace: string | null }
 
 [<CLIMutable>]
 type ThreadMcpBindingDto =
@@ -704,6 +723,12 @@ let private turnToDto (turn: Turn) : TurnDto =
     { Id = turn.Id
       Status = string turn.Status
       Error = Option.toObj turn.Error
+      PreviousWorkspace = turn.PreviousWorkspaceOrNull
+      Intent = turn.Origin |> Option.map _.Intent |> Option.toObj
+      FirstPlan =
+        match turn.Origin with
+        | Some origin when not origin.FirstPlan.IsEmpty -> itemToDto (Plan("", "", origin.FirstPlan))
+        | _ -> null
       Items = turn.Items |> List.map itemToDto |> List.toArray
       Usage =
         match turn.Usage with
@@ -719,6 +744,12 @@ let private turnToDto (turn: Turn) : TurnDto =
 let private turnFromDto (dto: TurnDto) : Turn =
     { Id = dto.Id
       Status = parseTurnStatus dto.Status
+      Origin =
+        match dto.Intent, dto.FirstPlan, dto.PreviousWorkspace with
+        | null, null, null -> None
+        | intent, plan, _ ->
+            let steps = match plan with null -> [] | p -> decodeSteps p.Steps p.StepsJson
+            Some { Intent = textOrEmpty intent; PreviousWorkspace = Option.ofObj dto.PreviousWorkspace; FirstPlan = steps }
       Items = arr dto.Items |> Array.map itemFromDto |> Array.toList
       Error =
         match dto.Error with
@@ -852,13 +883,32 @@ let sessionToDto (session: Session) : SessionDto =
       Threads = session.Threads |> List.map threadToDto |> List.toArray
       Changesets = session.Changesets |> List.map changesetToDto |> List.toArray }
 
+// Older snapshots could replace an applied file with a later rejected attempt.
+let private restoreChangeset (threads: Thread list) (changeset: Changeset) =
+    let turn =
+        threads |> List.tryFind (fun thread -> thread.Id=changeset.ThreadId)
+        |> Option.bind (fun thread -> thread.Turns |> List.tryFind (fun t -> t.Id=changeset.TurnId)
+                                      |> Option.map (fun turn -> (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace),turn))
+    let files =
+        changeset.Files |> List.choose (fun file ->
+            match file.Status, turn with
+            | FileChangeStatus.Applied, _ -> Some file
+            | _, Some(root, turn) ->
+                turn.Items |> List.rev |> List.tryPick (function
+                    | FileChange(_,path,patch,FileChangeStatus.Applied) when WorkspaceFile.key root path = WorkspaceFile.key root file.Path ->
+                        Some { Path=path; Patch=patch; Status=FileChangeStatus.Applied }
+                    | _ -> None)
+            | _ -> None)
+    if files.IsEmpty then None else Some { changeset with Files=files }
+
 let sessionFromDto (dto: SessionDto) : Session =
     if isNull (box dto) then
         Session.empty
     else
+        let threads = arr dto.Threads |> Array.map threadFromDto |> Array.toList
         { Id = if System.String.IsNullOrWhiteSpace dto.Id then "default" else dto.Id
-          Threads = arr dto.Threads |> Array.map threadFromDto |> Array.toList
-          Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.toList
+          Threads = threads
+          Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.choose (restoreChangeset threads) |> Array.toList
           Terminals = []
           FocusedThreadId =
             match dto.FocusedThreadId with

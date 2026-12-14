@@ -57,6 +57,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               McpCommand = ""
               McpArgs = ""
               McpReview = None
+              Review = None
+              Reviewing = None
               ExpandedPatches = []
               DismissedChangesetFingerprints = Map.empty }
           Overlay =

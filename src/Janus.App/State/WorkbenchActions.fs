@@ -39,3 +39,29 @@ let dismissChangesetStrip threadId fingerprint model =
             Map.add threadId fingerprint model.Workbench.DismissedChangesetFingerprints },
     Cmd.none
 
+
+let refreshReview id model =
+    let revision = model.Revision
+    { model with Workbench.Reviewing = Some(id,revision) },
+    Cmd.ofEffect (fun dispatch ->
+        task {
+            let! review =
+                System.Threading.Tasks.Task.Run(fun () ->
+                    try model.Client.ReviewWorkspace id
+                    with
+                    | :? System.InvalidOperationException
+                    | :? System.IO.IOException
+                    | :? System.TimeoutException
+                    | :? System.OperationCanceledException
+                    | :? System.Net.WebSockets.WebSocketException -> Janus.Host.WorkspaceReview.Unavailable)
+            dispatch (WorkspaceReviewed(id, revision, review))
+        } |> ignore)
+
+let reviewed id revision review model =
+    if model.Workbench.Reviewing <> Some(id,revision) then model, Cmd.none
+    else
+        { model with
+            Workbench.Reviewing = None
+            Workbench.Review =
+                if model.SelectedThreadId = Some id then Some(id, revision, review)
+                else None }, Cmd.none

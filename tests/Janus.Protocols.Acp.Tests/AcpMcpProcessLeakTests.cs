@@ -5,6 +5,7 @@ using Janus.Tests.Shared;
 
 namespace Janus.Protocols.Acp.Tests;
 
+[Collection("MCP stdio processes")]
 public class AcpMcpProcessLeakTests
 {
     [Fact]

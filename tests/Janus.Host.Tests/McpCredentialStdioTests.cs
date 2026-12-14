@@ -10,6 +10,7 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
+[Collection("MCP stdio processes")]
 public class McpCredentialStdioTests
 {
     [Theory]

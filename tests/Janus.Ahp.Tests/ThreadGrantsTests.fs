@@ -30,6 +30,7 @@ let private turn items : Turn =
       Status = TurnStatus.Completed
       Items = items
       Error = None
+      Origin = None
       Usage = None }
 
 [<Fact>]

@@ -544,7 +544,10 @@ public sealed class AcpAgent : IDisposable
         JsonObject reply;
         try
         {
-            reply = await waiter.Task.WaitAsync(TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+            // The Host publishes under its gate. Even an inline reply must leave that
+            // call stack before ResolveApproval acquires the same gate.
+            reply = await waiter.Task.WaitAsync(TimeSpan.FromMinutes(10))
+                .ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
         catch
         {
@@ -578,6 +581,9 @@ public sealed class AcpAgent : IDisposable
                 break;
             case AhpAction.ThreadPromptConsumed consumed:
                 OnThreadPromptConsumed(consumed.threadId);
+                break;
+            case AhpAction.TurnStartedWithIntent resumed:
+                OnTurnStarted(resumed.threadId, resumed.turnId);
                 break;
             case AhpAction.TurnStarted started:
                 OnTurnStarted(started.threadId, started.turnId);

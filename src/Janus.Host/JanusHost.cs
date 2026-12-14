@@ -16,6 +16,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     private readonly HostModelCatalog _models;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly TurnDirector _turns;
+    private readonly WorkspaceReviews _reviews;
     private readonly ThreadMcpDefinitions _mcpDefinitions;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly HookRegistry _hooks;
@@ -82,7 +83,8 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 }
             }
         }
-        _turns = new TurnDirector(engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate, harnessSettings);
+        _reviews = new WorkspaceReviews(_dataDirectory);
+        _turns = new TurnDirector(_reviews, engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate, harnessSettings);
         foreach (var action in HostResume.AbortLeftovers(_session))
         {
             Apply(action);
@@ -169,6 +171,30 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         try
         {
             return _turns.TryStart(threadId, text, out error);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public WorkspaceReview ReviewWorkspace(string threadId)
+    {
+        var snapshot = Snapshot;
+        if (snapshot.TryThreadOrNull(threadId) is not { } thread) return WorkspaceReview.Unavailable;
+        var turns = thread.Turns.Where(t => t.PreviousWorkspaceOrNull is null || t.PreviousWorkspaceOrNull == thread.Workspace)
+            .Select(t => t.Id).ToHashSet();
+        var recorded = snapshot.ChangesetsFor(threadId).Where(c => turns.Contains(c.TurnId)).SelectMany(c => c.Files)
+            .Where(f => f.Status.IsApplied).Select(f => f.Path);
+        return _reviews.Review(threadId, thread.Workspace, recorded);
+    }
+
+    public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            return _turns.TryRecover(threadId, expectedTurnId, retry, out error);
         }
         finally
         {
@@ -538,6 +564,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             if (accepted != thread.Workspace)
             {
                 doomed = _scopedMcp.RemoveThread(threadId);
+                _reviews.Forget(threadId);
             }
             Apply(setWorkspace);
             error = null;
@@ -572,6 +599,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             }
 
             doomed = _scopedMcp.RemoveThread(threadId);
+            _reviews.Forget(threadId);
             Apply(deleted);
             error = null;
             ok = true;

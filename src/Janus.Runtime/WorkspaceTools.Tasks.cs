@@ -122,6 +122,25 @@ public sealed partial class WorkspaceTools
     private string _taskBoardTitle = "任务";
     private readonly List<PlanStepState> _taskBoard = [];
     private bool _usedStructuredTaskTools;
+    private readonly HashSet<string> _displaced = new(StringComparer.Ordinal);
+
+    private void RememberOpenScope()
+    {
+        foreach (var step in _taskBoard)
+        {
+            if (step.Status == PlanStepStatus.Completed) _displaced.Remove(step.Label);
+            else _displaced.Add(step.Label);
+        }
+    }
+
+    internal bool HasDisplacedTasks
+    {
+        get
+        {
+            lock (_taskBoardLock)
+                return _displaced.Except(_taskBoard.Select(s => s.Label)).Any();
+        }
+    }
 
     internal bool HasStructuredTaskBoard
     {
@@ -269,6 +288,7 @@ public sealed partial class WorkspaceTools
             var existingIndex = _taskBoard.FindIndex(t => string.Equals(t.Id, resolvedId, StringComparison.OrdinalIgnoreCase));
             if (existingIndex >= 0)
             {
+                RememberOpenScope();
                 _taskBoard[existingIndex] = created;
             }
             else
@@ -340,6 +360,7 @@ public sealed partial class WorkspaceTools
                 BlockedBy = blockedBy is null ? existing.BlockedBy : NormalizeDependencies(blockedBy),
                 Owner = owner is null ? existing.Owner : CleanOptional(owner)
             };
+            if (existing.Label != updated.Label) RememberOpenScope();
             _taskBoard[index] = updated;
             boardTitle = _taskBoardTitle;
             _usedStructuredTaskTools = true;

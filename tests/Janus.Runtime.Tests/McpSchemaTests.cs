@@ -5,6 +5,7 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime.Tests;
 
+[Collection("MCP stdio processes")]
 public class McpSchemaTests
 {
     private const string ShapeSchema = """{"type":"object","properties":{"payload":{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/$defs/item"}},"extra":{"type":"object"},"credentials":{"type":"object"}},"required":["items"],"additionalProperties":false},"flag":{"type":"boolean"},"note":{"type":["string","null"]}},"required":["payload","flag"],"additionalProperties":false,"$defs":{"item":{"type":"integer"}}}""";
@@ -56,6 +57,7 @@ public class McpSchemaTests
     public async Task MalformedRpcErrorCompletesAndConnectionRemainsUsable()
     {
         await using var client = StartFixture();
+        await AssertFixtureReadyAsync(client);
         var empty = JsonSerializer.SerializeToElement(new { });
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             client.CallAsync("malformed", empty, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3)));
@@ -73,6 +75,7 @@ public class McpSchemaTests
     public async Task InvalidEnvelopesAndCallResultsDoNotPoisonTheConnection()
     {
         await using var client = StartFixture();
+        await AssertFixtureReadyAsync(client);
         var empty = JsonSerializer.SerializeToElement(new { });
         foreach (var name in new[] { "duplicate-result", "duplicate-error", "missing-result", "null-result" })
         {
@@ -129,6 +132,7 @@ public class McpSchemaTests
     public async Task UnexpectedEofFailsCurrentAndLaterCallsWithoutHanging()
     {
         await using var client = StartFixture();
+        await AssertFixtureReadyAsync(client);
         var empty = JsonSerializer.SerializeToElement(new { });
         await Assert.ThrowsAsync<IOException>(() => client.CallAsync("exit", empty, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
         await Assert.ThrowsAsync<IOException>(() => client.CallAsync("ping", empty, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
@@ -185,6 +189,10 @@ public class McpSchemaTests
         Assert.Contains(events, ev => ev is TurnCompletedEvent);
         Assert.Empty(events.OfType<ToolCallEvent>());
     }
+
+    // Measure protocol failures only after the subprocess has completed the MCP handshake.
+    private static async Task AssertFixtureReadyAsync(McpStdioClient client) =>
+        Assert.Contains(await client.ListToolsAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)), tool => tool.Name == "ping");
 
     private static McpStdioClient StartFixture(string extra = "") =>
         McpStdioClient.Start(

@@ -146,6 +146,8 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
             elif row.Running then Some ("运行中", p.RunningDot :> IBrush)
             elif row.Queued then Some ("排队", p.QueuedDot :> IBrush)
             elif row.LastTurnFailed then Some ("失败", p.Danger :> IBrush)
+            elif row.Stopped then Some ("已停止", p.Muted :> IBrush)
+            elif row.NeedsReview then Some ("待核验", p.Warning :> IBrush)
             else None
         Button.create [
             automationName<Button> ("对话 · " + displayTitle)

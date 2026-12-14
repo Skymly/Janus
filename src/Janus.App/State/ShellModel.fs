@@ -21,6 +21,8 @@ type WorkbenchState =
       McpCommand: string
       McpArgs: string
       McpReview: McpLaunchReview option
+      Review: (string * int * WorkspaceReview) option
+      Reviewing: (string * int) option
       ExpandedPatches: string list
       DismissedChangesetFingerprints: Map<string, string> }
 
@@ -141,7 +143,8 @@ type Msg =
     | Rollback of threadId: string
     | RollbackTwo of threadId: string
     | Retry of threadId: string
-    | ContinueTurn of threadId: string
+    | ContinueTurn of threadId: string * turnId: string
+    | RetryTurn of threadId: string * turnId: string
     | Compact of threadId: string
     | ToggleRail
     | ToggleWorkspace
@@ -159,6 +162,8 @@ type Msg =
     | SelectCenterView of Chrome.CenterView
     | SetTraceFilter of TraceFilter
     | ToggleBeat of string
+    | RefreshWorkspaceReview of string
+    | WorkspaceReviewed of string * int * WorkspaceReview
     | TogglePatch of string
     | DismissChangesetStrip of threadId: string * fingerprint: string
     | ToggleCommandMenu

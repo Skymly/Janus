@@ -49,7 +49,7 @@ let private makeThread id title workspace turns =
 let primaryActionStateMachineCoversIdleRunningEmptyAndRunningWithInput () =
     let idle = makeThread "t1" "Idle" "." []
     let runningTurn =
-        { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Items = [ UserMessage("u1", "go") ] }
+        { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Origin = None; Items = [ UserMessage("u1", "go") ] }
     let running = makeThread "t2" "Running" "." [ runningTurn ]
 
     Assert.Equal(ComposerBar.DisabledSend, ComposerBar.primaryAction None "hello")
@@ -151,7 +151,7 @@ let circularPrimaryCtaSwitchesBetweenSendStopAndSteerAndDispatchesCorrectMsgs ()
         let idleThread = makeThread "t1" "Idle" harness.Workspace []
         let runningThread =
             makeThread "t2" "Running" harness.Workspace
-                [ { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Items = [ UserMessage("u1", "hi") ] } ]
+                [ { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Origin = None; Items = [ UserMessage("u1", "hi") ] } ]
 
         onUiThread (fun () ->
             let renderCta model thread =
@@ -211,6 +211,7 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
             { Id = "turn-live"
               Status = InProgress
               Error = None
+              Origin = None
               Usage = None
               Items =
                 [ UserMessage("u1", "run")
@@ -218,7 +219,7 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
                   Reasoning("r1", "done") ] }
         let liveThread = makeThread "t-live" "Live" harness.Workspace [ activeTurn ]
         let liveLine = TaskBoardCard.telemetrySummaryWithElapsed liveThread (Some 1_000_000) (Some 12_000L)
-        Assert.Equal(Some "1 轮 · 2 步 · 耗时 12 秒 · 1.0M 上下文", liveLine)
+        Assert.Equal(Some "共 1 轮 · 2 项轨迹 · 耗时 12 秒 · 1.0M 上下文", liveLine)
 
         let palette = Theme.palette Theme.Dark
         onUiThread (fun () ->

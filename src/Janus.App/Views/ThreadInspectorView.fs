@@ -12,120 +12,9 @@ open Janus.App.ShellModel
 
 let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
     let session = model.Client.Snapshot
-    let files = Inspector.files session thread.Id
     let planDetails = Inspector.planDetails thread
-    let totals = Inspector.diffTotals files
-
-    let fileViews =
-        if files.IsEmpty then
-            [ Border.create [
-                  Border.background p.SurfaceRaised
-                  Border.borderBrush p.BorderHairline
-                  Border.borderThickness (Thickness 1.)
-                  Border.cornerRadius Theme.RadiusMd
-                  Border.padding 12.
-                  Border.child (
-                      TextBlock.create [
-                          TextBlock.text "当前对话还没有文件变更。"
-                          TextBlock.foreground p.Muted
-                          TextBlock.fontSize Theme.typeScaleCaption.Size
-                      ]
-                  )
-              ]
-              |> iview ]
-        else
-            files
-            |> List.map (fun file ->
-                let key = Inspector.fileKey file
-                let expanded = List.contains key model.Workbench.ExpandedPatches
-                Border.create [
-                    Border.background p.SurfaceRaised
-                    Border.borderBrush p.BorderHairline
-                    Border.borderThickness (Thickness 1.)
-                    Border.cornerRadius Theme.RadiusMd
-                    Border.padding 8.
-                    Border.child (
-                        StackPanel.create [
-                            StackPanel.spacing 6.
-                            StackPanel.children [
-                                Button.create [
-                                    Button.horizontalAlignment HorizontalAlignment.Stretch
-                                    Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                                    Button.classes [ "btn-ghost" ]
-                                    Button.padding (Thickness(4., 3.))
-                                    Control.tip file.Path
-                                    Button.onClick ((fun _ -> dispatch (TogglePatch key)), SubPatchOptions.OnChangeOf key)
-                                    Button.content (
-                                        Grid.create [
-                                            Grid.columnDefinitions "*,Auto,Auto"
-                                            Grid.children [
-                                                TextBlock.create [
-                                                    Grid.column 0
-                                                    TextBlock.text file.Path
-                                                    TextBlock.foreground p.Text
-                                                    TextBlock.fontFamily Theme.mono
-                                                    TextBlock.fontSize Theme.typeScaleMicro.Size
-                                                    TextBlock.maxLines 1
-                                                    TextBlock.textWrapping TextWrapping.NoWrap
-                                                    TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                                                    TextBlock.verticalAlignment VerticalAlignment.Center
-                                                ]
-                                                DiffView.badge p (DiffView.stats file.Patch) |> View.withAttrs [ Grid.column 1 ]
-                                                Icons.viewSized 12. (if expanded then Icons.chevronDown else Icons.forward) |> View.withAttrs [ Grid.column 2 ]
-                                            ]
-                                        ]
-                                    )
-                                ]
-                                if expanded then DiffView.render p file.Patch
-                            ]
-                        ]
-                    )
-                ]
-                |> iview)
-
-    let changesHeader =
-        DockPanel.create [
-            DockPanel.children [
-                if not files.IsEmpty then
-                    StackPanel.create [
-                        DockPanel.dock Dock.Right
-                        StackPanel.orientation Orientation.Horizontal
-                        StackPanel.spacing 4.
-                        StackPanel.children [
-                            Button.create [
-                                Button.classes [ "btn-ghost" ]
-                                Button.content "全部展开"
-                                Button.fontSize Theme.typeScaleMicro.Size
-                                Button.padding (Thickness(6., 2.))
-                                let keys = files |> List.map Inspector.fileKey
-                                Button.onClick ((fun _ -> dispatch (ExpandAllPatches keys)), SubPatchOptions.OnChangeOf keys)
-                            ]
-                            Button.create [
-                                Button.classes [ "btn-ghost" ]
-                                Button.content "收起"
-                                Button.fontSize Theme.typeScaleMicro.Size
-                                Button.padding (Thickness(6., 2.))
-                                Button.onClick (fun _ -> dispatch CollapseAllPatches)
-                            ]
-                        ]
-                    ]
-                StackPanel.create [
-                    StackPanel.orientation Orientation.Horizontal
-                    StackPanel.spacing 6.
-                    StackPanel.children [
-                        TextBlock.create [
-                            TextBlock.text "文件变更"
-                            TextBlock.fontWeight FontWeight.SemiBold
-                            TextBlock.foreground p.Text
-                            TextBlock.verticalAlignment VerticalAlignment.Center
-                        ]
-                        DiffView.badge p totals
-                    ]
-                ]
-            ]
-        ]
-        |> iview
-
+    let currentPlan = Inspector.latestPlan thread
+    let scope = GoalProgress.current thread
     let subagents = Inspector.subagents session thread.Id
     let planViews =
         let renderSubagentChip (sub: Inspector.SubagentRow) =
@@ -202,7 +91,15 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                     let ratio =
                         if plan.TotalCount = 0 then 0.
                         else float plan.CompletedCount / float plan.TotalCount
-                    let readyHint = TaskBoard.readinessSummary plan.Steps
+                    let current = currentPlan |> Option.exists (fun cur -> cur.TurnNumber=plan.TurnNumber && cur.PlanId=plan.PlanId)
+                    let running = current && thread.ActiveTurn.IsSome
+                    let readyHint = if running then TaskBoard.readinessSummary plan.Steps else None
+                    let caption =
+                        if current then
+                            if scope.NeedsReview then "当前局部计划 · 原目标待核验"
+                            elif running then "当前计划"
+                            else "最近任务快照"
+                        else "历史计划"
                     Border.create [
                         Border.background p.SurfaceRaised
                         Border.borderBrush p.BorderHairline
@@ -224,7 +121,7 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                                                   TextBlock.verticalAlignment VerticalAlignment.Center
                                               ]
                                               TextBlock.create [
-                                                  TextBlock.text plan.Title
+                                                  TextBlock.text (sprintf "第 %d 轮 · %s · %s" plan.TurnNumber caption plan.Title)
                                                   TextBlock.foreground p.Text
                                                   TextBlock.fontSize Theme.typeScaleControl.Size
                                                   TextBlock.fontWeight FontWeight.SemiBold
@@ -251,14 +148,15 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                                           ]
                                           |> iview
                                       | None -> () ]
-                                    @ (let showReadiness = TaskBoard.hasDependencies plan.Steps
+                                    @ (let showReadiness = running && TaskBoard.hasDependencies plan.Steps
                                        plan.Steps
                                        |> List.map (fun step ->
                                            let readiness = TaskBoard.evaluateStep plan.Steps step
-                                           let linked = TaskBoard.linkSubagents step subagents
+                                           let linked = TaskBoard.linkSubagents step (subagents |> List.filter (fun s -> s.ParentTurnId = thread.Turns[plan.TurnNumber-1].Id))
                                            let marker, markerBrush : Geometry * IBrush =
                                                match readiness with
                                                | TaskBoard.Done -> Icons.check, (p.Success :> IBrush)
+                                               | TaskBoard.Active when not running -> Icons.ring, (p.Muted :> IBrush)
                                                | TaskBoard.Active -> Icons.runningGlyph, (p.RunningDot :> IBrush)
                                                | TaskBoard.Ready ->
                                                    Icons.ring, (if showReadiness then (p.Accent :> IBrush) else (p.Muted :> IBrush))
@@ -267,6 +165,7 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                                                | TaskBoard.WaitingOn _ -> Icons.ring, (p.Muted :> IBrush)
                                            let metaText =
                                                match readiness with
+                                               | TaskBoard.Active when not running -> Some "快照时正在处理"
                                                | TaskBoard.Ready when showReadiness -> Some "可执行"
                                                | TaskBoard.WaitingOn deps -> Some ("等待 " + String.concat ", " deps)
                                                | TaskBoard.DepBlocked deps -> Some ("前置受阻 · " + String.concat ", " deps)
@@ -343,6 +242,6 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
         cards @ subagentSection
 
     match model.Chrome.WorkspaceTab with
-    | Chrome.Changes -> changesHeader :: fileViews
+    | Chrome.Changes -> ChangeReviewView.view model p dispatch thread
     | Chrome.Plan -> planViews
     | Chrome.Files | Chrome.Browser -> []

@@ -5,6 +5,10 @@ open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
 open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Builder
+open Avalonia.FuncUI.VirtualDom
+open Avalonia.VisualTree
+open Avalonia.Threading
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
 open Avalonia.Media
@@ -288,13 +292,14 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
                                   DiffView.badge p (DiffView.stats patch)
                                   |> View.withAttrs [ DockPanel.dock Dock.Right ]
                               | _ -> ()
-                              StackPanel.create [
-                                  StackPanel.orientation Orientation.Horizontal
-                                  StackPanel.spacing 6.
-                                  StackPanel.verticalAlignment VerticalAlignment.Center
-                                  StackPanel.children [
+                              Grid.create [
+                                  Grid.columnDefinitions "Auto,Auto,*"
+                                  Grid.columnSpacing 6.
+                                  Grid.verticalAlignment VerticalAlignment.Center
+                                  Grid.children [
                                       Icons.viewSemanticSized 13. (categoryGlyph item) (statusBrush p surface.Status)
                                       TextBlock.create [
+                                          Grid.column 1
                                           TextBlock.text (categoryLabel item)
                                           TextBlock.foreground p.Muted
                                           TextBlock.fontSize Theme.typeScaleMicro.Size
@@ -302,6 +307,7 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
                                           TextBlock.verticalAlignment VerticalAlignment.Center
                                       ]
                                       SelectableTextBlock.create [
+                                          Grid.column 2
                                           SelectableTextBlock.text titleText
                                           SelectableTextBlock.foreground p.Text
                                           SelectableTextBlock.fontFamily (
@@ -362,11 +368,11 @@ let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn
                           TextBlock.fontSize Theme.typeScaleMicro.Size
                           TextBlock.verticalAlignment VerticalAlignment.Center
                       ]
-                      StackPanel.create [
-                          StackPanel.orientation Orientation.Horizontal
-                          StackPanel.spacing 8.
-                          StackPanel.verticalAlignment VerticalAlignment.Center
-                          StackPanel.children [
+                      Grid.create [
+                          Grid.columnDefinitions "Auto,*"
+                          Grid.columnSpacing 8.
+                          Grid.verticalAlignment VerticalAlignment.Center
+                          Grid.children [
                               TextBlock.create [
                                   TextBlock.text (sprintf "第 %d 轮" (index + 1))
                                   TextBlock.foreground p.TextSecondary
@@ -376,6 +382,7 @@ let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn
                               ]
                               if promptPreview <> "" then
                                   TextBlock.create [
+                                      Grid.column 1
                                       TextBlock.text promptPreview
                                       TextBlock.foreground p.Muted
                                       TextBlock.fontSize Theme.typeScaleCaption.Size
@@ -391,6 +398,121 @@ let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn
             @ (items |> List.map (renderTraceItem p dispatch)))
     ]
     |> View.withKey ("trace-turn:" + turn.Id)
+    |> iview
+
+type Entry =
+    { Key: string
+      Header: (int * Turn) option
+      Item: Item }
+
+let entries (thread: Thread) activeFilter =
+    [| for index,turn in List.indexed thread.Turns do
+           let mutable first = true
+           for item in turn.Items do
+               if matchesFilter activeFilter item then
+                   yield { Key = turn.Id + ":" + Item.id item
+                           Header = if first then Some(index,turn) else None
+                           Item = item }
+                   first <- false |]
+
+let private template p dispatch =
+    Templates.FuncDataTemplate<Entry>(fun entry _ ->
+        // A recycled container briefly has null content before it gets its new row.
+        if isNull (box entry) then null
+        else
+            match entry.Header with
+            | Some(index,turn) -> renderTurnGroup p dispatch index turn [entry.Item] |> VirtualDom.create
+            | None -> renderTraceItem p dispatch entry.Item |> VirtualDom.create)
+
+type Projection =
+    { Palette: Theme.Palette
+      Dispatch: Msg -> unit
+      Records: Entry array }
+
+// Updating ItemsSource on every streamed token would reset the virtualizing panel's
+// extent and realized range. Retain unchanged entries and mutate only affected rows.
+type TraceList() =
+    inherit ListBox()
+    static let entriesProperty = AvaloniaProperty.Register<TraceList, Projection option>("Projection", None)
+    let mutable previous = None
+    static member EntriesProperty = entriesProperty
+    override _.StyleKeyOverride = typeof<ListBox>
+    override this.OnPropertyChanged(change) =
+        base.OnPropertyChanged(change)
+        match change.Property = entriesProperty, this.GetValue entriesProperty with
+        | true, Some state ->
+            // Replacing the template resets all ListBox containers, including the reading anchor.
+            match previous with
+            | Some (palette,send) when obj.ReferenceEquals(palette,state.Palette) && obj.ReferenceEquals(send,state.Dispatch) -> ()
+            | _ ->
+                this.ItemTemplate <- template state.Palette state.Dispatch
+                previous <- Some(state.Palette,state.Dispatch)
+            let next = state.Records
+            let rows = this.Items
+            for i in rows.Count-1 .. -1 .. next.Length do rows.RemoveAt i
+            for i in 0 .. next.Length-1 do
+                if i >= rows.Count then rows.Add next[i] |> ignore
+                else
+                    let old = nonNull rows[i] :?> Entry
+                    if old <> next[i] then rows[i] <- next[i]
+        | true, None -> this.Items.Clear()
+        | _ -> ()
+
+let private virtualRows key (p: Theme.Palette) dispatch (entries: Entry array) =
+    let attach (table: ListBox) =
+        let scroll = table.GetVisualDescendants() |> Seq.pick (function :? ScrollViewer as s -> Some s | _ -> None)
+        let cache = ConversationViewport.positions table
+        let rows () =
+            table.GetRealizedContainers()
+            |> Seq.choose (fun row ->
+                match table.ItemFromContainer row with
+                | :? Entry as entry -> Some(entry.Key,row)
+                | _ -> None)
+        let remember () =
+            if scroll.Viewport.Height > 0. && scroll.IsEffectivelyVisible then
+                cache[key] <- ConversationViewport.capture scroll (rows())
+        let mutable restoring = false
+        let restore () =
+            match cache.TryGetValue key with
+            | true, position when not restoring ->
+                restoring <- true
+                if not position.Following then
+                    table.Items |> Seq.cast<Entry> |> Seq.tryFindIndex (fun e -> Some e.Key = position.Anchor)
+                    |> Option.iter (fun i -> table.ScrollIntoView i)
+                // ScrollIntoView realizes the anchor on the next arrange. Only then can
+                // we restore the fraction of its (variable) height above the viewport.
+                Dispatcher.UIThread.Post((fun () ->
+                    if table.IsAttachedToVisualTree() then
+                        ConversationViewport.restore scroll position (rows())
+                    restoring <- false),DispatcherPriority.Loaded)
+            | false, _ -> remember()
+            | _ -> ()
+        restore()
+        table.PropertyChanged.Add(fun change ->
+            if change.Property = TraceList.EntriesProperty && cache.ContainsKey key && cache[key].Following then restore())
+        table.SizeChanged.Add(fun e ->
+            if e.NewSize.Width <> e.PreviousSize.Width && table.IsEffectivelyVisible then restore())
+        scroll.ScrollChanged.Add(fun e ->
+            if scroll.IsEffectivelyVisible && not restoring then
+                if e.ExtentDelta.Y <> 0. && e.OffsetDelta.Y = 0. && cache.ContainsKey key && cache[key].Following then
+                    scroll.ScrollToEnd()
+                else remember())
+    ViewBuilder.Create<TraceList> [
+        ListBox.background p.CanvasBg
+        ListBox.borderThickness (Thickness 0.)
+        ListBox.maxWidth 808.
+        ListBox.horizontalAlignment HorizontalAlignment.Stretch
+        AttrBuilder<TraceList>.CreateProperty(
+            TraceList.EntriesProperty, Some { Palette=p; Dispatch=dispatch; Records=entries }, ValueNone)
+        automationName<TraceList> "轨迹明细"
+    ]
+    |> View.withKey key
+    |> View.withOutlet (fun list ->
+        let mutable initialized = false
+        list.Loaded.Add(fun _ ->
+            if not initialized then
+                initialized <- true
+                attach list))
     |> iview
 
 let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : IView =
@@ -441,15 +563,9 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                 )
             ]
 
-        let turnGroups =
-            thread.Turns
-            |> List.mapi (fun idx turn ->
-                let matched = turn.Items |> List.filter (matchesFilter activeFilter)
-                idx, turn, matched)
-            |> List.filter (fun (_, _, items) -> not items.IsEmpty)
-
+        let records = entries thread activeFilter
         let bodyContent =
-            if turnGroups.IsEmpty then
+            if records.Length = 0 then
                 let emptyMessage =
                     if Inspector.traceCount thread = 0 then "此对话尚无执行轨迹。"
                     else "当前筛选条件下没有匹配的轨迹记录。"
@@ -482,22 +598,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                 ]
                 |> iview
             else
-                ScrollViewer.create [
-                    ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
-                    ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
-                    ScrollViewer.content (
-                        StackPanel.create [
-                            StackPanel.horizontalAlignment HorizontalAlignment.Stretch
-                            StackPanel.maxWidth 760.
-                            StackPanel.margin (Thickness(24., 16., 24., 24.))
-                            StackPanel.spacing 6.
-                            StackPanel.children (
-                                turnGroups
-                                |> List.map (fun (idx, turn, items) -> renderTurnGroup p dispatch idx turn items))
-                        ]
-                    )
-                ]
-                |> iview
+                virtualRows (sprintf "trace:%s:%A" thread.Id activeFilter) p dispatch records
 
         DockPanel.create [
             DockPanel.children [

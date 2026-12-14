@@ -52,6 +52,39 @@ module PlanStep =
           Owner = None
           Note = None }
 
+    let normalize (step: PlanStep) : PlanStep =
+        let raw = step.Label.Trim()
+        let mutable s = raw
+        if s.StartsWith("- ", System.StringComparison.Ordinal) || s.StartsWith("* ", System.StringComparison.Ordinal) || s.StartsWith("+ ", System.StringComparison.Ordinal) then
+            s <- s.Substring(2).TrimStart()
+        else
+            let digits = s |> Seq.takeWhile System.Char.IsAsciiDigit |> Seq.length
+            if digits > 0 && digits + 1 < s.Length && (s[digits]='.' || s[digits]=')') && s[digits+1]=' ' then
+                s <- s.Substring(digits+2).TrimStart()
+        if s.Length >= 3 && s[0] = '[' && s[2] = ']' then
+            let parsed =
+                match s[1] with
+                | 'x' | 'X' | '✓' | '✔' -> Some PlanStepStatus.Completed
+                | '~' | '>' | '/' | '-' -> Some PlanStepStatus.InProgress
+                | '!' -> Some PlanStepStatus.Blocked
+                | ' ' -> Some PlanStepStatus.Pending
+                | _ -> None
+            match parsed with
+            | Some status ->
+                let cleaned = s.Substring(3).Trim()
+                let nextStatus = if step.Status = PlanStepStatus.Pending then status else step.Status
+                { step with
+                    Label = if System.String.IsNullOrWhiteSpace cleaned then step.Label else cleaned
+                    Status = nextStatus }
+            | None -> step
+        else
+            step
+
+type TurnOrigin =
+    { Intent: string
+      PreviousWorkspace: string option
+      FirstPlan: PlanStep list }
+
 type Item =
     | UserMessage of id: string * text: string
     | AgentMessage of id: string * text: string
@@ -123,6 +156,7 @@ module Item =
         | Approval(id, approvalId, kind, summary, status) ->
             { Id = id; Role = ApprovalView; Title = summary; Detail = summary; Status = string status; Kind = kind; Path = ""; ApprovalId = approvalId }
         | Plan(id, title, steps) ->
+            let steps = steps |> List.map PlanStep.normalize
             let rendered =
                 steps
                 |> List.map (fun step -> sprintf "[%A] %s" step.Status step.Label)
@@ -170,7 +204,10 @@ type Turn =
       Status: TurnStatus
       Items: Item list
       Error: string option
-      Usage: TurnUsage option }
+      Usage: TurnUsage option
+      Origin: TurnOrigin option }
+
+    member this.PreviousWorkspaceOrNull = this.Origin |> Option.bind _.PreviousWorkspace |> Option.toObj
 
     member this.ErrorOrNull =
         this.Error |> Option.toObj
@@ -246,6 +283,29 @@ type Thread =
     member this.ActiveTurnOrNull =
         this.ActiveTurn |> Option.toObj
 
+/// Lexical identity for display and aggregation only. Never use it for file access.
+module WorkspaceFile =
+    let private windows (root: string) =
+        if root.StartsWith("/", System.StringComparison.Ordinal) then false
+        else root.StartsWith(@"\\") || (root.Length > 1 && root[1] = ':') || System.OperatingSystem.IsWindows()
+
+    let display root (path: string) =
+        let path = if windows root then path.Replace('\\','/') else path
+        let pieces =
+            path.Split('/',System.StringSplitOptions.RemoveEmptyEntries)
+            |> Array.fold (fun acc part ->
+                match part, acc with
+                | ".", _ -> acc
+                | "..", head::tail when head <> ".." -> tail
+                | _ -> part::acc) []
+            |> List.rev
+        let prefix = if path.StartsWith("//") then "//" elif path.StartsWith("/") then "/" else ""
+        prefix + String.concat "/" pieces
+
+    let key root path =
+        let value = display root path
+        if windows root then value.ToUpperInvariant() else value
+
 type ChangesetFile =
     { Path: string
       Patch: string
@@ -294,6 +354,7 @@ module Session =
 type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
     | SubagentThreadCreated of threadId: string * title: string * workspace: string * mode: string * parent: SubagentRef
+    | TurnStartedWithIntent of threadId: string * turnId: string * userText: string * intent: string
     | TurnStarted of threadId: string * turnId: string * userText: string
     | ItemUpserted of threadId: string * turnId: string * item: Item
     | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision

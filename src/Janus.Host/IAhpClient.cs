@@ -22,6 +22,14 @@ public interface IAhpClient
 
     bool TryStartTurn(string threadId, string text, out string? error);
 
+    WorkspaceReview ReviewWorkspace(string threadId) => WorkspaceReview.Unavailable;
+
+    bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
+    {
+        error = "此 Host 暂不支持按轮次恢复，请更新后重试。";
+        return false;
+    }
+
     bool QueueTurn(string threadId, string text, out string? error);
 
     bool Steer(string threadId, string text, out string? error);

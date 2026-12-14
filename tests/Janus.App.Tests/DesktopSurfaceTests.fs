@@ -35,6 +35,7 @@ let private turn id status items =
       Status = status
       Items = items
       Error = None
+      Origin = None
       Usage = None }
 
 [<Fact>]
@@ -157,6 +158,7 @@ let inspectorListsChangesetFilesAndMcpBindings () =
                     Items =
                         [ Plan("p", "Edit", [ PlanStep.create "s1" "Write" PlanStepStatus.Completed ]) ]
                     Error = None
+                    Origin = None
                     Usage = None } ] }
     Assert.Equal("Edit", (Inspector.plans withPlan).Head.Title)
     Assert.Equal("Write · Completed", (Inspector.plans withPlan).Head.Steps.Head)
@@ -181,6 +183,7 @@ let taskBoardCardSummarizesCountsElapsedAndPulse () =
           Status = Completed
           Items = []
           Error = None
+          Origin = None
           Usage =
             Some
                 { InputTokens = 10_000L
@@ -190,7 +193,7 @@ let taskBoardCardSummarizesCountsElapsedAndPulse () =
                   ElapsedMs = 3_000L
                   Iterations = 3 } }
     let t = thread "Alpha" "coding" [ usageTurn ] []
-    Assert.Equal(Some "1 轮 3 步 · 12.0K tok · 缓存命中 80% · 上下文 10%", TaskBoardCard.telemetrySummary t (Some 100_000))
+    Assert.Equal(Some "共 1 轮 · 本轮 3 步 · 本轮 12.0K tok · 本轮缓存命中 80% · 当前上下文 10%", TaskBoardCard.telemetrySummary t (Some 100_000))
 
 [<Fact>]
 let threadRailHidesSubagentsAndInspectorListsSubagentRows () =

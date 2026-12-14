@@ -12,7 +12,9 @@ let rec update (msg: Msg) (model: Model) =
             { model with
                 Revision = model.Revision + 1
                 RailUi.NowUtcMs = nowMs
-                Workbench.McpReview = currentMcpReview model }
+                Workbench.McpReview = currentMcpReview model
+                Workbench.DismissedChangesetFingerprints =
+                    Inspector.retainDismissals model.Client.Snapshot model.Workbench.DismissedChangesetFingerprints }
             |> TimelineActions.syncActiveTurnClocks nowMs
         (if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Customizations then refreshCustomizations next else next), Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
@@ -61,7 +63,8 @@ let rec update (msg: Msg) (model: Model) =
     | Rollback threadId -> ThreadActions.rollback threadId model
     | RollbackTwo threadId -> ThreadActions.rollbackTwo threadId model
     | Retry threadId -> ThreadActions.retry threadId model
-    | ContinueTurn threadId -> ThreadActions.continueTurn threadId model
+    | ContinueTurn(threadId, turnId) -> ThreadActions.recover threadId turnId false model
+    | RetryTurn(threadId, turnId) -> ThreadActions.recover threadId turnId true model
     | Compact threadId -> ThreadActions.compact threadId model
     | ToggleRail -> ChromeActions.toggleRail model
     | ToggleWorkspace -> ChromeActions.toggleWorkspace model
@@ -79,6 +82,8 @@ let rec update (msg: Msg) (model: Model) =
     | SelectCenterView centerView -> ChromeActions.selectCenterView centerView model
     | SetTraceFilter filter -> TimelineActions.setTraceFilter filter model
     | ToggleBeat beatId -> TimelineActions.toggleBeat beatId model
+    | RefreshWorkspaceReview id -> WorkbenchActions.refreshReview id model
+    | WorkspaceReviewed(id, revision, review) -> WorkbenchActions.reviewed id revision review model
     | TogglePatch key -> WorkbenchActions.togglePatch key model
     | DismissChangesetStrip(threadId, fingerprint) -> WorkbenchActions.dismissChangesetStrip threadId fingerprint model
     | ExpandAllPatches keys -> WorkbenchActions.expandAllPatches keys model

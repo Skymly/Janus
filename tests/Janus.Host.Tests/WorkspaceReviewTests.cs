@@ -1,0 +1,60 @@
+using System.Net;
+using System.Net.Sockets;
+using Janus.Runtime;
+
+namespace Janus.Host.Tests;
+
+public class WorkspaceReviewTests
+{
+    [Fact]
+    public async Task NetReviewComparesActualFilesAcrossTurnsAndNeverClaimsAttribution()
+    {
+        using var fixture = new KnowledgeFixture();
+        string PathOf(string path) => Path.Combine(fixture.Workspace, path);
+        File.WriteAllText(PathOf("mine.txt"), "my original change");
+        File.WriteAllText(PathOf("edit.txt"), "one\ntwo");
+        File.WriteAllText(PathOf("rename.txt"), "preserve");
+        File.WriteAllText(PathOf("restore.txt"), "old");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        string id;
+        await using (var owner = await LocalAhp.ListenAsync(fixture.Data, new FailingTurnEngine(), port))
+        {
+            var client = owner.Client;
+            id = client.CreateThread("review",fixture.Workspace);
+            Assert.True(client.TryStartTurn(id, "first", out _));
+            File.WriteAllText(PathOf("edit.txt"),"one\nintermediate");
+            File.WriteAllText(PathOf("restore.txt"),"new");
+            File.WriteAllText(PathOf("discard.txt"),"temporary");
+            Assert.Equal(3,client.ReviewWorkspace(id).Changes.Length);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (client.FindActiveTurn(id) is not null) await Task.Delay(10,timeout.Token);
+            Assert.True(client.TryStartTurn(id, "second", out _));
+            File.WriteAllText(PathOf("edit.txt"),"one\nfinal\nthree");
+            File.WriteAllText(PathOf("restore.txt"),"old");
+            File.Delete(PathOf("discard.txt"));
+            File.Move(PathOf("rename.txt"),PathOf("renamed.txt"));
+            File.WriteAllText(PathOf("generated.txt"),"from command");
+            await using var remote = await LocalAhp.ListenOrAttachAsync(fixture.Data,new ScriptedTurnEngine(),port);
+            var review = remote.Client.ReviewWorkspace(id);
+            Assert.True(review.BaselineKnown);
+            Assert.False(review.Partial);
+            Assert.Equal(4,review.Changes.Length);
+            Assert.Equal(4,review.Changes.Sum(c => c.Added));
+            Assert.Equal(2,review.Changes.Sum(c => c.Removed));
+            Assert.DoesNotContain(review.Changes,c => c.Path is "restore.txt" or "discard.txt" or "mine.txt");
+            Assert.Contains("+final",Assert.Single(review.Changes,c=>c.Path=="edit.txt").Patch);
+            Assert.Contains(review.Changes,c => c.Path=="generated.txt" && c.Kind=="added");
+            Assert.Contains(review.Changes,c => c.Path=="rename.txt" && c.Kind=="deleted");
+            Assert.Contains(review.Changes,c => c.Path=="renamed.txt" && c.Kind=="added");
+            File.WriteAllText(PathOf("large.txt"), new string('l',200_000));
+            Assert.True(client.ReviewWorkspace(id).Partial);
+            Assert.Equal("my original change", File.ReadAllText(PathOf("mine.txt")));
+        }
+        await using var reopened = new JanusHost(fixture.Data, new FailingTurnEngine());
+        Assert.False(reopened.ReviewWorkspace(id).BaselineKnown);
+        Assert.Empty(reopened.ReviewWorkspace(id).Changes);
+    }
+}

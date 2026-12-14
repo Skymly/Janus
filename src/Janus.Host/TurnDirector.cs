@@ -37,6 +37,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         public bool CancelledBeforeStart { get; set; }
     }
 
+    private readonly WorkspaceReviews _reviews;
     private readonly ITurnEngine _engine;
     private readonly HostModelCatalog _models;
     private readonly Func<Session> _session;
@@ -56,6 +57,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Dictionary<string, ForwardedApproval> _forwardedApprovals = new();
 
     public TurnDirector(
+        WorkspaceReviews reviews,
         ITurnEngine engine,
         HostModelCatalog models,
         Func<Session> session,
@@ -68,6 +70,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         SemaphoreSlim? hostGate = null,
         HarnessRuntimeSettings? harnessSettings = null)
     {
+        _reviews = reviews;
         _engine = engine;
         _models = models;
         _session = session;
@@ -93,13 +96,28 @@ internal sealed class TurnDirector : IAsyncDisposable
     public bool TryStart(string threadId, string text, bool forceCompact, out string? error) =>
         TryStart(threadId, text, forceCompact, subagentDepth: 0, allowedWritePaths: null, out error);
 
+    public bool TryRecover(string threadId, string expectedTurnId, bool retry, out string? error)
+    {
+        var thread = _session().TryThreadOrNull(threadId);
+        if (thread is null || thread.ActiveTurnOrNull is not null ||
+            thread.Turns.LastOrDefault()?.Id != expectedTurnId || thread.ParentOrNull is not null ||
+            TurnRecovery.From(thread, retry) is not { } recovery)
+        {
+            error = "对话已更新或没有可恢复的轮次，请检查当前任务。";
+            return false;
+        }
+
+        return TryStart(threadId, recovery.Input, false, 0, null, out error, recovery);
+    }
+
     internal bool TryStart(
         string threadId,
         string text,
         bool forceCompact,
         int subagentDepth,
         IReadOnlyList<string>? allowedWritePaths,
-        out string? error)
+        out string? error,
+        TurnRecovery? recovery = null)
     {
         error = null;
         var thread = _session().TryThreadOrNull(threadId);
@@ -125,7 +143,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         var turnId = Guid.NewGuid().ToString("N");
-        var started = AhpAction.NewTurnStarted(threadId, turnId, text);
+        var intent = recovery?.Intent ?? (forceCompact ? "compact" : text == GoalProgress.LegacyContinue ? "new" : null);
+        var started = intent is null
+            ? AhpAction.NewTurnStarted(threadId, turnId, text)
+            : AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent);
         var reduced = Reducer.reduce(_session(), started);
         if (reduced.IsError)
         {
@@ -151,6 +172,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             catch (InvalidOperationException ex) { error = ex.Message; return false; }
         }
         knowledge = knowledge with { Hooks = _hooks.Snapshot(thread, workspace, plugins) };
+        if (thread.Mode == "coding" && thread.ParentOrNull is null && thread.Turns.IsEmpty)
+            _reviews.Start(threadId, workspace);
         _apply(started);
         var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
         var capabilities = external || resolution is null ? null :
@@ -165,7 +188,6 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         var approvals = CreateGate(thread, pack);
         var scoped = _scopedMcp.Snapshot(thread, plugins);
-        var (initialTaskTitle, initialTasks) = LatestTaskBoard(thread);
         var harnessSettings = EffectiveHarnessSettings;
         ISubagentOrchestrator? subagents = !external && _hostGate is not null && subagentDepth < harnessSettings.MaxSubagentDepth
             ? new HostSubagentOrchestrator(this, _hostGate, threadId, turnId, subagentDepth)
@@ -174,7 +196,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             threadId,
             turnId,
             workspace,
-            text,
+            recovery?.Prompt ?? text,
             pack,
             ThreadHistory.FromCompleted(thread),
             forceCompact,
@@ -193,8 +215,8 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
-            InitialTaskTitle = initialTaskTitle,
-            InitialTasks = initialTasks,
+            InitialTaskTitle = recovery?.Title,
+            InitialTasks = recovery?.Tasks,
             Subagents = subagents,
             SubagentDepth = subagentDepth,
             AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null
@@ -204,38 +226,6 @@ internal sealed class TurnDirector : IAsyncDisposable
         _ = ReleaseMcpAsync(liveTurn, scoped);
         return true;
     }
-
-    private static (string? Title, IReadOnlyList<PlanStepState>? Steps) LatestTaskBoard(AhpThread thread)
-    {
-        for (var i = thread.Turns.Length - 1; i >= 0; i--)
-        {
-            var turn = thread.Turns[i];
-            if (!turn.Status.IsCompleted) continue;
-            for (var j = turn.Items.Length - 1; j >= 0; j--)
-            {
-                if (turn.Items[j] is Item.Plan plan && plan.steps.Length > 0)
-                {
-                    var steps = plan.steps.Select(step => new PlanStepState(
-                        step.Id,
-                        step.Label,
-                        FromAhp(step.Status),
-                        step.BlockedBy.Length > 0 ? step.BlockedBy.ToArray() : null,
-                        step.OwnerOrNull,
-                        step.NoteOrNull)).ToArray();
-                    return (plan.title, steps);
-                }
-            }
-        }
-
-        return (null, null);
-    }
-
-    private static Janus.Runtime.PlanStepStatus FromAhp(Janus.Ahp.PlanStepStatus status) =>
-        status.IsInProgress ? Janus.Runtime.PlanStepStatus.InProgress :
-        status.IsCompleted ? Janus.Runtime.PlanStepStatus.Completed :
-        status.IsBlocked ? Janus.Runtime.PlanStepStatus.Blocked :
-        status.IsFailed ? Janus.Runtime.PlanStepStatus.Failed :
-        Janus.Runtime.PlanStepStatus.Pending;
 
     private static async Task ReleaseMcpAsync(TurnSession turn, IReadOnlyList<IMcpClient> scoped)
     {

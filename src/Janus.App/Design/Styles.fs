@@ -178,6 +178,15 @@ module DesignStyles =
             presenterState styles [ className ] ":pointerover" (if selected then "JanusSurfaceSelectedBrush" else "JanusSurfaceHoverBrush") (dyn "JanusTextPrimaryBrush")
             presenterState styles [ className ] ":pressed" "JanusSurfacePressedBrush" (dyn "JanusTextPrimaryBrush")
 
+        for name, opacity in [ "reply-action", 0.; "reply-last", 0.62 ] do
+            let resting = Style(fun x -> x.OfType<Button>().Class(name))
+            resting.Setters.Add(Setter(Button.OpacityProperty, opacity))
+            add styles resting
+            for state in [ ":pointerover"; ":focus-within" ] do
+                let reveal = Style(fun x -> x.Class("turn-section").Class(state).Descendant().OfType<Button>().Class(name))
+                reveal.Setters.Add(Setter(Button.OpacityProperty, 1.))
+                add styles reveal
+
         let accessory = Style(fun x -> x.OfType<Button>().Class("hover-accessory"))
         accessory.Setters.Add(Setter(Button.OpacityProperty, 0.))
         accessory.Setters.Add(Setter(InputElement.IsHitTestVisibleProperty, false))

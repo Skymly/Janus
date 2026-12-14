@@ -12,7 +12,7 @@ public sealed partial class WorkspaceTools
     private readonly WorkspaceToolLimits _limits;
     private readonly IApprovalJudge? _judge;
     private readonly object _fileBaselineLock = new();
-    private readonly Dictionary<string, string?> _turnFileBaselines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> _turnFileBaselines = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     public WorkspaceTools(
         TurnRequest request,
@@ -111,6 +111,7 @@ public sealed partial class WorkspaceTools
         var resolvedTitle = string.IsNullOrWhiteSpace(title) ? "Plan" : title.Trim();
         lock (_taskBoardLock)
         {
+            RememberOpenScope();
             _taskBoardTitle = resolvedTitle;
             _taskBoard.Clear();
             _taskBoard.AddRange(parsed);
@@ -445,7 +446,7 @@ public sealed partial class WorkspaceTools
         }
 
         var hasNewlines = steps.IndexOfAny(['\r', '\n']) >= 0;
-        var separators = hasNewlines ? new[] { '\r', '\n' } : new[] { '\r', '\n', ';' };
+        var separators = hasNewlines || TryStripMarkdownChecklist(steps, out _, out _) || steps.Contains('\t') ? new[] { '\r', '\n' } : new[] { '\r', '\n', ';' };
         foreach (var raw in steps.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var line = raw;

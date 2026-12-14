@@ -40,6 +40,7 @@ type State =
       WorkspaceTabExplicit: bool
       CenterView: CenterView
       WindowWidth: float
+      WindowHeight: float
       CompactRailOpen: bool
       ConsoleHeight: float }
 
@@ -53,8 +54,15 @@ let defaults =
       WorkspaceTabExplicit = false
       CenterView = Dialog
       WindowWidth = 1360.
+      WindowHeight = 840.
       CompactRailOpen = false
       ConsoleHeight = 220. }
+
+let effectiveConsoleHeight (state: State) =
+    if state.BottomOpen then min state.ConsoleHeight (max 120. (state.WindowHeight - 436.))
+    else 0.
+
+let shortCanvas state = state.WindowHeight - effectiveConsoleHeight state < 720.
 
 let toggleRail (state: State) =
     { state with RailOpen = not state.RailOpen }

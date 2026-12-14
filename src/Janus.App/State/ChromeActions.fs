@@ -36,7 +36,7 @@ let toggleWorkspace model =
 
 
 let consoleSpaceChanged height model =
-    { model with Chrome = { model.Chrome with ConsoleHeight = Chrome.consoleHeight height model.Chrome.ConsoleHeight } }, Cmd.none
+    { model with Chrome = { model.Chrome with WindowHeight = height } }, Cmd.none
 
 
 let resizeConsole height model =

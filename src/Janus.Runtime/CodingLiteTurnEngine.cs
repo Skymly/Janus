@@ -417,7 +417,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         allowWriteMode,
                         ctx.HasStructuredTaskBoard,
                         completionNudges,
-                        _harness.MaxCompletionNudges);
+                        _harness.MaxCompletionNudges,
+                        ctx.HasDisplacedTasks);
                     if (completionNudge is not null && iteration < maxIterations)
                     {
                         completionNudges++;

@@ -4,6 +4,7 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime.Tests;
 
+[Collection("MCP stdio processes")]
 public class McpStdioTests
 {
     [Fact]

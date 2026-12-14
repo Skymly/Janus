@@ -26,7 +26,7 @@ let block (item: Item) actionable : Block =
         && surface.ApprovalId <> ""
       PlanSteps =
         match item with
-        | Item.Plan(_, _, steps) -> steps
+        | Item.Plan(_, _, steps) -> List.map PlanStep.normalize steps
         | _ -> [] }
 
 let roleLabel (surface: ItemSurface) =

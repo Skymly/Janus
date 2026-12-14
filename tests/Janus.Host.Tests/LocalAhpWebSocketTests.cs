@@ -643,6 +643,7 @@ public class LocalAhpWebSocketTests
         var (data, _, port) = NewEndpoint("ws-bad-json");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         using var socket = new System.Net.WebSockets.ClientWebSocket();
+        socket.Options.Proxy = null;
         await socket.ConnectAsync(new Uri("ws://127.0.0.1:" + port + "/"), CancellationToken.None);
         var bad = System.Text.Encoding.UTF8.GetBytes("{");
         await socket.SendAsync(bad, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
@@ -763,6 +764,7 @@ public class LocalAhpWebSocketTests
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         var token = AhpToken.Read(data);
         using var socket = new System.Net.WebSockets.ClientWebSocket();
+        socket.Options.Proxy = null;
         await socket.ConnectAsync(new Uri("ws://127.0.0.1:" + port + "/"), CancellationToken.None);
 
         var missing = await SendTextAsync(
@@ -803,6 +805,7 @@ public class LocalAhpWebSocketTests
         var threadId = hostSide.Client.CreateThread("Demo", workspace);
         var token = AhpToken.Read(data);
         using var socket = new System.Net.WebSockets.ClientWebSocket();
+        socket.Options.Proxy = null;
         await socket.ConnectAsync(new Uri("ws://127.0.0.1:" + port + "/"), CancellationToken.None);
 
         var initialized = await SendTextAsync(
@@ -843,10 +846,12 @@ public class LocalAhpWebSocketTests
     private static async Task<string> SendTextAsync(System.Net.WebSockets.ClientWebSocket socket, string payload)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
-        await socket.SendAsync(bytes, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+        // Post the read immediately, without queueing the send continuation behind other tests.
+        await socket.SendAsync(bytes, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None)
+            .ConfigureAwait(false);
         var buffer = new byte[65536];
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var received = await socket.ReceiveAsync(buffer, cts.Token);
+        var received = await socket.ReceiveAsync(buffer, cts.Token).ConfigureAwait(false);
         if (!received.EndOfMessage)
         {
             throw new InvalidOperationException("Test response exceeded one frame.");

@@ -141,8 +141,14 @@ internal static class CompletionGate
         bool allowWriteMode,
         bool structuredTasksActive,
         int nudgesUsed,
-        int maxNudges)
+        int maxNudges,
+        bool scopeChanged = false)
     {
+        if (allowWriteMode && scopeChanged && nudgesUsed == 0 && maxNudges > 0)
+        {
+            return "[Scope Check] The local plan replaced unfinished work. Compare actual results with the original user request and subsequent corrections. Verify remaining deliverables or explicitly report gaps and blockers. Do not repeat side effects.";
+        }
+
         if (!allowWriteMode || !structuredTasksActive || nudgesUsed >= maxNudges || tasks.Count == 0)
         {
             return null;

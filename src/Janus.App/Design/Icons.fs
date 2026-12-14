@@ -47,6 +47,7 @@ let blockedGlyph = PathGeometry.Parse("M14,8 A6,6 0 1 1 2,8 A6,6 0 1 1 14,8 Z M4
 let modeGlyph = PathGeometry.Parse("M2,5 H14 V13 H2 Z M8,2 V5 M5,8 V10 M11,8 V10")
 let folderGlyph = PathGeometry.Parse("M1,4 H6 L8,6 H15 L13,13 H1 Z")
 let turnsGlyph = PathGeometry.Parse("M2,2 H14 V11 H7 L3,14 V11 H2 Z")
+let copyGlyph = PathGeometry.Parse("M5,5 H14 V14 H5 Z M2,10 V2 H10")
 let forkGlyph = PathGeometry.Parse("M4,3 V14 M4,11 C4,7 12,8 12,3 M10,5 L12,3 14,5")
 
 type IconPath() =

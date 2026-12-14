@@ -177,6 +177,7 @@ public class HostControlPlaneTests
         Assert.True(host.TryStartTurn(threadId, "sleep", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "RunCommand"));
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), true));
+        // Publish the marker only after the command has closed its write handle.
         await WaitFor(() => File.Exists(pidPath) && int.TryParse(File.ReadAllText(pidPath).Trim(), out _));
 
         var pid = int.Parse(File.ReadAllText(pidPath).Trim());
@@ -370,8 +371,8 @@ public class HostControlPlaneTests
                 new Dictionary<string, object?>
                 {
                     ["command"] = OperatingSystem.IsWindows()
-                        ? "powershell -NoProfile -Command \"Set-Content -Path pid.txt -Value $PID; Start-Sleep -Seconds 60\""
-                        : "echo $$ > pid.txt; sleep 60"
+                        ? "powershell -NoProfile -Command \"Set-Content -Path pid.pending -Value $PID; Move-Item -LiteralPath pid.pending -Destination pid.txt; Start-Sleep -Seconds 60\""
+                        : "echo $$ > pid.pending && mv pid.pending pid.txt && sleep 60"
                 });
         }
     }

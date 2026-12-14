@@ -312,9 +312,10 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
         | Some planId ->
             section.Blocks
             |> List.filter (fun block ->
-                not (block.Surface.Role = PlanView && block.Surface.Id = planId))
+                not (block.Surface.Role = PlanView && block.Surface.Id = planId &&
+                     (Inspector.latestPlan thread |> Option.exists (fun plan -> thread.Turns[plan.TurnNumber-1].Id = turn.Id))))
         | None -> section.Blocks
-    let segments = ConversationTimeline.segment turn.Id visibleBlocks
+    let segments = ConversationTimeline.segmentIn (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace) turn.Id visibleBlocks
     let hasRunningBeat =
         segments
         |> List.exists (function
@@ -322,16 +323,11 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
             | _ -> false)
 
     let headline =
-        match turn.Status, turn.Error with
-        | InProgress, _ -> "执行中"
-        | Completed, _ -> "已完成"
-        | Aborted, Some "leftover" -> "已停止 · Host 在此轮次完成前重新启动"
-        | status, error ->
-            let label = if status = Failed then "失败" else "已停止"
-            error |> Option.map (fun detail -> label + " · " + detail) |> Option.defaultValue label
+        if section.Blocks |> List.exists _.Pending then "等待审批" else "执行中"
 
     let statusBanner =
         match turn.Status with
+        | Completed when section.CanContinue -> TurnOutcome.review p thread
         | Completed -> []
         | InProgress when hasRunningBeat -> []
         | InProgress ->
@@ -350,41 +346,9 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                   ]
               ]
               |> iview ]
-        | Failed ->
-            [ Border.create [
-                  Border.background p.DangerSoft
-                  Border.borderBrush p.Danger
-                  Border.borderThickness (Thickness 1.)
-                  Border.cornerRadius Theme.RadiusMd
-                  Border.padding (Thickness(10., 7.))
-                  Border.child (
-                      SelectableTextBlock.create [
-                          SelectableTextBlock.text headline
-                          SelectableTextBlock.foreground p.Danger
-                          SelectableTextBlock.fontSize Theme.typeScaleCaption.Size
-                          SelectableTextBlock.textWrapping TextWrapping.Wrap
-                      ]
-                  )
-              ]
-              |> iview ]
-        | Aborted ->
-            [ Border.create [
-                  Border.background p.SurfaceAlt
-                  Border.borderBrush p.Line
-                  Border.borderThickness (Thickness 1.)
-                  Border.cornerRadius Theme.RadiusMd
-                  Border.padding (Thickness(10., 6.))
-                  Border.child (
-                      TextBlock.create [
-                          TextBlock.text headline
-                          TextBlock.foreground p.Muted
-                          TextBlock.fontSize Theme.typeScaleCaption.Size
-                          TextBlock.textWrapping TextWrapping.Wrap
-                      ]
-                  )
-              ]
-              |> iview ]
+        | Failed | Aborted -> [ TurnOutcome.interrupted model p dispatch thread turn ]
 
+    let actionClass = if (List.last thread.Turns).Id=turn.Id then "reply-last" else "reply-action"
     let footerActions =
         let replyText = Conversation.lastAgentText turn
         if not section.CanFork && not section.CanRetry && not section.CanContinue && replyText.IsNone then
@@ -403,16 +367,15 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.padding (Thickness(10., 3.))
                               Design.Controls.automationName<Button> "继续执行"
                               Control.tip "基于当前工作区与任务板进度继续推进未完成任务"
-                              Button.onClick ((fun _ -> dispatch (ContinueTurn thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                              Button.onClick ((fun _ -> dispatch (ContinueTurn(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
                           ]
                           |> iview
                       match replyText with
                       | Some txt ->
                           Button.create [
-                              Button.content "复制"
-                              Button.fontSize Theme.typeScaleMicro.Size
-                              Button.classes [ "btn-ghost" ]
-                              Button.padding (Thickness(8., 3.))
+                              Button.content (Icons.viewSized 14. Icons.copyGlyph)
+                              Button.classes [ "btn-icon"; actionClass ]
+                              Button.padding (Thickness 5.)
                               Design.Controls.automationName<Button> "复制回复"
                               Control.tip "复制助手回复"
                               Button.onClick ((fun _ -> dispatch (CopyText txt)), SubPatchOptions.OnChangeOf txt)
@@ -421,10 +384,9 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                       | None -> ()
                       if section.CanFork then
                           Button.create [
-                              Button.content "Fork"
-                              Button.fontSize Theme.typeScaleMicro.Size
-                              Button.classes [ "btn-ghost" ]
-                              Button.padding (Thickness(8., 3.))
+                              Button.content (Icons.viewSized 14. Icons.forkGlyph)
+                              Button.classes [ "btn-icon"; actionClass ]
+                              Button.padding (Thickness 5.)
                               Design.Controls.automationName<Button> "从此处 Fork"
                               Control.tip "从本轮创建分支对话"
                               Button.onClick ((fun _ -> dispatch (Fork(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
@@ -432,32 +394,56 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                           |> iview
                       if section.CanRetry then
                           Button.create [
-                              Button.content "重试"
-                              Button.fontSize Theme.typeScaleMicro.Size
-                              Button.classes [ "btn-ghost" ]
-                              Button.padding (Thickness(8., 3.))
+                              Button.content (Icons.viewSized 14. Icons.refresh)
+                              Button.classes [ "btn-icon"; actionClass ]
+                              Button.padding (Thickness 5.)
                               Design.Controls.automationName<Button> "重试当前轮次"
-                              Control.tip "重新执行本轮"
-                              Button.onClick ((fun _ -> dispatch (Retry thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                              Control.tip "重试原始请求，不继承任务板或追加输入"
+                              Button.onClick ((fun _ -> dispatch (RetryTurn(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
                           ]
                           |> iview
                   ]
               ]
               |> iview ]
 
+    let renderSegment = function
+        | ConversationTimeline.NarrativeAnchor block ->
+            let content = itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch block
+            if block.Surface.Role <> PlanView then content
+            else
+                let number = 1 + List.findIndex (fun (t:Turn) -> t.Id=turn.Id) thread.Turns
+                StackPanel.create [
+                    StackPanel.spacing 4.
+                    StackPanel.children [
+                        TextBlock.create [
+                            TextBlock.text (sprintf "第 %d 轮 · 计划快照" number)
+                            TextBlock.foreground p.Muted
+                            TextBlock.fontSize Theme.typeScaleCaption.Size
+                        ] |> iview
+                        content
+                    ]
+                ] |> iview
+        | ConversationTimeline.ActivityBeat beat ->
+            renderActivityBeat p model dispatch thread.Id turn beat
+
     let segmentViews =
         segments
-        |> List.map (function
-            | ConversationTimeline.NarrativeAnchor block ->
-                itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch block
-            | ConversationTimeline.ActivityBeat beat ->
-                renderActivityBeat p model dispatch thread.Id turn beat)
+        |> List.map (fun segment ->
+            let id =
+                match segment with
+                | ConversationTimeline.NarrativeAnchor block -> block.Surface.Id
+                | ConversationTimeline.ActivityBeat beat -> beat.Id
+            Border.create [
+                Border.tag (turn.Id + ":" + id)
+                Border.child (renderSegment segment)
+            ] |> iview)
 
     let bodyViews = segmentViews @ statusBanner @ footerActions
 
     StackPanel.create [
         StackPanel.spacing 10.
-        StackPanel.margin (Thickness(0., 4., 0., 20.))
+        StackPanel.margin (Thickness(0., 4., 0., 12.))
+        StackPanel.classes [ "turn-section" ]
         StackPanel.children bodyViews
     ]
     |> View.withKey turn.Id

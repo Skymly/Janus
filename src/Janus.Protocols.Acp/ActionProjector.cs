@@ -17,6 +17,9 @@ public static class ActionProjector
     {
         return action switch
         {
+            AhpAction.TurnStartedWithIntent resumed => SessionUpdate(
+                resumed.threadId,
+                MessageChunk("user_message_chunk", resumed.turnId + ":user", resumed.userText)),
             AhpAction.TurnStarted started => SessionUpdate(
                 started.threadId,
                 MessageChunk("user_message_chunk", started.turnId + ":user", started.userText)),
@@ -148,6 +151,7 @@ public static class ActionProjector
 
     public static string? ThreadId(AhpAction action) => action switch
     {
+        AhpAction.TurnStartedWithIntent resumed => resumed.threadId,
         AhpAction.TurnStarted started => started.threadId,
         AhpAction.ItemUpserted upserted => upserted.threadId,
         AhpAction.ApprovalResolved resolved => resolved.threadId,

@@ -172,7 +172,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
               makeStep "t2" "运行测试验证" PlanStepStatus.Completed [] (Some "verifier:sub-v1") None ])
     let parent =
         makeThread "parent-1" "并发重构对话" "." None
-            [ { Id = "pt-1"; Status = InProgress; Error = None; Usage = None; Items = [ parentPlan ] } ]
+            [ { Id = "pt-1"; Status = InProgress; Error = None; Usage = None; Origin = None; Items = [ parentPlan ] } ]
 
     let runningChild =
         makeThread "sub-r1" "Subagent · researcher (t1)" "."
@@ -180,6 +180,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
             [ { Id = "ct-1"
                 Status = InProgress
                 Error = None
+                Origin = None
                 Usage = Some { InputTokens = 500L; OutputTokens = 80L; CachedInputTokens = 0L; ContextTokens = 500L; ElapsedMs = 2400L; Iterations = 2 }
                 Items =
                     [ UserMessage("u1", "inspect")
@@ -191,6 +192,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
             [ { Id = "ct-2"
                 Status = Completed
                 Error = None
+                Origin = None
                 Usage = Some { InputTokens = 800L; OutputTokens = 150L; CachedInputTokens = 0L; ContextTokens = 800L; ElapsedMs = 4100L; Iterations = 3 }
                 Items =
                     [ UserMessage("u2", "verify")
@@ -205,7 +207,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
     let failedChild =
         makeThread "sub-f1" "Subagent · verifier (t4)" "."
             (Some { ParentThreadId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t4"; Role = "verifier" })
-            [ { Id = "ct-4"; Status = Failed; Error = Some "Verification command failed"; Usage = None; Items = [] } ]
+            [ { Id = "ct-4"; Status = Failed; Error = Some "Verification command failed"; Usage = None; Origin = None; Items = [] } ]
 
     let session = { Session.empty with Threads = [ parent; runningChild; completedChild; queuedChild; failedChild ] }
     let rows = Inspector.subagents session "parent-1"
@@ -355,6 +357,7 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
                   FileChange("f1", "engine.js", patch1, FileChangeStatus.Applied)
                   FileChange("f2", "engine.js", patch2, FileChangeStatus.Applied) ]
               Error = Some "Turn exceeded max iterations (100)."
+              Origin = None
               Usage = None }
         let thread = makeThread "th-chess" "中国象棋" harness.Workspace None [ failedTurn ]
         let section = Conversation.section thread failedTurn
@@ -394,7 +397,7 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
                 descendantsOfType<Button> sectionRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "继续执行")
             continueBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Contains(ContinueTurn thread.Id, convMsgs)
+            Assert.Contains(ContinueTurn(thread.Id, failedTurn.Id), convMsgs)
 
             // 3. Sidebar property strip is left-aligned in Grid.Column 0 (not shifted to Column 2).
             let stripControl =
@@ -424,6 +427,7 @@ let legacyMarkdownChecklistPlanNormalizesAndCompletedTurnWithOpenTasksCanContinu
                   Plan("p-legacy", "象棋规则引擎", legacySteps)
                   AgentMessage("a1", "已完成测试诊断，剩余修改待继续。") ]
               Error = None
+              Origin = None
               Usage = None }
         let thread = makeThread "th-legacy" "象棋" harness.Workspace None [ completedTurn ]
 

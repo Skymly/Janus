@@ -11,6 +11,7 @@ let turnRowShowsInterrupted () =
           Status = Aborted
           Items = []
           Error = Some "interrupted"
+          Origin = None
           Usage = None }
     Assert.Equal("Turn t1 (Aborted) interrupted", text turn)
 
@@ -21,6 +22,7 @@ let turnRowShowsLeftover () =
           Status = Aborted
           Items = []
           Error = Some "leftover"
+          Origin = None
           Usage = None }
     Assert.Equal("Turn t1 (Aborted) leftover", text turn)
     Assert.Equal("Stopped — Host restarted before the turn finished", headline turn)
@@ -33,6 +35,7 @@ let turnRowHeadlineUsesReadableStatus () =
           Status = Aborted
           Items = []
           Error = Some "interrupted"
+          Origin = None
           Usage = None }
     Assert.Equal("Stopped — interrupted", headline aborted)
     Assert.Equal("Completed", headline { aborted with Status = Completed; Error = None })

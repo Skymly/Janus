@@ -11,6 +11,8 @@ internal static class AhpMethods
     public const string Initialize = "initialize";
     public const string Subscribe = "session/subscribe";
     public const string ThreadCreate = "thread/create";
+    public const string WorkspaceReview = "thread/workspace-review";
+    public const string TurnRecover = "turn/recover";
     public const string TurnStart = "turn/start";
     public const string TurnQueue = "turn/queue";
     public const string TurnQueueClear = "turn/queue-clear";
@@ -62,6 +64,8 @@ internal static class AhpMethods
     public static readonly string[] HostMethodNames =
     [
         ThreadCreate,
+        WorkspaceReview,
+        TurnRecover,
         TurnStart,
         TurnQueue,
         TurnQueueClear,
@@ -116,6 +120,11 @@ internal static class AhpMethods
         {
             ThreadCreate => Create(host, @params),
 
+            WorkspaceReview => new { ok = true, review = host.ReviewWorkspace(ReadString(@params, "threadId")) },
+            TurnRecover when TryReadBoolean(@params, "retry", out var retry) =>
+                host.TryRecoverTurn(ReadString(@params, "threadId"), ReadString(@params, "expectedTurnId"), retry, out var recoveryError)
+                ? OkResult.Success()
+                : OkResult.Fail(recoveryError),
             TurnStart => host.TryStartTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var startError)
                 ? OkResult.Success()
                 : OkResult.Fail(startError),

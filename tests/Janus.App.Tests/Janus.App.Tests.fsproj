@@ -4,6 +4,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="WalkthroughHarness.fs" />
+    <Compile Include="ChangeReviewTests.fs" />
+    <Compile Include="GoalProgressTests.fs" />
     <Compile Include="PhaseOneTests.fs" />
     <Compile Include="PhaseTwoThreeTests.fs" />
     <Compile Include="PhaseFourTests.fs" />

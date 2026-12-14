@@ -42,7 +42,7 @@ let init = ShellInit.init
 let update = ShellUpdate.update
 
 let createView () =
-    let memoConversation = memoLastView<Session, (Msg -> unit), _>()
+    let centerView = CenterView.create ()
     let memoRail = memoLastView<Session, (Msg -> unit), _>()
     fun (model: Model) dispatch ->
         let p = Theme.palette model.Preferences.ThemeMode
@@ -50,21 +50,10 @@ let createView () =
         let selected =
             model.SelectedThreadId
             |> Option.bind session.TryThread
-        let activeClockTick =
-            selected
-            |> Option.bind (fun t -> t.ActiveTurn)
-            |> Option.map (fun _ -> model.RailUi.NowUtcMs)
-        let conversationKey =
-            (model.Chrome.CenterView, model.Timeline, model.SelectedThreadId, model.Workspace,
-             model.Preferences.Mode, model.Preferences.ThemeMode, model.Preferences.EnterToSend, activeClockTick)
         let railKey =
             (model.RailUi, model.Chrome.CompactRailOpen, model.Chrome.RailWidth, model.SelectedThreadId,
              model.Workspace, model.Preferences.Mode, model.Preferences.ThemeMode)
-        let conversation =
-            memoConversation session dispatch conversationKey (fun () ->
-                match model.Chrome.CenterView with
-                | Chrome.Dialog -> ConversationView.conversation model p dispatch selected
-                | Chrome.Trace -> TraceView.view model p dispatch selected)
+        let conversation = centerView model p dispatch selected
         let pendingOverlay = ConversationView.pendingOverlay model p dispatch selected
         let composer = ComposerView.composer model p dispatch selected pendingOverlay
         let rail =

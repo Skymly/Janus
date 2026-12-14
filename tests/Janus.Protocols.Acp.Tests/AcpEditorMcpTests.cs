@@ -11,6 +11,7 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Protocols.Acp.Tests;
 
+[Collection("MCP stdio processes")]
 public class AcpEditorMcpTests
 {
     [Fact]

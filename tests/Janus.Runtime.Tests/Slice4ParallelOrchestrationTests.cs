@@ -7,6 +7,23 @@ namespace Janus.Runtime.Tests;
 public class Slice4ParallelOrchestrationTests
 {
     [Fact]
+    public async Task LocalPlanCompletionGetsOneScopeCheckWithoutInfiniteContinuation()
+    {
+        var tools = CreateApprovedTools(Path.GetTempPath(), out _);
+        await tools.TaskCreateAsync("deliver report", id: "r");
+        await tools.TaskCreateAsync("verify sources", id: "v");
+        await tools.TaskUpdateAsync("v", status: "completed");
+        await tools.UpdatePlanAsync("local", "- [x] verify: links; footnotes");
+        Assert.Equal("verify: links; footnotes", Assert.Single(tools.TaskBoardSnapshot).Label);
+        Assert.True(tools.HasDisplacedTasks);
+        Assert.Contains("Scope Check", CompletionGate.CheckOpenTasks(tools.TaskBoardSnapshot, true, true, 0, 2, tools.HasDisplacedTasks));
+        Assert.Null(CompletionGate.CheckOpenTasks(tools.TaskBoardSnapshot, true, true, 1, 2, tools.HasDisplacedTasks));
+        await tools.TaskCreateAsync("deliver report", id: "r");
+        await tools.TaskUpdateAsync("r", status: "completed");
+        Assert.False(tools.HasDisplacedTasks);
+    }
+
+    [Fact]
     public async Task TaskBoardGraphEvaluatesBlockedByUnlocksDownstreamAndHandlesFailedOrMissingDeps()
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-dag-" + Guid.NewGuid().ToString("N"));

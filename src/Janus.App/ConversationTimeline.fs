@@ -126,13 +126,13 @@ let private describeToolBlock (surface: ItemSurface) (running: bool) =
         if running then "正在调用工具 · " + label
         else "已调用工具 · " + label
 
-let private combineFileStats (blocks: ItemView.Block list) : DiffView.DiffStats =
-    let latestByPath = System.Collections.Generic.Dictionary<string, ItemView.Block>(StringComparer.OrdinalIgnoreCase)
+let private combineFileStats workspace (blocks: ItemView.Block list) : DiffView.DiffStats =
+    let latestByPath = System.Collections.Generic.Dictionary<string, ItemView.Block>(StringComparer.Ordinal)
     for block in blocks do
-        if block.Surface.Role = FileEdit && block.Surface.Status <> "Declined" then
+        if block.Surface.Role = FileEdit && block.Surface.Status = "Applied" then
             let key =
                 if String.IsNullOrWhiteSpace block.Surface.Path then block.Surface.Id
-                else block.Surface.Path.Trim().Replace('\\', '/')
+                else WorkspaceFile.key workspace block.Surface.Path
             latestByPath[key] <- block
     latestByPath.Values
     |> Seq.fold
@@ -142,7 +142,7 @@ let private combineFileStats (blocks: ItemView.Block list) : DiffView.DiffStats 
               Removed = acc.Removed + s.Removed })
         { Added = 0; Removed = 0 }
 
-let beatSummary (blocks: ItemView.Block list) : string =
+let private summarize workspace (blocks: ItemView.Block list) : string =
     match blocks with
     | [] -> ""
     | [ single ] ->
@@ -161,7 +161,11 @@ let beatSummary (blocks: ItemView.Block list) : string =
             let path =
                 if String.IsNullOrWhiteSpace s.Path then clipText 44 s.Title
                 else clipText 44 s.Path
-            if running then "正在修改 " + path else "修改了 " + path
+            match s.Status with
+            | "Applied" -> "修改了 " + path
+            | "Declined" -> "已拒绝修改 " + path
+            | "Proposed" -> "提议修改 " + path
+            | _ -> "修改未应用 " + path
         | ToolUse ->
             describeToolBlock s running
         | Compact ->
@@ -189,28 +193,31 @@ let beatSummary (blocks: ItemView.Block list) : string =
             let mutable thoughts = 0
             let mutable commands = 0
             let mutable files = 0
+            let mutable unapplied = 0
             let mutable tools = 0
             let mutable compacts = 0
             let mutable approvals = 0
             let distinctFiles = System.Collections.Generic.List<string>()
-            let seenFileKeys = System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            let seenFileKeys = System.Collections.Generic.HashSet<string>(StringComparer.Ordinal)
             for b in many do
                 match b.Surface.Role with
                 | Thought -> thoughts <- thoughts + 1
                 | CommandLine -> commands <- commands + 1
+                | FileEdit when b.Surface.Status <> "Applied" -> unapplied <- unapplied + 1
                 | FileEdit ->
                     files <- files + 1
                     let rawPath =
                         if String.IsNullOrWhiteSpace b.Surface.Path then b.Surface.Title
                         else b.Surface.Path
-                    let key = rawPath.Trim().Replace('\\', '/')
+                    let key = WorkspaceFile.key workspace rawPath
                     if seenFileKeys.Add key then
                         distinctFiles.Add (rawPath.Trim())
                 | ToolUse -> tools <- tools + 1
                 | Compact -> compacts <- compacts + 1
                 | ApprovalView -> approvals <- approvals + 1
                 | _ -> ()
-            if files = count then
+            if unapplied = count then sprintf "%d 项文件修改未应用" count
+            elif files = count then
                 if distinctFiles.Count = 1 then
                     sprintf "修改了 %s（%d 次）" (clipText 44 distinctFiles[0]) count
                 else
@@ -230,6 +237,7 @@ let beatSummary (blocks: ItemView.Block list) : string =
                     [ if thoughts > 0 then yield "完成分析"
                       if tools > 0 then yield "调用工具"
                       if files > 0 then yield "修改文件"
+                      if unapplied > 0 then yield sprintf "另有 %d 项未应用" unapplied
                       if commands > 0 then yield "运行命令"
                       if approvals > 0 then yield "处理审批"
                       if compacts > 0 then yield "压缩上下文" ]
@@ -267,7 +275,9 @@ let liveBeatLabel (beat: ActivityBeat) (elapsedMs: int64 option) : string =
         sprintf "%s，已耗时 %s…" baseText dur
     | _ -> baseText + "…"
 
-let segment (turnId: string) (blocks: ItemView.Block list) : Segment list =
+let beatSummary blocks = summarize "" blocks
+
+let segmentIn workspace (turnId: string) (blocks: ItemView.Block list) : Segment list =
     let flush (beatIndex: int) (acc: ItemView.Block list) (segments: Segment list) =
         match acc with
         | [] -> beatIndex, segments
@@ -278,8 +288,8 @@ let segment (turnId: string) (blocks: ItemView.Block list) : Segment list =
                 { Id = sprintf "%s:beat:%d:%s" turnId beatIndex firstId
                   Blocks = ordered
                   Running = ordered |> List.exists isRunningBlock
-                  Summary = beatSummary ordered
-                  FileStats = combineFileStats ordered }
+                  Summary = summarize workspace ordered
+                  FileStats = combineFileStats workspace ordered }
             beatIndex + 1, (ActivityBeat beat) :: segments
 
     let rec loop beatIndex currentBeat accSegments (remaining: ItemView.Block list) =
@@ -297,3 +307,5 @@ let segment (turnId: string) (blocks: ItemView.Block list) : Segment list =
             loop nextIndex [] ((NarrativeAnchor block) :: flushed) rest
 
     loop 0 [] [] blocks
+
+let segment turnId blocks = segmentIn "" turnId blocks

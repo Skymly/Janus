@@ -1,0 +1,115 @@
+module Janus.App.ChangeReviewView
+
+open Avalonia
+open Avalonia.Controls
+open Avalonia.FuncUI.DSL
+open Avalonia.FuncUI.Types
+open Avalonia.Layout
+open Avalonia.Media
+open Janus.Ahp
+open Janus.App.Design.Controls
+open Janus.App.ShellModel
+
+let private label (p:Theme.Palette) text =
+    TextBlock.create [
+        TextBlock.text text
+        TextBlock.textWrapping TextWrapping.Wrap
+        TextBlock.fontSize Theme.typeScaleCaption.Size
+        TextBlock.foreground p.TextSecondary
+    ] |> iview
+
+let private action (text:string) (msg: Msg) dispatch =
+    Button.create [
+        Button.classes [ "btn-ghost" ]
+        Button.content text
+        Button.fontSize Theme.typeScaleCaption.Size
+        Button.padding (Thickness(6.,3.))
+        automationName<Button> text
+        Button.onClick ((fun _ -> dispatch msg), SubPatchOptions.OnChangeOf msg)
+    ] |> iview
+
+let private fileCard (model: Model) (p: Theme.Palette) dispatch key path (stats: DiffView.DiffStats) details =
+    let expanded = List.contains key model.Workbench.ExpandedPatches
+    Border.create [
+        Border.background p.SurfaceRaised
+        Border.cornerRadius Theme.RadiusMd
+        Border.padding 8.
+        Border.child (
+            StackPanel.create [
+                StackPanel.spacing 6.
+                StackPanel.children (
+                    [ Button.create [
+                          Button.horizontalAlignment HorizontalAlignment.Stretch
+                          Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                          Button.classes [ "btn-ghost" ]
+                          Button.padding (Thickness(4., 3.))
+                          automationName<Button> ("审阅 " + path)
+                          Control.tip path
+                          Button.onClick ((fun _ -> dispatch (TogglePatch key)), SubPatchOptions.OnChangeOf key)
+                          Button.content (
+                              Grid.create [
+                                  Grid.columnDefinitions "*,Auto,Auto"
+                                  Grid.children [
+                                      TextBlock.create [
+                                          Grid.column 0
+                                          TextBlock.text path
+                                          TextBlock.foreground p.Text
+                                          TextBlock.fontFamily Theme.mono
+                                          TextBlock.fontSize Theme.typeScaleCaption.Size
+                                          TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                          TextBlock.verticalAlignment VerticalAlignment.Center
+                                      ]
+                                      DiffView.badge p stats |> View.withAttrs [ Grid.column 1 ]
+                                      Icons.viewSized 12. (if expanded then Icons.chevronDown else Icons.forward) |> View.withAttrs [ Grid.column 2 ]
+                                  ]
+                              ]
+                          )
+                      ] |> iview ] @ (if expanded then details() else []))
+            ]
+        )
+    ] |> View.withKey key |> iview
+
+let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
+    let rows = Inspector.files model.Client.Snapshot thread.Id
+    let groups = rows |> List.groupBy _.Path
+    let historyKey path = thread.Id + ":history:" + path
+    let turns = thread.Turns |> List.mapi (fun i t -> t.Id,i+1) |> Map.ofList
+    let historical =
+        groups |> List.map (fun (path, files) ->
+            fileCard model p dispatch (historyKey path) path (Inspector.diffTotals files) (fun () ->
+                files |> List.collect (fun f ->
+                    let number = Map.tryFind f.TurnId turns |> Option.defaultValue 0
+                    [ label p (sprintf "第 %d 轮 · FileChange · 已应用  %s" number (DiffView.formatStats (DiffView.stats f.Patch)))
+                      DiffView.render p f.Patch ])))
+    let net =
+        match model.Workbench.Review with
+        | Some(id, revision, review) when id=thread.Id && revision=model.Revision ->
+            [ if review.ExistingRecorded.HasValue then
+                  label p (sprintf "历史路径中现存 %d 个" review.ExistingRecorded.Value)
+              if not review.BaselineKnown then
+                  label p "缺少可靠起点，无法确认当前净差异。"
+              else
+                  label p (sprintf "相对首轮开始前 · %d 个路径有净变化 · 来源未归因" review.Changes.Length)
+                  if review.Partial then label p "仅显示可核对的文本范围，部分文件或补丁已省略。"
+                  for file in review.Changes do
+                      let kind = match file.Kind with "added" -> "新增" | "deleted" -> "删除" | _ -> "修改"
+                      let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed }
+                      fileCard model p dispatch (thread.Id+":net:"+file.Path) (kind+" · "+file.Path) stats
+                          (fun () -> [ DiffView.render p file.Patch ]) ]
+        | _ -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
+    [ if model.Workbench.Reviewing |> Option.exists (fst >> (=) thread.Id) then
+          label p "正在核对工作区…"
+      else action "核对工作区" (RefreshWorkspaceReview thread.Id) dispatch
+      yield! net
+      label p (sprintf "历史涉及 %d 个路径 · %d 条逐轮记录" groups.Length rows.Length)
+      if not rows.IsEmpty then
+          label p ("历史补丁合计 " + DiffView.formatStats (Inspector.diffTotals rows) + " · 旧记录可能仅含末次编辑")
+          StackPanel.create [
+              StackPanel.orientation Orientation.Horizontal
+              StackPanel.spacing 6.
+              StackPanel.children [
+                  action "全部展开" (ExpandAllPatches (groups |> List.map (fst >> historyKey))) dispatch
+                  action "收起" CollapseAllPatches dispatch
+              ]
+          ] |> iview
+      yield! historical ]

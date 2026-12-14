@@ -202,6 +202,7 @@ let inspectorPlanDetailsAndConsoleEntriesExtractTurnArtifacts () =
         { Id = "turn1"
           Status = Completed
           Error = None
+          Origin = None
           Usage = None
           Items =
             [ CommandExecution("c1", "dotnet test", CommandStatus.Completed, "Passed 10")
@@ -429,6 +430,7 @@ let threadRailRelativeTimeQuerySortAndLayoutWork () =
             [ UserMessage("u1", "Investigate database lock")
               Approval("ap1", "ap1", "WriteFile", "Write schema.sql", ApprovalStatus.Pending) ]
           Error = None
+          Origin = None
           Usage = None }
     let t1 =
         { makeThread "t1" "Zebra task" @"C:\Code\Alpha" "coding" [ runningTurn ] false with

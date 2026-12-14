@@ -42,6 +42,8 @@ type Row =
       TurnCount: int
       HasPendingApproval: bool
       LastTurnFailed: bool
+      Stopped: bool
+      NeedsReview: bool
       ForkSource: string option
       Running: bool
       Queued: bool
@@ -190,6 +192,11 @@ let rowWithIndex (orderIndex: int) (session: Session) selectedId (thread: Thread
       TurnCount = thread.Turns.Length
       HasPendingApproval = hasPendingApproval thread
       LastTurnFailed = isLastTurnFailed thread
+      Stopped = thread.Turns |> List.tryLast |> Option.exists (fun turn -> turn.Status = Aborted)
+      NeedsReview =
+        match List.tryLast thread.Turns with
+        | Some last when last.Status = Completed -> (GoalProgress.current thread).NeedsReview
+        | _ -> false
       ForkSource = source
       Running = thread.ActiveTurn.IsSome
       Queued = not thread.QueuedText.IsEmpty
@@ -255,7 +262,9 @@ let private statusText (row: Row) =
           elif row.Running then RunningOnly
           elif row.LastTurnFailed then FailedOnly
           if row.Queued then QueuedOnly ]
-    if states.IsEmpty then statusFilterLabel IdleOnly
+    if states.IsEmpty && row.Stopped then "已停止"
+    elif states.IsEmpty && row.NeedsReview then "待核验"
+    elif states.IsEmpty then statusFilterLabel IdleOnly
     else states |> List.map statusFilterLabel |> String.concat "、"
 
 let rowDetails now compact (visible: Set<RowProperty>) (row: Row) =

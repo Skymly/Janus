@@ -44,7 +44,7 @@ let parse (patch: string) : DiffLine list =
             { Kind = kind; Text = line })
         |> Array.toList
 
-let stats (patch: string) : DiffStats =
+let private computeStats (patch: string) : DiffStats =
     let lines = parse patch
     let mutable added = 0
     let mutable removed = 0
@@ -54,6 +54,11 @@ let stats (patch: string) : DiffStats =
         | Removed -> removed <- removed + 1
         | _ -> ()
     { Added = added; Removed = removed }
+
+let private statsByPatch = System.Runtime.CompilerServices.ConditionalWeakTable<string, DiffStats>()
+let stats (patch: string) =
+    if System.String.IsNullOrEmpty patch then { Added=0; Removed=0 }
+    else statsByPatch.GetValue(patch, fun text -> computeStats text)
 
 let formatStats (s: DiffStats) =
     match s.Added, s.Removed with

@@ -216,7 +216,7 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
         | None ->
             let stepCount = Inspector.traceCount thread
             let parts =
-                [ yield (if stepCount > 0 then sprintf "%d 轮 · %d 步" turnCount stepCount else sprintf "%d 轮" turnCount)
+                [ yield (if stepCount > 0 then sprintf "共 %d 轮 · %d 项轨迹" turnCount stepCount else sprintf "共 %d 轮" turnCount)
                   match elapsedPart with Some e -> yield e | None -> ()
                   match contextLabel with Some c -> yield c | None -> () ]
             if parts.IsEmpty then None
@@ -224,18 +224,19 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
         | Some usage ->
             let totalTok = usage.InputTokens + usage.OutputTokens
             let parts =
-                [ yield sprintf "%d 轮 %d 步" turnCount (max 1 usage.Iterations)
+                [ yield sprintf "共 %d 轮" turnCount
+                  if usage.Iterations > 0 then yield sprintf "本轮 %d 步" usage.Iterations
                   match elapsedPart with Some e -> yield e | None -> ()
                   if totalTok > 0L then
-                      yield formatTokens totalTok + " tok"
+                      yield "本轮 " + formatTokens totalTok + " tok"
                   if usage.InputTokens > 0L && usage.CachedInputTokens > 0L then
                       let hitPct = min 100 (int (usage.CachedInputTokens * 100L / usage.InputTokens))
                       if hitPct > 0 then
-                          yield sprintf "缓存命中 %d%%" hitPct
+                          yield sprintf "本轮缓存命中 %d%%" hitPct
                   match contextWindowTokens with
                   | Some ctx when ctx > 0 && usage.ContextTokens > 0L ->
                       let pct = min 100 (int (usage.ContextTokens * 100L / int64 ctx))
-                      yield sprintf "上下文 %d%%" pct
+                      yield sprintf "当前上下文 %d%%" pct
                   | Some ctx when ctx > 0 ->
                       yield formatTokens (int64 ctx) + " 上下文"
                   | _ -> () ]

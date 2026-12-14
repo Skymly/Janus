@@ -41,6 +41,7 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     {
         var token = AhpToken.Read(dataDirectory);
         var socket = new ClientWebSocket();
+        socket.Options.Proxy = null; // AHP attaches only to the local loopback listener.
         try
         {
             await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), cancellationToken).ConfigureAwait(false);
@@ -52,7 +53,8 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         }
 
         var client = new WebSocketAhpClient(socket);
-        client._receive = Task.Run(() => client.ReceiveLoopAsync(client._cts.Token), cancellationToken);
+        // Post the receive before initialize, even when the pool is busy with concurrent clients.
+        client._receive = client.ReceiveLoopAsync(client._cts.Token);
         try
         {
             var initialized = await client.SendRequestAsync(
@@ -116,6 +118,15 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
 
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnStart, new { threadId, text }), out error);
+
+    public WorkspaceReview ReviewWorkspace(string threadId)
+    {
+        var result = SendRequest(AhpMethods.WorkspaceReview, new { threadId });
+        return result?["review"]?.Deserialize<WorkspaceReview>(AhpJson.Options) ?? WorkspaceReview.Unavailable;
+    }
+
+    public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.TurnRecover, new { threadId, expectedTurnId, retry }), out error);
 
     public bool QueueTurn(string threadId, string text, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnQueue, new { threadId, text }), out error);

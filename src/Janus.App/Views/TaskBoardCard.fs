@@ -184,6 +184,7 @@ let private stepRow
     (session: Session)
     (p: Theme.Palette)
     dispatch
+    (interrupted: bool)
     (showReadiness: bool)
     (allSteps: PlanStep list)
     (children: Inspector.SubagentRow list)
@@ -200,7 +201,8 @@ let private stepRow
         | TaskBoard.Ready -> if showReadiness then p.Text :> IBrush else p.TextSecondary :> IBrush
         | TaskBoard.WaitingOn _ -> p.Muted :> IBrush
     let meta =
-        [ match step.Owner with
+        [ if interrupted && readiness = TaskBoard.Active then yield "中断时正在处理"
+          match step.Owner with
           | Some owner when not (String.IsNullOrWhiteSpace owner) && linked.IsEmpty -> yield owner
           | _ -> ()
           match readiness with
@@ -223,7 +225,7 @@ let private stepRow
                 Border.width 14.
                 Border.height 18.
                 Border.verticalAlignment VerticalAlignment.Top
-                Border.child (readinessDot p showReadiness readiness)
+                Border.child (if interrupted && readiness = TaskBoard.Active then dot 5. p.Muted else readinessDot p showReadiness readiness)
             ]
             StackPanel.create [
                 Grid.column 1
@@ -402,8 +404,12 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
             |> Option.bind (fun turn ->
                 Map.tryFind turn.Id model.Timeline.ActiveTurnStartedUtcMs
                 |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started)))
+        let waiting = activeTurn |> Option.exists (fun t -> t.Items |> List.exists (function
+            | Approval(_,_,_,_,ApprovalStatus.Pending) -> true
+            | _ -> false))
         let pulseRow =
             match activeTurn with
+            | Some _ when waiting -> []
             | None -> []
             | Some _ ->
                 let steps = latestPlan |> Option.map (fun pl -> pl.Steps) |> Option.defaultValue []
@@ -432,12 +438,20 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
         let boardCard =
             match latestPlan with
             | Some plan when showCard ->
+                let linkedChildren =
+                    children |> List.filter (fun child -> child.ParentTurnId = thread.Turns[plan.TurnNumber-1].Id)
                 let collapsed = Set.contains thread.Id model.Timeline.CollapsedTaskBoards
                 let chevron = if collapsed then Icons.forward else Icons.chevronDown
-                let headerSummary = summaryLine plan.Steps
-                let showReadiness = not latestTurnStopped && hasDependencies plan.Steps
+                let headerSummary =
+                    if latestTurnStopped then
+                        sprintf "中断时 %d/%d 已完成 · 剩余 %d 项" plan.CompletedCount plan.TotalCount (plan.TotalCount-plan.CompletedCount)
+                    elif waiting then sprintf "等待审批 · %d/%d 已完成" plan.CompletedCount plan.TotalCount
+                    else summaryLine plan.Steps
+                let showReadiness = activeTurn.IsSome && not waiting && hasDependencies plan.Steps
                 let readyHint =
-                    if latestTurnStopped then Some ("已中断", p.Muted :> IBrush)
+                    if latestTurnStopped then
+                        let label = if (List.last thread.Turns).Status = Aborted then "已停止" else "已中断"
+                        Some (label, p.Muted :> IBrush)
                     elif showReadiness then readinessSummary plan.Steps |> Option.map (fun h -> h, (p.Accent :> IBrush))
                     else None
                 [ Border.create [
@@ -481,7 +495,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                                             Icons.viewSemantic Icons.plan p.TextSecondary
                                                             TextBlock.create [
                                                                 TextBlock.text (
-                                                                    if String.IsNullOrWhiteSpace plan.Title
+                                                                    if latestTurnStopped || String.IsNullOrWhiteSpace plan.Title
                                                                        || String.Equals(plan.Title, "Plan", StringComparison.OrdinalIgnoreCase)
                                                                        || plan.Title = "任务" then
                                                                         "任务"
@@ -511,13 +525,13 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                   @ (if collapsed then []
                                      else
                                          [ ScrollViewer.create [
-                                               ScrollViewer.maxHeight 200.
+                                               ScrollViewer.maxHeight (if Chrome.shortCanvas model.Chrome then 84. else 200.)
                                                ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
                                                ScrollViewer.content (
                                                    StackPanel.create [
                                                        StackPanel.spacing 4.
                                                        StackPanel.margin (Thickness(0., 2., 0., 0.))
-                                                       StackPanel.children (plan.Steps |> List.map (stepRow model session p dispatch showReadiness plan.Steps children))
+                                                       StackPanel.children (plan.Steps |> List.map (stepRow model session p dispatch latestTurnStopped showReadiness plan.Steps linkedChildren))
                                                    ]
                                                )
                                            ]

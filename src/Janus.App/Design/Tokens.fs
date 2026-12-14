@@ -2,9 +2,11 @@ module Janus.App.Theme
 
 open Avalonia
 open Avalonia.Media
+open Avalonia.Media.Immutable
 open Avalonia.Styling
 
-let brush (hex: string) = SolidColorBrush(Color.Parse hex)
+// Projection may initialize either palette on a worker before a Dispatcher exists.
+let brush (hex: string) = ImmutableSolidColorBrush(Color.Parse hex)
 
 type Mode =
     | Dark
@@ -16,42 +18,42 @@ type TypeScaleStep =
       LineHeight: float }
 
 type Palette =
-    { CanvasBg: SolidColorBrush
-      SidebarBg: SolidColorBrush
-      SurfaceRaised: SolidColorBrush
-      SurfaceHover: SolidColorBrush
-      SurfacePressed: SolidColorBrush
-      SurfaceSelected: SolidColorBrush
-      SurfaceOverlay: SolidColorBrush
-      CodeBg: SolidColorBrush
-      InlineCodeBg: SolidColorBrush
-      BorderHairline: SolidColorBrush
-      BorderSubtle: SolidColorBrush
-      BorderStrong: SolidColorBrush
-      TextPrimary: SolidColorBrush
-      TextSecondary: SolidColorBrush
-      TextMuted: SolidColorBrush
-      TextDisabled: SolidColorBrush
-      TextOnAccent: SolidColorBrush
-      Accent: SolidColorBrush
-      AccentHover: SolidColorBrush
-      AccentSoft: SolidColorBrush
-      UserBubbleBg: SolidColorBrush
-      Success: SolidColorBrush
-      SuccessSoft: SolidColorBrush
-      Running: SolidColorBrush
-      RunningSoft: SolidColorBrush
-      Warning: SolidColorBrush
-      WarningSoft: SolidColorBrush
-      ApprovalBg: SolidColorBrush
-      ApprovalBorder: SolidColorBrush
-      Danger: SolidColorBrush
-      DangerSoft: SolidColorBrush
-      DiffAddBg: SolidColorBrush
-      DiffAddText: SolidColorBrush
-      DiffDelBg: SolidColorBrush
-      DiffDelText: SolidColorBrush
-      Scrim: SolidColorBrush
+    { CanvasBg: ImmutableSolidColorBrush
+      SidebarBg: ImmutableSolidColorBrush
+      SurfaceRaised: ImmutableSolidColorBrush
+      SurfaceHover: ImmutableSolidColorBrush
+      SurfacePressed: ImmutableSolidColorBrush
+      SurfaceSelected: ImmutableSolidColorBrush
+      SurfaceOverlay: ImmutableSolidColorBrush
+      CodeBg: ImmutableSolidColorBrush
+      InlineCodeBg: ImmutableSolidColorBrush
+      BorderHairline: ImmutableSolidColorBrush
+      BorderSubtle: ImmutableSolidColorBrush
+      BorderStrong: ImmutableSolidColorBrush
+      TextPrimary: ImmutableSolidColorBrush
+      TextSecondary: ImmutableSolidColorBrush
+      TextMuted: ImmutableSolidColorBrush
+      TextDisabled: ImmutableSolidColorBrush
+      TextOnAccent: ImmutableSolidColorBrush
+      Accent: ImmutableSolidColorBrush
+      AccentHover: ImmutableSolidColorBrush
+      AccentSoft: ImmutableSolidColorBrush
+      UserBubbleBg: ImmutableSolidColorBrush
+      Success: ImmutableSolidColorBrush
+      SuccessSoft: ImmutableSolidColorBrush
+      Running: ImmutableSolidColorBrush
+      RunningSoft: ImmutableSolidColorBrush
+      Warning: ImmutableSolidColorBrush
+      WarningSoft: ImmutableSolidColorBrush
+      ApprovalBg: ImmutableSolidColorBrush
+      ApprovalBorder: ImmutableSolidColorBrush
+      Danger: ImmutableSolidColorBrush
+      DangerSoft: ImmutableSolidColorBrush
+      DiffAddBg: ImmutableSolidColorBrush
+      DiffAddText: ImmutableSolidColorBrush
+      DiffDelBg: ImmutableSolidColorBrush
+      DiffDelText: ImmutableSolidColorBrush
+      Scrim: ImmutableSolidColorBrush
       ShadowOverlay: BoxShadows
       ShadowComposer: BoxShadows
       FocusRing: BoxShadows }

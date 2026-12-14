@@ -1,0 +1,77 @@
+module Janus.Ahp.GoalProgress
+
+open Janus.Ahp
+
+// Only this exact pre-intent desktop request links old Turns. Free text starts a new scope.
+[<Literal>]
+let LegacyContinue = "继续完成上一个未完成的任务：基于当前工作区已有文件与任务板进度继续推进，无需重做已完成部分，完成后进行验证并汇报结果。"
+
+let private firstInput (turn: Turn) =
+    turn.Items |> List.tryPick (function UserMessage(_, text) -> Some text | _ -> None)
+
+let private intent (turn: Turn) =
+    match turn.Origin |> Option.map _.Intent with
+    | Some value when value <> "" -> value
+    | _ ->
+        match firstInput turn with
+        | Some LegacyContinue -> "continue"
+        | Some "Compact" when turn.Items |> List.exists (function Compaction _ -> true | _ -> false) -> "compact"
+        | _ -> "new"
+
+type Progress =
+    { Goal: string
+      Attempts: Turn list
+      Requirements: PlanStep list
+      Current: (string * string * PlanStep list) option
+      NeedsReview: bool
+      CanContinue: bool }
+
+let private compute (thread: Thread) =
+    let attempts =
+        thread.Turns
+        |> List.fold (fun (acc: Turn list) turn ->
+            match intent turn with
+            | "compact" -> acc
+            | "continue" when not acc.IsEmpty -> turn :: acc
+            | _ -> [ turn ]) ([]: Turn list)
+        |> List.rev
+    let plans =
+        attempts
+        |> List.collect (fun turn ->
+            turn.Items |> List.choose (function
+                | Plan(id, title, steps) when not steps.IsEmpty -> Some(id, title, List.map PlanStep.normalize steps)
+                | _ -> None))
+    let requirements =
+        attempts
+        |> List.tryPick (fun turn ->
+            match turn.Origin with
+            | Some origin when not origin.FirstPlan.IsEmpty -> Some origin.FirstPlan
+            | _ -> turn.Items |> List.tryPick (function
+                    | Plan(_, _, steps) when not steps.IsEmpty -> Some (List.map PlanStep.normalize steps)
+                    | _ -> None))
+        |> Option.defaultValue []
+    let active = List.tryLast plans
+    let steps = active |> Option.map (fun (_, _, steps) -> steps) |> Option.defaultValue []
+    let unfinished (step: PlanStep) = step.Status <> PlanStepStatus.Completed
+    // An ID can be reused by UpdatePlan for a completely different deliverable.
+    let missing =
+        requirements |> List.exists (fun original ->
+            unfinished original &&
+            not (steps |> List.exists (fun step -> step.Label = original.Label)))
+    let interrupted =
+        attempts |> List.tryLast |> Option.exists (fun t -> t.Status = Failed || t.Status = Aborted)
+    let goal = attempts |> List.tryHead |> Option.bind firstInput |> Option.defaultValue ""
+    { Goal = goal
+      Attempts = attempts
+      Requirements = requirements
+      Current = active
+      NeedsReview = missing
+      CanContinue =
+        thread.ActiveTurn.IsNone && not (System.String.IsNullOrWhiteSpace goal)
+        && (interrupted || missing || List.exists unfinished steps) }
+
+// Reuse projections for immutable snapshots on composer edits, ticks and per-Turn rendering.
+let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<Thread,Progress>()
+
+let current (thread: Thread) =
+    cache.GetValue(thread, fun snapshot -> compute snapshot)

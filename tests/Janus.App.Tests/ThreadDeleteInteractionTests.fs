@@ -35,10 +35,8 @@ type UiTestFramework(messageSink: IMessageSink) =
                 platform.WindowingSubsystemInitializer.Invoke()
                 platform.TextShapingSubsystemInitializer.Invoke()
                 Dispatcher.UIThread.Post(fun () ->
-                    // Initialize shared brushes and path geometries here before parallel tests build views.
-                    ignore Janus.App.Theme.darkPalette
-                    ignore Janus.App.Theme.lightPalette
-                    ignore Janus.App.Icons.search
+                    // Geometry resources belong to the UI dispatcher. Theme tokens are immutable.
+                    Janus.App.Icons.search.VerifyAccess()
                     ready.Set())
                 Dispatcher.UIThread.MainLoop(CancellationToken.None)))
         thread.IsBackground <- true

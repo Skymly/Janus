@@ -39,7 +39,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
     public void Start()
     {
-        _accept = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        // Arm the asynchronous accept before the first attaching client can arrive.
+        _accept = AcceptLoopAsync(_cts.Token);
     }
 
     private void OnActionApplied(object? sender, (AhpAction Action, long TimestampUtc) entry)
@@ -103,7 +104,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 continue;
             }
 
-            _ = Task.Run(() => ServeAsync(tcp, cancellationToken), cancellationToken);
+            _ = ServeAsync(tcp, cancellationToken);
         }
     }
 
@@ -112,6 +113,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         Connection? connection = null;
         try
         {
+            tcp.NoDelay = true;
             var webSocket = await AcceptWebSocketAsync(tcp, cancellationToken).ConfigureAwait(false);
             connection = new Connection(tcp, webSocket);
             lock (_connections)

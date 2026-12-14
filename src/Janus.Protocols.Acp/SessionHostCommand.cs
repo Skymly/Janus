@@ -228,7 +228,7 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.ServerError, "Nothing to retry.");
         }
 
-        return Host(client.TryStartTurn(sessionId, text, out var error), error, "Could not retry.");
+        return Host(client.TryRecoverTurn(sessionId, last.Id, true, out var error), error, "Could not retry.");
     }
 
     private static SessionHostOutcome Host(bool ok, string? error, string fallback) =>

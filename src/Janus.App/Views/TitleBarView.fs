@@ -151,7 +151,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                     ])
                     Design.Controls.automationName<Button> "工作台"
                     Button.classes [ if model.Chrome.WorkspaceOpen then "icon-toggle-active" else "icon-toggle" ]
-                    Control.tip "工作台 (Ctrl+Alt+B)"
+                    Control.tip (sprintf "工作台 (Ctrl+Alt+B) · 历史涉及 %d 个路径" changeCount)
                     Button.onClick (fun _ -> dispatch ToggleWorkspace)
                 ]
                 |> iview

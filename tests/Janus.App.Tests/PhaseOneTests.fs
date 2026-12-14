@@ -12,6 +12,7 @@ open Avalonia.Layout
 open Avalonia.LogicalTree
 open Avalonia.Themes.Fluent
 open Avalonia.Threading
+open Avalonia.VisualTree
 open Xunit
 open Janus.Ahp
 open Janus.App
@@ -49,6 +50,7 @@ let private completedCommandTurn output =
     { Id = "turn-1"
       Status = Completed
       Error = None
+      Origin = None
       Usage = None
       Items = [ CommandExecution("command-1", "dotnet test", CommandStatus.Completed, output) ] }
 
@@ -148,7 +150,7 @@ let windowShortcutsFollowOverlayChangesAndSkipKeysHandledByChildren () =
     task {
         use harness = new Harness("janus-phase-one-window-keys-", ScriptedTurnEngine())
         onUiThread (fun () ->
-            let window = MainWindow(harness.Host, harness.Workspace)
+            let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
             let press (source: InputElement) key modifiers =
                 let args = KeyEventArgs(RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers)
                 source.RaiseEvent args
@@ -366,14 +368,178 @@ let mountedTraceCopyUsesTheLatestPayloadForTheSameEntry () =
             let messages = ResizeArray<Msg>()
             let firstView = TraceView.view model palette messages.Add (Some firstThread)
             let root = VirtualDom.create firstView
-            let copyButton () =
-                descendantsOfType<Button> root
-                |> Seq.find (fun button -> AutomationProperties.GetName(button) = "复制轨迹输出 · command-1")
-            copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Equal<Msg list>([ CopyText "dotnet test\nfirst output" ], List.ofSeq messages)
-            messages.Clear()
-            let secondView = TraceView.view model palette messages.Add (Some secondThread)
-            VirtualDom.update (root, firstView, secondView)
-            copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Equal<Msg list>([ CopyText "dotnet test\nsecond output" ], List.ofSeq messages))
+            let window = Window(Width=800., Height=500., RequestedThemeVariant=Styling.ThemeVariant.Dark)
+            try
+                window.Styles.Add(FluentTheme())
+                Theme.applyResourceValues window.Resources Theme.Dark
+                window.Content <- root
+                window.Show()
+                window.UpdateLayout()
+                let copyButton () =
+                    let controls = root.GetVisualDescendants() |> Seq.toList
+                    controls
+                    |> Seq.choose (function :? Button as b -> Some b | _ -> None)
+                    |> Seq.find (fun button -> AutomationProperties.GetName(button) = "复制轨迹输出 · command-1")
+                copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                Assert.Equal<Msg list>([ CopyText "dotnet test\nfirst output" ], List.ofSeq messages)
+                messages.Clear()
+                let secondView = TraceView.view model palette messages.Add (Some secondThread)
+                VirtualDom.update (root, firstView, secondView)
+                window.UpdateLayout()
+                copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                Assert.Equal<Msg list>([ CopyText "dotnet test\nsecond output" ], List.ofSeq messages)
+                messages.Clear()
+                let command = String.replicate 16 "long command and arguments "
+                let turn = {completedCommandTurn "" with Items=[CommandExecution("command-1",command,CommandStatus.Completed,"result")]}
+                let updated = makeThread "thread-1" "Trace" harness.Workspace "coding" [turn]
+                let thirdView = TraceView.view model palette messages.Add (Some updated)
+                VirtualDom.update (root, secondView, thirdView)
+                window.UpdateLayout()
+                let title =
+                    root.GetVisualDescendants()
+                    |> Seq.pick (function :? SelectableTextBlock as tb when tb.Text=command -> Some tb | _ -> None)
+                let copy = copyButton()
+                let right = title.TranslatePoint(Point(title.Bounds.Width,0.),copy).Value.X
+                Assert.True(right <= 0., sprintf "Command crosses copy button by %.1f px" right)
+                Assert.True(title.Bounds.Height > title.FontSize * 2.)
+                copy.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                Assert.Equal<Msg list>([ CopyText (command+"\nresult") ], List.ofSeq messages)
+            finally window.Close())
     }
+
+[<Fact>]
+let replyActionsFollowTheNewThreadEvenWhenTurnIdsMatch () =
+    task {
+        use harness = new Harness("janus-actions-", ScriptedTurnEngine())
+        let model, _ = init harness.Host harness.Workspace
+        let messages = ResizeArray<Msg>()
+        let draw id =
+            let turn = { completedCommandTurn "" with Items = [UserMessage("u","request"); AgentMessage("m",id)] }
+            let thread = makeThread id "title" harness.Workspace "coding" [turn]
+            ConversationView.renderTurnSection model Theme.darkPalette messages.Add thread (Conversation.section thread turn)
+        onUiThread (fun () ->
+            let first = draw "first"
+            let root = VirtualDom.create first
+            VirtualDom.update(root,first,draw "second")
+            for name in ["复制回复"; "从此处 Fork"; "重试当前轮次"] do
+                let action =
+                    descendantsOfType<Button> root
+                    |> List.find (fun b -> AutomationProperties.GetName(b) = name)
+                Assert.Contains("reply-last", action.Classes)
+                Assert.False(action.Content :? string)
+                action.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg list>([CopyText "second"; Fork("second","turn-1"); RetryTurn("second","turn-1")],List.ofSeq messages))
+    }
+
+[<Fact>]
+let compactComposerReservesBodyAndApprovalsWithoutChangingThePreferredTerminalHeight () =
+    onUiThread (fun () ->
+        let chrome = {Chrome.defaults with BottomOpen=true; WindowHeight=560.; ConsoleHeight=300.}
+        let compact = Chrome.effectiveConsoleHeight chrome
+        Assert.InRange(compact,120.,130.)
+        Assert.Equal(300.,Chrome.effectiveConsoleHeight {chrome with WindowHeight=900.})
+        let stack = ComposerView.ComposerLayout(Spacing=4.)
+        let extras = ScrollViewer(Content=Border(Height=650.))
+        stack.Children.Add extras
+        stack.Children.Add(Border(Height=140.))
+        stack.Children.Add(Border(Height=28.))
+        let available = 560. - compact - 72.
+        stack.Measure(Size(520.,available))
+        Assert.InRange(extras.MaxHeight,80.,100.)
+        Assert.True(available - stack.DesiredSize.Height >= 90.)
+        stack.Measure(Size(520.,600.))
+        Assert.True(extras.MaxHeight > 200.))
+
+[<Fact>]
+let traceEntriesKeepTurnOrderFullPayloadAndTheFirstMatchingHeader () =
+    let turns =
+        [for n in 1..4 ->
+            {completedCommandTurn "" with
+                Id = string n
+                Items = [for i in 1..80 do
+                             yield Reasoning("r"+string i,"explanation")
+                             yield CommandExecution("c"+string i,"build",CommandStatus.Completed,string (n * i))]}]
+    let thread = makeThread "id" "long" "" "coding" turns
+    let rows = TraceView.entries thread CommandTrace
+    Assert.Equal(320,rows.Length)
+    Assert.Equal(4,rows |> Array.filter _.Header.IsSome |> Array.length)
+    Assert.Equal("1:c1",rows[0].Key)
+    Assert.Equal("3:c1",rows[160].Key)
+    Assert.Equal("4:c80",rows[319].Key)
+    Assert.Equal(CommandExecution("c80","build",CommandStatus.Completed,"320"),rows[319].Item)
+    Assert.Equal(640,(TraceView.entries thread AllTrace).Length)
+
+[<Fact>]
+let readingAnchorSurvivesReflowAppendsAndRollback () =
+    onUiThread (fun () ->
+        let rows = StackPanel()
+        let first = Border(Height=120.)
+        let anchor = Border(Height=130.)
+        let last = Border(Height=300.)
+        for row in [first;anchor;last] do rows.Children.Add row
+        let scroll = ScrollViewer(Content=rows)
+        let window = Window(Width=400.,Height=180.,RequestedThemeVariant=Styling.ThemeVariant.Dark)
+        try
+            window.Styles.Add(FluentTheme())
+            window.Content <- scroll
+            window.Show()
+            window.UpdateLayout()
+            let offsets () = rows.Children |> Seq.mapi (fun i c -> string i,c)
+            scroll.Offset <- Vector(0.,144.)
+            window.UpdateLayout()
+            let position = ConversationViewport.capture scroll (offsets())
+            Assert.Equal(Some "1",position.Anchor)
+            Assert.False(position.Following)
+            first.Height <- 190.
+            window.UpdateLayout()
+            ConversationViewport.restore scroll position (offsets())
+            window.UpdateLayout()
+            Assert.Equal(214.,scroll.Offset.Y)
+            rows.Children.Remove anchor |> ignore
+            window.UpdateLayout()
+            ConversationViewport.restore scroll position Seq.empty
+            Assert.Equal(144.,scroll.Offset.Y)
+            last.Height <- 650.
+            window.UpdateLayout()
+            ConversationViewport.restore scroll {position with Following=true} (offsets())
+            window.UpdateLayout()
+            Assert.True((ConversationViewport.capture scroll (offsets())).Following)
+        finally window.Close())
+
+[<Fact>]
+let streamingUpdatesKeepRealizedTraceContainersAndUseFreshCommandPayloads () =
+    onUiThread (fun () ->
+        let messages = ResizeArray<Msg>()
+        let send msg = messages.Add msg
+        let list = TraceView.TraceList()
+        let window = Window(Width=900.,Height=500.)
+        try
+            window.Styles.Add(FluentTheme())
+            Theme.applyResourceValues window.Resources Theme.Dark
+            let apply n =
+                let thread =
+                    makeThread "id" "title" "" "coding"
+                        [{completedCommandTurn "" with
+                            Items = [ for i in 1..n -> CommandExecution(string i,"list",CommandStatus.Completed,string i)]}]
+                let entries = TraceView.entries thread AllTrace
+                let value : TraceView.Projection = { Palette=Theme.darkPalette; Dispatch=send; Records=entries }
+                list.SetValue(TraceView.TraceList.EntriesProperty,Some value) |> ignore
+                window.UpdateLayout()
+            window.Content <- list
+            apply 120
+            window.Show()
+            window.UpdateLayout()
+            list.ScrollIntoView 50
+            window.UpdateLayout()
+            let middle = list.ContainerFromIndex 50
+            Assert.NotNull(middle)
+            Assert.InRange(list.GetRealizedContainers() |> Seq.length,1,30)
+            apply 121
+            Assert.Equal(121,list.Items.Count)
+            Assert.Same(middle,list.ContainerFromIndex 50)
+            let button =
+                (nonNull middle).GetVisualDescendants()
+                |> Seq.pick (function :? Button as b when AutomationProperties.GetName b = "复制轨迹输出 · 51" -> Some b | _ -> None)
+            button.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg list>([CopyText "list\n51"],List.ofSeq messages)
+        finally window.Close())

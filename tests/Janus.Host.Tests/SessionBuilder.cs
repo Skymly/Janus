@@ -26,7 +26,7 @@ internal static class SessionBuilder
 
     public static Session WithItems(string queuedText = "", params Item[] items)
     {
-        var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq(items), FSharpOption<string>.None, FSharpOption<TurnUsage>.None);
+        var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq(items), FSharpOption<string>.None, FSharpOption<TurnUsage>.None, FSharpOption<TurnOrigin>.None);
         var queued = string.IsNullOrEmpty(queuedText)
             ? ListModule.Empty<string>()
             : ListModule.OfSeq(new[] { queuedText });

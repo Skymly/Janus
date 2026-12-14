@@ -343,12 +343,13 @@ let fileChangeBuildsTurnChangesetAndReplayKeepsIt () =
     let changeset = List.exactlyOne session.Changesets
     Assert.Equal("t1", changeset.ThreadId)
     Assert.Equal("turn1", changeset.TurnId)
-    Assert.Equal(2, changeset.Files.Length)
+    Assert.Single(changeset.Files) |> ignore
     Assert.Equal("README.md", changeset.Files.Head.Path)
     Assert.Equal("+ b", changeset.Files.Head.Patch)
     Assert.Equal(Applied, changeset.Files.Head.Status)
-    Assert.Equal("NOTES.md", changeset.Files.Tail.Head.Path)
-    Assert.Equal(FileChangeStatus.Declined, changeset.Files.Tail.Head.Status)
+    Assert.Contains(session.Threads.Head.Turns.Head.Items, function
+        | FileChange(_, "NOTES.md", "nope", FileChangeStatus.Declined) -> true
+        | _ -> false)
     Assert.Empty(session.Terminals)
 
     match Reducer.reduce session (ItemUpserted("t1", "turn1", FileChange("late", "X.md", "+", Applied))) with
@@ -356,7 +357,7 @@ let fileChangeBuildsTurnChangesetAndReplayKeepsIt () =
         let completed = unwrap (Reducer.reduce session (TurnCompleted("t1", "turn1")))
         match Reducer.reduce completed (ItemUpserted("t1", "turn1", FileChange("late", "X.md", "+", Applied))) with
         | Error(TurnNotActive("t1", "turn1")) ->
-            Assert.Equal(2, (List.exactlyOne completed.Changesets).Files.Length)
+            Assert.Equal(1, (List.exactlyOne completed.Changesets).Files.Length)
         | other -> failwithf "expected TurnNotActive, got %A" other
     | other -> failwithf "unexpected: %A" other
 

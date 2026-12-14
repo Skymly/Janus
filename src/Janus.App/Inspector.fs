@@ -9,20 +9,30 @@ type FileRow =
       Patch: string }
 
 let files (session: Session) threadId =
+    let root = session.TryThread threadId |> Option.map _.Workspace |> Option.defaultValue ""
+    let previous =
+        session.TryThread threadId
+        |> Option.map (fun t -> t.Turns |> List.choose (fun turn ->
+            turn.Origin |> Option.bind _.PreviousWorkspace |> Option.map (fun w -> turn.Id,w)) |> Map.ofList)
+        |> Option.defaultValue Map.empty
+    let names = System.Collections.Generic.Dictionary<string*string,string>()
     session.ChangesetsFor threadId
     |> List.collect (fun changeset ->
         changeset.Files
+        |> List.filter (fun file -> file.Status = FileChangeStatus.Applied)
         |> List.map (fun file ->
+            let workspace = Map.tryFind changeset.TurnId previous |> Option.defaultValue root
+            let id = workspace, WorkspaceFile.key workspace file.Path
+            let prefix = if workspace = root then "" else "[" + workspace + "] "
+            names.TryAdd(id, prefix + WorkspaceFile.display workspace file.Path) |> ignore
             { TurnId = changeset.TurnId
-              Path = file.Path
+              Path = names[id]
               Status = string file.Status
-              Patch = file.Patch }))
+              Patch = file.Patch })
+        |> List.rev |> List.distinctBy _.Path |> List.rev)
 
 let distinctFileCount (session: Session) threadId =
-    files session threadId
-    |> List.map (fun f -> f.Path.Trim().Replace('\\', '/').ToLowerInvariant())
-    |> List.distinct
-    |> List.length
+    files session threadId |> List.distinctBy _.Path |> List.length
 
 let diffTotals (fileRows: FileRow list) : DiffView.DiffStats =
     fileRows
@@ -38,7 +48,15 @@ type ChangesetStrip =
       Stats: DiffView.DiffStats
       Fingerprint: string }
 
+let private patchHashes = System.Runtime.CompilerServices.ConditionalWeakTable<string,string>()
+let private contentId patch =
+    patchHashes.GetValue(patch, fun text ->
+        System.Text.Encoding.UTF8.GetBytes text
+        |> System.Security.Cryptography.SHA256.HashData
+        |> System.Convert.ToHexString)
+
 let changesetStrip (fileRows: FileRow list) (dismissedFingerprint: string option) : ChangesetStrip option =
+    let fileRows = fileRows |> List.filter (fun f -> f.Status = "Applied")
     if fileRows.IsEmpty then
         None
     else
@@ -49,7 +67,8 @@ let changesetStrip (fileRows: FileRow list) (dismissedFingerprint: string option
             |> List.distinct
         let keys =
             fileRows
-            |> List.map (fun f -> f.TurnId + ":" + f.Path + ":" + f.Status + ":" + string f.Patch.Length)
+            |> List.map (fun f -> sprintf "%d:%s%d:%s:%s:%s" f.TurnId.Length f.TurnId f.Path.Length f.Path f.Status (contentId f.Patch))
+            |> List.sort
             |> String.concat "|"
         let fingerprint = sprintf "%d:%d:%d:%s" distinctPaths.Length totals.Added totals.Removed keys
         match dismissedFingerprint with
@@ -59,6 +78,11 @@ let changesetStrip (fileRows: FileRow list) (dismissedFingerprint: string option
                 { FileCount = distinctPaths.Length
                   Stats = totals
                   Fingerprint = fingerprint }
+
+let retainDismissals (snapshot: Session) dismissed =
+    dismissed |> Map.filter (fun id saved ->
+        changesetStrip (files snapshot id) None
+        |> Option.exists (fun current -> current.Fingerprint = saved))
 
 let lastCompleted (thread: Thread) =
     thread.Turns |> List.tryFindBack (fun turn -> turn.Status = Completed)
@@ -79,7 +103,9 @@ type PlanRow =
       Steps: string list }
 
 type PlanDetail =
-    { Title: string
+    { TurnNumber: int
+      PlanId: string
+      Title: string
       Steps: PlanStep list
       CompletedCount: int
       TotalCount: int }
@@ -93,62 +119,38 @@ let plans (thread: Thread) =
                 { Title = title
                   Steps =
                     steps
+                    |> List.map PlanStep.normalize
                     |> List.map (fun step -> step.Label + " · " + string step.Status) }
         | _ -> None)
 
-let normalizePlanStep (step: PlanStep) : PlanStep =
-    let raw = step.Label.Trim()
-    let mutable s = raw
-    if s.StartsWith("- ", System.StringComparison.Ordinal) || s.StartsWith("* ", System.StringComparison.Ordinal) || s.StartsWith("+ ", System.StringComparison.Ordinal) then
-        s <- s.Substring(2).TrimStart()
-    if s.Length >= 3 && s[0] = '[' && s[2] = ']' then
-        let parsed =
-            match s[1] with
-            | 'x' | 'X' | '✓' | '✔' -> Some PlanStepStatus.Completed
-            | '~' | '>' | '/' | '-' -> Some PlanStepStatus.InProgress
-            | '!' -> Some PlanStepStatus.Blocked
-            | ' ' -> Some PlanStepStatus.Pending
-            | _ -> None
-        match parsed with
-        | Some status ->
-            let cleaned = s.Substring(3).Trim()
-            let nextStatus = if step.Status = PlanStepStatus.Pending then status else step.Status
-            { step with
-                Label = if System.String.IsNullOrWhiteSpace cleaned then step.Label else cleaned
-                Status = nextStatus }
-        | None -> step
-    else
-        step
+let normalizePlanStep = PlanStep.normalize
 
-let planDetails (thread: Thread) : PlanDetail list =
+let private detail number id title rawSteps =
+    let steps = List.map PlanStep.normalize rawSteps
+    { PlanId = id
+      TurnNumber = number
+      Title = title
+      Steps = steps
+      CompletedCount = steps |> List.filter (fun s -> s.Status = PlanStepStatus.Completed) |> List.length
+      TotalCount = steps.Length }
+
+let planDetails (thread: Thread) =
     thread.Turns
-    |> List.collect (fun turn -> turn.Items)
-    |> List.choose (function
-        | Plan(_, title, rawSteps) ->
-            let steps = rawSteps |> List.map normalizePlanStep
-            let completed =
-                steps
-                |> List.filter (fun s -> s.Status = PlanStepStatus.Completed)
-                |> List.length
-            Some
-                { Title = title
-                  Steps = steps
-                  CompletedCount = completed
-                  TotalCount = steps.Length }
-        | _ -> None)
+    |> List.mapi (fun i turn ->
+        turn.Items |> List.choose (function
+            | Plan(id, title, steps) -> Some (detail (i+1) id title steps)
+            | _ -> None))
+    |> List.concat
 
-let latestPlan (thread: Thread) : PlanDetail option =
-    planDetails thread
-    |> List.filter (fun plan -> not plan.Steps.IsEmpty)
-    |> List.tryLast
+let latestPlan (thread: Thread) =
+    let scope = GoalProgress.current thread
+    scope.Current |> Option.map (fun (id,title,steps) ->
+        let number =
+            thread.Turns
+            |> List.findIndexBack (fun turn -> turn.Items |> List.exists (fun item -> Item.id item = id))
+        detail (number+1) id title steps)
 
-let latestPlanId (thread: Thread) : string option =
-    thread.Turns
-    |> List.collect (fun turn -> turn.Items)
-    |> List.choose (function
-        | Plan(id, _, steps) when not steps.IsEmpty -> Some id
-        | _ -> None)
-    |> List.tryLast
+let latestPlanId (thread: Thread) = latestPlan thread |> Option.map _.PlanId
 
 type SubagentRow =
     { Id: string

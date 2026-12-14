@@ -3,7 +3,9 @@ module Janus.App.ComposerView
 open System
 open Avalonia
 open Avalonia.Controls
+open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
+open Avalonia.Controls.Primitives
 open Avalonia.FuncUI.Types
 open Avalonia.Input
 open Avalonia.Layout
@@ -12,6 +14,23 @@ open Janus.Ahp
 open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
+
+/// DockPanel supplies the actual remaining height after the title bar and terminal.
+/// Reserve reading space after measuring the input, actions and telemetry at their true size.
+type ComposerLayout() =
+    inherit StackPanel()
+    override this.MeasureOverride(available) =
+        if this.Children.Count > 0 then
+            let extras = this.Children[0]
+            let mutable used = this.Spacing * float (this.Children.Count - 1)
+            for i in 1 .. this.Children.Count-1 do
+                let child = this.Children[i]
+                child.Measure(Size(available.Width, Double.PositiveInfinity))
+                used <- used + child.DesiredSize.Height
+            let room = max 0. (available.Height - used)
+            let reserve = min 184. (max 0. (room - 88.))
+            extras.MaxHeight <- max 0. (room - reserve)
+        base.MeasureOverride(available)
 
 let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) =
     match selected with
@@ -64,7 +83,7 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
                                   StackPanel.children [
                                       Icons.viewSemanticSized 13. Icons.file (p.Muted :> IBrush)
                                       TextBlock.create [
-                                          TextBlock.text (sprintf "%d 个文件已变更" strip.FileCount)
+                                          TextBlock.text (sprintf "历史 %d 个路径 · 补丁合计" strip.FileCount)
                                           TextBlock.foreground p.TextSecondary
                                           TextBlock.fontSize Theme.typeScaleCaption.Size
                                           TextBlock.verticalAlignment VerticalAlignment.Center
@@ -146,7 +165,10 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                                       Button.onClick ((fun _ -> dispatch queueAction), SubPatchOptions.OnChangeOf queueAction)
                                   ] |> iview
                           TextBlock.create [
-                              TextBlock.text (if queued.IsEmpty then "执行中 · 可追加指令" else sprintf "排队 %d 条 · %s" queued.Length queued.Head)
+                              TextBlock.text (
+                                  if not queued.IsEmpty then sprintf "排队 %d 条 · %s" queued.Length queued.Head
+                                  elif not pendingOverlay.IsEmpty then "等待审批 · 可追加指令"
+                                  else "执行中 · 可追加指令")
                               TextBlock.foreground (if queued.IsEmpty then p.RunningDot else p.Warning)
                               TextBlock.textTrimming TextTrimming.CharacterEllipsis
                               TextBlock.verticalAlignment VerticalAlignment.Center
@@ -165,7 +187,11 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
             TextBox.text model.Composer.Text
             TextBox.fontSize Theme.typeScaleBody.Size
             TextBox.minHeight 42.
-            TextBox.maxHeight 168.
+            TextBox.maxHeight (
+                if not (Chrome.shortCanvas model.Chrome) then 168.
+                elif model.Chrome.BottomOpen then 46.
+                else 78.)
+            automationName<TextBox> "输入消息"
             TextBox.padding (Thickness 4.)
             TextBox.acceptsReturn true
             TextBox.textWrapping TextWrapping.Wrap
@@ -336,13 +362,24 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                   ]
                   |> iview ]
 
-    StackPanel.create [
+    let compact = model.Chrome.BottomOpen || not pendingOverlay.IsEmpty
+    let extraViews = pendingOverlay @ skillPicker @ taskBoardOverlay @ (if compact then changesStrip else [])
+    ViewBuilder.Create<ComposerLayout> [
         DockPanel.dock Dock.Bottom
         StackPanel.spacing 4.
         StackPanel.children (
-            pendingOverlay
-            @ taskBoardOverlay
-            @ changesStrip
+            [ ScrollViewer.create [
+                  ScrollViewer.isVisible (not extraViews.IsEmpty)
+                  ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+                  ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                  automationName<ScrollViewer> "任务与审批"
+                  ScrollViewer.content (
+                      StackPanel.create [
+                          StackPanel.spacing 4.
+                          StackPanel.children extraViews
+                      ])
+              ] |> View.withKey (sprintf "extras:%A:%b" model.SelectedThreadId pendingOverlay.IsEmpty) |> iview ]
+            @ (if compact then [] else changesStrip)
             @ [ Border.create [
                     Border.horizontalAlignment HorizontalAlignment.Stretch
                     Border.maxWidth 760.
@@ -355,7 +392,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                         StackPanel.create [
                             StackPanel.spacing 8.
                             StackPanel.children (
-                                contextStrip @ skillPicker @ [ input; footer ])
+                                contextStrip @ [ input; footer ])
                         ]
                     )
                 ]

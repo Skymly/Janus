@@ -28,18 +28,18 @@ let private remapId threadId oldId = threadId + ":" + oldId
 
 let private changesetId threadId turnId = turnId + ":changeset"
 
-let private upsertChangesetFile (files: ChangesetFile list) (file: ChangesetFile) =
+let private upsertChangesetFile workspace (files: ChangesetFile list) (file: ChangesetFile) =
     let rec loop acc found rest =
         match rest with
         | [] -> if found then List.rev acc else List.rev (file :: acc)
-        | head :: tail when head.Path = file.Path -> loop (file :: acc) true tail
+        | head :: tail when WorkspaceFile.key workspace head.Path = WorkspaceFile.key workspace file.Path -> loop ({ file with Path = head.Path } :: acc) true tail
         | head :: tail -> loop (head :: acc) found tail
 
     loop [] false files
 
-let private applyFileChange (session: Session) threadId turnId path patch status =
+let private applyFileChange (session: Session) workspace threadId turnId path patch status =
     let id = changesetId threadId turnId
-    let file = { Path = path; Patch = patch; Status = status }
+    let file = { Path = WorkspaceFile.display workspace path; Patch = patch; Status = status }
 
     let rec loop acc found rest =
         match rest with
@@ -47,7 +47,7 @@ let private applyFileChange (session: Session) threadId turnId path patch status
             if found then List.rev acc
             else List.rev ({ Id = id; ThreadId = threadId; TurnId = turnId; Files = [ file ] } :: acc)
         | head :: tail when head.ThreadId = threadId && head.TurnId = turnId ->
-            loop ({ head with Files = upsertChangesetFile head.Files file } :: acc) true tail
+            loop ({ head with Files = upsertChangesetFile workspace head.Files file } :: acc) true tail
         | head :: tail -> loop (head :: acc) found tail
 
     { session with Changesets = loop [] false session.Changesets }
@@ -80,7 +80,8 @@ let private remapTurn threadId (turn: Turn) : Turn =
       Status = turn.Status
       Items = turn.Items |> List.map (remapItem threadId)
       Error = turn.Error
-      Usage = turn.Usage }
+      Usage = turn.Usage
+      Origin = turn.Origin }
 
 let private prefixThrough turnId (turns: Turn list) : Turn list option =
     let rec loop (acc: Turn list) (rest: Turn list) =
@@ -173,6 +174,7 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                   ForgottenKinds = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
+    | TurnStartedWithIntent(threadId, turnId, userText, _)
     | TurnStarted(threadId, turnId, userText) ->
         requireThread session threadId
         |> Result.bind (fun (thread: Thread) ->
@@ -185,7 +187,11 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                       Status = TurnStatus.InProgress
                       Items = [ UserMessage(turnId + ":user", userText) ]
                       Error = None
-                      Usage = None }
+                      Usage = None
+                      Origin =
+                        match action with
+                        | TurnStartedWithIntent(_, _, _, intent) -> Some { Intent = intent; PreviousWorkspace = None; FirstPlan = [] }
+                        | _ -> None }
                 let titled =
                     if System.String.IsNullOrWhiteSpace thread.Title || thread.Title = "Thread" then
                         titleFromUserText userText
@@ -205,10 +211,23 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
             if turn.Status <> TurnStatus.InProgress then
                 Error(TurnNotActive(threadId, turnId))
             else
-                let updatedThread = touch timestampUtc (replaceTurn thread { turn with Items = Item.upsert turn.Items item })
+                let origin =
+                    match item with
+                    | Plan(_, _, steps) when not steps.IsEmpty ->
+                        let initial = defaultArg turn.Origin { Intent = ""; PreviousWorkspace = None; FirstPlan = [] }
+                        let next = List.map PlanStep.normalize steps
+                        let labels = next |> List.map _.Label |> Set.ofList
+                        // TaskCreate appends incrementally. Freeze scope when an open deliverable disappears.
+                        if initial.FirstPlan |> List.forall (fun s -> s.Status = PlanStepStatus.Completed || labels.Contains s.Label) then
+                            Some { initial with FirstPlan = next }
+                        else turn.Origin
+                    | _ -> turn.Origin
+                let updatedThread =
+                    touch timestampUtc (replaceTurn thread { turn with Items = Item.upsert turn.Items item; Origin = origin })
                 let next = replaceThread session updatedThread
                 match item with
-                | FileChange(_, path, patch, status) -> Ok(applyFileChange next threadId turnId path patch status)
+                | FileChange(_, path, patch, FileChangeStatus.Applied) when not (System.String.IsNullOrWhiteSpace path) ->
+                    Ok(applyFileChange next thread.Workspace threadId turnId path patch FileChangeStatus.Applied)
                 | _ -> Ok next)
 
     | ApprovalResolved(threadId, turnId, approvalId, decision) ->
@@ -418,7 +437,14 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
             | None ->
                 let cleaned = workspace.Trim()
                 let bindings = if cleaned = thread.Workspace then thread.McpBindings else ThreadMcp.untrust thread.McpBindings
-                Ok(replaceThread session (touch timestampUtc { thread with Workspace = cleaned; McpBindings = bindings })))
+                let turns =
+                    if cleaned = thread.Workspace then thread.Turns
+                    else
+                        thread.Turns |> List.map (fun turn ->
+                            let origin = defaultArg turn.Origin { Intent=""; PreviousWorkspace=None; FirstPlan=[] }
+                            let root = origin.PreviousWorkspace |> Option.defaultValue thread.Workspace
+                            { turn with Origin = Some { origin with PreviousWorkspace = Some root } })
+                Ok(replaceThread session (touch timestampUtc { thread with Workspace = cleaned; McpBindings = bindings; Turns=turns })))
 
     | ThreadDeleted threadId ->
         requireThread session threadId

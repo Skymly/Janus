@@ -58,7 +58,7 @@ let private expectedBrush (p: Theme.Palette) name =
 
 let private solid (brush: IBrush | null) =
     match brush with
-    | :? SolidColorBrush as value -> value
+    | :? ISolidColorBrush as value -> value
     | _ -> failwith "Expected a solid color brush."
 
 let private assertShadow offsetY blur (color: string) (shadows: BoxShadows) =
@@ -119,7 +119,7 @@ let applyResourcesPublishesEveryCanonicalBrushFontAndShadowInBothModes () =
             Theme.applyResources app mode
             let p = Theme.palette mode
             for name in semanticNames do
-                let brush = resource<SolidColorBrush> app ("Janus" + name + "Brush")
+                let brush = resource<Immutable.ImmutableSolidColorBrush> app ("Janus" + name + "Brush")
                 Assert.Equal((expectedBrush p name).Color, brush.Color)
             Assert.Equal(p.ShadowOverlay, resource<BoxShadows> app "JanusShadowOverlay")
             Assert.Equal(p.ShadowComposer, resource<BoxShadows> app "JanusShadowComposer")
@@ -222,3 +222,18 @@ let disabledSwitchesDimWithoutLosingTrackOrBorderColors className track border =
         Assert.Equal(outline, brushColor button.BorderBrush)
         Assert.Equal(outline, brushColor presenter.BorderBrush)
         Assert.True(button.Opacity > 0. && button.Opacity < 1.))
+
+[<Fact>]
+let semanticBrushesAreReadableAcrossTheProjectionAndDispatcherThreads () =
+    let source = Theme.brush "#112233"
+    let expected = Color.Parse "#112233"
+    let onWorker =
+        System.Threading.Tasks.Task.Run(fun () ->
+            let created = Theme.brush "#112233"
+            let paletteColors = [ for mode in [Theme.Light;Theme.Dark] -> (Theme.palette mode).TextPrimary.Color ]
+            created, paletteColors)
+    let workerBrush, colors = onWorker.GetAwaiter().GetResult()
+    Dispatcher.UIThread.Invoke(fun () ->
+        Assert.Equal(expected,source.Color)
+        Assert.Equal(expected,workerBrush.Color)
+        Assert.Equal<Color list>(colors, [Theme.lightPalette.TextPrimary.Color; Theme.darkPalette.TextPrimary.Color]))

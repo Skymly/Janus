@@ -36,7 +36,7 @@ let bottomSlot (model: Model) (p: Theme.Palette) dispatch (selected: Thread opti
 
     Border.create [
         DockPanel.dock Dock.Bottom
-        Border.height (if model.Chrome.BottomOpen then model.Chrome.ConsoleHeight else 0.)
+        Border.height (Chrome.effectiveConsoleHeight model.Chrome)
         Border.clipToBounds true
         Border.background p.SidebarBg
         Border.borderBrush p.BorderHairline

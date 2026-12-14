@@ -20,7 +20,7 @@ open Janus.Runtime
 open Janus.Protocols.Acp
 open Janus.App.ShellModel
 
-type MainWindow(client: IAhpClient, workspace: string) as this =
+type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) as this =
     inherit HostWindow()
 
     let mutable latestModel = None
@@ -45,9 +45,15 @@ type MainWindow(client: IAhpClient, workspace: string) as this =
         base.ExtendClientAreaToDecorationsHint <- true
         base.ExtendClientAreaTitleBarHeightHint <- 40.
         Design.Controls.bindResource this Window.FontFamilyProperty "JanusUiFont" |> ignore
-        let railStatePath = RailState.defaultPath ()
+        let railStatePath =
+            match dataDirectory with
+            | Some root -> System.IO.Path.Combine(root, "ui-rail.json")
+            | None -> RailState.defaultPath ()
         let initialRail = RailState.load railStatePath
-        let settingsPath = UserPreferences.defaultPath ()
+        let settingsPath =
+            match dataDirectory with
+            | Some root -> System.IO.Path.Combine(root, "ui-settings.json")
+            | None -> UserPreferences.defaultPath ()
         let preferences = UserPreferences.load settingsPath
         Theme.applyToApplication preferences.Theme
         Program.mkProgram
