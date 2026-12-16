@@ -346,8 +346,12 @@ internal sealed class TurnDirector : IAsyncDisposable
                 && _active.TryGetValue(forwarded.ChildThreadId, out var child) && child.Approvals.RequiresSingleUse(approvalId))
                 return false;
             _forwardedApprovals.Remove(approvalId);
+            // A durable grant belongs to the approving parent. A later child Turn must
+            // inherit the parent's current grants again, including any revocation.
+            var childDecision = decision == Janus.Runtime.ApprovalDecision.AcceptForSession
+                ? Janus.Runtime.ApprovalDecision.AcceptForTurn : decision;
             if (!_active.TryGetValue(forwarded.ChildThreadId, out var childLive)
-                || !childLive.Approvals.TryResolve(approvalId, decision))
+                || !childLive.Approvals.TryResolve(approvalId, childDecision))
             {
                 discard(approvalId);
                 return false;
@@ -361,7 +365,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             }
 
             var ahpDecision = ActionMapper.ToAhp(decision);
-            _apply(AhpAction.NewApprovalResolved(forwarded.ChildThreadId, forwarded.ChildTurnId, approvalId, ahpDecision));
+            _apply(AhpAction.NewApprovalResolved(forwarded.ChildThreadId, forwarded.ChildTurnId, approvalId, ActionMapper.ToAhp(childDecision)));
             _apply(AhpAction.NewApprovalResolved(threadId, turn.Id, approvalId, ahpDecision));
             return true;
         }
@@ -926,11 +930,14 @@ internal sealed class TurnDirector : IAsyncDisposable
             parentRef.ParentTurnId,
             requested.Kind);
 
+        const string prefix = "[仅本次] ";
+        var summary = requested.SingleUse && requested.Summary.StartsWith(prefix, StringComparison.Ordinal)
+            ? requested.Summary[prefix.Length..] : requested.Summary;
         var forwardedItem = Item.NewApproval(
             "sub:" + requested.ItemId,
             requested.ApprovalId,
             requested.Kind.ToString(),
-            (requested.SingleUse ? "[仅本次] " : "") + $"[Subagent: {parentRef.Role}] {requested.Summary.Replace("[仅本次] ", "")}",
+            (requested.SingleUse ? prefix : "") + $"[Subagent: {parentRef.Role}] {summary}",
             ApprovalStatus.Pending);
         var action = AhpAction.NewItemUpserted(parentRef.ParentThreadId, parentRef.ParentTurnId, forwardedItem);
         var reduced = Reducer.reduce(_session(), action);

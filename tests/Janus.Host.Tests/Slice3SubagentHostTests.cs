@@ -82,8 +82,10 @@ public class Slice3SubagentHostTests
         }
     }
 
-    [Fact]
-    public async Task ChildApprovalForwardsToParentThreadAndResumesChildOnAccept()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChildApprovalForwardsToParentThreadAndResumesChildOnAccept(bool durable)
     {
         var (dataDir, workspace) = NewTempDirs("janus-sub-approve-");
         try
@@ -107,10 +109,18 @@ public class Slice3SubagentHostTests
             Assert.NotNull(forwarded);
             Assert.StartsWith("[Subagent: worker]", forwarded!.summary, StringComparison.Ordinal);
 
-            Assert.True(host.ResolveApproval(parentId, forwarded.approvalId, accept: true));
+            Assert.True(host.ResolveApproval(parentId, forwarded.approvalId, durable
+                ? Janus.Runtime.ApprovalDecision.AcceptForSession : Janus.Runtime.ApprovalDecision.Accept));
 
             await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
             Assert.Equal("after", File.ReadAllText(Path.Combine(workspace, "note.txt")));
+            if (durable)
+            {
+                Assert.Contains("WriteFile", ThreadGrants.live(host.FindThread(parentId)!));
+                Assert.True(host.ForgetGrantKind(parentId, "WriteFile", out var error), error);
+                Assert.True(host.Snapshot.Threads.Length > 1);
+                Assert.All(host.Snapshot.Threads, thread => Assert.Empty(ThreadGrants.effective(thread)));
+            }
         }
         finally
         {
