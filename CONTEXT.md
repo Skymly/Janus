@@ -37,7 +37,7 @@ _Avoid_：同一 Thread 上的分支指针；改写 rollout
 _Avoid_：改写或删除 jsonl；对进行中的 Turn rollback
 
 **Mode**：
-同一 Runtime 上的策略包，钉在一条 Thread 上。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。界面中文外壳是「模式」；Coding / CoWork 保持英文。
+同一 Runtime 上的策略包，空白主对话可以切换，已有 Turn 或待发送队列时跨模式选择会新建 Thread。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。界面中文外壳是「模式」；Coding / CoWork 保持英文。
 _Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Thread 的 Mode；把 Coding / CoWork 译成别的产品名
 
 **Pin**：

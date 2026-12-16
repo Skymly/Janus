@@ -4,6 +4,8 @@ General-purpose desktop agent: one Runtime, Coding and CoWork modes, AHP host, A
 
 Design plans and milestone records live in [`docs/plans/`](docs/plans/).
 
+For approval scopes, temporary verification files, check results, stream retries and optional image transfer, see [长轮次、工具预算和产物预览](docs/streaming-and-artifacts.md). The separate vision route defaults to off. Each image transfer requires explicit consent.
+
 ## Run desktop
 
 First instance becomes Host and binds `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). It writes a random token to `%AppData%\Janus\ahp-token` and accepts that value for the process lifetime. A second App process, `janus acp`, and any other AHP client read that file and send it as `token` on `initialize`. A missing or wrong token is rejected. The file does not stop a process running as the same user. One rollout: `%AppData%\Janus\rollout.jsonl`.
@@ -16,6 +18,8 @@ dotnet run --project src/Janus.App -- C:\path\to\workspace
 ```
 
 Open **设置** at the bottom of the rail (or press `Ctrl+,`) for General, Sidebar, Models, Providers, Customizations, and Shortcuts. Theme, default mode for new Threads, and Enter-to-send behavior are saved in `%AppData%\Janus\ui-settings.json`; rail layout remains in `ui-rail.json`. With Enter-to-send off, Enter inserts a line, Ctrl+Enter sends or steers, and Ctrl+Shift+Enter queues the next Turn. Provider credentials are never written to the UI settings file.
+
+Above an empty composer, use the workspace picker to search for a folder or add one, then choose **Code**, **Ask**, **Plan**, or **CoWork**. After the first message the mode menu moves to the composer footer. The sidebar workspace header provides search, sorting and an add button that saves a folder without switching the current Thread. Ask, Plan, and Code share the same Coding Thread. Switching between Coding and CoWork keeps an empty standalone Thread, and opens a new Thread when the menu shows **新对话**. Your draft follows the selection. The default for future Threads stays unchanged.
 
 Open **设置 → 提供商** to configure built-in providers (`OpenAI`, `DeepSeek`, `OpenCode Go`) or add an OpenAI-compatible provider from the preset gallery or manually. Each provider card in the list displays inline balance, remaining quota, and reset countdown alongside **检测连通性**, **配置用量查询** (DeepSeek balance, OpenCode Go subscription usage, OpenRouter credits, or custom read-only GET JSON Pointer endpoints), and **配置** / **编辑**. **获取模型列表** discovers all available chat models from the provider endpoint and opens the multi-select picker dialog with search, select all/none, and metadata autofill (context window and reasoning levels). Each supported model has a configurable set of thinking levels and default level, and a Thread can override it or return to **跟随模型默认**.
 
