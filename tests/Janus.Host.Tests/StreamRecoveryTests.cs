@@ -103,6 +103,58 @@ public class StreamRecoveryTests
         finally { root.Delete(true); }
     }
 
+    [Fact]
+    public async Task NextTurnCarriesOnlyCurrentVerificationFactsAndNoScriptBodies()
+    {
+        var root = Directory.CreateTempSubdirectory("janus-evidence-");
+        try
+        {
+            var engine = new EvidenceEngine();
+            await using var host = new JanusHost(root.FullName, engine);
+            var workspace = root.CreateSubdirectory("ws").FullName;
+            string id = host.CreateThread("draw", workspace, "coding");
+            foreach (var prompt in new[] { "blue bike", "make it red" })
+            {
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnAction(object? _, Janus.Ahp.Action a) { if (a.IsTurnCompleted) done.TrySetResult(); }
+                host.ActionApplied += OnAction;
+                Assert.True(host.TryStartTurn(id, prompt, out _));
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                host.ActionApplied -= OnAction;
+            }
+            var input = string.Join("\n", ModelContext.PrefixMessages(engine.Last!).Select(m => m.Text));
+            foreach (var term in new[] { "blue bike", "bike.svg", workspace, "ValidateSvg", "metadata only" })
+                Assert.Contains(term, input);
+            foreach (var term in new[] { "private", ".inspect.py", "stale", "RenderSvg", "script-body", "raw-patch" })
+                Assert.DoesNotContain(term, input);
+            Assert.Single(host.FindThread(id)!.Turns.Head.Items.OfType<Item.Reasoning>());
+            Assert.Equal(3, host.FindThread(id)!.Turns.Head.Items.OfType<Item.FileChange>().Count());
+        }
+        finally { root.Delete(true); }
+    }
+
+    private sealed class EvidenceEngine : ITurnEngine
+    {
+        public TurnRequest? Last;
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals,
+            SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            Last = request;
+            var (t, u) = (request.ThreadId, request.TurnId);
+            yield return new TurnStartedEvent(t, u, request.UserText);
+            await Task.Yield();
+            yield return new ReasoningEvent(t, u, "r", "private");
+            yield return new FileChangeEvent(t, u, "f", "bike.svg", "raw-patch", Runtime.FileChangeStatus.Applied);
+            yield return new ToolCallEvent(t, u, "v1", "janus.tools", "RenderSvg", "bike.svg", CommandExecutionStatus.Completed, "stale");
+            yield return new FileChangeEvent(t, u, "f2", "bike.svg", "raw-patch", Runtime.FileChangeStatus.Applied);
+            yield return new FileChangeEvent(t, u, "h", ".inspect.py", "script-body", Runtime.FileChangeStatus.Applied);
+            yield return new CommandExecutionEvent(t, u, "c", "python .inspect.py", CommandExecutionStatus.Completed, "private");
+            yield return new ToolCallEvent(t, u, "v2", "janus.tools", "ValidateSvg", "bike.svg", CommandExecutionStatus.Completed, "image/svg+xml · 64 × 32 · rasterized · metadata only, no visual inspection by the model.");
+            yield return new AgentMessageEvent(t, u, "a", "Done");
+            yield return new TurnCompletedEvent(t, u);
+        }
+    }
+
     private sealed class Streams : ITurnEngine
     {
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals,

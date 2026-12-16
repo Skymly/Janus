@@ -33,7 +33,7 @@ public class ModelContextTests
     }
 
     [Fact]
-    public void CommandFileToolAndPlanMapAsLabeledUserMessages()
+    public void ToolEvidenceIsLabeledAndNeverReplayedAsUserInstructions()
     {
         var request = Request(
             HistoryItem.Command("turn1", "git status out"),
@@ -49,7 +49,30 @@ public class ModelContextTests
                 "Plan: Do the work"
             ],
             messages.Select(m => m.Text).ToArray());
-        Assert.All(messages, m => Assert.Equal(ChatRole.User, m.Role));
+        Assert.All(messages, m => Assert.Equal(ChatRole.Assistant, m.Role));
+    }
+
+    [Fact]
+    public void SummaryAndFallbackExcludeReasoningAndKeepBoundedDialogue()
+    {
+        var request = Request(
+            HistoryItem.User("one", "draw pelican"),
+            HistoryItem.Reasoning("one", "PRIVATE" + new string('r', 240_000)),
+            HistoryItem.Agent("one", "decision " + new string('a', 100_000) + " final.svg"),
+            HistoryItem.User("two", "keep the sky"),
+            HistoryItem.Plan("two", "still blocked on rendering"));
+        Assert.True(ModelContext.ShouldAttemptModelSummary(request, CompactSettings.Default));
+        var (fallback, _) = ModelContext.Build(request, compact: CompactSettings.Default);
+        foreach (var messages in new[] { fallback, ModelContext.SummarizeRequest(request) })
+        {
+            var body = string.Join(" ", messages.Select(m => m.Text));
+            Assert.DoesNotContain("PRIVATE", body);
+            Assert.Contains("final.svg", body);
+            Assert.Contains("draw pelican", body);
+            Assert.Contains("keep the sky", body);
+            Assert.Contains("still blocked", body);
+            Assert.True(body.Length < 33_000);
+        }
     }
 
     [Fact]

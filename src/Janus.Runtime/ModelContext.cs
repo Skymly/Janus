@@ -16,13 +16,13 @@ public static class ModelContext
         TurnRequest request, string? summaryOverride, CompactSettings compact, List<ChatMessage>? dialogue)
     {
         dialogue?.Clear();
-        var prefix = PrefixMessages(request, dialogue);
-        var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
+        var prefix = PrefixMessages(request, dialogue, out var mappedChars);
         CompactionEvent? compaction = null;
         var summary = compact.Summary ?? summaryOverride;
         var messages = prefix;
         if ((request.ForceCompact || mappedChars > compact.Chars) && summary is not null)
         {
+            summary = Clip(summary, 16_000);
             var history = request.Prior;
             var through = history.Count == 0 ? request.TurnId : ThroughTurnId(history[^1]);
             if (string.IsNullOrEmpty(through))
@@ -54,8 +54,7 @@ public static class ModelContext
             return false;
         }
 
-        var prefix = PrefixMessages(request);
-        var mappedChars = prefix.Sum(message => (message.Text ?? "").Length);
+        PrefixMessages(request, null, out var mappedChars);
         return request.ForceCompact || mappedChars > compact.Chars;
     }
 
@@ -66,9 +65,9 @@ public static class ModelContext
         return [new ChatMessage(ChatRole.User, SummarizeMarker + "\n" + body)];
     }
 
-    public static List<ChatMessage> PrefixMessages(TurnRequest request) => PrefixMessages(request, null);
+    public static List<ChatMessage> PrefixMessages(TurnRequest request) => PrefixMessages(request, null, out _);
 
-    private static List<ChatMessage> PrefixMessages(TurnRequest request, List<ChatMessage>? dialogue)
+    private static List<ChatMessage> PrefixMessages(TurnRequest request, List<ChatMessage>? dialogue, out long mappedChars)
     {
         var history = request.Prior;
         var lastCompact = -1;
@@ -80,23 +79,46 @@ public static class ModelContext
             }
         }
 
-        var messages = new List<ChatMessage>();
-        if (lastCompact >= 0 && history[lastCompact] is CompactionHistory compacted)
+        // Bound the input to the summarizer as well as the prefix used if summarization fails.
+        // Count pre-trim text for the configured trigger. Only genuine dialogue goes to hooks.
+        var start = Math.Max(0, lastCompact);
+        var selected = new SortedDictionary<int, ChatMessage>();
+        var required = new Dictionary<Type, int>();
+        mappedChars = 0;
+        for (int i = start; i < history.Count; i++)
         {
-            messages.Add(new ChatMessage(ChatRole.Assistant, compacted.Summary));
+            if (Map(history[i]) is not { } message) continue;
+            mappedChars += message.Text.Length;
+            required[history[i].GetType()] = i;
         }
-
-        for (var i = lastCompact + 1; i < history.Count; i++)
+        int left = 30_000;
+        void Keep(int index, int limit)
         {
-            var mapped = Map(history[i]);
-            if (mapped is not null)
-            {
-                messages.Add(mapped);
-                if (history[i] is UserMessageHistory or AgentMessageHistory) dialogue?.Add(mapped);
-            }
+            if (left < 128 || selected.ContainsKey(index) || Map(history[index]) is not { } message) return;
+            var item = history[index];
+            var isDialogue = item is UserMessageHistory or AgentMessageHistory;
+            var cap = Math.Min(Math.Min(limit, left - 32), isDialogue || item is CompactionHistory ? 8192 : 1024);
+            selected[index] = new ChatMessage(message.Role, Clip(message.Text, cap));
+            left -= selected[index].Text.Length + 32;
         }
+        if (start < history.Count) Keep(start, 4096);
+        foreach (var index in required.Values.OrderDescending()) Keep(index, 8192);
+        for (int i = history.Count - 1; i >= start && left >= 128; i--) Keep(i, 4096);
+        if (dialogue is not null)
+            foreach (var (index, msg) in selected)
+                if (history[index] is UserMessageHistory or AgentMessageHistory) dialogue.Add(msg);
+        return selected.Values.ToList();
+    }
 
-        return messages;
+    private static string Clip(string text, int limit)
+    {
+        if (text.Length <= limit) return text;
+        const string gap = "\n[…omitted…]\n";
+        var keep = (limit - gap.Length) / 2;
+        var end = text.Length - keep;
+        if (char.IsLowSurrogate(text[end])) end++;
+        if (char.IsHighSurrogate(text[keep - 1])) keep--;
+        return text[..keep] + gap + text[end..];
     }
 
     private static string ThroughTurnId(HistoryItem item) =>
@@ -106,12 +128,12 @@ public static class ModelContext
     {
         UserMessageHistory user => new ChatMessage(ChatRole.User, user.Text),
         AgentMessageHistory agent => new ChatMessage(ChatRole.Assistant, agent.Text),
-        ReasoningHistory reasoning => new ChatMessage(ChatRole.Assistant, reasoning.Text),
+        ReasoningHistory => null,
         CompactionHistory compaction => new ChatMessage(ChatRole.Assistant, compaction.Summary),
-        CommandExecutionHistory command => new ChatMessage(ChatRole.User, "CommandExecution: " + command.Text),
-        FileChangeHistory file => new ChatMessage(ChatRole.User, "FileChange: " + file.Text),
-        ToolCallHistory call => new ChatMessage(ChatRole.User, "ToolCall: " + call.Text),
-        PlanHistory plan => new ChatMessage(ChatRole.User, "Plan: " + plan.Text),
+        CommandExecutionHistory command => new ChatMessage(ChatRole.Assistant, "CommandExecution: " + command.Text),
+        FileChangeHistory file => new ChatMessage(ChatRole.Assistant, "FileChange: " + file.Text),
+        ToolCallHistory call => new ChatMessage(ChatRole.Assistant, "ToolCall: " + call.Text),
+        PlanHistory plan => new ChatMessage(ChatRole.Assistant, "Plan: " + plan.Text),
         _ => null
     };
 }
