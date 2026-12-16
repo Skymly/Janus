@@ -283,10 +283,11 @@ let private models (state: State) p dispatch =
       | Some routes ->
           Border.create [
               Border.margin (Thickness(0., 16., 0., 0.))
-              Border.child (group p "按场景选择模型" "辅助任务默认使用当前对话的主模型，也可以单独指定。" [
+              Border.child (group p "按场景选择模型" "压缩与审批可跟随主模型。独立视觉检查默认关闭。" [
                   routeRow "main" "主模型" "输入区选择「默认」的对话从下一轮开始使用此模型。" "Host 默认" routes.Main
                   routeRow "compaction" "上下文压缩" "为较早的对话内容生成摘要。" "跟随主模型" routes.Compaction
                   routeRow "approval" "辅助审批" "在辅助审批模式下评估工具操作。" "跟随主模型" routes.Approval
+                  routeRow "vision" "独立视觉检查" "仅支持已启用图像输入的模型。每张图都需单独确认。" "关闭" routes.Vision
               ])
           ] |> iview
       | None -> () ]

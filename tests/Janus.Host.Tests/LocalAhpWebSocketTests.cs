@@ -270,7 +270,7 @@ public class LocalAhpWebSocketTests
         var path = Path.Combine(data, ProviderCatalog.DefaultFileName);
         await File.WriteAllTextAsync(path, """
             {"model":"local/original","providers":{"local":{"baseUrl":"http://localhost:1234/v1",
-              "models":{"original":{},"chat":{},"summary":{},"judge":{}}}}}
+              "models":{"original":{},"chat":{},"summary":{},"judge":{},"eyes":{"imageInput":true}}}}}
             """);
         ProviderResolution Providers() => ProviderResolution.Isolated(new Dictionary<string, string?>(),
             ProviderCatalog.Load(path)) with { CatalogPath = path };
@@ -286,10 +286,17 @@ public class LocalAhpWebSocketTests
         Assert.True(client.TryGetModelCatalog(out var catalog, out error), error);
         Assert.Equal(new ModelRoutes("local/chat", "local/summary", "local/judge"), catalog.Routes);
         Assert.Equal(catalog.Routes, ProviderCatalog.Load(path).ModelRoutes);
+        Assert.Null(catalog.Routes!.Vision);
+        Assert.False(client.SetModelRoute("vision", "local/chat", out _));
+        Assert.True(client.SetModelRoute("vision", "local/eyes", out error), error);
+        Assert.Equal("local/eyes", ProviderCatalog.Load(path).ModelRoutes.Vision);
+        Assert.True(host.Client.TryGetModelCatalog(out var updated, out error), error);
+        Assert.Equal("local/eyes", updated.Routes!.Vision);
         Assert.Equal("local/chat", Assert.Single(catalog.Descriptors, d => d.IsDefault).Id);
         Assert.True(client.TryStartTurn(thread, "hold", out error), error);
         var first = await engine.NextRequestAsync();
         Assert.Equal("chat", first.Model?.Model);
+        Assert.Equal("local/eyes", first.Vision?.Target);
         using var summarizer = first.CreateCompactionClient!();
         using var judge = first.CreateApprovalClient!();
         Assert.Equal("summary", summarizer.GetService<ChatClientMetadata>()?.DefaultModelId);
@@ -298,12 +305,14 @@ public class LocalAhpWebSocketTests
         Assert.True(client.SetThreadModel(thread, "local/original", out error), error);
         Assert.True(client.SetModelRoute("compaction", null, out error), error);
         Assert.True(client.SetModelRoute("approval", null, out error), error);
+        Assert.True(client.SetModelRoute("vision", null, out error), error);
         Assert.True(client.QueueTurn(thread, "next", out error), error);
         engine.Release();
         var next = await engine.NextRequestAsync();
         Assert.Equal("original", next.Model?.Model);
         Assert.Null(next.CreateCompactionClient);
         Assert.Null(next.CreateApprovalClient);
+        Assert.Null(next.Vision);
         Assert.True(client.SetModelRoute("main", null, out error), error);
         Assert.True(host.Client.TryGetModelCatalog(out catalog, out error), error);
         Assert.Equal(new ModelRoutes(), catalog.Routes);

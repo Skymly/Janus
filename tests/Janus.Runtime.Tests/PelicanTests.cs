@@ -301,4 +301,96 @@ public sealed class PelicanTests : IDisposable
         Assert.Contains("pwsh", await tools.RunScriptAsync("sh", "example"));
         Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
     }
+
+    [Fact]
+    public async Task SavedSyntheticPreviewRequiresPerFileConsentAndCannotOverwrite()
+    {
+        File.WriteAllText(Path.Combine(_root,"input.svg"), """<svg width="32" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="32" height="16"/></svg>""");
+        var image = ArtifactPreview.Render(_root, "input.svg");
+        using var tools = Tools(ApprovalPolicyKind.Bypass);
+        var path = Path.Combine(_root, "proof.png");
+        foreach (var allow in new[] { false, true })
+        {
+            var save = tools.SaveScreenshot("proof.png",image);
+            var ask = _events.OfType<ApprovalRequestedEvent>().Last();
+            Assert.True(ask.SingleUse);
+            Assert.False(File.Exists(path));
+            Assert.True(_gate.TryResolve(ask.ApprovalId, allow));
+            Assert.Equal(allow, await save);
+        }
+        Assert.False(await tools.SaveScreenshot("proof.png", image));
+        Assert.Equal(image.Png, await File.ReadAllBytesAsync(path));
+        Assert.Single(_events.OfType<FileChangeEvent>());
+        Assert.Equal(1, tools.DeliverableVersion);
+    }
+
+    private sealed class Vision(bool stall) : IChatClient
+    {
+        public int Calls;
+        public List<ChatMessage> Sent = [];
+        public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            Sent.AddRange(messages);
+            if (stall) await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new ChatResponse([new ChatMessage(ChatRole.Assistant, Sent.Last().Text.Contains("close") ? "FAIL" : "PASS")]);
+        }
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    [Theory]
+    [InlineData("off",0)]
+    [InlineData("deny",0)]
+    [InlineData("limit",0)]
+    [InlineData("timeout",1)]
+    [InlineData("allow",2)]
+    [InlineData("unavailable",0)]
+    public async Task PelicanIsolatedVisualConsent(string mode, int calls)
+    {
+        File.WriteAllText(Path.Combine(_root,"private.svg"), """<svg width="32" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="32" height="16"/></svg>""");
+        var client = new Vision(mode == "timeout");
+        var request = new TurnRequest("t","u",_root,"PRIVATE TASK",new CodingLiteMode(),ApprovalPolicy:ApprovalPolicyKind.Bypass)
+        {
+            Vision = mode == "off" ? null : new VisionRoute("fake/eyes",
+                () => mode == "unavailable" ? throw new IOException("secret") : client,
+                mode == "timeout" ? 50 : 5000, mode == "limit" ? 1 : 65536)
+        };
+        using var tools = new WorkspaceTools(request,_gate,e =>
+        {
+            _events.Add(e);
+            if (e is ApprovalRequestedEvent ask)
+            {
+                Assert.Contains("fake/eyes", ask.Summary);
+                Assert.False(_gate.TryResolve(ask.ApprovalId, ApprovalDecision.AcceptForSession));
+                Assert.True(_gate.TryResolve(ask.ApprovalId,mode != "deny"));
+            }
+            return Task.CompletedTask;
+        },default);
+        var result = await tools.ViewImageAsync("private.svg","frame","portrait-close-dark","check bounds");
+        if (mode == "allow")
+        {
+            Assert.Contains("FAIL",result);
+            Assert.Contains("PASS", await tools.ViewImageAsync("private.svg","frame","desktop-free-light","check bounds"));
+            Assert.Contains("portrait-close-dark",tools.Checks.Summary);
+            Assert.DoesNotContain("desktop-free-light",tools.Checks.Summary);
+        }
+        else
+        {
+            Assert.Contains("metadata only",result);
+            Assert.True(tools.Checks.Open);
+            Assert.Contains("portrait-close-dark",tools.Checks.Summary);
+        }
+        Assert.Equal(calls,client.Calls);
+        Assert.All(client.Sent, m =>
+        {
+            Assert.Single(m.Contents.OfType<DataContent>());
+            Assert.DoesNotContain("private",m.Text,StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.DoesNotContain("base64",string.Join(" ",_events));
+        Assert.DoesNotContain("secret",string.Join(" ",_events));
+    }
 }

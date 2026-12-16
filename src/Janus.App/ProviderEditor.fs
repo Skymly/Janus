@@ -352,6 +352,7 @@ let private editCapabilities (original: ModelCapabilityOverrides | null) context
             ThinkingLevels = (if not thinkingChanged then old.ThinkingLevels elif levels.Length = 0 then null else levels),
             DefaultThinkingLevel = defaultLevel,
             ThinkingWire = old.ThinkingWire,
+            ImageInput = old.ImageInput,
             RequiresReasoningReplay = old.RequiresReasoningReplay,
             DefaultContextWindowTokens = (if contextChanged then Option.toNullable contextTokens else old.DefaultContextWindowTokens),
             MaxOutputTokens = old.MaxOutputTokens,
@@ -388,6 +389,7 @@ let private mergeBlankCapabilities (existing: ProviderModel) (incoming: Provider
             MaxOutputTokens = (if prior.MaxOutputTokens.HasValue then prior.MaxOutputTokens else remote.MaxOutputTokens),
             ContextWindows = (if keepContext then prior.ContextWindows else remote.ContextWindows),
             FastSupported = prior.FastSupported,
+            ImageInput = prior.ImageInput,
             FastWire = prior.FastWire,
             FastModelId = prior.FastModelId,
             FastHint = prior.FastHint

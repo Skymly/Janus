@@ -18,6 +18,9 @@
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.0" />
     <PackageReference Include="ModelContextProtocol.Core" Version="2.4.1" />
     <PackageReference Include="OpenAI" Version="2.15.0" />
+    <PackageReference Include="Svg.Skia" Version="3.4.0" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
   </ItemGroup>
 

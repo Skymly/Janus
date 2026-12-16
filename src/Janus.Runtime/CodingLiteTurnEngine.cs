@@ -120,6 +120,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 AIFunctionFactory.Create(ctx.ListDirAsync, "ListDir", "List workspace directory."),
                 AIFunctionFactory.Create(ctx.GlobAsync, "Glob", "Find files by glob (*, **, ?)."),
                 AIFunctionFactory.Create(ctx.GrepAsync, "Grep", "Search text or regex."),
+                AIFunctionFactory.Create(ctx.GetImageInfoAsync, "GetImageInfo", "Image metadata only."),
+                AIFunctionFactory.Create(ctx.ViewImageAsync, "ViewImage", "Local preview. For optional independent visual inspection specify visualCheck, scope (viewport-camera-theme) and purpose. Requires per-image consent."),
+                AIFunctionFactory.Create(ctx.ValidateSvgAsync, "ValidateSvg", "Validate static SVG and references."),
+                AIFunctionFactory.Create(ctx.RenderSvgAsync, "RenderSvg", "Render static SVG offline."),
+                AIFunctionFactory.Create(ctx.PreviewArtifactAsync, "PreviewArtifact", "Preview workspace artifact.")
             };
             if (workMode is null || workMode.AllowWriteFile)
             {
@@ -139,6 +144,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
                 tools.Add(AIFunctionFactory.Create(ctx.RunScriptAsync, "RunScript", ctx.EnvironmentInfo.ScriptHelp));
                 tools.Add(AIFunctionFactory.Create(ctx.RunProcessAsync, "RunProcess", "Launch with argv, no shell. Checks as RunCommand."));
+                tools.Add(AIFunctionFactory.Create(ctx.BrowserScreenshotAsync, "BrowserScreenshot", "Loopback page, no credentials/query/fragment. Optional new PNG saveAs."));
                 tools.Add(AIFunctionFactory.Create(ctx.StartBackgroundCommandAsync, "StartBackgroundCommand", "Start background command. Returns jobId."));
                 tools.Add(AIFunctionFactory.Create(ctx.ReadBackgroundCommandAsync, "ReadBackgroundCommand", "Read job output and status."));
                 tools.Add(AIFunctionFactory.Create(ctx.StopBackgroundCommandAsync, "StopBackgroundCommand", "Stop job and descendants."));
@@ -242,6 +248,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 chatOptions.AdditionalProperties["service_tier"] = "priority";
             }
 
+            ctx.ImageInput = capabilities?.ImageInput == true;
             var agentSegmentIndex = 0;
             var anyAgentEmitted = false;
             var reasoningSegmentIndex = 0;
@@ -401,7 +408,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             }
 
                             agentSeen = true;
-                            if (!ctx.Checks.Open) stream.Append(update.Text, thought: false);
+                            if (!ctx.Checks.Open && !ctx.HasUnseenViews) stream.Append(update.Text, thought: false);
                         }
 
                         response = updates.ToChatResponse();
@@ -525,12 +532,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         anyAgentEmitted = true;
                     }
 
-                    if (!anyAgentEmitted)
+                    if (!anyAgentEmitted && ctx.LocalPreviewNotice == null)
                     {
                         await writer.WriteAsync(
                             new AgentMessageEvent(request.ThreadId, request.TurnId, request.TurnId + ":agent", "Turn finished."),
                             cancellationToken).ConfigureAwait(false);
                     }
+
+                    if (ctx.LocalPreviewNotice is { } notice)
+                        await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId,
+                            request.TurnId + ":preview-limit", notice), cancellationToken);
 
                     await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     await writer.WriteAsync(new TurnCompletedEvent(request.ThreadId, request.TurnId), cancellationToken).ConfigureAwait(false);
@@ -576,6 +587,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
                 }
 
+                ctx.AppendImages(messages);
                 if (await ctx.RemindPlanAsync())
                     messages.Add(new ChatMessage(ChatRole.User,
                         "[Plan Check] The board has not changed for ten steps. Update only supported progress; batch updates are fine."));

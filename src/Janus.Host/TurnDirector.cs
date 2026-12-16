@@ -215,6 +215,9 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
+            Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&
+                vision.Contains('/') && ChatClientFactory.ResolveCapabilities(resolution, vision)?.ImageInput == true
+                ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, threadId)!) : null,
             InitialTaskTitle = recovery?.Title,
             InitialChecks = recovery == null ? null : TurnRecovery.Checks(thread),
             InitialTasks = recovery?.Tasks,

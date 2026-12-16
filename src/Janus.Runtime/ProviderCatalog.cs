@@ -9,7 +9,7 @@ namespace Janus.Runtime;
 
 public sealed record ProviderModel(string Id, string? Name, ModelCapabilityOverrides? Capabilities = null);
 
-public sealed record ModelRoutes(string? Main = null, string? Compaction = null, string? Approval = null);
+public sealed record ModelRoutes(string? Main = null, string? Compaction = null, string? Approval = null, string? Vision = null);
 
 public sealed record PilotModelCatalog(string? DefaultModel, IReadOnlyDictionary<string, ProviderModel> Models)
 {
@@ -113,7 +113,7 @@ public sealed record ProviderCatalog(
         var routes = root["modelRoutes"] as JsonObject;
         return new ProviderCatalog(model, active, providers)
         {
-            ModelRoutes = new(Text(routes?["main"]), Text(routes?["compaction"]), Text(routes?["approval"])),
+            ModelRoutes = new(Text(routes?["main"]), Text(routes?["compaction"]), Text(routes?["approval"]), Text(routes?["vision"])),
             PilotThinkingDefaults = ReadPilotThinkingDefaults(root["pilotThinkingDefaults"]),
             PilotCatalogs = ReadPilotCatalogs(root["pilotModels"])
         };
@@ -121,7 +121,7 @@ public sealed record ProviderCatalog(
 
     public static void SetModelRoute(string role, string? modelId, string path)
     {
-        if (role is not ("main" or "compaction" or "approval"))
+        if (role is not ("main" or "compaction" or "approval" or "vision"))
         {
             throw new ArgumentException("Unknown model role.", nameof(role));
         }
@@ -767,6 +767,7 @@ public sealed record ProviderCatalog(
     {
         var prior = original ?? new ModelCapabilityOverrides();
         var next = capabilities ?? new ModelCapabilityOverrides();
+        Update(entry, "imageInput", JsonValue.Create(next.ImageInput), JsonValue.Create(prior.ImageInput));
         Update(entry, "thinkingLevels", JsonSerializer.SerializeToNode(next.ThinkingLevels), JsonSerializer.SerializeToNode(prior.ThinkingLevels),
             "reasoningLevels", "reasoning_levels");
         Update(entry, "defaultThinkingLevel", next.DefaultThinkingLevel, prior.DefaultThinkingLevel, "defaultReasoningLevel");
@@ -1217,6 +1218,7 @@ public sealed record ProviderCatalog(
         var defaultThinkingLevel = Text(model["defaultThinkingLevel"] ?? model["defaultReasoningLevel"]);
         var thinkingWire = ReadEnum<ThinkingWireKind>(model["thinkingWire"]);
         var requiresReasoningReplay = ReadBool(model["requiresReasoningReplay"]);
+        var imageInput = ReadBool(model["imageInput"]);
         var maxOutputTokens = PositiveInt(model["maxOutputTokens"] ?? model["max_output_tokens"] ?? limit?["output"]);
         var defaultContextWindow = PositiveInt(model["defaultContextWindow"] ?? model["default_context_window"] ?? limit?["context"]);
         var contextWindows = ReadContextWindows(
@@ -1257,7 +1259,7 @@ public sealed record ProviderCatalog(
             fastWire = ReadEnum<FastWireKind>(fastObj["wire"]) ?? fastWire;
         }
 
-        if (thinkingLevels is null
+        if (thinkingLevels is null && imageInput is null
             && defaultThinkingLevel is null
             && thinkingWire is null
             && requiresReasoningReplay is null
@@ -1273,6 +1275,7 @@ public sealed record ProviderCatalog(
         }
 
         return new ModelCapabilityOverrides(
+            ImageInput: imageInput,
             ThinkingLevels: thinkingLevels,
             DefaultThinkingLevel: defaultThinkingLevel,
             ThinkingWire: thinkingWire,

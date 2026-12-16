@@ -46,6 +46,11 @@ internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
         {
             return false;
         }
+        if (role == "vision" && modelId != null && (!modelId.Contains('/') || ChatClientFactory.ResolveCapabilities(resolution, modelId)?.ImageInput != true))
+        {
+            error = "此模型未启用图像输入。";
+            return false;
+        }
         try
         {
             ProviderCatalog.SetModelRoute(role, modelId, path);

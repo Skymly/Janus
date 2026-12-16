@@ -182,7 +182,7 @@ public sealed partial class WorkspaceTools
 
     private string? HookPath(FunctionCallContent call)
     {
-        if (call.Name is not ("ReadFile" or "WriteFile" or "EditFile" or "LoadPathRules") ||
+        if (call.Name is not ("ReadFile" or "WriteFile" or "EditFile" or "LoadPathRules" or "ValidateSvg" or "RenderSvg" or "GetImageInfo" or "ViewImage" or "PreviewArtifact") ||
             call.Arguments?.TryGetValue("path", out var value) != true) return null;
         var path = value switch { string text => text, JsonElement { ValueKind: JsonValueKind.String } json => json.GetString(), _ => null };
         if (path is null) return null;

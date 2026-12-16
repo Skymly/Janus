@@ -13,6 +13,54 @@ public sealed class ArtifactTurnTests : IDisposable
     public void Dispose() => _workspace.Delete(true);
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImageToolsOnlySendPixelsWhenExplicitlySupported(bool vision)
+    {
+        File.WriteAllText(FileName("safe.svg"), """<svg width="64" height="32" xmlns="http://www.w3.org/2000/svg"><rect fill="green" width="64" height="32"/></svg>""");
+        var model = new Model(i => i == 1 ? [new FunctionCallContent("v", "ViewImage",
+            new Dictionary<string, object?> { ["path"] = "safe.svg" })] : [new TextContent("已看图")]);
+        var caps = ModelCapabilityRegistry.Resolve("test", "local", new ModelCapabilityOverrides(ImageInput: vision));
+        var events = await Run(model, Request with { ModelCapabilities = caps });
+        var sent = model.Calls[1].SelectMany(m => m.Contents).ToArray();
+        Assert.Equal(vision, events.OfType<ApprovalRequestedEvent>().Any());
+        Assert.Equal(vision, sent.OfType<DataContent>().Any());
+        Assert.Equal(!vision, events.OfType<AgentMessageEvent>().Any(e => e.Text.Contains("视觉效果尚未核实")));
+        if (!vision) Assert.DoesNotContain(events.OfType<AgentMessageEvent>(), e => e.Text.Contains("已看图"));
+        Assert.Contains("64", sent.OfType<FunctionResultContent>().Single().Result!.ToString());
+        Assert.Contains(events.OfType<ToolCallEvent>(), e => e.Name == "ViewImage" && e.Status == CommandExecutionStatus.Completed);
+        Assert.DoesNotContain("base64", string.Join(" ", events));
+    }
+
+    [Fact]
+    public async Task PelicanMainPixelsRequireExplicitConsentEvenInFullAccess()
+    {
+        File.WriteAllText(FileName("local.svg"),"""<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>""");
+        var gate = new ApprovalGate();
+        using var tools = new WorkspaceTools(Request, gate, e =>
+        {
+            if (e is ApprovalRequestedEvent ask) gate.TryResolve(ask.ApprovalId, false);
+            return Task.CompletedTask;
+        }, default) { ImageInput = true };
+        Assert.Contains("metadata only", await tools.ViewImageAsync("local.svg"));
+        var messages = new List<ChatMessage>();
+        tools.AppendImages(messages);
+        Assert.Empty(messages);
+    }
+
+    [Theory]
+    [InlineData("<script>alert(1)</script>")]
+    [InlineData("<image href='http://example.invalid/'/>")]
+    [InlineData("<use href='#missing'/>")]
+    [InlineData("<g id='loop'><use href='#loop'/></g>")]
+    [InlineData("<rect fill='url(file:///out)'/>")]
+    public void StaticRendererRefusesActiveOrBrokenSvg(string payload)
+    {
+        File.WriteAllText(FileName("unsafe.svg"), $"<svg width='10' height='10' xmlns='http://www.w3.org/2000/svg'>{payload}</svg>");
+        Assert.Throws<InvalidDataException>(() => ArtifactPreview.Render(_workspace.FullName, "unsafe.svg"));
+    }
+
+    [Theory]
     [InlineData(8)]
     [InlineData(0)]
     public async Task PelicanTwelveChecksEightScratchWrites(int threshold)

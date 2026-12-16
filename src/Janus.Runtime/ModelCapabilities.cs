@@ -31,6 +31,7 @@ public sealed record ModelCapabilities(
     string? FastHint)
 {
     public bool SupportsThinkingReplay => ThinkingWire == ThinkingWireKind.DeepSeekThinking && ThinkingLevels.Length > 0;
+    public bool ImageInput { get; init; }
 }
 
 public sealed record ModelCapabilityOverrides(
@@ -44,7 +45,8 @@ public sealed record ModelCapabilityOverrides(
     bool? FastSupported = null,
     FastWireKind? FastWire = null,
     string? FastModelId = null,
-    string? FastHint = null);
+    string? FastHint = null,
+    bool? ImageInput = null);
 
 public sealed record ModelDescriptor(
     string Id,
@@ -129,7 +131,7 @@ public static class ModelCapabilityRegistry
         {
             baseline = baseline with { ThinkingLevels = ["none", "low", "high", "max"], DefaultThinkingLevel = "none" };
         }
-        return ApplyOverrides(baseline, overrides);
+        return ApplyOverrides(baseline, overrides) with { ImageInput = overrides?.ImageInput == true };
     }
 
     internal static bool IsReplayRoute(string? providerId, string model, string? baseUrl)
