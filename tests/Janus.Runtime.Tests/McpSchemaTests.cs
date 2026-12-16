@@ -172,13 +172,15 @@ public class McpSchemaTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UnparseableMcpArgumentsReturnFixedErrorWithoutEndingTurn(bool marshalFailure)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task UnparseableMcpArgumentsReturnFixedErrorWithoutEndingTurn(bool marshalFailure, bool budgeted)
     {
         await using var client = StartFixture();
         var chat = new MalformedArgumentsChatClient(marshalFailure);
-        var engine = new CodingLiteTurnEngine(chat, new CodingLiteMode(), [client]);
+        var engine = new CodingLiteTurnEngine(chat, new CodingLiteMode(), [client],
+            harness: budgeted ? new HarnessRuntimeSettings(10, 32000, 1000) : null);
         var request = new TurnRequest("t", "turn", Path.GetTempPath(), "inspect", new CodingLiteMode());
         var events = new List<RuntimeEvent>();
         await foreach (var ev in engine.RunAsync(request, new ApprovalGate(), new SteerMailbox(), CancellationToken.None)) events.Add(ev);

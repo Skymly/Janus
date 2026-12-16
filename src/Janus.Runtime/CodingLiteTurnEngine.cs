@@ -115,16 +115,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 : null;
             var tools = new List<AITool>
             {
-                AIFunctionFactory.Create(ctx.ReadFileAsync, "ReadFile", "Read a workspace file (optionally with 1-based inclusive startLine/endLine) and load any matching path Rules."),
-                AIFunctionFactory.Create(ctx.ListDirAsync, "ListDir", "List files and subdirectories inside a workspace directory."),
-                AIFunctionFactory.Create(ctx.GlobAsync, "Glob", "Find workspace files matching a glob pattern (*, **, ?)."),
-                AIFunctionFactory.Create(ctx.GrepAsync, "Grep", "Search workspace text files for a substring or regular expression.")
+                AIFunctionFactory.Create(ctx.ReadFileAsync, "ReadFile", "Text and Rules. Use 1-based inclusive lines or 0-based UTF-16 startChar. Binary returns metadata."),
+                AIFunctionFactory.Create(ctx.ListDirAsync, "ListDir", "List workspace directory."),
+                AIFunctionFactory.Create(ctx.GlobAsync, "Glob", "Find files by glob (*, **, ?)."),
+                AIFunctionFactory.Create(ctx.GrepAsync, "Grep", "Search text or regex."),
             };
             if (workMode is null || workMode.AllowWriteFile)
             {
-                tools.Add(AIFunctionFactory.Create(ctx.WriteFileAsync, "WriteFile", "Create or overwrite a workspace file with full contents."));
-                tools.Add(AIFunctionFactory.Create(ctx.EditFileAsync, "EditFile", "Edit an existing workspace file by replacing exact oldText with newText."));
-                tools.Add(AIFunctionFactory.Create(ctx.MultiEditFileAsync, "MultiEditFile", "Apply multiple sequential exact-text edits to a single existing workspace file atomically in one call."));
+                tools.Add(AIFunctionFactory.Create(ctx.WriteFileAsync, "WriteFile", "Create or replace workspace file."));
+                tools.Add(AIFunctionFactory.Create(ctx.EditFileAsync, "EditFile", "Replace exact oldText."));
+                tools.Add(AIFunctionFactory.Create(ctx.MultiEditFileAsync, "MultiEditFile", "Atomic sequential replacements in one file."));
             }
 
             if (workMode is null || workMode.AllowRunCommand)
@@ -521,15 +521,31 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     break;
                 }
 
+                // Keep a pure tool batch atomic in small windows. Dialogue-bearing responses still go
+                // through normal compaction so BeforeCompact observes discarded assistant dialogue.
+                var callCount = response.Messages.Sum(m => m.Contents.OfType<FunctionCallContent>().Count());
+                var limits = _tools;
+                if (inputBudget > 0 && response.Messages.All(m => string.IsNullOrEmpty(m.Text)))
+                {
+                    var room = inputBudget - fixedTokens - LoopCompaction.EstimateMessages([turnPrompt, .. response.Messages])
+                        - callCount * 8L - 96;
+                    if (room > 0 && room * 4 < limits.BatchBytes) limits = limits with { BatchBytes = (int)(room * 4) };
+                }
+                var budget = new ToolResultBudget(limits, callCount);
                 foreach (var message in response.Messages)
                 {
                     messages.Add(message);
                     if (dialogue is not null && message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(message.Text)) dialogue.Add(message);
                     var calls = message.Contents.OfType<FunctionCallContent>().ToArray();
                     if (calls.Length == 0) continue;
-                    var results = await InvokeToolBatchAsync(ctx, functions, calls, cancellationToken).ConfigureAwait(false);
+                    var timings = new long[calls.Length];
+                    var results = await InvokeToolBatchAsync(ctx, functions, calls, timings, cancellationToken).ConfigureAwait(false);
                     for (var idx = 0; idx < calls.Length; idx++)
                     {
+                        var projected = budget.Take(calls[idx], results[idx]);
+                        results[idx] = projected.Value;
+                        if (projected.Trace)
+                            await writer.WriteAsync(projected.Event(request, calls[idx], timings[idx]), cancellationToken).ConfigureAwait(false);
                         messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent(calls[idx].CallId, results[idx])]));
                     }
 
@@ -635,16 +651,23 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         WorkspaceTools ctx,
         IReadOnlyDictionary<string, AIFunction> functions,
         FunctionCallContent[] calls,
+        long[] timings,
         CancellationToken cancellationToken)
     {
         var results = new object?[calls.Length];
+        async Task Invoke(int slot)
+        {
+            var started = Stopwatch.GetTimestamp();
+            results[slot] = await ctx.InvokeToolAsync(functions, calls[slot]).ConfigureAwait(false);
+            timings[slot] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
         var cursor = 0;
         while (cursor < calls.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!CanRunConcurrently(ctx, calls[cursor]))
             {
-                results[cursor] = await ctx.InvokeToolAsync(functions, calls[cursor]).ConfigureAwait(false);
+                await Invoke(cursor).ConfigureAwait(false);
                 cursor++;
                 continue;
             }
@@ -658,7 +681,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var batchCount = cursor - batchStart;
             if (batchCount == 1)
             {
-                results[batchStart] = await ctx.InvokeToolAsync(functions, calls[batchStart]).ConfigureAwait(false);
+                await Invoke(batchStart).ConfigureAwait(false);
                 continue;
             }
 
@@ -667,13 +690,12 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             for (var i = 0; i < batchCount; i++)
             {
                 var slot = batchStart + i;
-                var call = calls[slot];
                 tasks[i] = Task.Run(async () =>
                 {
                     await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        results[slot] = await ctx.InvokeToolAsync(functions, call).ConfigureAwait(false);
+                        await Invoke(slot).ConfigureAwait(false);
                     }
                     finally
                     {

@@ -99,10 +99,11 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         return null;
     }
 
-    private static bool LooksLikeFailure(string text)
+    internal static bool LooksLikeFailure(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
-        return text.StartsWith("Error calling ", StringComparison.Ordinal)
+        return (text.StartsWith("{\"exitCode\":", StringComparison.Ordinal) && (!text.StartsWith("{\"exitCode\":0,", StringComparison.Ordinal) || text.Contains("\"assertionPassed\":false", StringComparison.Ordinal)))
+            || text.StartsWith("Error calling ", StringComparison.Ordinal)
             || text.StartsWith("Edit failed:", StringComparison.Ordinal)
             || text.StartsWith("Invalid ", StringComparison.Ordinal)
             || text.StartsWith("Command timed out", StringComparison.Ordinal)

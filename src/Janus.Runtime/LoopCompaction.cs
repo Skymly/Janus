@@ -285,6 +285,7 @@ internal static class LoopCompaction
             bytes += content switch
             {
                 TextContent text => Bytes(text.Text),
+                DataContent data => data.Data.Length,
                 TextReasoningContent reasoning => Bytes(reasoning.Text) + Bytes(reasoning.ProtectedData),
                 FunctionCallContent call => Bytes(call.CallId) + Bytes(call.Name) + JsonBytes(call.Arguments),
                 FunctionResultContent result => Bytes(result.CallId) + JsonBytes(result.Result),
@@ -297,11 +298,22 @@ internal static class LoopCompaction
 
     private static long Bytes(string? text) => text is null ? 0 : Encoding.UTF8.GetByteCount(text);
 
-    private static long JsonBytes(object? value) => value switch
+    private static long JsonBytes(object? value)
     {
-        null => 0,
-        string text => Bytes(text),
-        JsonElement element => Bytes(element.GetRawText()),
-        _ => JsonSerializer.SerializeToUtf8Bytes(value).LongLength
-    };
+        try
+        {
+            return value switch
+            {
+                null => 0,
+                string text => Bytes(text),
+                JsonElement element => Bytes(element.GetRawText()),
+                _ => JsonSerializer.SerializeToUtf8Bytes(value).LongLength
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            // Malformed arguments are reported by tool validation. Estimation must not terminate the Turn.
+            return 256;
+        }
+    }
 }

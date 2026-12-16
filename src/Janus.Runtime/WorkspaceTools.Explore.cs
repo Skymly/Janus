@@ -9,7 +9,7 @@ public sealed partial class WorkspaceTools
     private const int DefaultListMaxDepth = 2;
     private const int DefaultMaxEntries = 200;
     private const int DefaultMaxMatches = 100;
-    private const long MaxGrepFileBytes = 1024 * 1024;
+    private const int MaxGrepFileBytes = 1024 * 1024;
     private const int MaxGrepOutputChars = 64 * 1024;
 
     private static readonly HashSet<string> DefaultIgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
@@ -22,91 +22,25 @@ public sealed partial class WorkspaceTools
         ".idea"
     };
 
-    public string ReadFile(string path, int? startLine, int? endLine)
+    public string ReadFile(string path, int? startLine, int? endLine) => ReadText(path, startLine, endLine, 0);
+
+    private string ReadText(string path, int? startLine, int? endLine, int startChar)
     {
-        if (startLine is null && endLine is null)
-        {
-            return ReadFile(path);
-        }
-
         var full = WorkspacePath.Resolve(_request.Workspace, path);
-        if (Directory.Exists(full))
-        {
-            _toolOutcome = ToolOutcome.Skipped;
-            return "(is a directory: " + path + ")";
-        }
-
         if (!File.Exists(full))
         {
             _toolOutcome = ToolOutcome.Skipped;
-            return "(missing file: " + path + ")";
+            return Directory.Exists(full) ? "(is a directory: " + path + ")" : "(missing file: " + path + ")";
         }
-
-        var start = Math.Max(1, startLine ?? 1);
-        var requestedEnd = endLine.HasValue ? Math.Max(start, endLine.Value) : int.MaxValue;
-        var limit = _limits.ReadFileChars;
-        var sb = new StringBuilder();
-        var totalLines = 0;
-        var shownStart = 0;
-        var shownEnd = 0;
-        var truncated = false;
-
-        using var reader = new StreamReader(full);
-        string? line;
-        while ((line = reader.ReadLine()) is not null)
-        {
-            totalLines++;
-            if (totalLines < start || totalLines > requestedEnd)
-            {
-                continue;
-            }
-
-            if (truncated)
-            {
-                continue;
-            }
-
-            var formatted = $"{totalLines}|{line}";
-            if (sb.Length + formatted.Length + 1 > limit)
-            {
-                truncated = true;
-                continue;
-            }
-
-            if (shownStart == 0) shownStart = totalLines;
-            shownEnd = totalLines;
-            sb.Append(formatted).Append('\n');
-        }
-
-        if (totalLines == 0)
-        {
-            return "(empty file: " + path + ")";
-        }
-
-        if (start > totalLines)
-        {
-            return $"(startLine {start} exceeds file length of {totalLines} lines)";
-        }
-
-        if (truncated)
-        {
-            sb.Append($"(showing lines {shownStart}-{shownEnd} of {totalLines}; truncated at {limit} characters)");
-        }
-        else
-        {
-            sb.Append($"(showing lines {shownStart}-{shownEnd} of {totalLines})");
-        }
-
-        return sb.ToString();
+        var slice = WorkspaceText.Read(full, _limits.ReadFileChars, startLine, endLine, Math.Max(0, startChar), _cancellationToken);
+        if (slice.Binary) _toolOutcome = ToolOutcome.Skipped;
+        return slice.Text;
     }
 
-    [Description("Read a workspace file and load any matching path Rules. Optionally provide 1-based inclusive startLine and endLine to read a line range with line numbers.")]
-    public async Task<string> ReadFileAsync(string path, int? startLine = null, int? endLine = null)
+    public async Task<string> ReadFileAsync(string path, int? startLine = null, int? endLine = null, int startChar = 0)
     {
         var rules = await ApplyPathRulesAsync(path).ConfigureAwait(false);
-        var content = startLine is null && endLine is null
-            ? ReadFile(path)
-            : ReadFile(path, startLine, endLine);
+        var content = ReadText(path, startLine, endLine, startChar);
         return rules.Added ? "Applicable path Rules (guidance only):\n" + rules.Text + "\n\nFile content:\n" + content : content;
     }
 
@@ -341,14 +275,11 @@ public sealed partial class WorkspaceTools
                 continue;
             }
 
-            if (LooksBinary(file))
-            {
-                continue;
-            }
-
             try
             {
-                using var reader = new StreamReader(file);
+                var slice = WorkspaceText.Read(file, MaxGrepFileBytes, token: _cancellationToken);
+                if (slice.Binary) continue;
+                using var reader = new StringReader(slice.Text);
                 var lineNo = 0;
                 string? line;
                 while ((line = reader.ReadLine()) is not null)
@@ -464,29 +395,6 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             return false;
-        }
-    }
-
-    private static bool LooksBinary(string path)
-    {
-        try
-        {
-            using var stream = File.OpenRead(path);
-            Span<byte> buffer = stackalloc byte[512];
-            var read = stream.Read(buffer);
-            for (var i = 0; i < read; i++)
-            {
-                if (buffer[i] == 0)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return true;
         }
     }
 

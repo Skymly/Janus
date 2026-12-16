@@ -121,33 +121,7 @@ public sealed partial class WorkspaceTools
         return "Plan updated.";
     }
 
-    public string ReadFile(string path)
-    {
-        var full = WorkspacePath.Resolve(_request.Workspace, path);
-        if (Directory.Exists(full))
-        {
-            _toolOutcome = ToolOutcome.Skipped;
-            return "(is a directory: " + path + ")";
-        }
-
-        if (!File.Exists(full))
-        {
-            _toolOutcome = ToolOutcome.Skipped;
-            return "(missing file: " + path + ")";
-        }
-
-        var limit = _limits.ReadFileChars;
-        using var reader = new StreamReader(full);
-        var buffer = new char[limit];
-        var read = reader.Read(buffer, 0, limit);
-        var text = new string(buffer, 0, read);
-        if (!reader.EndOfStream)
-        {
-            return text + "\n(truncated: exceeded " + limit + " characters)";
-        }
-
-        return text;
-    }
+    public string ReadFile(string path) => ReadText(path, null, null, 0);
 
     public async Task<string> WriteFileAsync(string path, string contents)
     {
