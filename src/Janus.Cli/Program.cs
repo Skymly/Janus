@@ -8,6 +8,20 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         var command = args.Length > 0 ? args[0] : "";
+        if (command == "compact-rollout" && args.Length == 3)
+        {
+            try
+            {
+                Host.RolloutArchive.Export(args[1], args[2]);
+                Console.WriteLine("Verified compact copy created. The original was retained.");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Rollout export failed ({ex.GetType().Name}). Check paths, permissions and input integrity.");
+                return 1;
+            }
+        }
         var fake = args.Contains("--fake", StringComparer.OrdinalIgnoreCase)
             || Environment.GetEnvironmentVariable("JANUS_FAKE") == "1";
         if (string.Equals(command, "host", StringComparison.OrdinalIgnoreCase))
@@ -43,6 +57,7 @@ public static class Program
         {
             await Console.Error.WriteLineAsync("Usage: janus host [--fake]");
             await Console.Error.WriteLineAsync("       janus acp [--fake]");
+            await Console.Error.WriteLineAsync("       janus compact-rollout <source.jsonl> <new-copy.jsonl>");
             return 1;
         }
 

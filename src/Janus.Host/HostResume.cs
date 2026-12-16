@@ -10,11 +10,17 @@ internal static class HostResume
     public static Session Replay(IEnumerable<AhpAction> actions) =>
         Reducer.replay(ListModule.OfSeq(actions));
 
-    public static Session ReplayStamped(IEnumerable<(AhpAction Action, long? TimestampUtc)> entries) =>
-        Reducer.replayStamped(ListModule.OfSeq(
-            entries.Select(entry => Tuple.Create<AhpAction, FSharpOption<long>?>(
-                entry.Action,
-                entry.TimestampUtc is { } ts ? FSharpOption<long>.Some(ts) : FSharpOption<long>.None))));
+    public static Session ReplayStamped(IEnumerable<(AhpAction Action, long? TimestampUtc)> entries, Action<AhpAction>? observe = null)
+    {
+        var session = Reducer.replay(ListModule.Empty<AhpAction>());
+        foreach (var (action, timestamp) in entries)
+        {
+            observe?.Invoke(action);
+            if (action is not AhpAction.ThreadMcpTrustChanged)
+                session = Reducer.applyAt(timestamp is { } ts ? FSharpOption<long>.Some(ts) : null, session, action);
+        }
+        return session;
+    }
 
     public static IReadOnlyList<AhpAction> AbortLeftovers(Session session)
     {

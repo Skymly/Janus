@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Janus.Runtime.Tests" />
+    <InternalsVisibleTo Include="Janus.Host.Tests" />
     <InternalsVisibleTo Include="Janus.App" />
     <InternalsVisibleTo Include="Janus.Host" />
     <InternalsVisibleTo Include="Janus.Protocols.Acp" />

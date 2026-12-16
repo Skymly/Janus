@@ -58,20 +58,17 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         _plugins = new PluginCatalog(_dataDirectory);
         _scopedMcp = new ScopedMcpRegistry(_dataDirectory, _mcpDefinitions, startMcp, _plugins);
         _hooks = new HookRegistry(_dataDirectory, _plugins);
-        var entries = _rollout.ReadAllStamped();
-        foreach (var entry in entries)
+        _session = HostResume.ReplayStamped(_rollout.ReadAllStamped(), action =>
         {
-            if (entry.Action is AhpAction.ThreadMcpAttached attached)
+            if (action is AhpAction.ThreadMcpAttached attached)
             {
                 _mcpDefinitions.RememberLegacy(attached.name, attached.command, attached.arguments);
             }
-            else if (entry.Action is AhpAction.ThreadMcpRegistered registered)
+            else if (action is AhpAction.ThreadMcpRegistered registered)
             {
                 _mcpDefinitions.RememberProtected(registered.definitionId);
             }
-        }
-
-        _session = HostResume.ReplayStamped(entries.Where(entry => entry.Action is not AhpAction.ThreadMcpTrustChanged));
+        });
         foreach (var thread in _session.Threads)
         {
             foreach (var binding in thread.McpBindings)
@@ -1288,6 +1285,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
         await FinishMcpCleanupAsync(doomed).ConfigureAwait(false);
         await _turns.DisposeAsync().ConfigureAwait(false);
+        _rollout.Dispose();
         await _scopedMcp.DisposeAsync().ConfigureAwait(false);
         _subscribers.Clear();
         _gate.Dispose();
