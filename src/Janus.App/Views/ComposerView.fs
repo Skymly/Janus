@@ -41,6 +41,18 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
         match Inspector.changesetStrip files dismissed with
         | None -> []
         | Some strip ->
+            let present =
+                match model.Workbench.Review with
+                | Some(id, rev, r) when id = thread.Id && rev = model.Revision && r.ExistingRecorded.HasValue ->
+                    Some r.ExistingRecorded.Value
+                | _ ->
+                    model.Workbench.ExistingFiles
+                    |> Option.bind (fun (key,count) -> if Some key = WorkbenchActions.fileCheck thread then count else None)
+            let sameRoot = thread.Turns |> List.forall (fun t -> isNull t.PreviousWorkspaceOrNull || t.PreviousWorkspaceOrNull = thread.Workspace)
+            let current =
+                match present with
+                | Some n when sameRoot && thread.ActiveTurn.IsNone -> sprintf "现存 %d 个" n
+                | _ -> "现存未知"
             [ Border.create [
                   Border.horizontalAlignment HorizontalAlignment.Stretch
                   Border.maxWidth 760.
@@ -83,7 +95,7 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
                                   StackPanel.children [
                                       Icons.viewSemanticSized 13. Icons.file (p.Muted :> IBrush)
                                       TextBlock.create [
-                                          TextBlock.text (sprintf "历史 %d 个路径 · 补丁合计" strip.FileCount)
+                                          TextBlock.text (sprintf "历史 %d 个路径 · %s · 补丁合计" strip.FileCount current)
                                           TextBlock.foreground p.TextSecondary
                                           TextBlock.fontSize Theme.typeScaleCaption.Size
                                           TextBlock.verticalAlignment VerticalAlignment.Center

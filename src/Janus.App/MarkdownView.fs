@@ -169,6 +169,22 @@ let safeLink (url: string) =
     | true, NonNull uri when (uri.Scheme = "http" || uri.Scheme = "https") && uri.Host <> "" -> Some uri
     | _ -> None
 
+/// This is only lexical validation. File access must still resolve symlinks under the owning workspace.
+let validWorkspacePath (path: string) =
+    not (String.IsNullOrWhiteSpace path) && path.Length <= 2048
+    && path.IndexOfAny([| ':'; '?'; '#'; '*'; '"'; '<'; '>'; '|'; '\\' |]) = -1
+    && not (path |> Seq.exists Char.IsControl)
+    && path.Split('/') |> Array.forall (fun part ->
+        part <> "" && part <> "." && part <> ".." && not (part.EndsWith "." || part.EndsWith " ")
+        && not (OperatingSystem.IsWindows() && System.Text.RegularExpressions.Regex.IsMatch(part, @"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)")))
+
+let tryWorkspaceLink (url: string) =
+    if String.IsNullOrWhiteSpace url || url.Length > 4096 then None
+    else
+        let path = (Uri.UnescapeDataString url).Replace('\\','/')
+        let relative = if path.StartsWith("./",StringComparison.Ordinal) then path.Substring 2 else path
+        if validWorkspacePath relative then Some relative else None
+
 let parseBlocks (markdown: string) : Block list =
     if String.IsNullOrWhiteSpace markdown then
         []
@@ -254,7 +270,7 @@ let parseBlocks (markdown: string) : Block list =
         flushPara ()
         List.ofSeq blocks
 
-let private renderInline (p: Theme.Palette) (baseSize: float) (span: InlineSpan) : IView =
+let private renderInline (onFile: (string -> unit) option) (p: Theme.Palette) (baseSize: float) (span: InlineSpan) : IView =
     match span with
     | Text t ->
         Run.create [
@@ -286,10 +302,25 @@ let private renderInline (p: Theme.Palette) (baseSize: float) (span: InlineSpan)
         |> iview
     | Link(label, url) ->
         match safeLink url with
-        | None -> Run.create [ Run.text label ] |> iview
+        | None ->
+            match onFile, tryWorkspaceLink url with
+            | Some navigate, Some path ->
+                InlineUIContainer.create [
+                    Inline.baselineAlignment BaselineAlignment.TextBottom
+                    InlineUIContainer.child (HyperlinkButton.create [
+                        HyperlinkButton.content label
+                        HyperlinkButton.fontSize baseSize
+                        HyperlinkButton.padding 0.
+                        HyperlinkButton.minHeight 0.
+                        HyperlinkButton.foreground p.Info
+                        Control.tip ("在工作区打开 " + path)
+                        HyperlinkButton.onClick (fun _ -> navigate path)
+                    ])
+                ] |> iview
+            | _ -> Run.create [ Run.text label ] |> iview
         | Some uri ->
             InlineUIContainer.create [
-                Inline.baselineAlignment BaselineAlignment.Center
+                Inline.baselineAlignment BaselineAlignment.TextBottom
                 InlineUIContainer.child (HyperlinkButton.create [
                     HyperlinkButton.content label
                     HyperlinkButton.navigateUri uri
@@ -302,18 +333,19 @@ let private renderInline (p: Theme.Palette) (baseSize: float) (span: InlineSpan)
                 ])
             ] |> iview
 
-let private inlineTextBlock (p: Theme.Palette) (size: float) (weight: FontWeight) (fg: IBrush) (spans: InlineSpan list) =
+let private inlineTextBlock onFile (p: Theme.Palette) (size: float) (weight: FontWeight) (fg: IBrush) (spans: InlineSpan list) =
     SelectableTextBlock.create [
         SelectableTextBlock.fontSize size
         SelectableTextBlock.fontWeight weight
         SelectableTextBlock.foreground fg
         SelectableTextBlock.textWrapping TextWrapping.Wrap
-        SelectableTextBlock.lineHeight (size * 1.56)
-        TextBlock.inlines (spans |> List.map (renderInline p size))
+        if not (spans |> List.exists (function Link _ -> true | _ -> false)) then
+            SelectableTextBlock.lineHeight (size * 1.56)
+        TextBlock.inlines (spans |> List.map (renderInline onFile p size))
     ]
     |> iview
 
-let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Block) : IView =
+let private renderBlock onFile (p: Theme.Palette) (onCopy: string -> unit) (block: Block) : IView =
     match block with
     | Heading(level, spans) ->
         let size =
@@ -324,11 +356,11 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
             | _ -> 14.5
         Border.create [
             Border.margin (Thickness(0., 6., 0., 2.))
-            Border.child (inlineTextBlock p size FontWeight.SemiBold p.Text spans)
+            Border.child (inlineTextBlock onFile p size FontWeight.SemiBold p.Text spans)
         ]
         |> iview
     | Paragraph spans ->
-        inlineTextBlock p 14.5 FontWeight.Normal p.Text spans
+        inlineTextBlock onFile p 14.5 FontWeight.Normal p.Text spans
     | CodeBlock(lang, code) ->
         let langLabel = if String.IsNullOrWhiteSpace lang then "代码" else lang
         Border.create [
@@ -405,7 +437,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
                             ]
                             Border.create [
                                 Grid.column 1
-                                Border.child (inlineTextBlock p 14.5 FontWeight.Normal p.Text spans)
+                                Border.child (inlineTextBlock onFile p 14.5 FontWeight.Normal p.Text spans)
                             ]
                         ]
                     ]
@@ -433,7 +465,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
                             ]
                             Border.create [
                                 Grid.column 1
-                                Border.child (inlineTextBlock p 14.5 FontWeight.Normal p.Text spans)
+                                Border.child (inlineTextBlock onFile p 14.5 FontWeight.Normal p.Text spans)
                             ]
                         ]
                     ]
@@ -465,7 +497,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
                                     TextBlock.foreground p.Muted
                                     TextBlock.margin (Thickness(0., 0., 7., 0.))
                                 ] |> iview
-                            Border.create [ Grid.column 1; Border.child (inlineTextBlock p 14.5 FontWeight.Normal p.Text entry.Content) ] |> iview
+                            Border.create [ Grid.column 1; Border.child (inlineTextBlock onFile p 14.5 FontWeight.Normal p.Text entry.Content) ] |> iview
                         ]
                     ] |> iview
             ]
@@ -488,7 +520,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
                                 Border.borderThickness (Thickness(0., 0., 1., 1.))
                                 Border.maxWidth 320.
                                 Border.padding (Thickness(10., 6.))
-                                Border.child (inlineTextBlock p 13. (if row = 0 then FontWeight.SemiBold else FontWeight.Normal) p.Text value)
+                                Border.child (inlineTextBlock onFile p 13. (if row = 0 then FontWeight.SemiBold else FontWeight.Normal) p.Text value)
                             ] |> iview
                 ]
             ])
@@ -500,7 +532,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
             Border.background p.SurfaceAlt
             Border.cornerRadius (CornerRadius(0., 6., 6., 0.))
             Border.padding (Thickness(10., 6.))
-            Border.child (inlineTextBlock p 14. FontWeight.Normal p.TextSecondary spans)
+            Border.child (inlineTextBlock onFile p 14. FontWeight.Normal p.TextSecondary spans)
         ]
         |> iview
     | Rule ->
@@ -511,7 +543,7 @@ let private renderBlock (p: Theme.Palette) (onCopy: string -> unit) (block: Bloc
         ]
         |> iview
 
-let render (p: Theme.Palette) (onCopy: string -> unit) (markdown: string) : IView =
+let renderWithFiles onFile (p: Theme.Palette) (onCopy: string -> unit) (markdown: string) : IView =
     let blocks = parseBlocks markdown
     if blocks.IsEmpty then
         SelectableTextBlock.create [
@@ -524,6 +556,8 @@ let render (p: Theme.Palette) (onCopy: string -> unit) (markdown: string) : IVie
     else
         StackPanel.create [
             StackPanel.spacing 7.
-            StackPanel.children (blocks |> List.map (renderBlock p onCopy))
+            StackPanel.children (blocks |> List.map (renderBlock onFile p onCopy))
         ]
         |> iview
+
+let render p onCopy markdown = renderWithFiles None p onCopy markdown

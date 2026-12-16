@@ -16,10 +16,11 @@ let rec update (msg: Msg) (model: Model) =
                 Workbench.DismissedChangesetFingerprints =
                     Inspector.retainDismissals model.Client.Snapshot model.Workbench.DismissedChangesetFingerprints }
             |> TimelineActions.syncActiveTurnClocks nowMs
-        (if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Customizations then refreshCustomizations next else next), Cmd.none
+        let refreshed = if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Customizations then refreshCustomizations next else next
+        WorkbenchActions.checkFiles (refreshed, Cmd.none)
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
     | ComposerChanged text -> ThreadActions.composerChanged text model
-    | SelectThread id -> ThreadActions.selectThread id model
+    | SelectThread id -> ThreadActions.selectThread id model |> WorkbenchActions.checkFiles
     | TitleDraftChanged text -> ThreadActions.titleDraftChanged text model
     | McpNameChanged text -> WorkbenchActions.mcpNameChanged text model
     | McpCommandChanged text -> WorkbenchActions.mcpCommandChanged text model
@@ -94,6 +95,28 @@ let rec update (msg: Msg) (model: Model) =
     | SelectCenterView centerView -> ChromeActions.selectCenterView centerView model
     | SetTraceFilter filter -> TimelineActions.setTraceFilter filter model
     | ToggleBeat beatId -> TimelineActions.toggleBeat beatId model
+    | FilesCounted(key,count) ->
+        if model.SelectedThreadId = Some key.ThreadId && (model.Workbench.ExistingFiles |> Option.map fst) = Some key then
+            { model with Workbench.ExistingFiles = Some(key,count) }, Cmd.none
+        else model, Cmd.none
+    | ShowArtifactFolder(id, root, path) ->
+        match model.Client.Snapshot.TryThread id with
+        | Some t when model.SelectedThreadId = Some id && t.Workspace = root && MarkdownView.validWorkspacePath path ->
+            try
+                let full = Janus.Runtime.WorkspacePath.Resolve(root, path)
+                match System.IO.FileInfo(full).Directory with
+                | NonNull folder when folder.Exists && System.IO.File.Exists full ->
+                    use _process = System.Diagnostics.Process.Start(System.Diagnostics.ProcessStartInfo(folder.FullName, UseShellExecute = true))
+                    model, Cmd.none
+                | _ -> notifyFailure "文件已移除或无法访问。" model, Cmd.none
+            with _ -> notifyFailure "无法打开文件所在目录。" model, Cmd.none
+        | _ -> model, Cmd.none
+    | OpenArtifact(id, root, path) ->
+        match model.Client.Snapshot.TryThread id with
+        | Some t when model.SelectedThreadId = Some id && t.Workspace = root && MarkdownView.validWorkspacePath path ->
+            let next, cmd = ChromeActions.selectWorkspaceTab Chrome.Files model
+            { next with Workbench.FileRequest = Some(id, root, path, System.Guid.NewGuid()) }, cmd
+        | _ -> model, Cmd.none
     | RefreshWorkspaceReview id -> WorkbenchActions.refreshReview id model
     | WorkspaceReviewed(id, revision, review) -> WorkbenchActions.reviewed id revision review model
     | TogglePatch key -> WorkbenchActions.togglePatch key model

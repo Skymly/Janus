@@ -60,6 +60,53 @@ let read root relative =
         else preview path |> Ok
     with ex -> Error ex.Message
 
+let private raster root relative =
+    try Some (ArtifactPreview.Render(root,relative))
+    with _ -> None
+
+let private setBitmap (image: Image) (preview: PreviewImage option) =
+    match image.Source with
+    | :? IDisposable as old -> old.Dispose()
+    | _ -> ()
+    image.Source <- null
+    image.IsVisible <- false
+    match preview with
+    | None -> ()
+    | Some value ->
+        try
+            use stream = new MemoryStream(value.Png)
+            image.Source <- new Imaging.Bitmap(stream)
+            image.IsVisible <- true
+        with _ -> ()
+
+/// Mounted only for the most recent completed result. Each attachment owns one bitmap.
+type Thumbnail() as this =
+    inherit Image(Stretch = Stretch.Uniform, MaxHeight = 320., IsVisible = false)
+    static let sourceFile = AvaloniaProperty.Register<Thumbnail,(string * string * string) option>("SourceFile", None)
+    let mutable mounted = false
+    let mutable request = 0
+    let reload () =
+        request <- request + 1
+        let version = request
+        setBitmap this None
+        match this.GetValue sourceFile with
+        | Some(root,path,_) when mounted ->
+            task {
+                let! image = Task.Run(fun () -> raster root path)
+                Dispatcher.UIThread.Post(fun () -> if version = request then setBitmap this image)
+            } |> ignore
+        | _ -> ()
+    do this.PropertyChanged.Add(fun change -> if change.Property = sourceFile then reload ())
+    static member SourceFileProperty = sourceFile
+    override _.OnAttachedToVisualTree e =
+        base.OnAttachedToVisualTree e
+        mounted <- true
+        reload ()
+    override _.OnDetachedFromVisualTree e =
+        mounted <- false
+        reload ()
+        base.OnDetachedFromVisualTree e
+
 type Pane(root: string) as this =
     inherit Grid(RowDefinitions = RowDefinitions("Auto,*,Auto"))
 
@@ -70,6 +117,9 @@ type Pane(root: string) as this =
     let previewBox = TextBox(IsReadOnly = true, AcceptsReturn = true, FontFamily = Theme.mono,
                              FontSize = 12., TextWrapping = TextWrapping.NoWrap)
     let status = TextBlock(TextWrapping = TextWrapping.Wrap, Margin = Thickness(8.))
+    let image = Image(Stretch = Stretch.Uniform, IsVisible = false)
+    let toggle = Button(Content = "源码", IsVisible = false)
+    let mutable lastToken = Guid.Empty
     let mutable location = "."
     let mutable generation = 0
 
@@ -81,14 +131,23 @@ type Pane(root: string) as this =
         pathLabel.Text <- if label = "." then DirectoryInfo(root).Name else label
         ToolTip.SetTip(pathLabel, Path.Combine(root, label))
         up.IsEnabled <- label <> "."
+        setBitmap image None
+        toggle.IsVisible <- false
         rows.IsVisible <- false
         previewBox.IsVisible <- false
         status.Text <- "正在读取…"
         status.IsVisible <- true
         task {
-            let! result = Task.Run(fun () -> read root relative)
+            let! result, graphic = Task.Run(fun () ->
+                let contents = read root relative
+                let bitmap =
+                    match contents with
+                    | Ok (Text _ | Binary) when ArtifactPreview.Supports relative -> raster root relative
+                    | _ -> None
+                contents, bitmap)
             Dispatcher.UIThread.Post(fun () ->
                 if request = generation then
+                    setBitmap image graphic
                     match result with
                     | Ok (Directory entries) ->
                         rows.ItemsSource <- entries
@@ -98,10 +157,17 @@ type Pane(root: string) as this =
                     | Ok (Text (content, truncated)) ->
                         previewBox.Text <- content
                         previewBox.CaretIndex <- 0
-                        previewBox.IsVisible <- true
-                        status.Text <- "已显示前 64 KiB"
-                        status.IsVisible <- truncated
-                    | Ok Binary -> status.Text <- "此文件没有文本预览。"
+                        previewBox.IsVisible <- not image.IsVisible
+                        toggle.Content <- "源码"
+                        toggle.IsVisible <- image.IsVisible
+                        status.Text <-
+                            if truncated then "源码只显示前 64 KiB"
+                            elif ArtifactPreview.Supports relative && graphic.IsNone then "无法安全预览，已显示源码。"
+                            else ""
+                        status.IsVisible <- status.Text <> ""
+                    | Ok Binary ->
+                        status.Text <- "此文件没有可用的安全预览。"
+                        status.IsVisible <- not image.IsVisible
                     | Error error -> status.Text <- "无法读取：" + error)
         } |> ignore
 
@@ -122,6 +188,14 @@ type Pane(root: string) as this =
             Automation.AutomationProperties.SetName(button, hint)
             DockPanel.SetDock(button, dock)
             bar.Children.Add button
+        toggle.Classes.Add "btn-ghost"
+        Automation.AutomationProperties.SetName(toggle, "切换源码和预览")
+        toggle.Click.Add(fun _ ->
+            image.IsVisible <- not image.IsVisible
+            previewBox.IsVisible <- not image.IsVisible
+            toggle.Content <- if image.IsVisible then "源码" else "预览")
+        DockPanel.SetDock(toggle, Dock.Right)
+        bar.Children.Add toggle
         bar.Children.Add pathLabel
         up.Click.Add(fun _ -> load (Path.GetDirectoryName(location) |> Option.ofObj |> Option.defaultValue "."))
         refresh.Click.Add(fun _ -> load location)
@@ -143,6 +217,17 @@ type Pane(root: string) as this =
         ScrollViewer.SetHorizontalScrollBarVisibility(previewBox, Primitives.ScrollBarVisibility.Auto)
         Grid.SetRow(rows, 1)
         Grid.SetRow(previewBox, 1)
+        Grid.SetRow(image, 1)
         Grid.SetRow(status, 2)
-        for child in [bar :> Control; rows; previewBox; status] do this.Children.Add child
+        for child in [bar :> Control; rows; previewBox; image; status] do this.Children.Add child
         load "."
+
+    member _.Navigate(relative, token) =
+        if token <> lastToken && MarkdownView.validWorkspacePath relative then
+            lastToken <- token
+            load relative
+
+    interface IDisposable with
+        member _.Dispose() =
+            generation <- generation + 1
+            setBitmap image None

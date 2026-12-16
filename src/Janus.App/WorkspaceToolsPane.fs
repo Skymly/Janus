@@ -164,6 +164,7 @@ type TerminalPane(root: string) as this =
 type Context =
     { Workspaces: Map<string, string>
       CurrentId: string
+      FileRequest: (string * Guid) option
       Tool: Chrome.WorkspaceTab option }
 
 // Keep native views attached while hidden. Detaching a WebView drops its navigation history.
@@ -191,10 +192,13 @@ type Host() as this =
                 | Chrome.Browser -> BrowserPane()
                 | _ when not (Directory.Exists root) ->
                     TextBlock(Text = "工作区文件夹不可用，请先选择有效的本地工作区文件夹。", Margin = Thickness(12.), TextWrapping = TextWrapping.Wrap)
-                | Chrome.Files -> WorkspaceFiles.Pane(root)
+                | Chrome.Files -> new WorkspaceFiles.Pane(root)
                 | _ -> invalidArg "tool" "Expected a local workspace tool."
             panes <- panes.Add(key, pane)
             this.Children.Add pane
+        | _ -> ()
+        match current |> Option.bind (fun key -> panes.TryFind key), context.FileRequest with
+        | Some (:? WorkspaceFiles.Pane as pane), Some(path, token) -> pane.Navigate(path, token)
         | _ -> ()
     static member ContextProperty = contextProperty
     override _.OnPropertyChanged change =

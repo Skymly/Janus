@@ -94,11 +94,12 @@ internal sealed class WorkspaceReviews(string dataDirectory)
         catch (Exception ex) when (Inaccessible(ex)) { return null; }
     }
 
-    private static int? CountExisting(string workspace, IEnumerable<string> recorded)
+    internal static int? CountExisting(string workspace, IEnumerable<string> recorded)
     {
         if (!Path.IsPathFullyQualified(workspace) || workspace.StartsWith(@"\\", StringComparison.Ordinal)) return null;
         try
         {
+            if (!Directory.Exists(workspace)) return null;
             int count = 0;
             var seen = new HashSet<string>(Paths);
             foreach (var path in recorded)

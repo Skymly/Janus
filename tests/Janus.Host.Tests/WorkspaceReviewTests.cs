@@ -38,6 +38,10 @@ public class WorkspaceReviewTests
             File.Move(PathOf("rename.txt"),PathOf("renamed.txt"));
             File.WriteAllText(PathOf("generated.txt"),"from command");
             await using var remote = await LocalAhp.ListenOrAttachAsync(fixture.Data,new ScriptedTurnEngine(),port);
+            var count = remote.Client.ReviewWorkspace(id, existingOnly: true);
+            Assert.NotNull(count.ExistingRecorded);
+            Assert.Empty(count.Changes);
+            Assert.False(count.BaselineKnown);
             var review = remote.Client.ReviewWorkspace(id);
             Assert.True(review.BaselineKnown);
             Assert.False(review.Partial);

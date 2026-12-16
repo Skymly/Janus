@@ -69,12 +69,12 @@ let conversationTimelinePreservesStrictChronologicalInterleaving () =
         Assert.Equal("u1", u.Surface.Id)
         Assert.Equal<string list>([ "r1"; "c1" ], beat1.Blocks |> List.map (fun b -> b.Surface.Id))
         Assert.False(beat1.Running)
-        Assert.Contains("2 步", beat1.Summary)
+        Assert.Contains("2 项轨迹", beat1.Summary)
         Assert.Equal("a1", a1.Surface.Id)
         Assert.Equal<string list>([ "f1"; "c2" ], beat2.Blocks |> List.map (fun b -> b.Surface.Id))
         Assert.Equal(2, beat2.FileStats.Added)
         Assert.Equal(1, beat2.FileStats.Removed)
-        Assert.Contains("2 步", beat2.Summary)
+        Assert.Contains("2 项轨迹", beat2.Summary)
         Assert.Equal("a2", a2.Surface.Id)
     | other -> failwithf "Unexpected chronological segmentation: %A" other
 
@@ -229,3 +229,27 @@ let dialogRemovesJanusPrefixExpandsBeatsToTraceAndKeepsApprovalAnchored () =
                 ConversationView.pendingOverlay traceModel palette ignore (Some thread)
             Assert.Single(overlayInTrace) |> ignore)
     }
+
+[<Fact>]
+let longRunsGroupByVisibleEditsWithoutLosingOrderOrLeakingThoughts () =
+    let input =
+        [ Reasoning("r", "private")
+          FileChange("f", "p.svg", "contents", FileChangeStatus.Applied)
+          ToolCall("v", "janus.tools", "RenderSvg", "{}", CommandStatus.Completed, "ok")
+          FileChange("h", ".inspect.py", "script", FileChangeStatus.Applied)
+          CommandExecution("c", "python", CommandStatus.Failed, "error")
+          FileChange("f2", "p.svg", "v2", FileChangeStatus.Applied) ]
+        |> List.map (fun item -> ItemView.block item false)
+    let phases = ConversationTimeline.phases input
+    Assert.Equal<ItemView.Block list>(input, phases |> List.collect _.Blocks)
+    Assert.Equal(4, phases.Length)
+    let labels = phases |> List.map _.Label |> String.concat " "
+    for label in [ "写入"; "渲染成功"; "失败"; "调整" ] do Assert.Contains(label, labels)
+    Assert.DoesNotContain("private",labels)
+    Assert.DoesNotContain("script",labels)
+
+[<Fact>]
+let localArtifactLinksStayRelativeAndDecodeOnlyOnce () =
+    Assert.Equal(Some "图/p 1.svg", MarkdownView.tryWorkspaceLink "./图/p%201.svg")
+    for path in [ "../out"; "%2e%2e/out"; @"C:\secret"; "//share/file"; "/root"; "file:///a"; "x:stream"; "a/%00"; @"..\out"; "a?" ] do
+        Assert.True((MarkdownView.tryWorkspaceLink path).IsNone, path)

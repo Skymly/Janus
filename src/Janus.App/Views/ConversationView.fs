@@ -4,6 +4,7 @@ open System
 open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
+open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open Avalonia.Layout
@@ -232,11 +233,38 @@ let renderActivityBeat
             |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started))
         else
             None
+    let phases = if beat.Blocks.Length >= 8 then ConversationTimeline.phases beat.Blocks else []
     let headline =
-        if isActiveTurn && beat.Running then
-            ConversationTimeline.liveBeatLabel beat elapsedMs
+        let label =
+            if isActiveTurn && beat.Running then ConversationTimeline.liveBeatLabel beat elapsedMs
+            else beat.Summary
+        match List.tryLast phases with
+        | Some phase when isActiveTurn -> phase.Label + " · " + label
+        | Some phase -> sprintf "%s · %d 个阶段 · %d 项轨迹" phase.Label phases.Length beat.Blocks.Length
+        | None -> label
+    let details () =
+        let row = itemDispatch p model.Timeline.ExpandedItems threadId dispatch
+        if phases.IsEmpty then beat.Blocks |> List.map row
         else
-            beat.Summary
+            phases |> List.collect (fun phase ->
+                let key = beat.Id + ":phase:" + phase.Blocks.Head.Surface.Id
+                let shown = model.Timeline.ExpandedBeats.Contains key
+                [ yield Button.create [
+                      Button.classes [ "btn-ghost" ]
+                      Button.horizontalAlignment HorizontalAlignment.Left
+                      Button.content (StackPanel.create [
+                          StackPanel.orientation Orientation.Horizontal
+                          StackPanel.spacing Theme.gap
+                          StackPanel.children [
+                              Icons.viewSized 11. (if shown then Icons.chevronDown else Icons.forward)
+                              TextBlock.create [ TextBlock.text (sprintf "%s · %d 项轨迹" phase.Label phase.Blocks.Length) ]
+                          ]
+                      ])
+                      Button.fontSize Theme.typeScaleCaption.Size
+                      Button.foreground (if phase.Label.Contains "失败" then p.Warning else p.TextSecondary)
+                      Button.onClick ((fun _ -> dispatch (ToggleBeat key)), SubPatchOptions.OnChangeOf key)
+                  ] |> iview
+                  if shown then yield! phase.Blocks |> List.map row ])
     let glyph, glyphBrush = beatIcon p beat
     let chevron = if expanded then Icons.chevronDown else Icons.forward
     let hasFileStats = beat.FileStats.Added > 0 || beat.FileStats.Removed > 0
@@ -285,7 +313,7 @@ let renderActivityBeat
                              StackPanel.create [
                                  StackPanel.spacing 4.
                                  StackPanel.children (
-                                     (beat.Blocks |> List.map (itemDispatch p model.Timeline.ExpandedItems threadId dispatch))
+                                     (details ())
                                      @ [ Button.create [
                                              Button.horizontalAlignment HorizontalAlignment.Left
                                              Button.classes [ "btn-ghost" ]
@@ -408,11 +436,58 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
               ]
               |> iview ]
 
+    let currentRoot = isNull turn.PreviousWorkspaceOrNull || turn.PreviousWorkspaceOrNull = thread.Workspace
+    let navigate path = dispatch (OpenArtifact(thread.Id, thread.Workspace, path))
+    let artifact =
+        if not currentRoot || turn.Status <> TurnStatus.Completed ||
+           (thread.Turns |> List.tryLast |> Option.map _.Id) <> Some turn.Id then None
+        else
+            let lastReply = turn.Items |> List.rev |> List.tryPick (function AgentMessage(id,_) -> Some id | _ -> None)
+            let image =
+                turn.Items |> List.rev |> List.tryPick (function
+                    | FileChange(_,path,_,FileChangeStatus.Applied)
+                    | ToolCall(_,"janus.tools","PreviewArtifact",path,CommandStatus.Completed,_) ->
+                        let relative = path.Replace('\\','/')
+                        if MarkdownView.validWorkspacePath relative && Janus.Runtime.ArtifactPreview.Supports relative &&
+                           not (IO.Path.GetFileName(relative).StartsWith ".") then Some relative else None
+                    | _ -> None)
+            Option.map2 (fun id path -> id,path) lastReply image
     let renderSegment = function
         | ConversationTimeline.NarrativeAnchor block ->
-            let content = itemDispatch p model.Timeline.ExpandedItems thread.Id dispatch block
-            if block.Surface.Role <> PlanView then content
-            else
+            let onFile = if currentRoot then Some navigate else None
+            let content = dispatchWithFiles onFile p model.Timeline.ExpandedItems thread.Id dispatch block
+            match artifact with
+            | Some(id,path) when block.Surface.Id = id ->
+                let action (label:string) message =
+                    Button.create [
+                        Button.classes [ "btn-ghost" ]
+                        Button.content label
+                        Button.fontSize Theme.typeScaleCaption.Size
+                        automationName<Button> label
+                        Button.onClick ((fun _ -> dispatch message), SubPatchOptions.OnChangeOf (thread.Id,thread.Workspace,path))
+                    ] |> iview
+                StackPanel.create [
+                    StackPanel.spacing Theme.gap
+                    StackPanel.children [
+                        ViewBuilder.Create<WorkspaceFiles.Thumbnail> [
+                            AttrBuilder<WorkspaceFiles.Thumbnail>.CreateProperty(
+                                WorkspaceFiles.Thumbnail.SourceFileProperty, Some(thread.Workspace,path,turn.Id), ValueNone)
+                            automationName<WorkspaceFiles.Thumbnail> ("静态预览 " + path)
+                        ] |> iview
+                        WrapPanel.create [
+                            WrapPanel.horizontalAlignment HorizontalAlignment.Center
+                            WrapPanel.children [
+                                action "打开文件" (OpenArtifact(thread.Id,thread.Workspace,path))
+                                action "复制路径" (CopyText (IO.Path.Combine(thread.Workspace,path)))
+                                action "打开目录" (ShowArtifactFolder(thread.Id,thread.Workspace,path))
+                                action "查看变更" (SelectWorkspaceTab Chrome.Changes)
+                            ]
+                        ] |> iview
+                        content
+                    ]
+                ] |> iview
+            | _ when block.Surface.Role <> PlanView -> content
+            | _ ->
                 let number = 1 + List.findIndex (fun (t:Turn) -> t.Id=turn.Id) thread.Turns
                 StackPanel.create [
                     StackPanel.spacing 4.

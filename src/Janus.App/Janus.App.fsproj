@@ -43,10 +43,10 @@
     <Compile Include="State\ShellModel.fs" />
     <Compile Include="State\ShellServices.fs" />
     <Compile Include="State\ShellQueries.fs" />
+    <Compile Include="State\WorkbenchActions.fs" />
     <Compile Include="State\ShellInit.fs" />
     <Compile Include="State\ThreadActions.fs" />
     <Compile Include="State\CustomizationActions.fs" />
-    <Compile Include="State\WorkbenchActions.fs" />
     <Compile Include="State\ChromeActions.fs" />
     <Compile Include="State\RailActions.fs" />
     <Compile Include="State\TimelineActions.fs" />

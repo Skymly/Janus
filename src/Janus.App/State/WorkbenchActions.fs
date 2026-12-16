@@ -40,6 +40,33 @@ let dismissChangesetStrip threadId fingerprint model =
     Cmd.none
 
 
+/// Only the Host checks the recorded paths. A full workspace diff is still a manual action.
+let fileCheck (thread: Janus.Ahp.Thread) =
+    if thread.ActiveTurn.IsSome then None
+    else
+        thread.Turns |> List.tryLast |> Option.map (fun turn ->
+            { ThreadId = thread.Id; Workspace = thread.Workspace; LastTurn = turn.Id; Updated = thread.UpdatedAtUtc })
+
+let checkFiles (model:Model, cmd:Cmd<Msg>) =
+    let snapshot = model.Client.Snapshot
+    let thread = model.SelectedThreadId |> Option.bind snapshot.TryThread
+    match thread |> Option.bind fileCheck with
+    | None -> { model with Workbench.ExistingFiles = None }, cmd
+    | Some key when (model.Workbench.ExistingFiles |> Option.map fst) = Some key -> model, cmd
+    | Some key ->
+        let next = { model with Workbench.ExistingFiles = Some(key,None) }
+        if (snapshot.ChangesetsFor key.ThreadId).IsEmpty then next, cmd
+        else
+            let count = Cmd.ofEffect (fun dispatch ->
+                task {
+                    let! number =
+                        System.Threading.Tasks.Task.Run(fun () ->
+                            try (model.Client.ReviewWorkspace(key.ThreadId,true)).ExistingRecorded |> Option.ofNullable
+                            with _ -> None)
+                    dispatch (FilesCounted(key,number))
+                } |> ignore)
+            next, Cmd.batch [cmd; count]
+
 let refreshReview id model =
     let revision = model.Revision
     { model with Workbench.Reviewing = Some(id,revision) },

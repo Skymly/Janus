@@ -16,11 +16,15 @@ type ComposerState =
     { Text: string
       PromptHistory: string list }
 
+type FileCheck = { ThreadId: string; Workspace: string; LastTurn: string; Updated: int64 option }
+
 type WorkbenchState =
     { McpName: string
       McpCommand: string
       McpArgs: string
       McpReview: McpLaunchReview option
+      ExistingFiles: (FileCheck * int option) option
+      FileRequest: (string * string * string * System.Guid) option
       Review: (string * int * WorkspaceReview) option
       Reviewing: (string * int) option
       ExpandedPatches: string list
@@ -164,6 +168,9 @@ type Msg =
     | SelectCenterView of Chrome.CenterView
     | SetTraceFilter of TraceFilter
     | ToggleBeat of string
+    | ShowArtifactFolder of threadId: string * workspace: string * path: string
+    | FilesCounted of FileCheck * int option
+    | OpenArtifact of threadId: string * workspace: string * path: string
     | RefreshWorkspaceReview of string
     | WorkspaceReviewed of string * int * WorkspaceReview
     | TogglePatch of string

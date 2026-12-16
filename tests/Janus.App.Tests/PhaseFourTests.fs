@@ -143,6 +143,32 @@ let unifiedModelSelectorCombinesModelThinkingFastAndRemovesStaticContextBox () =
     }
 
 [<Fact>]
+let latestArtifactRendersClickableCardAndRespectsPreviousWorkspace () =
+    task {
+        use harness = new Harness("janus-result-card-", ScriptedTurnEngine())
+        let model, _ = init harness.Host harness.Workspace
+        let turn : Turn =
+            { Id = "result"; Status = TurnStatus.Completed; Usage = None; Error = None; Origin = None
+              Items = [ UserMessage("u","draw")
+                        FileChange("edit","bird.svg","<svg/>",FileChangeStatus.Applied)
+                        AgentMessage("final","[成品](bird.svg)") ] }
+        let thread = makeThread "art" "Art" harness.Workspace [ turn ]
+        onUiThread (fun () ->
+            let messages = ResizeArray<Msg>()
+            let render t =
+                let owner = { thread with Turns = [t] }
+                VirtualDom.create (ConversationView.renderTurnSection model (Theme.palette Theme.Dark) messages.Add owner (Conversation.section owner t))
+            let root = render turn
+            let buttons = descendantsOfType<Button> root
+            let openButton = buttons |> List.find (fun b -> AutomationProperties.GetName b = "打开文件")
+            openButton.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Contains(OpenArtifact("art",harness.Workspace,"bird.svg"),messages)
+            Assert.Single(descendantsOfType<WorkspaceFiles.Thumbnail> root) |> ignore
+            let beforeMove = render { turn with Origin = Some { Intent = "move"; FirstPlan = []; PreviousWorkspace = Some "other" } }
+            Assert.Empty(descendantsOfType<WorkspaceFiles.Thumbnail> beforeMove))
+    }
+
+[<Fact>]
 let deepSeekPickerOffersSupportedLevelsAndResetsTheCurrentThread () =
     task {
         use harness = new Harness("janus-thinking-", ScriptedTurnEngine())
@@ -232,7 +258,11 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" tid harness.Host)
         let afterCmd, _ = update (Approve(tid, pendingId "RunCommand" tid harness.Host, true)) afterWrite
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn tid))
-        let synced, _ = update Snapshot afterCmd
+        let waiting, countCommand = update Snapshot afterCmd
+        let counted = System.Threading.Tasks.TaskCompletionSource<Msg>()
+        for run in countCommand do run (fun message -> counted.TrySetResult message |> ignore)
+        let! reply = counted.Task.WaitAsync(TimeSpan.FromSeconds 5.)
+        let synced, _ = update reply waiting
         let selected = synced.Client.Snapshot.TryThread tid
 
         // Pure AHP micro-telemetry check (even when Usage is None).
@@ -256,6 +286,8 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
             let view = ComposerView.composer synced palette messages.Add selected []
             let root = VirtualDom.create view
 
+            Assert.Contains(descendantsOfType<TextBlock> root, fun tb ->
+                not (String.IsNullOrEmpty tb.Text) && (nonNull tb.Text).Contains "现存 1 个")
             let viewChangesBtn =
                 descendantsOfType<Button> root
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "查看变更")
@@ -275,6 +307,21 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
                 descendantsOfType<TextBlock> root
                 |> List.tryFind (fun tb -> AutomationProperties.GetName(tb) = "微型遥测栏")
             Assert.True(telemetry.IsSome)
+            let bar = telemetry.Value
+            bar.Text <- "共 1 轮 · 完成 83 步 · 尝试 85 次 · 耗时 78 分钟 · 已报告 20.5M tok · 当前上下文 61%"
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, bar.TextWrapping)
+            for width in [ 240.; 840. ] do
+                bar.Measure(Avalonia.Size(width, Double.PositiveInfinity))
+                Assert.InRange(bar.DesiredSize.Width, 1., width)
+                Assert.True(bar.DesiredSize.Height > 0.)
+            let details = descendantsOfType<Button> root |> List.find (fun b -> AutomationProperties.GetName b = "切换本轮用量详情")
+            details.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Contains(ToggleTurnActivity ("usage:" + tid), messages)
+            let opened, _ = update (OpenArtifact(tid, harness.Workspace, "README.md")) synced
+            Assert.Equal(Chrome.Files, opened.Chrome.WorkspaceTab)
+            Assert.True(opened.Chrome.WorkspaceOpen && opened.Workbench.FileRequest.IsSome)
+            let escaped, _ = update (OpenArtifact(tid, harness.Workspace, "../readme")) synced
+            Assert.True(escaped.Workbench.FileRequest.IsNone)
 
             // Applying DismissChangesetStrip hides the strip on re-render.
             let id, fp = dismissedMsg.Value

@@ -50,7 +50,7 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
             let tree = VirtualDom.create content
             Assert.Contains(tree.GetLogicalDescendants(), fun control -> control :? CheckBox)
             let mutable selected = Chrome.Files
-            let context : WorkspaceToolsPane.Context = { Workspaces = Map.ofList [ "", "." ]; CurrentId = ""; Tool = None }
+            let context : WorkspaceToolsPane.Context = { Workspaces = Map.ofList [ "", "." ]; CurrentId = ""; FileRequest = None; Tool = None }
             let panel = WorkspacePanel.view p Chrome.Plan context true 0 (fun tab -> selected <- tab) ignore (fun () -> [])
             let root = VirtualDom.create panel
             let tabButton label =

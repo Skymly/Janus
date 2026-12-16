@@ -22,6 +22,10 @@ let view (model: Model) (p: Theme.Palette) dispatch (session: Session) (selected
                 |> Map.ofSeq
                 |> Map.add "" model.Workspace
               CurrentId = selected |> Option.map (fun t -> t.Id) |> Option.defaultValue ""
+              FileRequest =
+                  match model.Workbench.FileRequest, selected with
+                  | Some(id,root,path,token), Some t when id=t.Id && root=t.Workspace -> Some(path,token)
+                  | _ -> None
               Tool = tool }
         WorkspacePanel.view p tab context active changeCount (SelectWorkspaceTab >> dispatch) (fun () -> dispatch ToggleWorkspace) (fun () ->
             match selected with

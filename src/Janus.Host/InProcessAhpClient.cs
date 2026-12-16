@@ -31,7 +31,7 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         _host.TryStartTurn(threadId, text, out error);
 
-    public WorkspaceReview ReviewWorkspace(string threadId) => _host.ReviewWorkspace(threadId);
+    public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false) => _host.ReviewWorkspace(threadId, existingOnly);
 
     public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error) =>
         _host.TryRecoverTurn(threadId, expectedTurnId, retry, out error);

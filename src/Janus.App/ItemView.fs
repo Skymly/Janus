@@ -500,7 +500,7 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
     ]
     |> iview
 
-let viewStyledWithFiles (_onFile: (string -> unit) option) (onAcceptForTurn: string -> unit)
+let viewStyledWithFiles onFile (onAcceptForTurn: string -> unit)
     (p: Theme.Palette)
     (expanded: bool)
     (onToggle: string -> unit)
@@ -536,7 +536,7 @@ let viewStyledWithFiles (_onFile: (string -> unit) option) (onAcceptForTurn: str
         Border.create [
             Border.background Brushes.Transparent
             Border.padding (Thickness(0., 2.))
-            Border.child (MarkdownView.render p onCopy surface.Detail)
+            Border.child (MarkdownView.renderWithFiles onFile p onCopy surface.Detail)
         ]
         |> iview
     | ApprovalView when block.Pending ->

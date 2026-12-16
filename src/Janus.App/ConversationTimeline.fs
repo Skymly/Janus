@@ -75,7 +75,10 @@ let private splitToolTitle (title: string) =
 let private describeToolBlock (surface: ItemSurface) (running: bool) =
     let server, name = splitToolTitle surface.Title
     let lowerName = name.ToLowerInvariant()
-    if String.Equals(server, "customizations", StringComparison.OrdinalIgnoreCase) then
+    if server = "janus.stream" || server = "janus.checks" then clipText 64 surface.Detail
+    elif server = "janus.plan" then surface.Detail
+    elif server = "janus.temp" then "本轮临时材料 · " + clipText 32 surface.Kind
+    elif String.Equals(server, "customizations", StringComparison.OrdinalIgnoreCase) then
         if lowerName.Contains("skill") then
             let target = tryJsonStringProperty surface.Kind [ "id"; "skill"; "name" ]
             match running, target with
@@ -185,10 +188,10 @@ let private summarize workspace (blocks: ItemView.Block list) : string =
                 match active.Surface.Role with
                 | CommandLine -> "正在运行命令"
                 | FileEdit -> "正在修改文件"
-                | ToolUse -> "正在调用工具"
+                | ToolUse -> describeToolBlock active.Surface true
                 | Thought -> "正在思考"
                 | _ -> "正在执行"
-            sprintf "%s（%d 步）" verb count
+            sprintf "%s（%d 项轨迹）" verb count
         | None ->
             let mutable thoughts = 0
             let mutable commands = 0
@@ -247,7 +250,46 @@ let private summarize workspace (blocks: ItemView.Block list) : string =
                     | [ a ] -> a
                     | [ a; b ] -> a + "并" + b
                     | list -> String.concat "、" list
-                sprintf "已%s（%d 步）" joined count
+                sprintf "已%s（%d 项轨迹）" joined count
+
+type Phase = { Label: string; Blocks: ItemView.Block list }
+
+/// Split only on observable activity. Helper files remain in the phase where they were used.
+let phases (blocks: ItemView.Block list) =
+    let groups = ResizeArray<Phase>()
+    let pending = ResizeArray<ItemView.Block>()
+    let written = System.Collections.Generic.HashSet<string>()
+    let mutable label = "分析与准备"
+    let mutable writing = false
+    let flush () =
+        if pending.Count > 0 then
+            let errors = pending |> Seq.filter (fun b -> b.Surface.Status = "Failed") |> Seq.length
+            let completed name =
+                pending |> Seq.exists (fun b ->
+                    b.Surface.Role = ToolUse && b.Surface.Title = "janus.tools/" + name && b.Surface.Status = "Completed")
+            let summary =
+                [ if label <> "写入后检查与操作" ||
+                     not (completed "RenderSvg" || completed "ValidateSvg" || completed "BrowserScreenshot") then yield label
+                  if completed "RenderSvg" then yield "渲染成功"
+                  if completed "ValidateSvg" then yield "SVG 结构检查通过"
+                  if completed "BrowserScreenshot" then yield "已截取页面"
+                  if errors > 0 then yield sprintf "%d 项失败" errors ]
+                |> String.concat " · "
+            groups.Add { Label = summary; Blocks = List.ofSeq pending }
+            pending.Clear()
+    for block in blocks do
+        let s = block.Surface
+        if s.Role = FileEdit && s.Status = "Applied" && not (IO.Path.GetFileName(s.Path.Replace('\\','/')).StartsWith "." ) then
+            flush ()
+            label <- (if written.Add s.Path then "写入 " else "调整 ") + clipText 48 s.Path
+            writing <- true
+        elif writing && (s.Role = CommandLine || s.Role = ToolUse) then
+            flush ()
+            label <- "写入后检查与操作"
+            writing <- false
+        pending.Add block
+    flush ()
+    List.ofSeq groups
 
 let liveBeatLabel (beat: ActivityBeat) (elapsedMs: int64 option) : string =
     let baseText =
@@ -258,7 +300,8 @@ let liveBeatLabel (beat: ActivityBeat) (elapsedMs: int64 option) : string =
             | FileEdit -> "正在修改文件"
             | ToolUse ->
                 let server, _ = splitToolTitle b.Surface.Title
-                if String.Equals(server, "subagent", StringComparison.OrdinalIgnoreCase) then "正在运行子任务"
+                if server = "janus.stream" then describeToolBlock b.Surface true
+                elif String.Equals(server, "subagent", StringComparison.OrdinalIgnoreCase) then "正在运行子任务"
                 else "正在调用工具"
             | Thought -> "正在思考"
             | _ -> "正在执行"

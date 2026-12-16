@@ -119,9 +119,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnStart, new { threadId, text }), out error);
 
-    public WorkspaceReview ReviewWorkspace(string threadId)
+    public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false)
     {
-        var result = SendRequest(AhpMethods.WorkspaceReview, new { threadId });
+        var result = SendRequest(AhpMethods.WorkspaceReview, new { threadId, existingOnly });
         return result?["review"]?.Deserialize<WorkspaceReview>(AhpJson.Options) ?? WorkspaceReview.Unavailable;
     }
 

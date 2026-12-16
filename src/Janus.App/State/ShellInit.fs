@@ -58,6 +58,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               McpArgs = ""
               McpReview = None
               Review = None
+              ExistingFiles = None
+              FileRequest = None
               Reviewing = None
               ExpandedPatches = []
               DismissedChangesetFingerprints = Map.empty }
@@ -93,7 +95,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               ActiveTurnStartedUtcMs = Map.empty
               TraceFilter = AllTrace } }
 
-    (refreshModelCatalog initial), Cmd.none
+    WorkbenchActions.checkFiles (refreshModelCatalog initial, Cmd.none)
 
 let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option) =
     initWithSettings client workspace railState railStatePath UserPreferences.defaults None

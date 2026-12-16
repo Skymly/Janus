@@ -122,7 +122,8 @@ internal static class AhpMethods
         {
             ThreadCreate => Create(host, @params),
 
-            WorkspaceReview => new { ok = true, review = host.ReviewWorkspace(ReadString(@params, "threadId")) },
+            WorkspaceReview => new { ok = true, review = host.ReviewWorkspace(ReadString(@params, "threadId"),
+                TryReadBoolean(@params, "existingOnly", out var countsOnly) && countsOnly) },
             TurnRecover when TryReadBoolean(@params, "retry", out var retry) =>
                 host.TryRecoverTurn(ReadString(@params, "threadId"), ReadString(@params, "expectedTurnId"), retry, out var recoveryError)
                 ? OkResult.Success()
