@@ -540,6 +540,8 @@ module ThreadDeleteInteractionTests =
             member _.TryListModelDescriptors(descriptors, error) = inner.TryListModelDescriptors(&descriptors, &error)
             member _.SetThreadModel(threadId, modelId, error) = inner.SetThreadModel(threadId, modelId, &error)
             member _.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, error) = inner.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, &error)
+            member _.SwitchThreadMode(threadId, choice, workspace, title, error) =
+                inner.SwitchThreadMode(threadId, choice, workspace, title, &error)
             member _.SetThreadWorkMode(threadId, workMode, error) = inner.SetThreadWorkMode(threadId, workMode, &error)
             member _.SetThreadApprovalPolicy(threadId, approvalPolicy, error) = inner.SetThreadApprovalPolicy(threadId, approvalPolicy, &error)
             member _.SetThreadPinned(threadId, pinned, error) = inner.SetThreadPinned(threadId, pinned, &error)

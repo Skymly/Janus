@@ -5,11 +5,110 @@ open Avalonia
 open Avalonia.Controls
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
+open Avalonia.FuncUI.VirtualDom
 open Avalonia.Layout
 open Janus.Ahp
 open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
+
+let workspaceFlyout (paths: string list) (current: string) select add =
+    let flyout = Flyout(Placement = PlacementMode.BottomEdgeAlignedLeft)
+    let body = StackPanel(Width = 244., Spacing = 4.)
+    let search = TextBox(PlaceholderText = "搜索工作区", MinHeight = 30.)
+    search.Classes.Add "field-input"
+    let list = StackPanel()
+    let empty = TextBlock(Text = "没有匹配的工作区", Margin = Thickness(8.), IsVisible = false)
+    let row label icon checkedPath click =
+        Button.create [
+            Button.classes [ "btn-ghost" ]
+            Button.horizontalAlignment HorizontalAlignment.Stretch
+            Button.horizontalContentAlignment HorizontalAlignment.Stretch
+            Button.padding (Thickness(8., 6.))
+            automationName<Button> label
+            Button.content (DockPanel.create [
+                DockPanel.children [
+                    if checkedPath then
+                        Icons.viewSized 13. Icons.check |> View.withAttrs [ DockPanel.dock Dock.Right ]
+                    Icons.label icon label
+                ]
+            ])
+            Button.onClick (fun _ -> flyout.Hide(); click ())
+        ] |> VirtualDom.create
+    let key path = ThreadRail.workspaceKey path "coding"
+    let labels = ThreadRail.workspaceChoices [] paths |> Map.ofList
+    let rows =
+        paths |> List.map (fun path ->
+            let button = row labels[key path] Icons.folderGlyph (key path = key current) (fun () -> select path)
+            ToolTip.SetTip(button, path)
+            list.Children.Add button
+            path, button)
+    let scroll = ScrollViewer(Content = list, MaxHeight = 264.)
+    let filter () =
+        let query = (string search.Text).Trim()
+        for path, button in rows do
+            button.IsVisible <- path.Contains(query, StringComparison.OrdinalIgnoreCase)
+        empty.IsVisible <- not (rows |> List.exists (fun (_, button) -> button.IsVisible))
+        scroll.Offset <- Vector()
+    search.TextChanged.Add(fun _ -> filter ())
+    search.KeyDown.Add(fun args ->
+        if args.Key = Avalonia.Input.Key.Enter then
+            match rows |> List.tryFind (fun (_, button) -> button.IsVisible) with
+            | Some(path, _) ->
+                args.Handled <- true
+                flyout.Hide()
+                select path
+            | None -> ())
+    body.Children.Add search
+    body.Children.Add (Separator())
+    body.Children.Add scroll
+    body.Children.Add empty
+    body.Children.Add (Separator())
+    body.Children.Add (row "添加工作区…" Icons.plus false add)
+    flyout.Content <- body
+    flyout.Opened.Add(fun _ -> search.Focus() |> ignore)
+    flyout
+
+let newThreadSelectors (model: Model) (thread: Thread) dispatch modes =
+    let key path = ThreadRail.workspaceKey path "coding"
+    let rail = model.RailUi.Rail
+    let paths =
+        [ yield thread.Workspace
+          yield model.Workspace
+          yield! rail.SavedWorkspaces
+          for item in model.Client.Snapshot.Threads do
+              if item.Parent.IsNone then yield item.Workspace ]
+        |> List.filter (fun path -> not (String.IsNullOrWhiteSpace path) &&
+                                    (key path = key thread.Workspace || not (rail.HiddenWorkspaces.Contains(key path))))
+        |> List.distinctBy key
+        |> List.sortBy (fun path -> not (rail.PinnedWorkspaces.Contains(key path)), ThreadRail.workspaceName path "coding")
+        |> ThreadRail.orderWorkspaces rail.WorkspaceOrder key
+    let choose save path = dispatch (ChooseDraftWorkspace(thread.Id, path, save))
+    let workspace =
+        Button.create [
+            Button.classes [ "btn-ghost"; "composer-capsule" ]
+            Button.maxWidth 208.
+            automationName<Button> "选择工作区"
+            Control.tip thread.Workspace
+            Button.content (DockPanel.create [
+                DockPanel.children [
+                    Icons.viewSized 12. Icons.chevronDown |> View.withAttrs [ DockPanel.dock Dock.Right; Control.margin (Thickness(5., 0., 0., 0.)) ]
+                    Icons.label Icons.folderGlyph (ThreadRail.workspaceName thread.Workspace thread.Mode)
+                ]
+            ])
+            Button.onClick ((fun args ->
+                match args.Source with
+                | :? Button as button ->
+                    let menu = workspaceFlyout paths thread.Workspace (choose false) (fun () -> pickWorkspaceFolder (choose true))
+                    menu.ShowAt button
+                | _ -> ()), SubPatchOptions.OnChangeOf (thread.Id, thread.Workspace, paths))
+        ] |> iview
+    WrapPanel.create [
+        WrapPanel.horizontalAlignment HorizontalAlignment.Stretch
+        WrapPanel.maxWidth 760.
+        WrapPanel.margin (Thickness(24., 0., 24., 0.))
+        WrapPanel.children (workspace :: modes)
+    ] |> iview
 
 let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option) =
     let quickInsertButton =
@@ -43,27 +142,33 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
 
     let workModePicker =
         match selected with
-        | Some thread when String.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->
-            let current = ComposerBar.effectiveWorkMode thread
-            let items =
-                ComposerBar.workModeChoices
-                |> List.map (fun choice ->
-                    MenuItem.create [
-                        MenuItem.header choice.Label
-                        Control.tip choice.Description
-                        MenuItem.isEnabled (choice.Id <> current.Id)
-                        MenuItem.onClick (
-                            (fun _ -> dispatch (SetWorkMode(thread.Id, choice.Id))),
-                            SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
-                    ] |> iview)
-            [ Button.create [
-                Button.classes [ "btn-ghost"; "composer-capsule" ]
-                Control.tip (current.Description + " (Shift+Tab)")
-                automationName<Button> "工作模式"
-                Button.content (Icons.trailing Icons.chevronDown current.Label)
-                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
-              ] |> iview ]
-        | _ -> []
+        | Some thread ->
+            match ComposerBar.currentComposerMode thread with
+            | None -> []
+            | Some current ->
+                let items =
+                    ComposerBar.composerModes
+                    |> List.map (fun choice ->
+                        let creates = ComposerBar.crossesMode current.Id choice.Id && not (Reducer.canSwitchModeInPlace thread)
+                        let suffix = if creates then "（新对话）" else ""
+                        MenuItem.create [
+                            MenuItem.header (choice.Label + suffix)
+                            MenuItem.toggleType MenuItemToggleType.Radio
+                            MenuItem.isChecked (choice.Id = current.Id)
+                            Control.tip choice.Description
+                            MenuItem.onClick (
+                                (fun _ -> dispatch (SetWorkMode(thread.Id, choice.Id))),
+                                SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                        ] |> iview)
+                let shortcut = if current.Id = "cowork" then "" else " (Shift+Tab)"
+                [ Button.create [
+                    Button.classes [ "btn-ghost"; "composer-capsule" ]
+                    Control.tip (current.Description + shortcut)
+                    automationName<Button> "工作模式"
+                    Button.content (Icons.trailing Icons.chevronDown current.Label)
+                    Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
+                  ] |> iview ]
+        | None -> []
 
     let approvalPolicyPicker =
         match selected with

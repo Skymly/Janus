@@ -25,6 +25,7 @@ internal static class AhpMethods
     public const string ThreadRollback = "thread/rollback";
     public const string ThreadSetTitle = "thread/set-title";
     public const string ThreadSetModel = "thread/set-model";
+    public const string ThreadSwitchMode = "thread/switch-mode";
     public const string ThreadSetWorkMode = "thread/set-work-mode";
     public const string ThreadSetApprovalPolicy = "thread/set-approval-policy";
     public const string ModelList = "model/list";
@@ -78,6 +79,7 @@ internal static class AhpMethods
         ThreadRollback,
         ThreadSetTitle,
         ThreadSetModel,
+        ThreadSwitchMode,
         ThreadSetWorkMode,
         ThreadSetApprovalPolicy,
         ModelList,
@@ -161,6 +163,7 @@ internal static class AhpMethods
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
             ThreadSetModel or ModelSetRoute => SetModel(host, method, @params),
+            ThreadSwitchMode => SwitchMode(host, @params),
             ThreadSetWorkMode => SetWorkMode(host, @params),
             ThreadSetApprovalPolicy => SetApprovalPolicy(host, @params),
             ModelList => ListModels(host),
@@ -383,6 +386,13 @@ internal static class AhpMethods
             ok = host.SetThreadModel(ReadString(args, "threadId"), modelId, out error);
         }
         return ok ? OkResult.Success() : OkResult.Fail(error);
+    }
+
+    private static ThreadIdResult SwitchMode(IAhpClient host, JsonNode? args)
+    {
+        var id = host.SwitchThreadMode(ReadString(args, "threadId"), ReadString(args, "choice"),
+            ReadString(args, "workspace"), ReadString(args, "title"), out var error);
+        return new ThreadIdResult { ThreadId = id, Ok = id is not null, Error = error };
     }
 
     private static OkResult SetWorkMode(IAhpClient host, JsonNode? @params)

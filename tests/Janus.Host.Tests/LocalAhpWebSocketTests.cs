@@ -1031,6 +1031,35 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
+    public async Task ComposerModeSwitchIsAtomicAcrossAttachAndReplay()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-composer-mode");
+        string id;
+        string? next;
+        await using (var server = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
+        {
+            id = server.Client.CreateThread("First", "", "cowork");
+            await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            var client = attached.Client;
+            Assert.Null(client.SwitchThreadMode(id, "ask", "", "New", out var error));
+            Assert.Equal(WorkspacePath.MissingFolder, error);
+            Assert.Equal("cowork", server.Client.FindThread(id)!.Mode);
+            Assert.Equal(id, client.SwitchThreadMode(id, "ask", workspace, "New", out _));
+            await WaitFor(() => client.FindThread(id)?.WorkModeOrNull == "ask");
+            Assert.True(server.Client.TryStartTurn(id, "question", out var failure), failure);
+            await WaitFor(() => server.Client.FindActiveTurn(id) is null);
+            next = client.SwitchThreadMode(id, "cowork", workspace, "New", out var switchError);
+            Assert.True(next is not null && next != id, switchError);
+            await WaitFor(() => client.FindThread(next!)?.Mode == "cowork");
+        }
+        await using var reopened = new JanusHost(data, new ScriptedTurnEngine());
+        Assert.Equal("ask", reopened.FindThread(id)!.WorkModeOrNull);
+        Assert.Single(reopened.FindThread(id)!.Turns);
+        Assert.Equal("cowork", reopened.FindThread(next!)!.Mode);
+        Assert.Empty(reopened.FindThread(next!)!.Turns);
+    }
+
+    [Fact]
     public async Task ThreadWorkModeFansOutPersistsAndRoutesThroughTurnDirector()
     {
         var (data, workspace, port) = NewEndpoint("ws-work-mode");

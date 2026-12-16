@@ -145,6 +145,12 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
     let quickInsertButton, workModePicker, approvalPolicyPicker, modelPicker =
         ComposerSelectors.pickers model p dispatch selected
 
+    let aboveInput, footerModes =
+        match selected with
+        | Some thread when Reducer.canSwitchModeInPlace thread && not workModePicker.IsEmpty ->
+            [ ComposerSelectors.newThreadSelectors model thread dispatch workModePicker ], []
+        | _ -> [], workModePicker
+
     let contextStrip =
         if not (ComposerBar.canStop selected) && queued.IsEmpty then []
         else
@@ -280,7 +286,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                     WrapPanel.verticalAlignment VerticalAlignment.Center
                     WrapPanel.itemSpacing 6.
                     WrapPanel.lineSpacing 4.
-                    WrapPanel.children (quickInsertButton @ workModePicker @ approvalPolicyPicker)
+                    WrapPanel.children (quickInsertButton @ footerModes @ approvalPolicyPicker)
                 ]
                 StackPanel.create [
                     Grid.column 1
@@ -380,6 +386,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                       ])
               ] |> View.withKey (sprintf "extras:%A:%b" model.SelectedThreadId pendingOverlay.IsEmpty) |> iview ]
             @ (if compact then [] else changesStrip)
+            @ aboveInput
             @ [ Border.create [
                     Border.horizontalAlignment HorizontalAlignment.Stretch
                     Border.maxWidth 760.
@@ -396,6 +403,6 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                         ]
                     )
                 ]
-                |> iview ]
+                |> View.withKey "composer-frame" |> iview ]
             @ telemetryFooter)
     ]

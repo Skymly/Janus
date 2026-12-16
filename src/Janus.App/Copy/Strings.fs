@@ -94,6 +94,7 @@ let hostStatus (status: string) =
     | "Workspace updated." -> "工作区已更新"
     | "Next Turn model updated." -> "下一轮模型已更新"
     | "Model options updated." -> "模型选项已更新"
+    | "Unsupported mode transition." -> "当前对话模式已变更，请重新选择。"
     | "Work mode updated." -> "工作模式已更新"
     | "Approval policy updated." -> "审批策略已更新"
     | "Rolled back." -> "已回退最近一轮"

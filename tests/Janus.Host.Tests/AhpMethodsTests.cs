@@ -90,6 +90,7 @@ public class AhpMethodsTests
                 AhpMethods.ThreadRollback,
                 AhpMethods.ThreadSetTitle,
                 AhpMethods.ThreadSetModel,
+                AhpMethods.ThreadSwitchMode,
                 AhpMethods.ThreadSetWorkMode,
                 AhpMethods.ThreadSetApprovalPolicy,
                 AhpMethods.ModelList,

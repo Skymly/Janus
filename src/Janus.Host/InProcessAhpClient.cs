@@ -87,6 +87,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
         _host.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, out error);
 
+    public string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error) =>
+        _host.SwitchThreadMode(threadId, choice, workspace, title, out error);
+
     public bool SetThreadWorkMode(string threadId, string? workMode, out string? error) =>
         _host.SetThreadWorkMode(threadId, workMode, out error);
 

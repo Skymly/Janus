@@ -16,9 +16,9 @@ type WorkModeChoice =
       Description: string }
 
 let workModeChoices =
-    [ { Id = "code"; Label = "Code"; Description = "Read, edit files, and run commands" }
-      { Id = "plan"; Label = "Plan"; Description = "Inspect workspace and draft a plan (read-only)" }
-      { Id = "ask"; Label = "Ask"; Description = "Answer questions without modifying files (read-only)" } ]
+    [ { Id = "code"; Label = "Code"; Description = "读取、编辑文件并执行命令" }
+      { Id = "plan"; Label = "Plan"; Description = "只读分析工作区并制定计划" }
+      { Id = "ask"; Label = "Ask"; Description = "只读问答，不修改文件" } ]
 
 let private defaultWorkMode = List.head workModeChoices
 
@@ -57,6 +57,18 @@ let effectiveWorkMode (thread: Thread) =
         workModeChoices
         |> List.tryFind (fun choice -> String.Equals(choice.Id, id.Trim(), StringComparison.OrdinalIgnoreCase))
         |> Option.defaultValue defaultWorkMode
+
+let private coworkChoice = { Id = "cowork"; Label = "CoWork"; Description = "处理通用任务、文档和资料" }
+
+let composerModes = [ defaultWorkMode; workModeChoices[2]; workModeChoices[1]; coworkChoice ]
+
+let currentComposerMode (thread: Thread) =
+    match thread.Mode.ToLowerInvariant() with
+    | "coding" -> Some(effectiveWorkMode thread)
+    | "cowork" -> Some coworkChoice
+    | _ -> None
+
+let crossesMode current choice = (current = "cowork") <> (choice = "cowork")
 
 let nextWorkMode (currentId: string) =
     match currentId.Trim().ToLowerInvariant() with

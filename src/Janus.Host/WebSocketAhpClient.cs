@@ -220,6 +220,13 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
             ["fastMode"] = fastMode
         }), out error);
 
+    public string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error)
+    {
+        var result = SendRequest(AhpMethods.ThreadSwitchMode, new { threadId, choice, workspace, title });
+        error = result?["error"]?.GetValue<string>();
+        return result?["ok"]?.GetValue<bool>() == true ? result["threadId"]?.GetValue<string>() : null;
+    }
+
     public bool SetThreadWorkMode(string threadId, string? workMode, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadSetWorkMode, new JsonObject
         {

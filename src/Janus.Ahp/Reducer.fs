@@ -118,7 +118,10 @@ let private touch (ts: int64 option) (thread: Thread) =
     | Some now -> { thread with UpdatedAtUtc = Some now }
     | None -> thread
 
-let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : Result<Session, ReduceError> =
+let canSwitchModeInPlace (thread: Thread) =
+    thread.Turns.IsEmpty && thread.QueuedText.IsEmpty && thread.Parent.IsNone && thread.ForkedFrom.IsNone
+
+let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : Result<Session, ReduceError> =
     match action with
     | ThreadCreated(threadId, title, workspace, mode) ->
         match session.TryThread threadId with
@@ -386,6 +389,25 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                 Error(EmptyTitle threadId)
             else
                 Ok(replaceThread session (touch timestampUtc { thread with Title = cleaned })))
+
+    | ThreadModeSwitched(source, id, title, workspace, mode, workMode) ->
+        // Publish the destination and its work mode together, including on replay.
+        if source <> id then
+            match session.TryThread id with
+            | Some _ -> Ok session
+            | None ->
+                reduceAt timestampUtc session (ThreadCreated(id, title, workspace, mode))
+                |> Result.bind (fun created -> reduceAt timestampUtc created (ThreadWorkModeSet(id, workMode)))
+        else
+            requireThread session id
+            |> Result.bind (fun thread ->
+                if thread.Mode = mode then Ok session
+                elif not (canSwitchModeInPlace thread) then Error(TurnAlreadyActive id)
+                else
+                    let switched =
+                        { thread with Mode = mode; WorkMode = workMode; Workspace = workspace
+                                      ApprovalPolicy = None; McpBindings = ThreadMcp.untrust thread.McpBindings }
+                    Ok(replaceThread session (touch timestampUtc switched)))
 
     | ThreadWorkModeSet(threadId, workMode) ->
         requireThread session threadId

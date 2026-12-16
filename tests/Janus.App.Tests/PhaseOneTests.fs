@@ -148,6 +148,54 @@ let keyboardRoutingCoversPanesBottomAndOverlayPriority () =
     }
 
 [<Fact>]
+let workspacePickerSearchesSelectsAndAdds () =
+    onUiThread (fun () ->
+        let mutable selected = ""
+        let mutable added = false
+        let popup = ComposerSelectors.workspaceFlyout [ "root/Alpha"; "root/Beta" ] "root/Alpha" (fun path -> selected <- path) (fun () -> added <- true)
+        let body = Assert.IsType<StackPanel>(popup.Content)
+        let search = descendantsOfType<TextBox> body |> List.exactlyOne
+        let row name = descendantsOfType<Button> body |> List.find (fun b -> AutomationProperties.GetName b = name)
+        search.Text <- "beTA"
+        Dispatcher.UIThread.RunJobs()
+        Assert.False((row "Alpha").IsVisible)
+        Assert.True((row "Beta").IsVisible)
+        (row "Beta").RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+        Assert.Equal("root/Beta", selected)
+        (row "添加工作区…").RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+        Assert.True(added))
+
+[<Fact>]
+let titleStaysReadOnlyUntilRenameMenuIsInvoked () =
+    task {
+        use harness = new Harness("janus-title-menu-", ScriptedTurnEngine())
+        let id = harness.Host.CreateThread("Alpha", harness.Workspace)
+        let initial, _ = init harness.Host harness.Workspace
+        let shortcut = ShellKeyboard.route initial Key.R (KeyModifiers.Control ||| KeyModifiers.Alt)
+        let menu, _ = update (Option.get shortcut) initial
+        Assert.True(menu.Overlay.CommandMenuOpen)
+        Assert.Equal("rename-thread", (Assert.Single(CommandMenu.filtered menu.Overlay.CommandQuery)).Id)
+        Assert.False(menu.RailUi.EditingTitle)
+        Assert.True(menu.RailUi.RenamingId.IsNone)
+        onUiThread (fun () ->
+            let messages = ResizeArray<Msg>()
+            let root = VirtualDom.create (view initial messages.Add)
+            let title = descendantsOfType<TextBlock> root |> List.find (fun b -> AutomationProperties.GetName b = "对话标题")
+            Assert.Equal("Alpha", title.Text)
+            Assert.False(title.GetLogicalAncestors() |> Seq.exists (fun parent -> parent :? Button))
+            let actions = descendantsOfType<Button> root |> List.find (fun b -> AutomationProperties.GetName b = "对话操作")
+            let flyout = Assert.IsType<MenuFlyout>(actions.Flyout)
+            let rename = flyout.Items |> Seq.choose (function :? MenuItem as m -> Some m | _ -> None)
+                                      |> Seq.find (fun m -> string m.Header = Strings.menuRenameThread)
+            rename.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent))
+            let editing, _ = update (Assert.Single messages) initial
+            let editor = VirtualDom.create (view editing messages.Add)
+            let field = descendantsOfType<TextBox> editor |> List.find (fun b -> AutomationProperties.GetName b = "编辑对话标题")
+            Assert.Equal("Alpha", field.Text)
+            Assert.Equal("Alpha", (requireThread id harness.Host).Title))
+    }
+
+[<Fact>]
 let integratedTitleBarReservesCaptionSpaceAndRoutesPaneButtonClicks () =
     task {
         use harness = new Harness("janus-title-bar-", ScriptedTurnEngine())

@@ -45,6 +45,16 @@ let rec update (msg: Msg) (model: Model) =
     | CycleWorkMode -> ThreadActions.cycleWorkMode model
     | ImplementPlan threadId -> ThreadActions.implementPlan threadId model
     | SetWorkspace -> ThreadActions.setWorkspace model
+    | ChooseDraftWorkspace(id, path, save) ->
+        match model.Client.Snapshot.TryThread id with
+        | Some thread when model.SelectedThreadId = Some id && Janus.Ahp.Reducer.canSwitchModeInPlace thread ->
+            let ok, status = HostCommand.setWorkspace model.Client id path
+            if not ok then notifyFailure status model, Cmd.none
+            else
+                let next = refreshKnowledge { model with Workspace = path; Workbench.McpReview = None; Revision = model.Revision + 1 }
+                if save then RailActions.addWorkspaceFolder path next
+                else notify status next, Cmd.none
+        | _ -> model, Cmd.none
     | ApplyWorkspaceFolder path -> ThreadActions.applyWorkspaceFolder path model
     | Delete threadId -> ThreadActions.delete threadId model
     | ModeChanged mode -> ThreadActions.modeChanged mode model

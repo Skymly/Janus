@@ -64,6 +64,8 @@ public interface IAhpClient
 
     bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error);
 
+    string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error);
+
     bool SetThreadWorkMode(string threadId, string? workMode, out string? error);
 
     bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error);

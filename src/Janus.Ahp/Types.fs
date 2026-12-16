@@ -375,6 +375,7 @@ type Action =
     | ThreadPromptCleared of threadId: string
     | ThreadPromptConsumed of threadId: string
     | ThreadTitleSet of threadId: string * title: string
+    | ThreadModeSwitched of sourceThreadId: string * threadId: string * title: string * workspace: string * mode: string * workMode: string option
     | ThreadWorkModeSet of threadId: string * workMode: string option
     | ThreadApprovalPolicySet of threadId: string * approvalPolicy: string option
     | ThreadModelSet of threadId: string * modelId: string option

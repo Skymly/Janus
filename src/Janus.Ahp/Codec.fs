@@ -498,6 +498,9 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
+    | ThreadModeSwitched(source, id, title, workspace, mode, workMode) ->
+        { emptyDto with Type = "ThreadModeSwitched"; SourceThreadId = source; ThreadId = id
+                        Title = title; Workspace = workspace; Mode = mode; WorkMode = Option.toObj workMode }
     | ThreadWorkModeSet(threadId, workMode) ->
         { emptyDto with Type = "ThreadWorkModeSet"; ThreadId = threadId; WorkMode = Option.toObj workMode }
     | ThreadApprovalPolicySet(threadId, approvalPolicy) ->
@@ -601,6 +604,8 @@ let ofDto dto =
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
+    | "ThreadModeSwitched" ->
+        ThreadModeSwitched(dto.SourceThreadId, dto.ThreadId, dto.Title, dto.Workspace, dto.Mode, Option.ofObj dto.WorkMode)
     | "ThreadWorkModeSet" -> ThreadWorkModeSet(dto.ThreadId, Option.ofObj dto.WorkMode)
     | "ThreadApprovalPolicySet" -> ThreadApprovalPolicySet(dto.ThreadId, Option.ofObj dto.ApprovalPolicy)
     | "ThreadModelSet" -> ThreadModelSet(dto.ThreadId, Option.ofObj dto.Model)

@@ -219,6 +219,7 @@ type Msg =
     | ExpandAllPatches of string list
     | CollapseAllPatches
     | NewThreadInWorkspace of string
+    | ChooseDraftWorkspace of threadId: string * path: string * save: bool
     | ApplyWorkspaceFolder of string
     | DetachMcpByName of string
     | ClipboardWritten of Result<unit, string>

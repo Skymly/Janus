@@ -84,8 +84,27 @@ let setModelRoute role id model =
 
 
 let setWorkMode threadId workMode model =
-    let ok, status = HostCommand.setWorkMode model.Client threadId (Some workMode)
-    reportResult ok status model, Cmd.none
+    match model.Client.Snapshot.TryThread threadId with
+    | Some thread when model.SelectedThreadId = Some threadId ->
+        match ComposerBar.currentComposerMode thread with
+        | None -> model, Cmd.none
+        | Some current when current.Id = workMode -> model, Cmd.none
+        | Some current when ComposerBar.crossesMode current.Id workMode ->
+            // Keep the project path while CoWork uses its own personal workspace.
+            let project =
+                if current.Id = "cowork" && thread.Workspace = (Janus.Runtime.Modes.Resolve "cowork").DefaultWorkspace then model.Workspace
+                else thread.Workspace
+            let mutable error = null
+            match model.Client.SwitchThreadMode(threadId, workMode, project, newThreadTitle model, &error) with
+            | null -> notifyFailure (error |> Option.ofObj |> Option.defaultValue "Could not set work mode.") model, Cmd.none
+            | id ->
+                let selected, _ = selectThread id { model with Workspace = project; Revision = model.Revision + 1 }
+                let status = if id = threadId then "Work mode updated." else "已新建对话，原对话已保留"
+                notify status selected, Cmd.none
+        | Some _ ->
+            let ok, status = HostCommand.setWorkMode model.Client threadId (Some workMode)
+            reportResult ok status model, Cmd.none
+    | _ -> model, Cmd.none
 
 
 let setApprovalPolicy threadId policy model =

@@ -425,6 +425,54 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error)
+    {
+        IReadOnlyList<Task> doomed = [];
+        _gate.Wait();
+        try
+        {
+            var source = FindThread(threadId);
+            if (source is null)
+            {
+                error = "Thread not found.";
+                return null;
+            }
+
+            var mode = choice == "cowork" ? "cowork" : "coding";
+            var expected = mode == "coding" ? "cowork" : "coding";
+            if (!string.Equals(source.Mode, expected, StringComparison.OrdinalIgnoreCase)
+                || choice is not ("ask" or "plan" or "code" or "cowork"))
+            {
+                error = "Unsupported mode transition.";
+                return null;
+            }
+
+            // A blank draft keeps its selected project. A new CoWork Thread gets the personal workspace.
+            var path = mode == "cowork" ? (Reducer.canSwitchModeInPlace(source) ? source.Workspace : "") : workspace;
+            if (!WorkspacePath.TryAccept(mode, path, out var accepted, out error))
+                return null;
+
+            var target = Reducer.canSwitchModeInPlace(source) ? threadId : Guid.NewGuid().ToString("N");
+            var root = accepted.Length == 0 ? Modes.Resolve(mode).DefaultWorkspace : accepted;
+            var workMode = mode == "coding" ? FSharpOption<string>.Some(choice) : null;
+            var action = AhpAction.NewThreadModeSwitched(threadId, target, title, root, mode, workMode);
+            if (!TryCommitThreadUpdate(action, out error))
+                return null;
+
+            if (target == threadId)
+            {
+                doomed = _scopedMcp.RemoveThread(threadId);
+                _reviews.Forget(threadId);
+            }
+            return target;
+        }
+        finally
+        {
+            _gate.Release();
+            FinishMcpCleanup(doomed);
+        }
+    }
+
     public bool SetThreadWorkMode(string threadId, string? workMode, out string? error)
     {
         _gate.Wait();
