@@ -191,6 +191,7 @@ public static class ChatClientFactory
                 PipelinePosition.BeforeTransport);
         }
 
+        options.AddPolicy(new AttemptCounter.TransportPolicy(), PipelinePosition.BeforeTransport);
         return new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
             .GetChatClient(wireModel)
             .AsIChatClient();

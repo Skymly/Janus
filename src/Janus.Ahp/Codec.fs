@@ -24,7 +24,9 @@ type TurnUsageDto =
       CachedInputTokens: int64
       ContextTokens: int64
       ElapsedMs: int64
-      Iterations: int }
+      Iterations: int
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      Metrics: TurnMetrics | null }
 
 [<CLIMutable>]
 type SubagentRefDto =
@@ -275,6 +277,8 @@ let private itemToParts item =
     | FileChange(id, path, patch, status) -> "FileChange", id, "", "", string status, "", path, patch, ""
     | Approval(id, approvalId, kind, summary, status) ->
         "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
+    | ModelAttempt(id, phase, metadata, status, summary) ->
+        "ToolCall", id, metadata, phase, string status, summary, "", "", "janus.stream"
     | ToolCall(id, server, name, arguments, status, output) ->
         "ToolCall", id, arguments, name, string status, output, "", "", server
     | Compaction(id, summary, compactedThroughTurnId) ->
@@ -315,6 +319,9 @@ let itemToDto item =
             Status = string status
             ApprovalId = approvalId
             ApprovalKind = kind }
+    | ModelAttempt(id, phase, metadata, status, summary) ->
+        { emptyItemDto with Kind = "ToolCall"; Id = id; Command = phase; Text = metadata
+                            Status = string status; Output = summary; Server = "janus.stream" }
     | ToolCall(id, server, name, arguments, status, output) ->
         { emptyItemDto with
             Kind = "ToolCall"
@@ -375,6 +382,8 @@ let itemFromDto (dto: ItemDto) =
         let approvalId = if System.String.IsNullOrWhiteSpace dto.ApprovalId then dto.Id else dto.ApprovalId
         let kind = if System.String.IsNullOrWhiteSpace dto.ApprovalKind then "write" else dto.ApprovalKind
         Approval(dto.Id, approvalId, kind, dto.Text, parseApprovalStatus dto.Status)
+    | "ToolCall" when server = "janus.stream" && dto.Id.Contains(":stream:") ->
+        ModelAttempt(dto.Id, dto.Command, dto.Text, parseCommandStatus dto.Status, dto.Output)
     | "ToolCall" -> ToolCall(dto.Id, server, dto.Command, dto.Text, parseCommandStatus dto.Status, dto.Output)
     | "Compaction" -> Compaction(dto.Id, dto.Text, through)
     | "Plan" -> Plan(dto.Id, dto.Text, decodeSteps dto.Steps dto.StepsJson)
@@ -434,6 +443,7 @@ let toDto action =
         let itemDto = itemToDto item
         let extraKind =
             match item with
+            | ModelAttempt _ -> "janus.stream"
             | ToolCall(_, server, _, _, _, _) -> server
             | Approval(_, approvalId, kind, _, _) -> approvalId + "|" + kind
             | _ -> ""
@@ -481,7 +491,8 @@ let toDto action =
                   CachedInputTokens = usage.CachedInputTokens
                   ContextTokens = usage.ContextTokens
                   ElapsedMs = usage.ElapsedMs
-                  Iterations = usage.Iterations } }
+                  Iterations = usage.Iterations
+                  Metrics = Option.toObj usage.Metrics } }
     | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
         { emptyDto with
             Type = "ThreadForked"
@@ -589,14 +600,16 @@ let ofDto dto =
                   CachedInputTokens = 0L
                   ContextTokens = 0L
                   ElapsedMs = 0L
-                  Iterations = 0 }
+                  Iterations = 0
+                  Metrics = None }
             | u ->
                 { InputTokens = u.InputTokens
                   OutputTokens = u.OutputTokens
                   CachedInputTokens = u.CachedInputTokens
                   ContextTokens = u.ContextTokens
                   ElapsedMs = u.ElapsedMs
-                  Iterations = u.Iterations }
+                  Iterations = u.Iterations
+                  Metrics = Option.ofObj u.Metrics }
         TurnUsageUpdated(dto.ThreadId, dto.TurnId, usage)
     | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
     | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
@@ -751,7 +764,8 @@ let private turnToDto (turn: Turn) : TurnDto =
               CachedInputTokens = u.CachedInputTokens
               ContextTokens = u.ContextTokens
               ElapsedMs = u.ElapsedMs
-              Iterations = u.Iterations } }
+              Iterations = u.Iterations
+              Metrics = Option.toObj u.Metrics } }
 
 let private turnFromDto (dto: TurnDto) : Turn =
     { Id = dto.Id
@@ -777,7 +791,8 @@ let private turnFromDto (dto: TurnDto) : Turn =
                   CachedInputTokens = u.CachedInputTokens
                   ContextTokens = u.ContextTokens
                   ElapsedMs = u.ElapsedMs
-                  Iterations = u.Iterations }
+                  Iterations = u.Iterations
+                  Metrics = Option.ofObj u.Metrics }
             Some parsed }
 
 let private threadToDto (thread: Thread) : ThreadDto =

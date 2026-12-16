@@ -256,7 +256,8 @@ let turnUsageRoundtripsActionSnapshotAndLegacyNull () =
           CachedInputTokens = 9_000L
           ContextTokens = 10_200L
           ElapsedMs = 4_320L
-          Iterations = 4 }
+          Iterations = 4
+          Metrics = Some { Model = "demo"; Provider = "local"; Thinking = "max"; Window = 1000000; GrowthStep = 3; Growth = 55555L } }
     match Codec.ofDto (Codec.toDto (TurnUsageUpdated("t1", "turn1", usage))) with
     | TurnUsageUpdated("t1", "turn1", decoded) -> Assert.Equal(usage, decoded)
     | other -> failwithf "expected TurnUsageUpdated, got %A" other

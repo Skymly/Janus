@@ -70,6 +70,8 @@ let private remapItem threadId item =
     | Approval(id, approvalId, kind, summary, status) ->
         Approval(mapId id, mapId approvalId, kind, summary, status)
     | Plan(id, title, steps) -> Plan(mapId id, title, steps)
+    | ModelAttempt(id, phase, metadata, status, summary) ->
+        ModelAttempt(mapId id, phase, metadata, status, summary)
     | ToolCall(id, server, name, arguments, status, output) ->
         ToolCall(mapId id, server, name, arguments, status, output)
     | Compaction(id, summary, compactedThroughTurnId) ->
@@ -298,7 +300,19 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
         requireThread session threadId
         |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
         |> Result.map (fun (thread, turn) ->
-            replaceThread session (replaceTurn thread { turn with Usage = Some usage }))
+            let updated =
+                match turn.Usage, usage.Metrics with
+                | Some previous, None when usage.Iterations > previous.Iterations ->
+                    // Older rollouts have cumulative usage but no route metadata.
+                    let prior = previous.Metrics |> Option.defaultValue
+                                    { Provider = ""; Model = ""; Thinking = ""; Window = 0; GrowthStep = 0; Growth = 0L }
+                    let growth = usage.ContextTokens - previous.ContextTokens
+                    let metrics =
+                        if growth > prior.Growth then Some { prior with Growth = growth; GrowthStep = usage.Iterations }
+                        else previous.Metrics
+                    { usage with Metrics = metrics }
+                | _ -> usage
+            replaceThread session (replaceTurn thread { turn with Usage = Some updated }))
 
     | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
         match session.TryThread threadId with

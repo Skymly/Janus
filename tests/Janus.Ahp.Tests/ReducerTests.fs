@@ -36,6 +36,7 @@ let private itemShape item =
     | CommandExecution(_, command, status, output) -> sprintf "C:%s:%A:%s" command status output
     | FileChange(_, path, patch, status) -> sprintf "F:%s:%s:%A" path patch status
     | Approval(_, _, kind, summary, status) -> sprintf "P:%s:%s:%A" kind summary status
+    | ModelAttempt(_,phase,data,status,summary) -> sprintf "M:%s:%s:%A:%s" phase data status summary
     | ToolCall(_, server, name, arguments, status, output) -> sprintf "T:%s/%s:%A:%s:%s" server name status arguments output
     | Compaction(_, summary, compactedThroughTurnId) -> sprintf "K:%s:%s" compactedThroughTurnId summary
     | Plan(_, title, steps) ->

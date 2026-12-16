@@ -28,6 +28,7 @@ let isTraceItem (item: Item) =
     | CommandExecution _
     | FileChange _
     | ToolCall _
+    | ModelAttempt _
     | Compaction _
     | Approval _ -> true
     | UserMessage _
@@ -42,7 +43,7 @@ let matchesFilter (filter: TraceFilter) (item: Item) =
         | AllTrace -> true
         | ReasoningTrace ->
             match item with
-            | Reasoning _ | Compaction _ -> true
+            | Reasoning _ | Compaction _ | ModelAttempt _ -> true
             | _ -> false
         | CommandTrace ->
             match item with
@@ -81,6 +82,7 @@ let filterCount (thread: Thread) (filter: TraceFilter) : int =
 
 let private categoryLabel (item: Item) =
     match item with
+    | ModelAttempt _ -> "模型请求"
     | Reasoning _ -> "推理"
     | CommandExecution _ -> "命令"
     | FileChange _ -> "文件变更"
@@ -127,6 +129,7 @@ let private copyPayload (item: Item) =
     match item with
     | CommandExecution(_, command, _, output) ->
         if String.IsNullOrWhiteSpace output then command else command + "\n" + output
+    | ModelAttempt(_,_,data,_,summary) -> summary + "\n" + data
     | ToolCall(_, server, name, arguments, _, output) ->
         let header = server + "/" + name
         let parts =
@@ -193,6 +196,7 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
         match item with
         | CommandExecution(_, cmd, _, _) -> cmd
         | FileChange(_, path, _, _) -> path
+        | ModelAttempt(_, _, _, _, summary) -> summary
         | ToolCall(_, server, name, _, _, _) -> server + "/" + name
         | Approval(_, _, kind, summary, _) ->
             if String.IsNullOrWhiteSpace kind then summary else kind + " · " + summary
@@ -207,6 +211,7 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
         | CommandExecution(_, _, _, output) ->
             if String.IsNullOrWhiteSpace output then []
             else [ monoBlock p (Some "输出") output 260. ]
+        | ModelAttempt(_,_,data,_,_) -> [ monoBlock p (Some "尝试与用量") data 180. ]
         | ToolCall(_, _, _, arguments, _, output) ->
             [ if not (String.IsNullOrWhiteSpace arguments) then
                   yield monoBlock p (Some "参数 (JSON)") arguments 180.
@@ -355,6 +360,8 @@ let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn
             let totalTok = u.InputTokens + u.OutputTokens
             let parts =
                 [ if u.Iterations > 0 then yield sprintf "%d 步" u.Iterations
+                  let attempts = TurnActivity.attempts turn
+                  if not attempts.IsEmpty then yield sprintf "%d 次尝试" attempts.Length
                   if totalTok > 0L then yield TaskBoardCard.formatTokens totalTok + " tok"
                   if u.ElapsedMs >= 1000L then yield TaskBoardCard.formatElapsed u.ElapsedMs ]
             String.concat " · " parts

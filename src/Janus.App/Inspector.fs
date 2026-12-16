@@ -208,6 +208,7 @@ let private liveProgressSummary (turn: Turn) (iterations: int) (toolCount: int) 
                     Some ("已运行命令 · " + clipSingleLine 48 cmd)
                 | FileChange(_, path, _, _) ->
                     Some ("修改了 " + clipSingleLine 48 path)
+                | ModelAttempt(_,_,_,CommandStatus.Running,text) -> Some text
                 | ToolCall(_, _, name, _, CommandStatus.Running, _) ->
                     Some ("正在调用 " + clipSingleLine 36 name)
                 | ToolCall(_, _, name, _, _, _) ->
@@ -318,6 +319,7 @@ let traceCount (thread: Thread) : int =
             | CommandExecution _
             | FileChange _
             | ToolCall _
+            | ModelAttempt _
             | Compaction _
             | Approval _ -> true
             | UserMessage _

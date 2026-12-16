@@ -181,7 +181,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
                 Status = InProgress
                 Error = None
                 Origin = None
-                Usage = Some { InputTokens = 500L; OutputTokens = 80L; CachedInputTokens = 0L; ContextTokens = 500L; ElapsedMs = 2400L; Iterations = 2 }
+                Usage = Some { InputTokens = 500L; OutputTokens = 80L; CachedInputTokens = 0L; ContextTokens = 500L; ElapsedMs = 2400L; Iterations = 2; Metrics = None }
                 Items =
                     [ UserMessage("u1", "inspect")
                       CommandExecution("cmd1", "rg TurnDirector src/", CommandStatus.Running, "") ] } ]
@@ -193,7 +193,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
                 Status = Completed
                 Error = None
                 Origin = None
-                Usage = Some { InputTokens = 800L; OutputTokens = 150L; CachedInputTokens = 0L; ContextTokens = 800L; ElapsedMs = 4100L; Iterations = 3 }
+                Usage = Some { InputTokens = 800L; OutputTokens = 150L; CachedInputTokens = 0L; ContextTokens = 800L; ElapsedMs = 4100L; Iterations = 3; Metrics = None }
                 Items =
                     [ UserMessage("u2", "verify")
                       FileChange("f1", "src/A.cs", "+1", FileChangeStatus.Applied)

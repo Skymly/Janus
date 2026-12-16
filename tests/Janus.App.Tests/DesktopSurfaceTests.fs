@@ -191,9 +191,12 @@ let taskBoardCardSummarizesCountsElapsedAndPulse () =
                   CachedInputTokens = 8_000L
                   ContextTokens = 10_000L
                   ElapsedMs = 3_000L
-                  Iterations = 3 } }
+                  Iterations = 3
+                  Metrics = None } }
     let t = thread "Alpha" "coding" [ usageTurn ] []
-    Assert.Equal(Some "共 1 轮 · 本轮 3 步 · 本轮 12.0K tok · 本轮缓存命中 80% · 当前上下文 10%", TaskBoardCard.telemetrySummary t (Some 100_000))
+    Assert.Equal(Some "共 1 轮 · 模型调用 3 次 · 耗时 3 秒 · 本轮 12.0K tok · 本轮缓存命中 80% · 当前上下文 10%", TaskBoardCard.telemetrySummary t (Some 100_000))
+    Assert.Contains("未命中 2,000", TaskBoard.telemetryDetails t)
+    Assert.Contains("输出 2,000", TaskBoard.telemetryDetails t)
 
 [<Fact>]
 let threadRailHidesSubagentsAndInspectorListsSubagentRows () =

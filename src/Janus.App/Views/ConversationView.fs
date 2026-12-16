@@ -325,7 +325,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
             | _ -> false)
 
     let headline =
-        if section.Blocks |> List.exists _.Pending then "等待审批" else "执行中"
+        TurnActivity.current turn
 
     let statusBanner =
         match turn.Status with

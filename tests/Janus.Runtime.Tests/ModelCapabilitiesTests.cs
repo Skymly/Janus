@@ -564,6 +564,25 @@ public class ModelCapabilitiesTests
     }
 
     [Fact]
+    public async Task PelicanSilentEofInDeepSeekStreamIsAnInterruptedResponse()
+    {
+        var handler = new RecordingHandler("""
+            data: {"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"incomplete"}}]}
+
+
+            """, true);
+        using var http = PilotTransport.CreateClient(handler);
+        var settings = new ModelSettings("test", "deepseek-flash", ProviderPilots.All.Single(p => p.Id == "deepseek").BaseUrl, "deepseek") { IsPilot = true };
+        var caps = ModelCapabilityRegistry.Resolve(settings.ProviderId, settings.Model, null, settings.BaseUrl);
+        using var attempt = new AttemptCounter();
+        using var client = ChatClientFactory.CreateChatClient(settings, "t", ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), caps), http);
+        var failure = await Assert.ThrowsAsync<HttpIOException>(async () =>
+            await client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]).ToChatResponseAsync());
+        Assert.Equal(HttpRequestError.ResponseEnded, failure.HttpRequestError);
+        Assert.Equal(1, attempt.Count);
+    }
+
+    [Fact]
     public async Task ThinkingReplaysPlainReplyOnlyWhenItRemainsInContext()
     {
         const string response = """

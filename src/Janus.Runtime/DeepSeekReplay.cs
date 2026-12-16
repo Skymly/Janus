@@ -56,9 +56,12 @@ internal sealed class DeepSeekReplay
         private readonly StringBuilder _text = new();
         private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
 
+        public bool Finished { get; private set; }
+
         public void Accept(ReadOnlySpan<byte> json)
         {
-            if (json.IsEmpty || json.SequenceEqual("[DONE]"u8)) return;
+            if (json.IsEmpty) return;
+            if (json.SequenceEqual("[DONE]"u8)) { Finished = true; return; }
             try
             {
                 if (JsonNode.Parse(json)?["choices"] is not JsonArray { Count: > 0 } choices
@@ -74,6 +77,7 @@ internal sealed class DeepSeekReplay
 
                 if (choice["finish_reason"] is not null || choice["message"] is not null)
                 {
+                    Finished = true;
                     var value = _reasoning.ToString();
                     foreach (var id in _ids) owner._byCall[id] = value;
                     if (_ids.Count == 0 && _text.Length > 0 && value.Length > 0)
@@ -93,8 +97,11 @@ internal sealed class DeepSeekReplay
     {
         private readonly MemoryStream _line = new();
 
-        private int Inspect(ReadOnlySpan<byte> bytes)
+        private int Inspect(ReadOnlySpan<byte> bytes, int requested)
         {
+            // Empty reads of a non-empty buffer are EOF. A partial SSE response is not a tool batch.
+            if (bytes.IsEmpty && requested > 0 && !capture.Finished)
+                throw new HttpIOException(HttpRequestError.ResponseEnded, "Incomplete chat event stream.");
             var count = bytes.Length;
             int end;
             while ((end = bytes.IndexOf((byte)'\n')) >= 0)
@@ -110,13 +117,13 @@ internal sealed class DeepSeekReplay
         }
 
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-        public override int Read(Span<byte> buffer) => Inspect(buffer[..inner.Read(buffer)]);
+        public override int Read(Span<byte> buffer) => Inspect(buffer[..inner.Read(buffer)], buffer.Length);
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
             ReadAsync(buffer.AsMemory(offset, count), token).AsTask();
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
             var count = await inner.ReadAsync(buffer, token).ConfigureAwait(false);
-            return Inspect(buffer.Span[..count]);
+            return Inspect(buffer.Span[..count], buffer.Length);
         }
 
         protected override void Dispose(bool disposing)

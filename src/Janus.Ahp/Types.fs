@@ -99,6 +99,7 @@ type Item =
     | FileChange of id: string * path: string * patch: string * status: FileChangeStatus
     | Approval of id: string * approvalId: string * kind: string * summary: string * status: ApprovalStatus
     | Plan of id: string * title: string * steps: PlanStep list
+    | ModelAttempt of id: string * phase: string * metadata: string * status: CommandStatus * summary: string
     | ToolCall of id: string * server: string * name: string * arguments: string * status: CommandStatus * output: string
     | Compaction of id: string * summary: string * compactedThroughTurnId: string
 
@@ -133,6 +134,7 @@ module Item =
         | FileChange(id, _, _, _)
         | Approval(id, _, _, _, _)
         | Plan(id, _, _)
+        | ModelAttempt(id, _, _, _, _)
         | ToolCall(id, _, _, _, _, _)
         | Compaction(id, _, _) -> id
 
@@ -145,7 +147,9 @@ module Item =
             | head :: tail when id head = itemId -> loop (item :: acc) true tail
             | head :: tail -> loop (head :: acc) found tail
 
-        loop [] false items
+        match item with
+        | AgentMessage(_, "") | Reasoning(_, "") -> items |> List.filter (fun prior -> id prior <> itemId)
+        | _ -> loop [] false items
 
     let surface item : ItemSurface =
         match item with
@@ -175,6 +179,8 @@ module Item =
                 elif List.exists (fun (planStep: PlanStep) -> planStep.Status = PlanStepStatus.Blocked) steps then "Blocked"
                 else "Pending"
             { Id = id; Role = PlanView; Title = title; Detail = rendered; Status = status; Kind = ""; Path = ""; ApprovalId = "" }
+        | ModelAttempt(id, phase, metadata, status, summary) ->
+            { Id = id; Role = ToolUse; Title = "janus.stream/" + phase; Detail = summary; Status = string status; Kind = metadata; Path = ""; ApprovalId = "" }
         | ToolCall(id, server, name, arguments, status, output) ->
             { Id = id; Role = ToolUse; Title = server + "/" + name; Detail = output; Status = string status; Kind = arguments; Path = ""; ApprovalId = "" }
         | Compaction(id, summary, compactedThroughTurnId) ->
@@ -197,13 +203,23 @@ type TurnStatus =
     | Failed
     | Aborted
 
+[<CLIMutable>]
+type TurnMetrics =
+    { Provider: string
+      Model: string
+      Thinking: string
+      Window: int
+      GrowthStep: int
+      Growth: int64 }
+
 type TurnUsage =
     { InputTokens: int64
       OutputTokens: int64
       CachedInputTokens: int64
       ContextTokens: int64
       ElapsedMs: int64
-      Iterations: int }
+      Iterations: int
+      Metrics: TurnMetrics option }
 
 type Turn =
     { Id: string

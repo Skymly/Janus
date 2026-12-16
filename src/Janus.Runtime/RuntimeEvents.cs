@@ -6,7 +6,8 @@ public enum ApprovalKind
     RunCommand,
     McpTool,
     WriteMemory,
-    RunHook
+    RunHook,
+    SendImage
 }
 
 public enum ApprovalOutcomeStatus
@@ -150,4 +151,12 @@ public sealed record TurnUsageEvent(
     long CachedInputTokens,
     long ContextTokens,
     long ElapsedMs,
-    int Iterations) : RuntimeEvent(ThreadId, TurnId);
+    int Iterations) : RuntimeEvent(ThreadId, TurnId)
+{
+    public string Provider { get; init; } = "";
+    public string Model { get; init; } = "";
+    public string Thinking { get; init; } = "";
+    public int Window { get; init; }
+    public int GrowthStep { get; init; }
+    public long Growth { get; init; }
+}

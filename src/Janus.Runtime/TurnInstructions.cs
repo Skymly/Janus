@@ -45,7 +45,7 @@ internal static class TurnInstructions
         return "Requested provider ID: " + (safeProvider ?? "unknown") + "\nRequested model ID: " + (safeModel ?? "unknown");
     }
 
-    private static string? Label(string? id, string? key)
+    internal static string? Label(string? id, string? key)
     {
         if (string.IsNullOrEmpty(id) || id.Length > 192)
         {

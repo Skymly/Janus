@@ -274,10 +274,7 @@ public sealed partial class WorkspaceTools
 
         lock (_taskBoardLock)
         {
-            if (!string.IsNullOrWhiteSpace(title))
-            {
-                _taskBoardTitle = title.Trim();
-            }
+            // Legacy callers often pass the task label as title. Only UpdatePlan names the board.
 
             var resolvedId = string.IsNullOrWhiteSpace(id) ? NextTaskIdLocked() : id.Trim();
             var cleanDeps = NormalizeDependencies(blockedBy);
@@ -552,13 +549,37 @@ public sealed partial class WorkspaceTools
         }
     }
 
-    private Task EmitTaskBoardAsync(string title, IReadOnlyList<PlanStepState> steps) =>
-        _emit(new PlanUpdatedEvent(
+    internal int CurrentStep { get; set; }
+    private int _lastPlanStep;
+    private bool _planReminder;
+    private long? _lastPlanUpdate;
+
+    private Task PlanActivity(bool stale) =>
+        _emit(new ToolCallEvent(_request.ThreadId, _request.TurnId, _request.TurnId + ":plan-clock",
+            "janus.plan", stale ? "Stale" : "Updated", _lastPlanUpdate?.ToString() ?? "",
+            CommandExecutionStatus.Completed, stale ? "计划较久未更新" : $"计划更新 · 第 {_lastPlanStep} 步"));
+
+    internal async Task<bool> RemindPlanAsync()
+    {
+        if (_planReminder || CurrentStep - _lastPlanStep < 10 ||
+            !TaskBoardSnapshot.Any(s => s.Status is PlanStepStatus.InProgress or PlanStepStatus.Pending)) return false;
+        _planReminder = true;
+        await PlanActivity(true);
+        return true;
+    }
+
+    private async Task EmitTaskBoardAsync(string title, IReadOnlyList<PlanStepState> steps)
+    {
+        _lastPlanStep = CurrentStep;
+        _lastPlanUpdate = _request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
+        await _emit(new PlanUpdatedEvent(
             _request.ThreadId,
             _request.TurnId,
             _request.TurnId + ":plan",
             string.IsNullOrWhiteSpace(title) ? "任务" : title,
             steps));
+        await PlanActivity(false);
+    }
 
     private string NextTaskIdLocked()
     {

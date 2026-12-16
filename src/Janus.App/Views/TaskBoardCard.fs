@@ -411,8 +411,8 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
             match activeTurn with
             | Some _ when waiting -> []
             | None -> []
-            | Some _ ->
-                let steps = latestPlan |> Option.map (fun pl -> pl.Steps) |> Option.defaultValue []
+            | Some turn ->
+                let elapsed = elapsedMs |> Option.map (fun ms -> " · 本轮 " + formatElapsed ms) |> Option.defaultValue ""
                 [ StackPanel.create [
                       StackPanel.orientation Orientation.Horizontal
                       StackPanel.spacing 7.
@@ -420,7 +420,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                       StackPanel.children [
                           Icons.viewSemantic Icons.runningGlyph p.RunningDot
                           TextBlock.create [
-                              TextBlock.text (pulseText steps elapsedMs)
+                              TextBlock.text (TurnActivity.current turn + elapsed)
                               TextBlock.foreground p.RunningDot
                               TextBlock.fontSize Theme.typeScaleCaption.Size
                               TextBlock.fontWeight FontWeight.Medium
@@ -488,12 +488,13 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                                         ]
                                                         |> iview
                                                     | None -> ()
-                                                    StackPanel.create [
-                                                        StackPanel.orientation Orientation.Horizontal
-                                                        StackPanel.spacing 8.
-                                                        StackPanel.children [
+                                                    Grid.create [
+                                                        Grid.columnDefinitions "Auto,*,Auto"
+                                                        Grid.columnSpacing 8.
+                                                        Grid.children [
                                                             Icons.viewSemantic Icons.plan p.TextSecondary
                                                             TextBlock.create [
+                                                                Grid.column 1
                                                                 TextBlock.text (
                                                                     if latestTurnStopped || String.IsNullOrWhiteSpace plan.Title
                                                                        || String.Equals(plan.Title, "Plan", StringComparison.OrdinalIgnoreCase)
@@ -510,7 +511,9 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                                                 TextBlock.verticalAlignment VerticalAlignment.Center
                                                             ]
                                                             TextBlock.create [
+                                                                Grid.column 2
                                                                 TextBlock.text headerSummary
+                                                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                                                 TextBlock.foreground p.Muted
                                                                 TextBlock.fontSize Theme.typeScaleCaption.Size
                                                                 TextBlock.verticalAlignment VerticalAlignment.Center
@@ -522,6 +525,12 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                         )
                                     ]
                                     |> iview ]
+                                  @ [ TextBlock.create [
+                                          TextBlock.text ("模型计划 · " + TurnActivity.planClock thread.Turns[plan.TurnNumber-1])
+                                          TextBlock.foreground p.Muted
+                                          TextBlock.fontSize Theme.typeScaleMicro.Size
+                                          TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                      ] |> iview ]
                                   @ (if collapsed then []
                                      else
                                          [ ScrollViewer.create [

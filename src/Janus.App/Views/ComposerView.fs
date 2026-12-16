@@ -174,7 +174,9 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                               TextBlock.text (
                                   if not queued.IsEmpty then sprintf "排队 %d 条 · %s" queued.Length queued.Head
                                   elif not pendingOverlay.IsEmpty then "等待审批 · 可追加指令"
-                                  else "执行中 · 可追加指令")
+                                  else
+                                      selected |> Option.bind _.ActiveTurn |> Option.map TurnActivity.current
+                                      |> Option.defaultValue "执行中" |> fun state -> state + " · 可追加指令")
                               TextBlock.foreground (if queued.IsEmpty then p.RunningDot else p.Warning)
                               TextBlock.textTrimming TextTrimming.CharacterEllipsis
                               TextBlock.verticalAlignment VerticalAlignment.Center
@@ -358,15 +360,37 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
             match TaskBoardCard.telemetrySummaryWithElapsed thread resolvedContext elapsedMs with
             | None -> []
             | Some line ->
-                [ TextBlock.create [
-                      TextBlock.text line
-                      TextBlock.foreground p.Muted
-                      TextBlock.fontSize Theme.typeScaleMicro.Size
-                      TextBlock.horizontalAlignment HorizontalAlignment.Center
-                      TextBlock.margin (Thickness(24., 2., 24., 10.))
-                      automationName<TextBlock> "微型遥测栏"
-                  ]
-                  |> iview ]
+                let key = "usage:" + thread.Id
+                let expanded = model.Timeline.ExpandedTurnActivities.Contains key
+                [ Button.create [
+                      Button.classes [ "btn-ghost" ]
+                      Button.horizontalAlignment HorizontalAlignment.Center
+                      Button.margin (Thickness(16., 0., 16., 4.))
+                      Button.padding (Thickness(8., 2.))
+                      automationName<Button> "切换本轮用量详情"
+                      Control.tip "查看本轮耗时、模型和上下文用量"
+                      Button.onClick ((fun _ -> dispatch (ToggleTurnActivity key)), SubPatchOptions.OnChangeOf key)
+                      Button.content (StackPanel.create [
+                          StackPanel.spacing 4.
+                          StackPanel.children [
+                              TextBlock.create [
+                                  TextBlock.text line
+                                  TextBlock.foreground p.Muted
+                                  TextBlock.fontSize Theme.typeScaleMicro.Size
+                                  TextBlock.textWrapping TextWrapping.Wrap
+                                  automationName<TextBlock> "微型遥测栏"
+                              ]
+                              if expanded then
+                                  TextBlock.create [
+                                      TextBlock.text (TaskBoard.telemetryDetails thread)
+                                      TextBlock.textWrapping TextWrapping.Wrap
+                                      TextBlock.foreground p.TextSecondary
+                                      TextBlock.fontSize Theme.typeScaleCaption.Size
+                                      automationName<TextBlock> "本轮用量详情"
+                                  ]
+                          ]
+                      ])
+                  ] |> iview ]
 
     let compact = model.Chrome.BottomOpen || not pendingOverlay.IsEmpty
     let extraViews = pendingOverlay @ skillPicker @ taskBoardOverlay @ (if compact then changesStrip else [])

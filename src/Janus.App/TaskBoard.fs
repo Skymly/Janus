@@ -195,8 +195,8 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
         thread.ActiveTurn
         |> Option.orElseWith (fun () -> thread.Turns |> List.tryLast)
     let elapsedPart =
-        match thread.ActiveTurn, elapsedMs with
-        | Some _, Some ms when ms >= 1000L -> Some ("耗时 " + formatElapsed ms)
+        match elapsedMs |> Option.orElseWith (fun () -> latestTurn |> Option.bind _.Usage |> Option.map _.ElapsedMs) with
+        | Some ms when ms >= 1000L -> Some ("耗时 " + formatElapsed ms)
         | _ -> None
     let contextLabel =
         contextWindowTokens
@@ -217,24 +217,30 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
             let stepCount = Inspector.traceCount thread
             let parts =
                 [ yield (if stepCount > 0 then sprintf "共 %d 轮 · %d 项轨迹" turnCount stepCount else sprintf "共 %d 轮" turnCount)
+                  let attempts = TurnActivity.attempts turn
+                  if not attempts.IsEmpty then yield sprintf "尝试 %d 次 · 用量未知" attempts.Length
                   match elapsedPart with Some e -> yield e | None -> ()
                   match contextLabel with Some c -> yield c | None -> () ]
             if parts.IsEmpty then None
             else Some (String.concat " · " parts)
         | Some usage ->
+            let contextWindowTokens = usage.Metrics |> Option.map _.Window |> Option.filter ((<) 0) |> Option.orElse contextWindowTokens
+            let input,output,cache = TurnActivity.usageCoverage turn
             let totalTok = usage.InputTokens + usage.OutputTokens
             let parts =
                 [ yield sprintf "共 %d 轮" turnCount
-                  if usage.Iterations > 0 then yield sprintf "本轮 %d 步" usage.Iterations
+                  let attempts = TurnActivity.attempts turn
+                  if not attempts.IsEmpty then yield sprintf "完成 %d 步 · 尝试 %d 次" usage.Iterations attempts.Length
+                  elif usage.Iterations > 0 then yield sprintf "模型调用 %d 次" usage.Iterations
                   match elapsedPart with Some e -> yield e | None -> ()
                   if totalTok > 0L then
-                      yield "本轮 " + formatTokens totalTok + " tok"
-                  if usage.InputTokens > 0L && usage.CachedInputTokens > 0L then
+                      yield (if input && output then "本轮 " else "已报告 ") + formatTokens totalTok + " tok"
+                  if input && cache && usage.InputTokens > 0L && usage.CachedInputTokens > 0L then
                       let hitPct = min 100 (int (usage.CachedInputTokens * 100L / usage.InputTokens))
                       if hitPct > 0 then
                           yield sprintf "本轮缓存命中 %d%%" hitPct
                   match contextWindowTokens with
-                  | Some ctx when ctx > 0 && usage.ContextTokens > 0L ->
+                  | Some ctx when input && ctx > 0 && usage.ContextTokens > 0L ->
                       let pct = min 100 (int (usage.ContextTokens * 100L / int64 ctx))
                       yield sprintf "当前上下文 %d%%" pct
                   | Some ctx when ctx > 0 ->
@@ -242,6 +248,40 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
                   | _ -> () ]
             if parts.IsEmpty then None
             else Some (String.concat " · " parts)
+
+let telemetryDetails (thread: Thread) =
+    let number (n:int64) = n.ToString("N0", Globalization.CultureInfo.InvariantCulture)
+    match thread.ActiveTurn |> Option.orElseWith (fun () -> List.tryLast thread.Turns) with
+    | None -> ""
+    | Some turn ->
+        let count predicate = turn.Items |> List.filter predicate |> List.length
+        let commands = count (function CommandExecution _ -> true | _ -> false)
+        let edits = count (function FileChange(_,_,_,FileChangeStatus.Applied) -> true | _ -> false)
+        let failures = count (function ToolCall(_,"janus.stream",_,_,_,_) -> false | CommandExecution(_,_,CommandStatus.Failed,_) | ToolCall(_,_,_,_,CommandStatus.Failed,_) -> true | _ -> false)
+        let traces = Inspector.traceCount { thread with Turns = [turn] }
+        [ yield sprintf "本轮轨迹 %d 项 · 命令 %d 条 · 已应用编辑 %d 次 · 命令或工具失败 %d 次" traces commands edits failures
+          yield TurnActivity.attemptDetail turn
+          match turn.Usage with
+          | None -> ()
+          | Some u ->
+              let input,output,cache = TurnActivity.usageCoverage turn
+              let shown present n = if present then number n elif n > 0L then number n + "（部分）" else "未知"
+              yield sprintf "累计输入 %s · 缓存命中 %s · 未命中 %s · 输出 %s"
+                        (shown input u.InputTokens) (shown cache u.CachedInputTokens)
+                        (if input && cache then number (max 0L (u.InputTokens - u.CachedInputTokens)) else "未知")
+                        (shown output u.OutputTokens)
+              let window = u.Metrics |> Option.map _.Window |> Option.defaultValue 0
+              let size = if window > 0 then " / " + number (int64 window) else ""
+              yield "最近一次上下文 " + (if input && u.ContextTokens > 0L then number u.ContextTokens else "未知") + size
+              if window = 0 then yield "未记录本轮有效窗口，上方占比按当前设置估算。"
+              match u.Metrics with
+              | Some m ->
+                  if m.Growth > 0L then
+                      yield sprintf "上下文最大增长 +%s（第 %d 次模型调用）" (number m.Growth) m.GrowthStep
+                  let route = [m.Provider; m.Model; m.Thinking] |> List.filter (String.IsNullOrWhiteSpace >> not)
+                  if not route.IsEmpty then yield "本轮模型 " + String.concat " · " route
+              | None -> () ]
+        |> String.concat Environment.NewLine
 
 let telemetrySummary (thread: Thread) (contextWindowTokens: int option) : string option =
     telemetrySummaryWithElapsed thread contextWindowTokens None

@@ -19,6 +19,7 @@
     <Compile Include="DiffView.fs" />
     <Compile Include="ItemView.fs" />
     <Compile Include="Conversation.fs" />
+    <Compile Include="TurnActivity.fs" />
     <Compile Include="ConversationTimeline.fs" />
     <Compile Include="ComposerBar.fs" />
     <Compile Include="ThreadRail.fs" />

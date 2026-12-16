@@ -53,6 +53,17 @@ internal static class ActionMapper
         CustomizationEvent customization => AhpAction.NewItemUpserted(customization.ThreadId, customization.TurnId,
             Item.NewToolCall(customization.ItemId, "customizations", customization.Operation, customization.Metadata, ToAhp(customization.Status), customization.Summary)),
         HookRunEvent hook => ProjectHook(hook),
+        ModelAttemptEvent attempt => AhpAction.NewItemUpserted(attempt.ThreadId, attempt.TurnId,
+            Item.NewModelAttempt(attempt.ItemId, attempt.Name, JsonSerializer.Serialize(new
+            {
+                attempt.Step, attempt.Attempt, attempt.LastActivityUtcMs, attempt.HttpAttempts,
+                attempt.Category, attempt.DelayMs, attempt.Input, attempt.Output, attempt.Cached
+            }), attempt.Name switch
+            {
+                "Waiting" or "Streaming" or "Retry" => AhpCommandStatus.Running,
+                "Completed" or "Recovered" => AhpCommandStatus.Completed,
+                _ => AhpCommandStatus.Failed
+            }, attempt.Summary)),
         ToolCallEvent call => AhpAction.NewItemUpserted(
             call.ThreadId,
             call.TurnId,
@@ -100,7 +111,9 @@ internal static class ActionMapper
                 usage.CachedInputTokens,
                 usage.ContextTokens,
                 usage.ElapsedMs,
-                usage.Iterations)),
+                usage.Iterations,
+                Microsoft.FSharp.Core.FSharpOption<TurnMetrics>.Some(new TurnMetrics(
+                    usage.Provider, usage.Model, usage.Thinking, usage.Window, usage.GrowthStep, usage.Growth)))),
         _ => null
     };
 

@@ -62,7 +62,7 @@ let usageAndErrorsDoNotInventStepsOrDiscloseSecrets () =
 [<Fact>]
 let partialUsageStaysScopedToItsTurnDuringStreaming () =
     let usage n : TurnUsage =
-        {InputTokens=200L; OutputTokens=40L; CachedInputTokens=100L; ContextTokens=50L; ElapsedMs=0L; Iterations=n}
+        {InputTokens=200L; OutputTokens=40L; CachedInputTokens=100L; ContextTokens=50L; ElapsedMs=0L; Iterations=n; Metrics = None }
     let start = [finish; TurnStarted("t","2","again"); ItemUpserted("t","2",Reasoning("r","notes"))]
     let show after =
         let thread = replay (start @ after)
@@ -70,6 +70,24 @@ let partialUsageStaysScopedToItsTurnDuringStreaming () =
     Assert.Contains("1 项轨迹",show [])
     Assert.DoesNotContain("步",show [])
     let text = show [TurnUsageUpdated("t","2",usage 1);TurnUsageUpdated("t","2",usage 3)]
-    for part in ["共 2 轮";"本轮 3 步";"本轮 240 tok";"本轮缓存命中 50%";"当前上下文 5%"] do
+    for part in ["共 2 轮";"模型调用 3 次";"本轮 240 tok";"本轮缓存命中 50%";"当前上下文 5%"] do
         Assert.Contains(part,text)
     Assert.DoesNotContain("累计",text)
+
+[<Fact>]
+let pelicanActivityFollowsObservedWorkAcrossReconnect () =
+    let service = ItemUpserted("t","1",CommandExecution("s","[后台] dev",CommandStatus.Running,""))
+    let cmd = ItemUpserted("t","1",CommandExecution("c","check",CommandStatus.Running,""))
+    let retry = ItemUpserted("t","1",ModelAttempt("1:stream:1:1","Retry","{}",CommandStatus.Running,""))
+    let ask = ItemUpserted("t","1",Approval("q","q","RunCommand","ok",ApprovalStatus.Pending))
+    let board = plan [for n in 1..6 -> {a with Id=string n; Status=PlanStepStatus.InProgress}]
+    let state items =
+        let restored = Codec.sessionFromDto (Codec.sessionToDto (Reducer.replay (seed @ [board] @ items)))
+        TurnActivity.current restored.Threads.Head.Turns.Head
+    Assert.Equal("执行中", state [])
+    Assert.Equal("后台服务运行中", state [service])
+    Assert.Equal("正在执行命令", state [service;cmd])
+    Assert.Equal("等待重试", state [service;retry])
+    Assert.Equal("等待审批", state [service;retry;ask])
+    Assert.Equal("已结束", state [service;finish])
+    Assert.Contains("HTTP 发送 未知", TaskBoard.telemetryDetails (replay [retry]))

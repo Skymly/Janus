@@ -30,6 +30,7 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
         await using var engine = new CodingLiteTurnEngine(client, compact: compact) { BoundRoute = TurnInstructions.DescribeRoute(chosen) };
         var modelRequest = request with
         {
+            Model = chosen,
             ModelCapabilities = caps,
             ExtraMcp = request.HostManagesMcp ? request.Extra : _mcp.Value.Concat(request.Extra).ToArray()
         };

@@ -731,6 +731,71 @@ public class CodingLiteTurnEngineTests
             new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely."), cts.Token));
     }
 
+    [Theory]
+    [InlineData("recover",3)]
+    [InlineData("exhaust",3)]
+    [InlineData("cancel",1)]
+    [InlineData("fatal",1)]
+    public async Task PelicanPartialToolNeverDispatched(string mode, int attempts)
+    {
+        var dir = Directory.CreateTempSubdirectory("attempt-");
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var model = new BrokenBatch(mode);
+            await using var engine = new CodingLiteTurnEngine(model);
+            var events = new List<RuntimeEvent>();
+            var request = new TurnRequest("t","u",dir.FullName,"fix",new CodingLiteMode(),ApprovalPolicy: ApprovalPolicyKind.Bypass);
+            await foreach (var ev in engine.RunAsync(request,new ApprovalGate(),new SteerMailbox(),cts.Token))
+            {
+                events.Add(ev);
+                if (mode == "cancel" && ev is ModelAttemptEvent { Name: "Retry" }) cts.Cancel();
+            }
+            Assert.Equal(attempts, model.Count);
+            Assert.Equal(mode == "recover" ? 1 : 0, events.OfType<FileChangeEvent>().Count(e => e.Status == FileChangeStatus.Applied));
+            var traces = events.OfType<ModelAttemptEvent>().ToArray();
+            Assert.Equal(attempts, traces.Select(t => t.ItemId).Distinct().Count());
+            Assert.DoesNotContain("secret", string.Join(" ", traces.Select(e => e.Summary)));
+            Assert.DoesNotContain(events.OfType<AgentMessageEvent>().GroupBy(t => t.ItemId), g => g.Last().Text.Contains("partial"));
+            Assert.DoesNotContain(events.OfType<ReasoningEvent>().GroupBy(t => t.ItemId), g => g.Last().Text.Contains("partial"));
+            if (mode == "recover")
+            {
+                Assert.IsType<TurnCompletedEvent>(events.Last());
+                Assert.Contains(traces, t => t.Name == "Recovered");
+                Assert.Equal(2, events.OfType<TurnUsageEvent>().Last().Iterations);
+            }
+            else if (mode == "cancel") Assert.IsType<TurnAbortedEvent>(events.Last());
+            else Assert.IsType<TurnFailedEvent>(events.Last());
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private sealed class BrokenBatch(string mode) : IChatClient
+    {
+        public int Count;
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Count++;
+            if (Count == 1 || mode != "recover")
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextContent("partial"), new TextReasoningContent("partial"),
+                    new FunctionCallContent("write", "WriteFile", new Dictionary<string,object?> { ["path"]="half" })]);
+                await Task.Yield();
+                if (mode == "fatal") throw new HttpRequestException("secret",null,System.Net.HttpStatusCode.BadRequest);
+                throw new HttpIOException(HttpRequestError.ResponseEnded,"secret");
+            }
+            if (Count == 2)
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("write","WriteFile",
+                    new Dictionary<string,object?> { ["path"]="ok", ["contents"]="ok" })]);
+            else yield return new ChatResponseUpdate(ChatRole.Assistant,"done");
+        }
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
     private sealed class FlakyStreamChatClient : IChatClient
     {
         public int Attempts { get; private set; }
