@@ -111,6 +111,9 @@ public sealed class PelicanJourneyTests(ITestOutputHelper output)
                 await Until(() => restarted.FindActiveTurn(id) == null);
                 Assert.Contains("bell",restarted.FindThread(id)!.Turns.Last().Items.OfType<Item.AgentMessage>().Last().text);
             }
+            Assert.True(restarted.TryStartTurn(id, GoalProgress.LegacyContinue, out var legacyError), legacyError);
+            await Until(() => restarted.FindActiveTurn(id) == null);
+            Assert.False(TurnRecovery.Checks(restarted.FindThread(id)!).Open);
             Assert.True(restarted.TryStartTurn(id,"unrelated",out var startError),startError);
             await Until(() => restarted.FindActiveTurn(id) == null);
             Assert.Equal("finish",restarted.FindThread(id)!.Turns.Last().Items.OfType<Item.AgentMessage>().Last().text);

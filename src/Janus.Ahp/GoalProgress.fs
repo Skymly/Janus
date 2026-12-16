@@ -9,7 +9,7 @@ let LegacyContinue = "继续完成上一个未完成的任务：基于当前工�
 let private firstInput (turn: Turn) =
     turn.Items |> List.tryPick (function UserMessage(_, text) -> Some text | _ -> None)
 
-let private intent (turn: Turn) =
+let intent (turn: Turn) =
     match turn.Origin |> Option.map _.Intent with
     | Some value when value <> "" -> value
     | _ ->

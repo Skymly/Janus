@@ -32,11 +32,10 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         var chain = new Stack<Turn>();
         foreach (var turn in thread.Turns.Reverse())
         {
-            var intent = turn.Origin?.Value.Intent;
+            var intent = GoalProgress.intent(turn);
             if (intent == "compact") continue;
             chain.Push(turn);
-            if (intent is not ("retry" or "continue") &&
-                turn.Items.OfType<Item.UserMessage>().FirstOrDefault()?.text != GoalProgress.LegacyContinue) break;
+            if (intent is not ("retry" or "continue")) break;
         }
         foreach (var item in chain.SelectMany(t => t.Items))
         {
