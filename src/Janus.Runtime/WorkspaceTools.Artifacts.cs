@@ -16,6 +16,7 @@ public sealed partial class WorkspaceTools
     internal string? LocalPreviewNotice => _localPreviews.Count == 0 ? null :
         $"有 {_localPreviews.Count} 张图片仅提供本地预览与元数据，模型未收到这些像素，视觉效果尚未核实。";
     internal bool ImageInput { get; set; }
+    internal string? ImageModelId { get; set; }
 
     internal void AppendImages(List<ChatMessage> messages)
     {
@@ -83,7 +84,7 @@ public sealed partial class WorkspaceTools
         if (_imageBytes + image.Png.Length > ImageByteLimit ||
             separate && image.Png.Length > route!.ByteLimit) return await LocalOnly("Image budget exceeded.");
         var target = separate ? route!.Target : _request.Model is { } m
-            ? TurnInstructions.Label(m.ProviderId + "/" + m.Model, m.ApiKey) ?? "当前主模型" : "当前主模型";
+            ? TurnInstructions.Label(m.ProviderId + "/" + (ImageModelId ?? m.Model), m.ApiKey) ?? "当前主模型" : "当前主模型";
         var description = $"发送 {source}（{image.Width} × {image.Height}，{image.Png.Length} B PNG）至 {target}";
         if (separate) description += $" · {scope} · {purpose}";
         else description += " · 作为本轮主模型上下文，可能随后续请求重复发送";

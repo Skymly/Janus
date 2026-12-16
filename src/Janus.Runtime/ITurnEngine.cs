@@ -28,6 +28,7 @@ public sealed record TurnRequest(
     public bool HostManagesMcp { get; init; }
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }
+    internal string? ImageInputVariant { get; init; }
     internal VisionRoute? Vision { get; init; }
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     internal VerificationLedger? InitialChecks { get; init; }

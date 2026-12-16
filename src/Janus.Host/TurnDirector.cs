@@ -186,6 +186,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             ? new ModelOptions(thinkingOpt, contextOpt, fastOpt)
             : null;
 
+        var fastModel = capabilities is null ? null : ModelCapabilityRegistry.ResolveEffective(modelOptions, capabilities).FastModelId;
         var approvals = CreateGate(thread, pack);
         var scoped = _scopedMcp.Snapshot(thread, plugins);
         var harnessSettings = EffectiveHarnessSettings;
@@ -215,6 +216,9 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
+            ImageInputVariant = fastModel is { Length: > 0 } && model is not null && resolution is not null
+                && ChatClientFactory.ResolveCapabilities(resolution, model.ProviderId + "/" + fastModel)?.ImageInput == true
+                ? fastModel : null,
             Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&
                 vision.Contains('/') && ChatClientFactory.ResolveCapabilities(resolution, vision)?.ImageInput == true
                 ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, threadId)!) : null,

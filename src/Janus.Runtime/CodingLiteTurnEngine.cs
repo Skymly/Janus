@@ -248,7 +248,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 chatOptions.AdditionalProperties["service_tier"] = "priority";
             }
 
-            ctx.ImageInput = capabilities?.ImageInput == true;
+            ctx.ImageModelId = effectiveOptions?.FastModelId;
+            ctx.ImageInput = ctx.ImageModelId is { Length: > 0 } variant && variant != request.Model?.Model
+                ? request.ImageInputVariant == variant
+                : capabilities?.ImageInput == true;
             var agentSegmentIndex = 0;
             var anyAgentEmitted = false;
             var reasoningSegmentIndex = 0;

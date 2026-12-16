@@ -32,6 +32,34 @@ public sealed class ArtifactTurnTests : IDisposable
         Assert.DoesNotContain("base64", string.Join(" ", events));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FastVariantRequiresItsOwnImageCapabilityAndConsent(bool supportsImages)
+    {
+        File.WriteAllText(FileName("fast.svg"), """<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>""");
+        var model = new Model(i => i == 1 ? [new FunctionCallContent("v", "ViewImage",
+            new Dictionary<string, object?> { ["path"] = "fast.svg" })] : [new TextContent("done")]);
+        var caps = ModelCapabilityRegistry.Resolve("test", "main", new ModelCapabilityOverrides(
+            FastSupported: true, FastWire: FastWireKind.ModelVariantSwap, FastModelId: "fast", ImageInput: true));
+        var request = Request with { Model = new ModelSettings("test", "main", "https://example.invalid/v1", "test"),
+            ModelCapabilities = caps, ModelOptions = new ModelOptions(FastMode: true),
+            ImageInputVariant = supportsImages ? "fast" : null };
+        Assert.Equal("fast", ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, caps).FastModelId);
+        var events = await Run(model, request);
+        var pixels = model.Calls.SelectMany(list => list).SelectMany(m => m.Contents).OfType<DataContent>();
+        if (supportsImages)
+        {
+            Assert.Contains("test/fast", Assert.Single(events.OfType<ApprovalRequestedEvent>()).Summary);
+            Assert.Single(pixels);
+        }
+        else
+        {
+            Assert.Empty(events.OfType<ApprovalRequestedEvent>());
+            Assert.Empty(pixels);
+        }
+    }
+
     [Fact]
     public async Task PelicanMainPixelsRequireExplicitConsentEvenInFullAccess()
     {
