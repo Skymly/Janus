@@ -250,6 +250,7 @@ let renderActivityBeat
                 let key = beat.Id + ":phase:" + phase.Blocks.Head.Surface.Id
                 let shown = model.Timeline.ExpandedBeats.Contains key
                 [ yield Button.create [
+                      automationName<Button> ("展开或收起 " + phase.Label)
                       Button.classes [ "btn-ghost" ]
                       Button.horizontalAlignment HorizontalAlignment.Left
                       Button.content (StackPanel.create [

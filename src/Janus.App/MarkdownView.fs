@@ -314,7 +314,8 @@ let private renderInline (onFile: (string -> unit) option) (p: Theme.Palette) (b
                         HyperlinkButton.minHeight 0.
                         HyperlinkButton.foreground p.Info
                         Control.tip ("在工作区打开 " + path)
-                        HyperlinkButton.onClick (fun _ -> navigate path)
+                        automationName<HyperlinkButton> ("打开工作区文件 " + path)
+                        HyperlinkButton.onClick ((fun _ -> navigate path), SubPatchOptions.OnChangeOf (path, box navigate))
                     ])
                 ] |> iview
             | _ -> Run.create [ Run.text label ] |> iview

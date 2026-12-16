@@ -16,6 +16,7 @@ let workspaceFlyout (paths: string list) (current: string) select add =
     let flyout = Flyout(Placement = PlacementMode.BottomEdgeAlignedLeft)
     let body = StackPanel(Width = 244., Spacing = 4.)
     let search = TextBox(PlaceholderText = "搜索工作区", MinHeight = 30.)
+    Avalonia.Automation.AutomationProperties.SetName(search, "搜索工作区")
     search.Classes.Add "field-input"
     let list = StackPanel()
     let empty = TextBlock(Text = "没有匹配的工作区", Margin = Thickness(8.), IsVisible = false)
@@ -152,6 +153,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                         let creates = ComposerBar.crossesMode current.Id choice.Id && not (Reducer.canSwitchModeInPlace thread)
                         let suffix = if creates then "（新对话）" else ""
                         MenuItem.create [
+                            automationName<MenuItem> ("切换工作模式 " + choice.Id)
                             MenuItem.header (choice.Label + suffix)
                             MenuItem.toggleType MenuItemToggleType.Radio
                             MenuItem.isChecked (choice.Id = current.Id)
@@ -178,6 +180,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
             let revoke =
                 grants |> List.map (fun kind ->
                     MenuItem.create [
+                        automationName<MenuItem> ("撤销授权 " + kind)
                         MenuItem.header ("撤销 " + Janus.Ahp.ThreadGrants.description thread kind)
                         MenuItem.onClick ((fun _ -> dispatch (RevokeKind(thread.Id, kind))),
                             SubPatchOptions.OnChangeOf (thread.Id, kind))
