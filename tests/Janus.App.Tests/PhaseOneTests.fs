@@ -239,8 +239,15 @@ let integratedTitleBarReservesCaptionSpaceAndRoutesPaneButtonClicks () =
                     if OperatingSystem.IsWindows() then
                         let target = button name
                         let edge = target.TranslatePoint(Point(target.Bounds.Width, 0.), window).Value.X
-                        // Fluent displays fullscreen, minimize, maximize and close on Windows.
-                        Assert.True(window.Bounds.Width - edge >= 188., name)
+                        // Leave room for minimize, maximize and close plus the gap.
+                        Assert.Equal(153., Theme.windowsCaptionInset)
+                        Assert.True(window.Bounds.Width - edge >= 141., name)
+                let location name = (button name).TranslatePoint(Point(), window).Value
+                let workspace = location "选择工作区"
+                let mode = location "工作模式"
+                Assert.True(workspace.X < mode.X)
+                Assert.True(abs (workspace.Y - mode.Y) < 2.)
+                Assert.True(mode.Y < (location "审批策略").Y)
                 checkCaptionSpace "工作台"
                 // The gap just before the toggle is still draggable.
                 let toggle = button "对话侧栏"
@@ -261,7 +268,10 @@ let integratedTitleBarReservesCaptionSpaceAndRoutesPaneButtonClicks () =
                 Assert.False((button "新对话").IsEffectivelyVisible)
                 click "对话侧栏"
                 Assert.True((button "新对话").IsEffectivelyVisible)
-                checkCaptionSpace "对话视图选项"
+                for name in [ "搜索对话"; "对话视图选项"; "添加工作区" ] do
+                    let item = button name
+                    Assert.True(item.IsEffectivelyVisible)
+                    Assert.True(item.TranslatePoint(Point(), window).Value.Y > (button "提供商").TranslatePoint(Point(), window).Value.Y)
             finally
                 window.Close())
     }

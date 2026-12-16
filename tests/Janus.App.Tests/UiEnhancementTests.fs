@@ -263,6 +263,102 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
     }
 
 [<Fact>]
+let draftWorkspaceSurvivesModeChangesAndSidebarAddDoesNotRetargetDraft () =
+    task {
+        use harness = new Harness("janus-project-picker-", ScriptedTurnEngine())
+        let initial, _ = init harness.Host harness.Workspace
+        let apply msg model = fst (update msg model)
+        let blank = initial |> apply NewThread |> apply (ComposerChanged "draft")
+        let id = blank.SelectedThreadId.Value
+        let project = Directory.CreateDirectory(Path.Combine(harness.Root, "Alpha")).FullName
+        let other = Directory.CreateDirectory(Path.Combine(harness.Root, "Zoo")).FullName
+        let saved = blank |> apply (AddWorkspaceFolder other) |> apply (RailFilterChanged "zOo")
+        let groups model = (ShellQueries.workspaceLayout model (ShellQueries.filteredRows model)).Workspaces
+        Assert.Equal(other, (Assert.Single(groups saved)).FullPath)
+        Assert.Equal(harness.Workspace, (requireThread id harness.Host).Workspace)
+        let changed = saved |> apply (RailFilterChanged "") |> apply (ChooseDraftWorkspace(id, project, true))
+        Assert.Contains(project, changed.RailUi.Rail.SavedWorkspaces)
+        let cowork = changed |> apply (SetWorkMode(id, "cowork"))
+        Assert.Equal(project, (requireThread id harness.Host).Workspace)
+        let ask = cowork |> apply (SetWorkMode(id, "ask"))
+        Assert.Equal(project, (requireThread id harness.Host).Workspace)
+        Assert.Equal("draft", ask.Composer.Text)
+        let sorted = ask |> apply (SetWorkspaceSort (Some ThreadRail.TitleAsc))
+        Assert.Equal("Alpha", (groups sorted).Head.Name)
+        let another = sorted |> apply NewThread
+        let stale = another |> apply (ChooseDraftWorkspace(id, other, false))
+        Assert.Equal(project, (requireThread stale.SelectedThreadId.Value harness.Host).Workspace)
+    }
+
+[<Fact>]
+let switchingBusyCoWorkToAskPublishesOnlyReadOnlyDestination () =
+    task {
+        use harness = new Harness("janus-busy-cowork-", ScriptedTurnEngine())
+        let id = harness.Host.CreateThread("Busy", harness.Workspace, "cowork")
+        let initial, _ = init harness.Host harness.Workspace
+        let busy = fst (update Send { initial with Composer.Text = "work" })
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (requireThread id harness.Host).ActiveTurn.IsSome)
+        let observed = ResizeArray<string option>()
+        harness.Host.SnapshotChanged.Add(fun _ ->
+            for thread in harness.Host.Snapshot.Threads do
+                if thread.Id <> id then observed.Add thread.WorkMode)
+        let ask = fst (update (SetWorkMode(id, "ask")) { busy with Composer.Text = "draft" })
+        Assert.NotEqual(Some id, ask.SelectedThreadId)
+        Assert.Equal("draft", ask.Composer.Text)
+        Assert.NotEmpty(observed)
+        Assert.All(observed, fun mode -> Assert.Equal(Some "ask", mode))
+        Assert.Equal("cowork", (requireThread id harness.Host).Mode)
+        Assert.Single((requireThread id harness.Host).Turns) |> ignore
+    }
+
+[<Fact>]
+let composerModeMenuKeepsDraftAndOnlyCreatesForCrossModeHistory () =
+    task {
+        use harness = new Harness("janus-composer-mode-", ScriptedTurnEngine())
+        let initial, _ = init harness.Host harness.Workspace
+        let blank = fst (update (NewThreadInWorkspace "mode:cowork") initial)
+        let id = blank.SelectedThreadId.Value
+        let choose model label =
+            let messages = ResizeArray<Msg>()
+            Dispatcher.UIThread.Invoke(fun () ->
+                let root = VirtualDom.create (view model messages.Add)
+                let button =
+                    root.GetLogicalDescendants()
+                    |> Seq.choose (function :? Button as b -> Some b | _ -> None)
+                    |> Seq.find (fun b -> AutomationProperties.GetName b = "工作模式")
+                let menu = Assert.IsType<MenuFlyout>(button.Flyout)
+                let items = menu.Items |> Seq.cast<MenuItem> |> Seq.toList
+                Assert.Equal(4, items.Length)
+                Assert.Single(items |> List.filter (fun item -> item.IsChecked)) |> ignore
+                let item = items |> List.find (fun i -> string i.Header = label)
+                item.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
+            fst (update (Assert.Single messages) model)
+        let draft = fst (update (ComposerChanged "draft") blank)
+        let ask = choose draft "Ask"
+        Assert.Equal(Some id, ask.SelectedThreadId)
+        Assert.Equal("draft", ask.Composer.Text)
+        Assert.Equal(harness.Workspace, (requireThread id harness.Host).Workspace)
+        Assert.Equal(Some "ask", (requireThread id harness.Host).WorkMode)
+        let cowork = choose ask "CoWork"
+        Assert.Equal("cowork", (requireThread id harness.Host).Mode)
+        Assert.True((requireThread id harness.Host).WorkMode.IsNone)
+        let plan = choose cowork "Plan"
+        Assert.Single(harness.Host.Snapshot.Threads) |> ignore
+        let sent = fst (update Send plan)
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> isNull (harness.Host.FindActiveTurn id))
+        let code = choose sent "Code"
+        Assert.Equal(Some id, code.SelectedThreadId)
+        let next = choose (fst (update (ComposerChanged "next draft") code)) "CoWork（新对话）"
+        Assert.NotEqual(Some id, next.SelectedThreadId)
+        Assert.Equal("next draft", next.Composer.Text)
+        Assert.Equal(initial.Preferences.Mode, next.Preferences.Mode)
+        Assert.Equal("cowork", (requireThread next.SelectedThreadId.Value harness.Host).Mode)
+        Assert.Equal(Some "code", (requireThread id harness.Host).WorkMode)
+        Assert.Single((requireThread id harness.Host).Turns) |> ignore
+        Assert.Equal(2, harness.Host.Snapshot.Threads.Length)
+    }
+
+[<Fact>]
 let composerBarAndShellManageCodingWorkModesAndImplementPlan () =
     task {
         let baseThread = makeThread "t1" "Work" "ws" "coding" [] false

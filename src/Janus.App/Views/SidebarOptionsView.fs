@@ -68,6 +68,15 @@ let railOptions model (p: Theme.Palette) dispatch workspaces rangeLabel filterCo
     MenuFlyout.create [
         MenuFlyout.placement PlacementMode.BottomEdgeAlignedLeft
         MenuFlyout.viewItems [
+            if rail.GroupByWorkspace then
+                let sortLabel = function
+                    | None -> "手动排序"
+                    | Some ThreadRail.TitleAsc -> "名称 A–Z"
+                    | Some order -> ThreadRail.sortOrderLabel order
+                submenuWithIcon (Some Icons.folderGlyph) "工作区排序" (sortLabel rail.WorkspaceSort) [
+                    for order in [ None; Some ThreadRail.TitleAsc; Some ThreadRail.UpdatedDesc; Some ThreadRail.CreatedDesc ] ->
+                        choice (sortLabel order) (rail.WorkspaceSort = order) (SetWorkspaceSort order)
+                ]
             submenuWithIcon (Some Icons.sortGlyph) "排序" (ThreadRail.sortOrderLabel rail.SortOrder) [
                 for order in [ ThreadRail.UpdatedDesc; ThreadRail.CreatedDesc; ThreadRail.TitleAsc ] ->
                     choice (ThreadRail.sortOrderLabel order) (rail.SortOrder = order) (SetSortOrder order)
@@ -117,7 +126,6 @@ let railOptions model (p: Theme.Palette) dispatch workspaces rangeLabel filterCo
             toggle "紧凑视图" rail.CompactView ToggleCompactRail
             toggle "显示 Fork 对话" rail.ShowForks ToggleForks
             separator ()
-            action "添加工作区文件夹…" true (RunCommand "add-workspace")
             action "重置列表视图" true ResetRailView
         ]
     ]

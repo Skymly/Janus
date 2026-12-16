@@ -21,6 +21,9 @@ module DesignStyles =
             let title = Style(fun x -> x.Nesting().Class(":has-titlebar").Template().OfType<Panel>().Name("PART_TitleTextPanel"))
             title.Setters.Add(Setter(Visual.IsVisibleProperty, false))
             theme.Children.Add(title)
+            let fullscreen = Style(fun x -> x.Nesting().Class(":has-fullscreen").Template().OfType<Button>().Name("PART_FullScreenButton"))
+            fullscreen.Setters.Add(Setter(Visual.IsVisibleProperty, false))
+            theme.Children.Add(fullscreen)
             window.WindowDecorationsTheme <- theme
         | _ -> ()
 

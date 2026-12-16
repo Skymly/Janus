@@ -20,7 +20,7 @@ let route (model: Model) (key: Key) (modifiers: KeyModifiers) =
     elif Chrome.isToggleWorkspace key modifiers then Some ToggleWorkspace
     elif CommandMenu.isTogglePin key modifiers then
         model.SelectedThreadId |> Option.map TogglePin
-    elif CommandMenu.isRename key modifiers then Some (RunCommand "rename-thread")
+    elif CommandMenu.isRename key modifiers then Some OpenRenameMenu
     else
         CommandMenu.jumpIndex key modifiers |> Option.map JumpThread
 

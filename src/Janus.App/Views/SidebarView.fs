@@ -163,38 +163,6 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                                                             Button.content (Icons.label Icons.back "返回对话")
                                                             Button.onClick (fun _ -> dispatch ToggleRail)
                                                         ] |> iview
-                                                    Button.create [
-                                                        Button.classes [ if model.RailUi.SearchOpen then "icon-toggle-active" else "icon-toggle" ]
-                                                        Button.content (Icons.viewSized 15. Icons.search)
-                                                        Button.padding (Thickness(6., 4.))
-                                                        Design.Controls.automationName<Button> "搜索对话"
-                                                        Control.tip "搜索对话 (Ctrl+Shift+F)"
-                                                        Button.onClick (fun _ -> dispatch ToggleSearch)
-                                                    ]
-                                                    Button.create [
-                                                        Button.classes [ "btn-icon" ]
-                                                        Button.padding (Thickness(6., 4.))
-                                                        Design.Controls.automationName<Button> "对话视图选项"
-                                                        Control.tip "视图与筛选选项"
-                                                        Button.flyout railOptionsFlyout
-                                                        Button.content (
-                                                            StackPanel.create [
-                                                                StackPanel.orientation Orientation.Horizontal
-                                                                StackPanel.spacing 3.
-                                                                StackPanel.children [
-                                                                    Icons.viewSized 15. Icons.more
-                                                                    if hasFilterOrArchive then
-                                                                        Border.create [
-                                                                            Border.width 5.
-                                                                            Border.height 5.
-                                                                            Border.cornerRadius Theme.RadiusFull
-                                                                            Border.background p.Accent
-                                                                            Border.verticalAlignment VerticalAlignment.Top
-                                                                        ]
-                                                                ]
-                                                            ]
-                                                        )
-                                                    ]
                                                 ]
                                             ]
                                             TextBlock.create [
@@ -267,6 +235,62 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                                 Border.height 1.
                                 Border.background p.BorderHairline
                                 Border.margin (Thickness(2., 2.))
+                            ]
+                            DockPanel.create [
+                                DockPanel.children [
+                                    StackPanel.create [
+                                        DockPanel.dock Dock.Right
+                                        StackPanel.orientation Orientation.Horizontal
+                                        StackPanel.spacing 2.
+                                        StackPanel.children [
+                                            Button.create [
+                                                Button.classes [ if model.RailUi.SearchOpen then "icon-toggle-active" else "icon-toggle" ]
+                                                Button.content (Icons.viewSized 15. Icons.search)
+                                                Button.padding (Thickness(6., 4.))
+                                                Design.Controls.automationName<Button> "搜索对话"
+                                                Control.tip "搜索工作区和对话 (Ctrl+Shift+F)"
+                                                Button.onClick (fun _ -> dispatch ToggleSearch)
+                                            ]
+                                            Button.create [
+                                                Button.classes [ "btn-icon" ]
+                                                Button.padding (Thickness(6., 4.))
+                                                Design.Controls.automationName<Button> "对话视图选项"
+                                                Control.tip "排序、筛选与视图选项"
+                                                Button.flyout railOptionsFlyout
+                                                Button.content (
+                                                    StackPanel.create [
+                                                        StackPanel.orientation Orientation.Horizontal
+                                                        StackPanel.spacing 3.
+                                                        StackPanel.children [
+                                                            Icons.viewSized 15. Icons.settings
+                                                            if hasFilterOrArchive then
+                                                                Border.create [
+                                                                    Border.width 5.
+                                                                    Border.height 5.
+                                                                    Border.cornerRadius Theme.RadiusFull
+                                                                    Border.background p.Accent
+                                                                    Border.verticalAlignment VerticalAlignment.Top
+                                                                ]
+                                                        ]
+                                                    ]
+                                                )
+                                            ]
+                                            iconButton "添加工作区" [
+                                                Button.content (Icons.viewSized 15. Icons.folderPlus)
+                                                Button.padding (Thickness(6., 4.))
+                                                Control.tip "添加工作区"
+                                                Button.onClick (fun _ -> dispatch (RunCommand "add-workspace"))
+                                            ]
+                                        ]
+                                    ]
+                                    TextBlock.create [
+                                        TextBlock.text "工作区"
+                                        TextBlock.margin (Thickness(8., 0., 0., 0.))
+                                        TextBlock.fontSize Theme.typeScaleCaption.Size
+                                        TextBlock.foreground p.TextSecondary
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                                ]
                             ]
                             if model.RailUi.SearchOpen || not (String.IsNullOrEmpty model.RailUi.RailFilter) then
                                 DockPanel.create [

@@ -104,7 +104,7 @@ let moveWorkspace key neighbor model =
     let keys = workspaceChoices model |> List.map fst
     if List.contains key keys && List.contains neighbor keys then
         let swapped = keys |> List.map (fun k -> if k = key then neighbor elif k = neighbor then key else k)
-        changeRail model { (model.RailUi.Rail) with WorkspaceOrder = swapped }
+        changeRail model { (model.RailUi.Rail) with WorkspaceOrder = swapped; WorkspaceSort = None }
     else model, Cmd.none
 
 

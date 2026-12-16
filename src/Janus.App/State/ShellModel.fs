@@ -168,6 +168,7 @@ type Msg =
     | WorkspaceReviewed of string * int * WorkspaceReview
     | TogglePatch of string
     | DismissChangesetStrip of threadId: string * fingerprint: string
+    | OpenRenameMenu
     | ToggleCommandMenu
     | CloseCommandMenu
     | CommandQueryChanged of string
@@ -189,6 +190,7 @@ type Msg =
     | InstallPluginFolder of threadId: string * workspace: string * scope: KnowledgeScope * path: string
     | ToggleGroupByWorkspace
     | SetWorkspaceGrouping of bool
+    | SetWorkspaceSort of ThreadRail.SortOrder option
     | SetSortOrder of ThreadRail.SortOrder
     | SetStatusFilter of ThreadRail.StatusFilter
     | SetWorkspaceFilter of string option

@@ -100,6 +100,8 @@ let rec update (msg: Msg) (model: Model) =
     | DismissChangesetStrip(threadId, fingerprint) -> WorkbenchActions.dismissChangesetStrip threadId fingerprint model
     | ExpandAllPatches keys -> WorkbenchActions.expandAllPatches keys model
     | CollapseAllPatches -> WorkbenchActions.collapseAllPatches model
+    | OpenRenameMenu ->
+        ShellCommands.commandQueryChanged Strings.menuRenameThread { model with Overlay.CommandMenuOpen = true }
     | ToggleCommandMenu -> ShellCommands.toggleCommandMenu model
     | CloseCommandMenu -> ShellCommands.closeCommandMenu model
     | CommandQueryChanged text -> ShellCommands.commandQueryChanged text model
@@ -118,6 +120,7 @@ let rec update (msg: Msg) (model: Model) =
     | CloseSettings -> ShellCommands.closeSettings model
     | ToggleGroupByWorkspace -> RailActions.toggleGroupByWorkspace update model
     | SetWorkspaceGrouping value -> RailActions.setWorkspaceGrouping value model
+    | SetWorkspaceSort order -> ShellQueries.changeRail model { model.RailUi.Rail with WorkspaceSort = order }
     | SetSortOrder order -> RailActions.setSortOrder order model
     | SetStatusFilter filter -> RailActions.setStatusFilter filter model
     | SetModeFilter mode -> RailActions.setModeFilter mode model

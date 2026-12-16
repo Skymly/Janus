@@ -201,6 +201,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                 if model.RailUi.EditingTitle then
                     TextBox.create [
                         TextBox.classes [ "field-input" ]
+                        automationName<TextBox> "编辑对话标题"
                         TextBox.text model.RailUi.TitleDraft
                         TextBox.fontSize Theme.typeScaleTitle.Size
                         focusOnLoad true
@@ -217,22 +218,19 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                     ]
                     |> iview
                 else
-                    Button.create [
-                        Button.horizontalAlignment HorizontalAlignment.Left
-                        Button.classes [ "btn-ghost" ]
-                        Button.padding (Thickness(4., 2.))
-                        Control.tip (displayTitle + " · 点击重命名")
-                        Button.content (
-                            TextBlock.create [
-                                TextBlock.text displayTitle
-                                TextBlock.foreground p.Text
-                                TextBlock.fontSize Theme.typeScaleTitle.Size
-                                TextBlock.fontWeight FontWeight.SemiBold
-                                TextBlock.maxLines 1
-                                TextBlock.textWrapping TextWrapping.NoWrap
-                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
-                            ])
-                        Button.onClick (fun _ -> dispatch EditTitle)
+                    TextBlock.create [
+                        automationName<TextBlock> "对话标题"
+                        TextBlock.text displayTitle
+                        Control.tip displayTitle
+                        TextBlock.margin (Thickness(4., 2.))
+                        TextBlock.horizontalAlignment HorizontalAlignment.Left
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                        TextBlock.foreground p.Text
+                        TextBlock.fontSize Theme.typeScaleTitle.Size
+                        TextBlock.fontWeight FontWeight.SemiBold
+                        TextBlock.maxLines 1
+                        TextBlock.textWrapping TextWrapping.NoWrap
+                        TextBlock.textTrimming TextTrimming.CharacterEllipsis
                     ]
                     |> iview
             let wsLeaf = ThreadRail.workspaceName headerInfo.Workspace headerInfo.Mode

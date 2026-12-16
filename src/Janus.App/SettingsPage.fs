@@ -542,7 +542,7 @@ let private shortcuts (state: State) p =
           "下一个 / 上一个对话", "Ctrl+Tab / Ctrl+Shift+Tab"
           "跳转可见对话", "Ctrl+1–9"
           "置顶 / 取消置顶对话", "Ctrl+Alt+P"
-          "重命名对话", "Ctrl+Alt+R"
+          "打开重命名菜单", "Ctrl+Alt+R"
           "切换工作模式（在输入框中）", "Shift+Tab"
           "发送或追加", send
           "输入换行", newline

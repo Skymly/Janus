@@ -142,10 +142,21 @@ let filteredRowsFor (session: Session) (model: Model) =
 let workspaceLayout model items =
     let rail = model.RailUi.Rail
     let recentLimit = if rail.ShowRecentSection && not model.RailUi.ShowArchived then 8 else 0
+    let query = model.RailUi.RailFilter.Trim()
+    let saved =
+        rail.SavedWorkspaces
+        |> List.filter (fun path -> (ThreadRail.workspaceName path "coding").Contains(query, StringComparison.OrdinalIgnoreCase))
+    let otherFilters = hasRailFilter { model with RailUi.RailFilter = "" }
     let layout =
-        ThreadRail.buildWorkspaceLayout items rail.SavedWorkspaces rail.PinnedWorkspaces rail.HiddenWorkspaces
-            model.RailUi.ShowArchived (hasRailFilter model) recentLimit rail.CollapsedWorkspaces
-    let ordered = ThreadRail.orderWorkspaces rail.WorkspaceOrder (fun (g: ThreadRail.WorkspaceGroup) -> g.Key)
+        ThreadRail.buildWorkspaceLayout items saved rail.PinnedWorkspaces rail.HiddenWorkspaces
+            model.RailUi.ShowArchived otherFilters recentLimit rail.CollapsedWorkspaces
+    let ordered (groups: ThreadRail.WorkspaceGroup list) =
+        match rail.WorkspaceSort with
+        | None -> ThreadRail.orderWorkspaces rail.WorkspaceOrder (fun (g: ThreadRail.WorkspaceGroup) -> g.Key) groups
+        | Some ThreadRail.TitleAsc -> groups
+        | Some order ->
+            let time (row: ThreadRail.Row) = if order = ThreadRail.CreatedDesc then row.CreatedAtUtc else ThreadRail.updatedTime row
+            groups |> List.sortByDescending (fun group -> group.Rows |> List.fold (fun latest row -> max latest (time row)) None)
     { layout with PinnedWorkspaces = ordered layout.PinnedWorkspaces; Workspaces = ordered layout.Workspaces }
 
 let filteredRows model = filteredRowsFor model.Client.Snapshot model

@@ -11,6 +11,7 @@ type Persisted =
       PinnedWorkspaces: Set<string>
       CollapsedWorkspaces: Set<string>
       GroupByWorkspace: bool
+      WorkspaceSort: ThreadRail.SortOrder option
       SortOrder: ThreadRail.SortOrder
       CompactView: bool
       ShowRecentSection: bool
@@ -24,6 +25,7 @@ let defaults =
       PinnedWorkspaces = Set.empty
       CollapsedWorkspaces = Set.empty
       GroupByWorkspace = true
+      WorkspaceSort = None
       SortOrder = ThreadRail.UpdatedDesc
       CompactView = false
       ShowRecentSection = false
@@ -38,6 +40,7 @@ type PersistedDto =
       PinnedWorkspaces: string[] | null
       CollapsedWorkspaces: string[] | null
       GroupByWorkspace: Nullable<bool>
+      WorkspaceSort: string | null
       SortOrder: string | null
       CompactView: Nullable<bool>
       ShowRecentSection: Nullable<bool>
@@ -94,6 +97,7 @@ let load (path: string) : Persisted =
                       PinnedWorkspaces = cleanSet dto.PinnedWorkspaces
                       CollapsedWorkspaces = cleanSet dto.CollapsedWorkspaces
                       GroupByWorkspace = if dto.GroupByWorkspace.HasValue then dto.GroupByWorkspace.Value else defaults.GroupByWorkspace
+                      WorkspaceSort = dto.WorkspaceSort |> Option.ofObj |> Option.map sortFromString
                       SortOrder = sortFromString dto.SortOrder
                       CompactView = if dto.CompactView.HasValue then dto.CompactView.Value else defaults.CompactView
                       ShowRecentSection = dto.ShowRecentSection.GetValueOrDefault(defaults.ShowRecentSection)
@@ -120,6 +124,7 @@ let save (path: string) (state: Persisted) : unit =
                   PinnedWorkspaces = state.PinnedWorkspaces |> Set.toArray
                   CollapsedWorkspaces = state.CollapsedWorkspaces |> Set.toArray
                   GroupByWorkspace = Nullable state.GroupByWorkspace
+                  WorkspaceSort = state.WorkspaceSort |> Option.map sortToString |> Option.toObj
                   SortOrder = sortToString state.SortOrder
                   CompactView = Nullable state.CompactView
                   ShowRecentSection = Nullable state.ShowRecentSection
