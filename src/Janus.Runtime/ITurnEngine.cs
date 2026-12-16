@@ -29,6 +29,7 @@ public sealed record TurnRequest(
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }
     public TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal VerificationLedger? InitialChecks { get; init; }
     public IReadOnlyList<PlanStepState>? InitialTasks { get; init; }
     public string? InitialTaskTitle { get; init; }
     public ISubagentOrchestrator? Subagents { get; init; }

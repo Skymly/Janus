@@ -116,6 +116,7 @@ public sealed partial class WorkspaceTools
             }
 
             await File.WriteAllTextAsync(full, current, _cancellationToken).ConfigureAwait(false);
+            TrackEdit(path, before, current);
             var baseline = RecordFileBaseline(full, before);
             var netDiff = UnifiedDiff.Build(path, baseline, current);
             await _emit(new FileChangeEvent(

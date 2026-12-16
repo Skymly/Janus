@@ -25,6 +25,29 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             s.OwnerOrNull is { } owner ? Field(owner, 100) : null,
             s.NoteOrNull is { } note ? Field(note, 256) : null);
 
+    internal static VerificationLedger Checks(Janus.Ahp.Thread thread)
+    {
+        var ledger = new VerificationLedger();
+        // Retry starts a fresh plan, but a previous failed check must still constrain subsequent replies.
+        var chain = new Stack<Turn>();
+        foreach (var turn in thread.Turns.Reverse())
+        {
+            var intent = turn.Origin?.Value.Intent;
+            if (intent == "compact") continue;
+            chain.Push(turn);
+            if (intent is not ("retry" or "continue") &&
+                turn.Items.OfType<Item.UserMessage>().FirstOrDefault()?.text != GoalProgress.LegacyContinue) break;
+        }
+        foreach (var item in chain.SelectMany(t => t.Items))
+        {
+            if (item is Item.FileChange f && f.status.IsApplied) ledger.Edited();
+            if (item is Item.ToolCall c && c.server == CheckResult.Server && c.name == "Verification"
+                && c.id.EndsWith(":check", StringComparison.Ordinal) && CheckResult.Read(c.arguments) is { } check)
+                ledger.Record(check);
+        }
+        return ledger;
+    }
+
     public static TurnRecovery? From(Janus.Ahp.Thread thread, bool retry)
     {
         var progress = GoalProgress.current(thread);

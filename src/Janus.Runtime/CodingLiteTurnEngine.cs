@@ -29,6 +29,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         "LoadPathRules"
     };
 
+    internal Func<ProcessStartInfo, Process?> StartProcess { get; init; } = Process.Start;
     private readonly IChatClient _client;
     private readonly IMode _mode;
     private readonly IReadOnlyList<IMcpClient> _mcp;
@@ -77,7 +78,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             deadline.Token,
             mcp,
             _tools,
-            judge: judge);
+            judge: judge) { StartProcess = StartProcess };
 
         var producer = Task.Run(() => ProduceAsync(request, ctx, mailbox, channel.Writer, deadline.Token));
 
@@ -129,10 +130,18 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             if (workMode is null || workMode.AllowRunCommand)
             {
-                tools.Add(AIFunctionFactory.Create(ctx.RunCommandAsync, "RunCommand", "Run a shell command inside the workspace with streaming output and optional timeoutMs."));
-                tools.Add(AIFunctionFactory.Create(ctx.StartBackgroundCommandAsync, "StartBackgroundCommand", "Start a long-running shell command in the background and return its jobId."));
-                tools.Add(AIFunctionFactory.Create(ctx.ReadBackgroundCommandAsync, "ReadBackgroundCommand", "Read incremental output and status of a background command by jobId."));
-                tools.Add(AIFunctionFactory.Create(ctx.StopBackgroundCommandAsync, "StopBackgroundCommand", "Stop a running background command and kill its process tree."));
+                tools.Add(AIFunctionFactory.Create(ctx.RunCommandToolAsync, "RunCommand", CommandEnvironment.ShellHelp + CheckResult.Help));
+                if (workMode is not { AllowWriteFile: false } && request.AllowedWritePaths is not { Count: > 0 })
+                {
+                    tools.Add(AIFunctionFactory.Create(ctx.WriteTurnFileAsync, "WriteTurnFile", "Disposable check in JANUS_TURN_TEMP. Unique name, <=64 KiB."));
+                    tools.Add(AIFunctionFactory.Create(ctx.ReadTurnFileAsync, "ReadTurnFile", "Read unchanged Turn script."));
+                    tools.Add(AIFunctionFactory.Create(ctx.RunTurnFileAsync, "RunTurnFile", "Run Turn script as RunScript."));
+                }
+                tools.Add(AIFunctionFactory.Create(ctx.RunScriptAsync, "RunScript", ctx.EnvironmentInfo.ScriptHelp));
+                tools.Add(AIFunctionFactory.Create(ctx.RunProcessAsync, "RunProcess", "Launch with argv, no shell. Checks as RunCommand."));
+                tools.Add(AIFunctionFactory.Create(ctx.StartBackgroundCommandAsync, "StartBackgroundCommand", "Start background command. Returns jobId."));
+                tools.Add(AIFunctionFactory.Create(ctx.ReadBackgroundCommandAsync, "ReadBackgroundCommand", "Read job output and status."));
+                tools.Add(AIFunctionFactory.Create(ctx.StopBackgroundCommandAsync, "StopBackgroundCommand", "Stop job and descendants."));
             }
 
             if (workMode is null || workMode.AllowUpdatePlan)
@@ -217,7 +226,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var chatOptions = new ChatOptions
             {
                 Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
-                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText, subagentsEnabled),
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText + "\n" + ctx.Checks.Summary, subagentsEnabled),
                 Tools = tools
             };
             if (effectiveOptions is { ThinkingLevel: { Length: > 0 } level, ThinkingWire: ThinkingWireKind.ReasoningEffort })
@@ -247,6 +256,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var dialogue = priorDialogue is null ? null : new HashSet<ChatMessage>(priorDialogue, ReferenceEqualityComparer.Instance);
             var stopwatch = Stopwatch.StartNew();
             var stallDetector = new StallDetector(_harness.StallThreshold, _harness.NoProgressIterations);
+            int lastVersion = 0, verificationPasses = 0;
             bool growthWarned = false;
             var completionNudges = 0;
             long totalInputTokens = 0;
@@ -262,6 +272,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 foreach (var text in mailbox.Drain())
                 {
+                    verificationPasses = 0;
                     if (request.Customizations.Access is not null && SkillCommand.TryRead(text, out var skill) && skill is not null)
                         await ctx.LoadSkillAsync(skill).ConfigureAwait(false);
                     messages.Add(new ChatMessage(ChatRole.User, text));
@@ -269,7 +280,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
                 // Loaded knowledge and live Task Board belong to this Turn even when earlier tool messages are compacted.
                 chatOptions.Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
-                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText, subagentsEnabled);
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText + "\n" + ctx.Checks.Summary, subagentsEnabled);
                 chatOptions.Tools = finalWrapUpOnly ? [] : tools;
                 if (_harness.MaxTurnOutputTokens > 0)
                 {
@@ -390,7 +401,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             }
 
                             agentSeen = true;
-                            stream.Append(update.Text, thought: false);
+                            if (!ctx.Checks.Open) stream.Append(update.Text, thought: false);
                         }
 
                         response = updates.ToChatResponse();
@@ -485,7 +496,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 if (!response.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Any())
                 {
                     var allowWriteMode = workMode is null || workMode.AllowWriteFile;
-                    var completionNudge = CompletionGate.CheckOpenTasks(
+                    var completionNudge = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges)
+                        ?? CompletionGate.CheckOpenTasks(
                         ctx.TaskBoardSnapshot,
                         allowWriteMode,
                         ctx.HasStructuredTaskBoard,
@@ -502,6 +514,15 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
                         messages.Add(new ChatMessage(ChatRole.User, completionNudge));
                         continue;
+                    }
+
+                    if (ctx.Checks.Open)
+                    {
+                        await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":review",
+                            CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed, "存在失败或待复测项"), cancellationToken);
+                        await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId,
+                            ctx.Checks.FinalSummary), cancellationToken);
+                        anyAgentEmitted = true;
                     }
 
                     if (!anyAgentEmitted)
@@ -558,6 +579,17 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 if (await ctx.RemindPlanAsync())
                     messages.Add(new ChatMessage(ChatRole.User,
                         "[Plan Check] The board has not changed for ten steps. Update only supported progress; batch updates are fine."));
+                if (ctx.DeliverableVersion != lastVersion)
+                {
+                    lastVersion = ctx.DeliverableVersion;
+                    verificationPasses = 0;
+                }
+                else if (lastVersion > 0 && _harness.VerificationIterations > 0 &&
+                    ++verificationPasses == _harness.VerificationIterations)
+                {
+                    messages.Add(new ChatMessage(ChatRole.User,
+                        $"[Verification] {verificationPasses} checks since deliverable revision {lastVersion}. Review changes made by commands and any outstanding requirements. Avoid repeating ASCII or pixel sampling without new evidence. Finish with limits or address the next concrete defect. Turn scratch files expire automatically.\n{ctx.Checks.Summary}"));
+                }
                 if (!growthWarned && _harness.ContextGrowthTokens > 0 && growth >= _harness.ContextGrowthTokens)
                 {
                     growthWarned = true;
@@ -605,8 +637,12 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         }
         finally
         {
-            ctx.Dispose();
-            writer.TryComplete();
+            try { await ctx.FinishJobsAsync().ConfigureAwait(false); }
+            finally
+            {
+                ctx.Dispose();
+                writer.TryComplete();
+            }
         }
     }
 

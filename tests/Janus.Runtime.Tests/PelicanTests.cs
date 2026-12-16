@@ -1,0 +1,304 @@
+using Microsoft.Extensions.AI;
+
+namespace Janus.Runtime.Tests;
+
+public sealed class PelicanTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("janus-lab-").FullName;
+    private readonly ApprovalGate _gate = new();
+    private readonly List<RuntimeEvent> _events = [];
+    private int _starts;
+    private WorkspaceTools Tools(ApprovalPolicyKind policy = ApprovalPolicyKind.Auto) =>
+        new(new TurnRequest("thread", "turn", _root, "check", new CodingLiteMode(), ApprovalPolicy: policy),
+            _gate, e => { _events.Add(e); return Task.CompletedTask; }, CancellationToken.None)
+        { StartProcess = _ => { _starts++; return null; } };
+
+    public void Dispose() => Directory.Delete(_root, true);
+
+    [Theory]
+    [InlineData(ApprovalPolicyKind.Auto)]
+    [InlineData(ApprovalPolicyKind.Assist)]
+    [InlineData(ApprovalPolicyKind.Default)]
+    public async Task ExplicitRiskAlwaysRequiresFreshConsent(ApprovalPolicyKind policy)
+    {
+        _gate.Grant("thread", ApprovalKind.RunCommand);
+        var tools = Tools(policy);
+        foreach (var allow in new[] { false, true, false })
+        {
+            var before = _starts;
+            var task = tools.RunCommandAsync("git reset --hard synthetic");
+            Assert.Equal(before, _starts);
+            Assert.False(task.IsCompleted);
+            var ask = _events.OfType<ApprovalRequestedEvent>().Last();
+            Assert.True(_gate.TryResolve(ask.ApprovalId, allow));
+            Assert.False(_gate.TryResolve(ask.ApprovalId, !allow));
+            await task;
+            Assert.Equal(before + (allow ? 1 : 0), _starts);
+        }
+        Assert.Equal(1, _starts);
+    }
+
+    [Fact]
+    public async Task FullAccessKeepsExplicitBypass()
+    {
+        await Tools(ApprovalPolicyKind.Bypass).RunCommandAsync("git reset --hard synthetic");
+        Assert.Equal(1, _starts);
+        Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
+    }
+
+    [Fact]
+    public async Task SingleUseCannotBeUpgradedEvenByLegacyClients()
+    {
+        using var tools = Tools();
+        _gate.Grant("thread", ApprovalKind.RunCommand);
+        foreach (var invoke in new Func<Task<string>>[] {
+            () => tools.RunProcessAsync("git", ["reset", "--hard", "fixture"]),
+            () => tools.StartBackgroundCommandAsync("git reset --hard fixture"),
+            () => tools.RunScriptAsync(OperatingSystem.IsWindows() ? "powershell" : "sh", "# git reset --hard fixture") })
+        {
+            var task = invoke();
+            var ask = _events.OfType<ApprovalRequestedEvent>().Last();
+            Assert.True(ask.SingleUse);
+            Assert.False(_gate.TryResolve(ask.ApprovalId, ApprovalDecision.AcceptForSession));
+            Assert.False(_gate.TryResolve(ask.ApprovalId, ApprovalDecision.AcceptForTurn));
+            Assert.True(_gate.TryResolve(ask.ApprovalId, false));
+            await task;
+        }
+        Assert.Equal(0, _starts);
+    }
+
+    [Fact]
+    public async Task TurnPermissionIsScopedAndAudited()
+    {
+        using var tools = Tools(ApprovalPolicyKind.Default);
+        var first = tools.RunCommandAsync("example");
+        Assert.True(_gate.TryResolve(_events.OfType<ApprovalRequestedEvent>().Single().ApprovalId, ApprovalDecision.AcceptForTurn));
+        await first;
+        await tools.RunCommandAsync("example2");
+        Assert.Contains(_events, e => e is ApprovalEvaluatedEvent { Status: ApprovalOutcomeStatus.TurnGrant });
+        Assert.False(_gate.IsGranted("thread", ApprovalKind.WriteFile));
+        Assert.False(_gate.IsGranted("thread", ApprovalKind.McpTool));
+        Assert.False(_gate.IsGranted("thread", ApprovalKind.RunHook));
+        _gate.CancelAll();
+        Assert.False(_gate.IsGranted("thread", ApprovalKind.RunCommand));
+    }
+
+    [Fact]
+    public async Task ConcurrentAnswersCannotPromoteSingleUse()
+    {
+        var task = _gate.WaitAsync("thread", ApprovalKind.RunCommand, "q", default, singleUse: true);
+        var results = await Task.WhenAll(Enumerable.Range(0, 32).Select(i => Task.Run(() =>
+            _gate.TryResolve("q", i % 2 == 0 ? ApprovalDecision.AcceptForSession : ApprovalDecision.Accept))));
+        Assert.Single(results, x => x);
+        Assert.Equal(ApprovalDecision.Accept, await task);
+        Assert.False(_gate.IsGranted("thread", ApprovalKind.RunCommand));
+    }
+
+    [Fact]
+    public async Task BlockedAndUnstartedDeclarationsRemainUnverified()
+    {
+        using var tools = Tools(ApprovalPolicyKind.Default);
+        await tools.RunScriptAsync("node", "example", checkId:"startup", scope:"a", expectedChecks:1);
+        Assert.Contains("startup/a", tools.Checks.Summary);
+        Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
+        var cmd = tools.RunProcessAsync("fake", [], checkId:"startup", scope:"b", expectedChecks:1);
+        Assert.True(_gate.TryResolve(_events.OfType<ApprovalRequestedEvent>().Last().ApprovalId, false));
+        await cmd;
+        Assert.Contains("startup/b", tools.Checks.Summary);
+        var launch = tools.RunCommandToolAsync("fake", checkId:"startup", scope:"c", expectedChecks:1);
+        Assert.True(_gate.TryResolve(_events.OfType<ApprovalRequestedEvent>().Last().ApprovalId, true));
+        await launch;
+        Assert.Contains("startup/c", tools.Checks.Summary);
+        Assert.Equal(3, _events.OfType<ToolCallEvent>().Count(e => e.Server == CheckResult.Server));
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task VirtualPlanClockKeepsSixEntriesThroughStalenessAndBatchUpdate()
+    {
+        var clock = new ManualClock();
+        using var tools = new WorkspaceTools(new("t","u",_root,"board",new CodingLiteMode()){ Clock = clock },
+            _gate, e => { _events.Add(e); return Task.CompletedTask; }, default);
+        for (var i = 1; i <= 6; i++)
+        {
+            tools.CurrentStep = i;
+            await tools.TaskCreateAsync("part-"+i, id:"p"+i, title:"part-"+i);
+        }
+        await tools.TaskUpdateAsync("p1", "in_progress");
+        clock.Now = clock.Now.AddMinutes(78);
+        tools.CurrentStep = 15;
+        Assert.False(await tools.RemindPlanAsync());
+        tools.CurrentStep++;
+        Assert.True(await tools.RemindPlanAsync());
+        Assert.False(await tools.RemindPlanAsync());
+        Assert.Equal("0", _events.OfType<ToolCallEvent>().Last(e => e.Server == "janus.plan").Arguments);
+        Assert.Equal(PlanStepStatus.InProgress, tools.TaskBoardSnapshot[0].Status);
+        for (var i = 1; i <= 6; i++) await tools.TaskUpdateAsync("p"+i, "completed");
+        Assert.Equal("4680000", _events.OfType<ToolCallEvent>().Last(e => e.Server == "janus.plan").Arguments);
+        Assert.All(tools.TaskBoardSnapshot, s => Assert.Equal(PlanStepStatus.Completed,s.Status));
+    }
+
+    [Fact]
+    public async Task SixTasksDoNotRenameTheBoard()
+    {
+        var tools = Tools();
+        for (var i = 1; i <= 6; i++)
+            await tools.TaskCreateAsync($"part-{i}", title: $"part-{i}");
+        Assert.Contains("Current Task Board — 任务", tools.ActiveTaskBoardText);
+    }
+
+    [Fact]
+    public void ScopedManifestRequiresRealRetestAndCompleteOutput()
+    {
+        var ledger = new VerificationLedger();
+        CheckResult Read(string scope, int pass, string[] failures)
+        {
+            var text = string.Join("\n", Enumerable.Range(1,pass).Select(i => "PASS item"+i)
+                .Concat(failures.Select(f => "FAIL " + f)));
+            return CheckResult.Parse("scene", scope, pass + failures.Length, null, ledger.Version, null, text, true)!;
+        }
+        ledger.Record(Read("wide",22,["bell","foot"]));
+        ledger.Record(Read("portrait",16,["foot","closeup"]));
+        Assert.Contains("未解决 4", ledger.Summary);
+        ledger.Record(Read("desktop",1,[]));
+        ledger.Record(CheckResult.Parse("scene","wide",1,null,0,null,"PASS bell",true)!);
+        Assert.Contains("wide/bell", ledger.Summary);
+        ledger.Edited();
+        foreach (var scope in new[]{"wide","portrait"})
+            ledger.Record(CheckResult.Parse("scene",scope,1,"offset",1,null,"PASS foot",true)!);
+        Assert.DoesNotContain("/foot", ledger.Summary);
+        Assert.Contains("wide/bell", ledger.Summary);
+        Assert.Contains("portrait/closeup", ledger.Summary);
+        Assert.Contains("待复测", ledger.Summary);
+        Assert.Null(CheckResult.Parse(null,null,null,null,0,null,"FAIL expected",true));
+        Assert.False(CheckResult.Parse("a","b",1,null,0,null,"PASS item",false)!.Complete);
+        Assert.False(CheckResult.Parse("a","b",2,null,0,null,"PASS item",true)!.Complete);
+        Assert.False(CheckResult.Parse("a","b",2,null,0,null,"PASS item\nFAIL item",true)!.Complete);
+    }
+
+    [Fact]
+    public async Task NaturalErrorIsNotAnIntentionalStop()
+    {
+        using var tools = new WorkspaceTools(new("t","u",_root,"check",new CodingLiteMode(),ApprovalPolicy:ApprovalPolicyKind.Bypass),
+            _gate, e => { _events.Add(e); return Task.CompletedTask; }, default);
+        using var job = System.Text.Json.JsonDocument.Parse(await tools.StartBackgroundCommandAsync("exit 7"));
+        var id = job.RootElement.GetProperty("jobId").GetString()!;
+        await tools.ReadBackgroundCommandAsync(id, 4000);
+        Assert.Contains("failed", await tools.StopBackgroundCommandAsync(id));
+        Assert.Contains("自然退出 7", _events.OfType<CommandExecutionEvent>().Last().Output);
+    }
+
+    [Fact]
+    public async Task ScratchBoundariesAndFormalTests()
+    {
+        var real = Path.Combine(_root, "verify.py");
+        await File.WriteAllTextAsync(real, "keep");
+        using var next = Tools(ApprovalPolicyKind.Bypass);
+        await next.WriteTurnFileAsync("verify.py","second");
+        string directory;
+        using (var tools = Tools(ApprovalPolicyKind.Bypass))
+        {
+            directory = tools.ScratchRoot;
+            await tools.WriteTurnFileAsync("verify.py","first");
+            Assert.Equal("first", await tools.ReadTurnFileAsync("verify.py"));
+            await tools.RunTurnFileAsync("verify.py", OperatingSystem.IsWindows() ? "powershell" : "sh");
+            Assert.Equal(1, _starts);
+            Assert.Equal(0, tools.DeliverableVersion);
+            await tools.WriteFileAsync(".inspect.py","formal");
+            Assert.Equal(1, tools.DeliverableVersion);
+            await tools.WriteFileAsync("tests/test.py","formal");
+            Assert.Equal(2, tools.DeliverableVersion);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteTurnFileAsync("../verify.py","escape"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tools.ReadTurnFileAsync(real));
+            Assert.NotEqual(directory, next.ScratchRoot);
+            try
+            {
+                Directory.CreateSymbolicLink(Path.Combine(directory,"link"), _root);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteTurnFileAsync("link","bad"));
+            }
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+            {
+                // Unprivileged Windows accounts can create a junction inside the synthetic fixture.
+                var start = new System.Diagnostics.ProcessStartInfo("cmd.exe")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory
+                };
+                foreach (var arg in new[] { "/d", "/c", "mklink", "/J", "link", _root }) start.ArgumentList.Add(arg);
+                using var junction = System.Diagnostics.Process.Start(start)!;
+                await junction.WaitForExitAsync();
+                Assert.Equal(0, junction.ExitCode);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => tools.WriteTurnFileAsync("link", "bad"));
+            }
+        }
+        Assert.False(Directory.Exists(directory));
+        Assert.Equal("keep", await File.ReadAllTextAsync(real));
+        Assert.Equal("second", await next.ReadTurnFileAsync("verify.py"));
+    }
+
+    [Fact]
+    public async Task OccupiedScratchFileDoesNotBlockTurnCleanup()
+    {
+        using var tools = Tools(ApprovalPolicyKind.Bypass);
+        await tools.WriteTurnFileAsync("busy", "temporary");
+        var dir = tools.ScratchRoot;
+        using (var held = File.Open(Path.Combine(dir, "busy"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            tools.Dispose();
+            Assert.True(held.CanRead);
+        }
+        if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+    }
+
+    [Theory]
+    [InlineData("rm -r -f synthetic")]
+    [InlineData("rm --recursive --force synthetic")]
+    [InlineData("git.exe -C fixture clean --force")]
+    [InlineData("Remove-Item -LiteralPath fixture -Recurse")]
+    public async Task SyntheticCleanupRequiresConsentAfterPriorGrant(string command)
+    {
+        using var tools = Tools();
+        _gate.Grant("thread", ApprovalKind.RunCommand);
+        var task = tools.RunCommandAsync(command);
+        Assert.Equal(0, _starts);
+        var ask = Assert.Single(_events.OfType<ApprovalRequestedEvent>());
+        Assert.True(ask.SingleUse);
+        Assert.True(_gate.TryResolve(ask.ApprovalId, false));
+        await task;
+        Assert.Equal(0, _starts);
+    }
+
+    [Fact]
+    public async Task PelicanInterpreterPreflightDoesNotAskOrLaunch()
+    {
+        using var tools = Tools(ApprovalPolicyKind.Bypass);
+        Assert.Contains("RunProcess", await tools.RunScriptAsync("node", "example"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains("PowerShell", await tools.RunCommandAsync("dir | Select-Object Name"));
+            Assert.Contains("PowerShell", await tools.StartBackgroundCommandAsync("Get-ChildItem"));
+        }
+        Assert.Equal(0,_starts);
+        Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
+        await tools.RunProcessAsync("node", ["-e", "console.log('Select-Object')"]);
+        Assert.Equal(1,_starts);
+    }
+
+    [Fact]
+    public async Task MissingShCannotLeadToAnApproval()
+    {
+        using var tools = new WorkspaceTools(new("t","u",_root,"check",new CodingLiteMode()),_gate,
+            e => { _events.Add(e); return Task.CompletedTask; }, default)
+        { EnvironmentInfo = new CommandEnvironment(s => s == "pwsh" ? "/fake/pwsh" : null) };
+        Assert.DoesNotContain(" sh", tools.EnvironmentInfo.ScriptHelp);
+        Assert.Null(tools.EnvironmentInfo.Interpreter("sh"));
+        Assert.True(CommandEnvironment.PowerShellInCmd("dir | Select-Object Name"));
+        Assert.False(CommandEnvironment.PowerShellInCmd("node -e \"console.log('a | Select-Object')\""));
+        Assert.Contains("pwsh", await tools.RunScriptAsync("sh", "example"));
+        Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
+    }
+}

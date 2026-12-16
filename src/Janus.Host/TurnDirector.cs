@@ -216,6 +216,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
             InitialTaskTitle = recovery?.Title,
+            InitialChecks = recovery == null ? null : TurnRecovery.Checks(thread),
             InitialTasks = recovery?.Tasks,
             Subagents = subagents,
             SubagentDepth = subagentDepth,

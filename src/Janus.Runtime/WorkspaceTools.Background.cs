@@ -25,6 +25,7 @@ public sealed partial class WorkspaceTools : IDisposable
         }
 
         _backgroundJobs.Clear();
+        if (_scratch.IsValueCreated) _scratch.Value.Dispose();
     }
 
     [Description("Start a long-running shell command in the background (for builds, watchers, or local servers). Returns a jobId for ReadBackgroundCommand and StopBackgroundCommand.")]
@@ -42,6 +43,8 @@ public sealed partial class WorkspaceTools : IDisposable
             return "Command cannot be empty.";
         }
 
+        if (UnsafeCmdInput(command))
+            return await RejectCommandAsync(command, "cmd.exe requires a single line. Use RunScript for PowerShell syntax or RunProcess with arguments[].");
         var runningCount = _backgroundJobs.Values.Count(j => j.IsRunning);
         if (runningCount >= MaxActiveBackgroundJobs)
         {
@@ -69,7 +72,7 @@ public sealed partial class WorkspaceTools : IDisposable
         Process? process;
         try
         {
-            process = Process.Start(start);
+            process = StartProcess(start);
         }
         catch (Exception ex)
         {
@@ -86,12 +89,12 @@ public sealed partial class WorkspaceTools : IDisposable
         }
 
         var jobId = "bg-" + Guid.NewGuid().ToString("N")[..8];
-        var job = new BackgroundCommandJob(jobId, itemId, command, process, _limits.CommandOutputChars * 2);
+        var job = new BackgroundCommandJob(jobId, itemId, "[后台] " + command, process, _limits.CommandOutputChars * 2);
         _backgroundJobs[jobId] = job;
         job.StartReading();
 
         await _emit(new CommandExecutionEvent(
-            _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, string.Empty)).ConfigureAwait(false);
+            _request.ThreadId, _request.TurnId, itemId, job.Command, CommandExecutionStatus.Running, string.Empty)).ConfigureAwait(false);
 
         return JsonSerializer.Serialize(new { jobId, status = "running", command });
     }
@@ -116,7 +119,7 @@ public sealed partial class WorkspaceTools : IDisposable
         {
             var status = snapshot.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, job.ItemId, job.Command, status, Truncate(job.FullOutputSnapshot(), _limits.CommandOutputChars))).ConfigureAwait(false);
+                _request.ThreadId, _request.TurnId, job.ItemId, job.Command, status, $"[自然退出 {snapshot.ExitCode}]\n" + Truncate(job.FullOutputSnapshot(), _limits.CommandOutputChars))).ConfigureAwait(false);
         }
 
         return JsonSerializer.Serialize(new
@@ -137,20 +140,34 @@ public sealed partial class WorkspaceTools : IDisposable
             return $"Background job '{jobId}' not found.";
         }
 
-        var output = job.StopAndCollect(_limits.CommandOutputChars);
+        return await FinishJob(job, "StopBackgroundCommand");
+    }
+
+    internal async Task FinishJobsAsync()
+    {
+        foreach (var id in _backgroundJobs.Keys)
+            if (_backgroundJobs.TryRemove(id, out var job)) await FinishJob(job, "Turn");
+    }
+
+    private async Task<string> FinishJob(BackgroundCommandJob job, string initiator)
+    {
+        var (output, requested, exitCode) = job.StopAndCollect(_limits.CommandOutputChars);
+        var reason = requested ? $"主动停止 · {initiator}" : "自然退出";
+        var status = requested ? "stopped" : exitCode == 0 ? "completed" : "failed";
         if (job.TryMarkCompletionEmitted())
         {
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, job.ItemId, job.Command, CommandExecutionStatus.Completed,
-                string.IsNullOrEmpty(output) ? "(stopped)" : output)).ConfigureAwait(false);
+                _request.ThreadId, _request.TurnId, job.ItemId, job.Command,
+                status == "failed" ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
+                $"[{reason} · exit {exitCode?.ToString() ?? "?"}]\n" + output)).ConfigureAwait(false);
         }
 
-        return JsonSerializer.Serialize(new { jobId = job.JobId, status = "stopped", output });
+        return JsonSerializer.Serialize(new { jobId = job.JobId, status, exitCode, stoppedBy = requested ? initiator : null, output });
     }
 
-    private ProcessStartInfo CreateShellStartInfo(string command)
+    private ProcessStartInfo ProcessStart(string executable)
     {
-        var start = new ProcessStartInfo
+        var start = new ProcessStartInfo(executable)
         {
             WorkingDirectory = WorkspacePath.CanonicalDirectory(_request.Workspace),
             RedirectStandardOutput = true,
@@ -158,14 +175,19 @@ public sealed partial class WorkspaceTools : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        start.Environment["JANUS_TURN_TEMP"] = ScratchRoot;
+        return start;
+    }
+
+    private ProcessStartInfo CreateShellStartInfo(string command)
+    {
+        var start = ProcessStart(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh");
         if (OperatingSystem.IsWindows())
         {
-            start.FileName = "cmd.exe";
-            start.Arguments = "/c " + command;
+            start.Arguments = "/d /c " + command;
         }
         else
         {
-            start.FileName = "/bin/sh";
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(command);
         }
@@ -275,13 +297,16 @@ public sealed partial class WorkspaceTools : IDisposable
             }
         }
 
-        public string StopAndCollect(int maxChars)
+        public (string Output, bool Requested, int? ExitCode) StopAndCollect(int maxChars)
         {
-            TryKill(process);
+            var requested = IsRunning;
+            if (requested) TryKill(process);
+            try { process.WaitForExit(500); } catch (InvalidOperationException) { }
+            var exit = IsRunning ? (int?)null : process.ExitCode;
             WaitReadersBriefly();
             var output = Truncate(FullOutputSnapshot(), maxChars);
             process.Dispose();
-            return output;
+            return (output, requested, exit);
         }
 
         public void StopAndDispose()

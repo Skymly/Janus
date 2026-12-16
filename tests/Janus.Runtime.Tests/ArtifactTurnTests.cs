@@ -13,6 +13,151 @@ public sealed class ArtifactTurnTests : IDisposable
     public void Dispose() => _workspace.Delete(true);
 
     [Theory]
+    [InlineData(8)]
+    [InlineData(0)]
+    public async Task PelicanTwelveChecksEightScratchWrites(int threshold)
+    {
+        var model = new Model(i => i == 1
+            ? [new FunctionCallContent("w","WriteFile",new Dictionary<string,object?> { ["path"]="test.cs",["contents"]="test" })]
+            : i <= 9
+            ? [new FunctionCallContent($"w{i}","WriteTurnFile",new Dictionary<string,object?> { ["name"]=$"probe{i}.py",["contents"]="print(1)" })]
+            : i <= 13
+            ? [new FunctionCallContent($"r{i}","ReadTurnFile",new Dictionary<string,object?> { ["name"]="probe2.py" })]
+            : [new TextContent("done")]);
+        var events = await Run(model, settings: new HarnessRuntimeSettings(30,null,null,VerificationIterations: threshold));
+        Assert.Equal(8, events.OfType<ToolCallEvent>().Count(e => e.Name == "WriteTurnFile" && e.Status == CommandExecutionStatus.Completed));
+        Assert.Single(events.OfType<FileChangeEvent>(), e => e.Status == FileChangeStatus.Applied);
+        Assert.Equal(threshold == 0 ? 0 : 1, model.Calls.Last().Count(m => m.Text.Contains("[Verification]")));
+        if (threshold != 0) Assert.Equal(9, model.Calls.FindIndex(c => c.Any(m => m.Text.Contains("[Verification]"))));
+    }
+
+    [Fact]
+    public async Task PelicanStalePlanNudgesOnlyOnceAndNeverChecksItselfOff()
+    {
+        var model = new Model(i => i < 7
+            ? [new FunctionCallContent($"t{i}","TaskCreate",new Dictionary<string,object?> { ["label"]=$"item-{i}", ["title"]=$"item-{i}" })]
+            : i < 24 ? [new FunctionCallContent($"l{i}","TaskList",new Dictionary<string,object?>())]
+            : [new TextContent("done")]);
+        var events = await Run(model, settings: new HarnessRuntimeSettings(30,null,null,MaxCompletionNudges:0));
+        Assert.Equal(1, model.Calls.Last().Count(m => m.Text.Contains("[Plan Check]")));
+        var plan = events.OfType<PlanUpdatedEvent>().Last();
+        Assert.Equal("任务", plan.Title);
+        Assert.Equal(6, plan.Steps.Count);
+        Assert.All(plan.Steps, s => Assert.Equal(PlanStepStatus.Pending, s.Status));
+    }
+
+    [Fact]
+    public async Task PelicanRealEditRestartsVerificationWindow()
+    {
+        var model = new Model(i => i == 1 || i == 4
+            ? [new FunctionCallContent($"w{i}", "WriteFile", new Dictionary<string,object?> { ["path"]="test.cs", ["contents"]="v"+i })]
+            : i <= 7 ? [new FunctionCallContent($"s{i}", "WriteTurnFile",new Dictionary<string,object?> { ["name"]=$"s{i}",["contents"]="ok" })]
+            : [new TextContent("done")]);
+        await Run(model, settings: new HarnessRuntimeSettings(20,null,null,VerificationIterations:2));
+        Assert.Equal(2,model.Calls.Last().Count(m => m.Text.Contains("[Verification]")));
+    }
+
+    [Fact]
+    public async Task RepeatedVerificationOfUnchangedDeliverablePromptsWrapUp()
+    {
+        var model = new Model(i => i == 1
+            ? [new FunctionCallContent("w", "WriteFile", new Dictionary<string, object?> { ["path"] = "bird.svg", ["contents"] = "<svg/>" })]
+            : i < 11
+            ? [new FunctionCallContent($"v{i}", i % 2 == 0 ? "RunCommand" : "WriteTurnFile", i % 2 == 0
+                ? new Dictionary<string, object?> { ["command"] = $"echo sample-{i}" }
+                : new Dictionary<string, object?> { ["name"] = $"inspect{i}.py", ["contents"] = $"print({i})" })]
+            : [new TextContent("done")]);
+        await Run(model);
+        Assert.Contains(model.Calls.Last(), m => m.Text.Contains("[Verification]"));
+    }
+
+    [Fact]
+    public async Task CmdCannotSilentlyRunOnlyTheFirstLine()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var events = new List<RuntimeEvent>();
+        using var tools = new WorkspaceTools(Request, new ApprovalGate(), e => { events.Add(e); return Task.CompletedTask; }, default);
+        var command = "echo first > partial.txt\necho second";
+        Assert.Contains("RunScript", await tools.RunCommandAsync(command));
+        Assert.Contains("RunScript", await tools.StartBackgroundCommandAsync(command));
+        Assert.False(File.Exists(FileName("partial.txt")));
+        Assert.All(events.OfType<CommandExecutionEvent>(), e => Assert.Equal(CommandExecutionStatus.Failed, e.Status));
+    }
+
+    [Fact]
+    public async Task ScriptRunsBothLinesAndSeparatesExitAndError()
+    {
+        var model = new Model(i => i == 1 ? [new FunctionCallContent("s", "RunScript", new Dictionary<string, object?>
+        {
+            ["shell"] = OperatingSystem.IsWindows() ? "powershell" : "sh",
+            ["script"] = OperatingSystem.IsWindows()
+                ? "Write-Output 'FIRST'\n[Console]::Error.WriteLine('SECOND')\nexit 7"
+                : "echo FIRST\necho SECOND >&2\nexit 7"
+        })] : [new TextContent("done")]);
+        var events = await Run(model);
+        var report = model.Calls.Last().SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single().Result!.ToString()!;
+        using var result = System.Text.Json.JsonDocument.Parse(report);
+        Assert.Equal(7, result.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Contains("FIRST", result.RootElement.GetProperty("stdout").GetString());
+        Assert.Contains("SECOND", result.RootElement.GetProperty("stderr").GetString());
+        Assert.True(events.OfType<CommandExecutionEvent>().Last().Status == CommandExecutionStatus.Failed);
+    }
+
+    [Fact]
+    public async Task PelicanExitZeroWithFailedCheckOutlivesUnrelatedSmoke()
+    {
+        var model = new Model(i => i <= 2
+            ? [new FunctionCallContent($"check{i}", "RunCommand", new Dictionary<string, object?>
+            {
+                ["command"] = i == 1 ? "echo FAIL bell" : "echo PASS ready",
+                ["checkId"] = "scene", ["scope"] = i == 1 ? "portrait" : "desktop", ["expectedChecks"] = 1
+            })]
+            : [new TextContent("all passed")]);
+        var events = await Run(model);
+        var final = events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("bell", final);
+        Assert.Contains("portrait", final);
+        Assert.DoesNotContain("all passed", final);
+        Assert.InRange(model.Calls.Count, 4, 5);
+        Assert.All(events.OfType<CommandExecutionEvent>().Where(e => e.Status != CommandExecutionStatus.Running),
+            e => Assert.Equal(CommandExecutionStatus.Completed, e.Status));
+    }
+
+    [Fact]
+    public async Task LongScriptOutputPreservesJsonAndChecksExpectedStdout()
+    {
+        var model = new Model(i => i == 1 ? [new FunctionCallContent("s", "RunScript", new Dictionary<string, object?>
+        {
+            ["shell"] = OperatingSystem.IsWindows() ? "powershell" : "sh",
+            ["script"] = OperatingSystem.IsWindows() ? "Write-Output ('x' * 30000)" : "printf '%030000d' 1",
+            ["expectedStdout"] = "MISSING-CHECK"
+        })] : [new TextContent("done")]);
+        var events = await Run(model);
+        var report = model.Calls.Last().SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single().Result!.ToString()!;
+        Assert.InRange(Encoding.UTF8.GetByteCount(report), 1, 24576);
+        using var parsed = System.Text.Json.JsonDocument.Parse(report);
+        Assert.Equal(0, parsed.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.True(parsed.RootElement.GetProperty("truncated").GetBoolean());
+        Assert.False(parsed.RootElement.GetProperty("assertionPassed").GetBoolean());
+        Assert.Equal(CommandExecutionStatus.Failed, events.OfType<CommandExecutionEvent>().Last().Status);
+    }
+
+    [Fact]
+    public async Task ScratchDirectoryBelongsToTheTurnAndNeverTouchesWorkspace()
+    {
+        string scratch;
+        using (var tools = new WorkspaceTools(Request, new ApprovalGate(), _ => Task.CompletedTask, default))
+        {
+            var output = await tools.RunCommandAsync(OperatingSystem.IsWindows() ? "echo %JANUS_TURN_TEMP%" : "echo \"$JANUS_TURN_TEMP\"");
+            scratch = output.Trim();
+            Assert.True(Path.IsPathFullyQualified(scratch) && Directory.Exists(scratch));
+            Assert.False(scratch.StartsWith(_workspace.FullName, StringComparison.OrdinalIgnoreCase));
+            File.WriteAllText(Path.Combine(scratch, "only-mine.txt"), "temp");
+        }
+        Assert.False(Directory.Exists(scratch));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task BudgetExhaustionStopsUnexecutedTools(bool time)

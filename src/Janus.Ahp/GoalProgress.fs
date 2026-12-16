@@ -60,6 +60,11 @@ let private compute (thread: Thread) =
             not (steps |> List.exists (fun step -> step.Label = original.Label)))
     let interrupted =
         attempts |> List.tryLast |> Option.exists (fun t -> t.Status = Failed || t.Status = Aborted)
+    let unresolved =
+        attempts |> List.tryLast |> Option.exists (fun t ->
+            t.Items |> List.exists (function
+                | ToolCall(id, "janus.checks", "ReviewNeeded", _, CommandStatus.Failed, _) -> id.EndsWith(":review")
+                | _ -> false))
     let goal = attempts |> List.tryHead |> Option.bind firstInput |> Option.defaultValue ""
     { Goal = goal
       Attempts = attempts
@@ -68,7 +73,7 @@ let private compute (thread: Thread) =
       NeedsReview = missing
       CanContinue =
         thread.ActiveTurn.IsNone && not (System.String.IsNullOrWhiteSpace goal)
-        && (interrupted || missing || List.exists unfinished steps) }
+        && (interrupted || missing || unresolved || List.exists unfinished steps) }
 
 // Reuse projections for immutable snapshots on composer edits, ticks and per-Turn rendering.
 let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<Thread,Progress>()

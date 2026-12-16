@@ -9,6 +9,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
     private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.Ordinal)
     {
         "ReadFile",
+        "ValidateSvg", "ViewImage", "GetImageInfo", "RenderSvg", "PreviewArtifact",
         "ListDir",
         "Glob",
         "Grep",
@@ -137,6 +138,9 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
 
 internal static class CompletionGate
 {
+    internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit) =>
+        checks.Open && attempts < limit ? "[Verification Check] Recheck the affected cases or report limitations. Do not repeat side effects.\n" + checks.Summary : null;
+
     internal static string? CheckOpenTasks(
         IReadOnlyList<PlanStepState> tasks,
         bool allowWriteMode,
