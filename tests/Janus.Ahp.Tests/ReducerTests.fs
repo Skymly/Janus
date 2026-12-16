@@ -921,3 +921,21 @@ let reduceAtAndReplayStampedTrackCreatedAndUpdatedTimestamps () =
     let rt1 = Option.get (replayed.TryThread "t1")
     Assert.Equal(Some 100L, rt1.CreatedAtUtc)
     Assert.Equal(Some 200L, rt1.UpdatedAtUtc)
+
+[<Fact>]
+let pelicanTemporaryGrantNeverRevivesRevokedAuthorization () =
+    let apply s a = unwrap (Reducer.reduce s a)
+    let s = apply (pendingWrite Session.empty) (ApprovalResolved("t1","turn1","ap1", AcceptForSession))
+    let s = apply s (TurnCompleted("t1","turn1"))
+    let s = apply s (ThreadGrantRevoked("t1","WriteFile"))
+    let s = apply s (TurnStarted("t1","turn2","again"))
+    let s = apply s (ItemUpserted("t1","turn2",Approval("x","x","WriteFile","ok",ApprovalStatus.Pending)))
+    let s = apply s (ApprovalResolved("t1","turn2","x", AcceptForTurn))
+    let thread = Option.get (s.TryThread "t1")
+    Assert.Empty(ThreadGrants.live thread)
+    Assert.Equal<string list>(["WriteFile"], ThreadGrants.effective thread)
+    let s = apply s (TurnFailed("t1","turn2","failure"))
+    Assert.Empty(ThreadGrants.effective (Option.get (s.TryThread "t1")))
+    let s = apply s (ThreadRolledBack("t1",1))
+    let s = apply s (ThreadForked("fork","t1","turn1"))
+    for t in s.Threads do Assert.Empty(ThreadGrants.effective t)

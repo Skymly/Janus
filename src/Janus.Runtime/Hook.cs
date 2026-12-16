@@ -22,7 +22,7 @@ public sealed record HookDiscovery(ImmutableArray<HookInfo> Definitions, Immutab
 }
 
 internal sealed record TurnHook(string DefinitionId, string Name, HookStage Stage, string? Tool, int? TimeoutMs, int? OutputChars,
-    Func<bool> IsTrusted, Func<CancellationToken, Process?> Start, Func<string, bool> ContainsSecret);
+    Func<bool> IsTrusted, Func<CancellationToken, Process?> Start, Func<string, bool> ContainsSecret, bool HighRisk = false);
 
 public enum HookOutcome { Running, Completed, Blocked, Failed, TimedOut, OutputLimitExceeded, Declined, Revoked, Cancelled }
 

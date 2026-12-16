@@ -10,7 +10,8 @@ public static class ActionProjector
     [
         PermissionOption("allow_once", "Allow once", "allow_once"),
         PermissionOption("reject_once", "Reject once", "reject_once"),
-        PermissionOption("allow_always", "Allow always", "allow_always")
+        PermissionOption("allow_turn", "Allow this category for this turn", "allow_once"),
+        PermissionOption("allow_always", "Allow this category for this thread, including future turns", "allow_always")
     ];
 
     public static JsonObject? ToSessionUpdate(AhpAction action, string workspace)
@@ -137,7 +138,10 @@ public static class ActionProjector
                 ["kind"] = ToolKind(surface.Kind),
                 ["status"] = "pending"
             },
-            ["options"] = CreatePermissionOptions()
+            ["options"] = surface.Title.StartsWith("[仅本次]", StringComparison.Ordinal)
+                ? new JsonArray(PermissionOption("allow_once", "Allow once", "allow_once"),
+                    PermissionOption("reject_once", "Reject once", "reject_once"))
+                : CreatePermissionOptions()
         };
     }
 
@@ -145,6 +149,7 @@ public static class ActionProjector
     {
         "allow_once" => Janus.Runtime.ApprovalDecision.Accept,
         "reject_once" => Janus.Runtime.ApprovalDecision.Decline,
+        "allow_turn" => Janus.Runtime.ApprovalDecision.AcceptForTurn,
         "allow_always" => Janus.Runtime.ApprovalDecision.AcceptForSession,
         _ => null
     };

@@ -5,30 +5,32 @@ public sealed class ApprovalGate
     // The Host registers before publishing; the engine may wait after the client replies.
     // Keep the decision readable until the Turn ends.
     private readonly Dictionary<string, Request> _requests = new();
-    private readonly HashSet<(string ThreadId, ApprovalKind Kind)> _grants = [];
+    private readonly Dictionary<(string ThreadId, ApprovalKind Kind), ApprovalOutcomeStatus> _grants = [];
     private readonly object _gate = new();
 
     public async Task<ApprovalDecision> WaitAsync(
         string threadId,
         ApprovalKind kind,
         string approvalId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool singleUse = false, bool requirePrompt = false)
     {
         TaskCompletionSource<ApprovalDecision> source;
         lock (_gate)
         {
             if (_requests.TryGetValue(approvalId, out var existing))
             {
+                if (existing.ThreadId != threadId || existing.Kind != kind || singleUse && !existing.SingleUse)
+                    throw new InvalidOperationException("Approval identity mismatch.");
                 source = existing.Source;
             }
-            else if (_grants.Contains((threadId, kind)))
+            else if (!singleUse && !requirePrompt && _grants.ContainsKey((threadId, kind)))
             {
                 return ApprovalDecision.Accept;
             }
             else
             {
                 source = new TaskCompletionSource<ApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _requests[approvalId] = new Request(source, threadId, kind);
+                _requests[approvalId] = new Request(source, threadId, kind, singleUse);
             }
         }
 
@@ -40,15 +42,25 @@ public sealed class ApprovalGate
     {
         lock (_gate)
         {
-            return _grants.Contains((threadId, kind));
+            return _grants.ContainsKey((threadId, kind));
         }
     }
 
-    public void Grant(string threadId, ApprovalKind kind)
+    internal ApprovalOutcomeStatus? Source(string threadId, ApprovalKind kind)
+    {
+        lock (_gate) return _grants.TryGetValue((threadId, kind), out var source) ? source : null;
+    }
+
+    internal bool RequiresSingleUse(string id)
+    {
+        lock (_gate) return _requests.TryGetValue(id, out var request) && request.SingleUse;
+    }
+
+    public void Grant(string threadId, ApprovalKind kind, ApprovalOutcomeStatus source = ApprovalOutcomeStatus.ThreadGrant)
     {
         lock (_gate)
         {
-            _grants.Add((threadId, kind));
+            _grants[(threadId, kind)] = source;
         }
     }
 
@@ -67,14 +79,17 @@ public sealed class ApprovalGate
     {
         lock (_gate)
         {
-            if (!_requests.TryGetValue(approvalId, out var request) || !request.Source.TrySetResult(decision))
+            if (!_requests.TryGetValue(approvalId, out var request) || !Enum.IsDefined(decision)
+                || request.SingleUse && decision is not (ApprovalDecision.Accept or ApprovalDecision.Decline)
+                || !request.Source.TrySetResult(decision))
             {
                 return false;
             }
 
-            if (decision == ApprovalDecision.AcceptForSession)
+            if (decision is ApprovalDecision.AcceptForSession or ApprovalDecision.AcceptForTurn)
             {
-                _grants.Add((request.ThreadId, request.Kind));
+                _grants[(request.ThreadId, request.Kind)] = decision == ApprovalDecision.AcceptForTurn
+                    ? ApprovalOutcomeStatus.TurnGrant : ApprovalOutcomeStatus.ThreadGrant;
             }
 
             return true;
@@ -88,6 +103,7 @@ public sealed class ApprovalGate
         {
             sources = _requests.Values.Select(request => request.Source).ToList();
             _requests.Clear();
+            _grants.Clear();
         }
 
         foreach (var source in sources)
@@ -99,5 +115,6 @@ public sealed class ApprovalGate
     private sealed record Request(
         TaskCompletionSource<ApprovalDecision> Source,
         string ThreadId,
-        ApprovalKind Kind);
+        ApprovalKind Kind,
+        bool SingleUse);
 }

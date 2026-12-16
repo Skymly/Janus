@@ -120,6 +120,46 @@ public class Slice3SubagentHostTests
     }
 
     [Fact]
+    public async Task PelicanChildRiskCannotUpgradeForwardedDecision()
+    {
+        var (dataDir, workspace) = NewTempDirs("janus-sub-approve-");
+        try
+        {
+            File.WriteAllText(Path.Combine(workspace, ".env"), "before");
+            var chatClient = new WorkerApprovalClient(".env");
+            await using var engine = new CodingLiteTurnEngine(chatClient, new CodingLiteMode());
+            await using var host = new JanusHost(dataDir, engine);
+
+            var parentId = host.CreateThread("Parent Approve", workspace, "coding");
+            Assert.True(host.TryStartTurn(parentId, "delegate edit", out var err), err);
+
+            Item.Approval? forwarded = null;
+            await WaitForAsync(() =>
+            {
+                var turn = host.Snapshot.TryThreadOrNull(parentId)?.ActiveTurnOrNull;
+                forwarded = turn?.Items.OfType<Item.Approval>().FirstOrDefault(a => a.status.IsPending);
+                return forwarded is not null;
+            });
+
+            Assert.NotNull(forwarded);
+            Assert.Contains("[仅本次]", forwarded!.summary);
+            Assert.False(host.ResolveApproval(parentId, forwarded.approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession));
+            Assert.False(host.ResolveApproval(parentId, forwarded.approvalId, Janus.Runtime.ApprovalDecision.AcceptForTurn));
+            Assert.Empty(ThreadGrants.live(host.Snapshot.TryThreadOrNull(parentId)!));
+
+            Assert.True(host.ResolveApproval(parentId, forwarded.approvalId, accept: true));
+
+            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            Assert.Equal("after", File.ReadAllText(Path.Combine(workspace, ".env")));
+        }
+        finally
+        {
+            TryDelete(dataDir);
+            TryDelete(workspace);
+        }
+    }
+
+    [Fact]
     public async Task InterruptingParentTurnCascadesCancellationToRunningSubagent()
     {
         var (dataDir, workspace) = NewTempDirs("janus-sub-cancel-");
@@ -304,7 +344,7 @@ public class Slice3SubagentHostTests
         public void Dispose() { }
     }
 
-    private sealed class WorkerApprovalClient : IChatClient
+    private sealed class WorkerApprovalClient(string path = "note.txt") : IChatClient
     {
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, "ok")]));
@@ -325,7 +365,7 @@ public class Slice3SubagentHostTests
                     yield return new ChatResponseUpdate(ChatRole.Assistant, [
                         new FunctionCallContent("e1", "EditFile", new Dictionary<string, object?>
                         {
-                            ["path"] = "note.txt",
+                            ["path"] = path,
                             ["oldText"] = "before",
                             ["newText"] = "after"
                         })

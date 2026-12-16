@@ -69,6 +69,15 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
         match selected with
         | Some thread when thread.Mode <> "external" ->
             let current = ComposerBar.effectiveApprovalPolicy thread
+            let grants = Janus.Ahp.ThreadGrants.effective thread
+            let revoke =
+                grants |> List.map (fun kind ->
+                    MenuItem.create [
+                        MenuItem.header ("撤销 " + Janus.Ahp.ThreadGrants.description thread kind)
+                        MenuItem.onClick ((fun _ -> dispatch (RevokeKind(thread.Id, kind))),
+                            SubPatchOptions.OnChangeOf (thread.Id, kind))
+                    ] |> iview)
+            let label = if grants.IsEmpty then current.Label else sprintf "%s · 授权 %d" current.Label grants.Length
             let items =
                 ComposerBar.approvalPolicyChoices
                 |> List.map (fun choice ->
@@ -82,10 +91,10 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                     ] |> iview)
             [ Button.create [
                 Button.classes ([ "btn-ghost"; "composer-capsule" ] @ (if current.IsElevated then [ "approval-elevated" ] else []))
-                Control.tip current.Description
+                Control.tip (String.concat "\n" (current.Description :: List.map (Janus.Ahp.ThreadGrants.description thread) grants))
                 automationName<Button> "审批策略"
-                Button.content (Icons.trailing Icons.chevronDown current.Label)
-                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])
+                Button.content (Icons.trailing Icons.chevronDown label)
+                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems (items @ revoke) ])
               ] |> iview ]
         | _ -> []
 

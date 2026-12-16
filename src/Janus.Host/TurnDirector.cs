@@ -327,9 +327,20 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
-        if (_forwardedApprovals.TryGetValue(approvalId, out var forwarded)
-            && string.Equals(forwarded.ParentThreadId, threadId, StringComparison.Ordinal))
+        if (_forwardedApprovals.TryGetValue(approvalId, out var forwarded))
         {
+            if (forwarded.ChildThreadId == threadId)
+            {
+                // A child can answer once, but cannot grant a permission to its parent.
+                if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline))
+                    return false;
+                threadId = forwarded.ParentThreadId;
+                turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
+            }
+            if (forwarded.ParentThreadId != threadId || turn?.Id != forwarded.ParentTurnId) return false;
+            if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline)
+                && _active.TryGetValue(forwarded.ChildThreadId, out var child) && child.Approvals.RequiresSingleUse(approvalId))
+                return false;
             _forwardedApprovals.Remove(approvalId);
             if (!_active.TryGetValue(forwarded.ChildThreadId, out var childLive)
                 || !childLive.Approvals.TryResolve(approvalId, decision))
@@ -338,10 +349,11 @@ internal sealed class TurnDirector : IAsyncDisposable
                 return false;
             }
 
-            if (decision == Janus.Runtime.ApprovalDecision.AcceptForSession
+            if (decision is Janus.Runtime.ApprovalDecision.AcceptForSession or Janus.Runtime.ApprovalDecision.AcceptForTurn
                 && _active.TryGetValue(threadId, out var parentLive))
             {
-                parentLive.Approvals.Grant(threadId, forwarded.Kind);
+                parentLive.Approvals.Grant(threadId, forwarded.Kind, decision == Janus.Runtime.ApprovalDecision.AcceptForTurn
+                    ? ApprovalOutcomeStatus.TurnGrant : ApprovalOutcomeStatus.ThreadGrant);
             }
 
             var ahpDecision = ActionMapper.ToAhp(decision);
@@ -350,6 +362,9 @@ internal sealed class TurnDirector : IAsyncDisposable
             return true;
         }
 
+        if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline)
+            && _active.TryGetValue(threadId, out var pending) && pending.Approvals.RequiresSingleUse(approvalId))
+            return false;
         if (!_active.TryGetValue(threadId, out var live) || !live.Approvals.TryResolve(approvalId, decision))
         {
             discard(approvalId);
@@ -381,7 +396,7 @@ internal sealed class TurnDirector : IAsyncDisposable
                 requested.ThreadId,
                 requested.Kind,
                 requested.ApprovalId,
-                CancellationToken.None);
+                CancellationToken.None, requested.SingleUse, requirePrompt: true);
         }
 
         var result = Reducer.reduce(_session(), action);
@@ -812,9 +827,9 @@ internal sealed class TurnDirector : IAsyncDisposable
         {
             foreach (var kind in Enum.GetValues<ApprovalKind>())
             {
-                if (parentLive.Approvals.IsGranted(entry.ParentThreadId, kind))
+                if (parentLive.Approvals.Source(entry.ParentThreadId, kind) is { } grant)
                 {
-                    childLive.Approvals.Grant(entry.ChildThreadId, kind);
+                    childLive.Approvals.Grant(entry.ChildThreadId, kind, grant);
                 }
             }
         }
@@ -911,7 +926,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             "sub:" + requested.ItemId,
             requested.ApprovalId,
             requested.Kind.ToString(),
-            $"[Subagent: {parentRef.Role}] {requested.Summary}",
+            (requested.SingleUse ? "[仅本次] " : "") + $"[Subagent: {parentRef.Role}] {requested.Summary.Replace("[仅本次] ", "")}",
             ApprovalStatus.Pending);
         var action = AhpAction.NewItemUpserted(parentRef.ParentThreadId, parentRef.ParentTurnId, forwardedItem);
         var reduced = Reducer.reduce(_session(), action);
@@ -1004,6 +1019,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
         {
             live.Approvals.Revoke(threadId, kind);
+            foreach (var entry in _subagentsByChildThreadId.Values.Where(e => e.ParentThreadId == threadId && !e.Finished))
+                RevokeGrant(entry.ChildThreadId, kindName);
         }
     }
 
@@ -1028,7 +1045,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         var approvals = new ApprovalGate();
         foreach (var kind in mode.DefaultGrants)
         {
-            approvals.Grant(thread.Id, kind);
+            approvals.Grant(thread.Id, kind, ApprovalOutcomeStatus.ModeGrant);
         }
 
         foreach (var kindName in ThreadGrants.live(thread))

@@ -26,15 +26,15 @@ public static class ApprovalRules
 {
     private static readonly Regex[] CatastrophicCommandPatterns =
     [
-        new(@"rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new(@"\brm(?:\.exe)?\b[^\r\n]*[ \t](?:--recursive\b|-[a-z]*r[a-z]*\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\bdel\s+[^\r\n]*(\/s|\/q)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\b(rd|rmdir)\s+[^\r\n]*\/s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\bremove-item\b[^\r\n]*-recurse\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\b(format|diskpart|bcdedit|shutdown|restart-computer|stop-computer)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\breg\s+(delete|add)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\bgit\s+push\b[^\r\n]*(--force|-f\b|--force-with-lease)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\bgit\s+reset\s+--hard\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\bgit\s+clean\s+-[a-z]*f", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new(@"\bgit(?:\.exe)?\b[^\r\n]*\bpush\b[^\r\n]*(--force|-f\b|--force-with-lease)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new(@"\bgit(?:\.exe)?\b[^\r\n]*\breset\b[^\r\n]*--hard\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new(@"\bgit(?:\.exe)?\b[^\r\n]*\bclean\b[^\r\n]*[ \t](?:--force\b|-[a-z]*f)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\b(sudo|runas)\b|-verb\s+runas\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"\b(curl|wget|iwr|invoke-webrequest|invoke-restmethod)\b[^\r\n]*\|\s*(sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
     ];
@@ -93,7 +93,8 @@ public static class ApprovalRules
 
     public static bool IsCatastrophic(ApprovalContext ctx, out string reason)
     {
-        foreach (var text in new[] { ctx.Path, ctx.Command })
+        var command = ctx.Kind == ApprovalKind.McpTool ? ctx.Arguments : ctx.Command;
+        foreach (var text in new[] { ctx.Path, command })
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -116,11 +117,11 @@ public static class ApprovalRules
             return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(ctx.Command))
+        if (!string.IsNullOrWhiteSpace(command))
         {
             foreach (var pattern in CatastrophicCommandPatterns)
             {
-                if (pattern.IsMatch(ctx.Command))
+                if (pattern.IsMatch(command))
                 {
                     reason = "Matches destructive or privileged command pattern.";
                     return true;

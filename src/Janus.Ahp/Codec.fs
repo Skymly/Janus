@@ -286,10 +286,12 @@ let private decisionParts decision =
     match decision with
     | Accept -> true, "Accept"
     | Decline -> false, "Decline"
+    | AcceptForTurn -> true, "AcceptForTurn"
     | AcceptForSession -> true, "AcceptForSession"
 
 let private parseDecision accepted decision =
     match decision with
+    | "AcceptForTurn" -> AcceptForTurn
     | "AcceptForSession" -> AcceptForSession
     | "Decline" -> Decline
     | "Accept" -> Accept
@@ -346,6 +348,11 @@ let private parseApprovalStatus value =
     | "Declined" -> ApprovalStatus.Declined
     | "AcceptedForSession" -> ApprovalStatus.AcceptedForSession
     | "AutoApproved" -> ApprovalStatus.AutoApproved
+    | "AcceptedForTurn" -> ApprovalStatus.AcceptedForTurn
+    | "TurnGrant" -> ApprovalStatus.TurnGrant
+    | "ThreadGrant" -> ApprovalStatus.ThreadGrant
+    | "ModeGrant" -> ApprovalStatus.ModeGrant
+    | "FullAccess" -> ApprovalStatus.FullAccess
     | "AssistApproved" -> ApprovalStatus.AssistApproved
     | _ -> ApprovalStatus.Pending
 

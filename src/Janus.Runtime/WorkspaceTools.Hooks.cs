@@ -117,7 +117,7 @@ public sealed partial class WorkspaceTools
             }
 
             var approval = new ApprovalContext(ApprovalKind.RunHook, $"Run Hook '{name}' ({stage}, {hook.DefinitionId[..12]})", _request.Workspace);
-            var (allowed, _) = await ApproveAsync(approval, itemId + ":approval");
+            var (allowed, _) = await ApproveAsync(approval, itemId + ":approval", explicitConsent: hook.HighRisk && _request.ApprovalPolicy != ApprovalPolicyKind.Bypass);
             if (!allowed)
             {
                 await Publish(HookOutcome.Declined);

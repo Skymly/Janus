@@ -13,6 +13,10 @@ public enum ApprovalOutcomeStatus
 {
     AutoApproved,
     AssistApproved,
+    TurnGrant,
+    ThreadGrant,
+    ModeGrant,
+    FullAccess,
     Declined
 }
 
@@ -73,7 +77,8 @@ public sealed record ApprovalRequestedEvent(
     string ItemId,
     string ApprovalId,
     ApprovalKind Kind,
-    string Summary) : RuntimeEvent(ThreadId, TurnId);
+    string Summary,
+    bool SingleUse = false) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record ApprovalResolvedEvent(
     string ThreadId,

@@ -134,12 +134,17 @@ internal static class ActionMapper
     {
         Janus.Runtime.ApprovalDecision.Accept => AhpDecision.Accept,
         Janus.Runtime.ApprovalDecision.Decline => AhpDecision.Decline,
+        Janus.Runtime.ApprovalDecision.AcceptForTurn => AhpDecision.AcceptForTurn,
         Janus.Runtime.ApprovalDecision.AcceptForSession => AhpDecision.AcceptForSession,
         _ => throw new ArgumentOutOfRangeException(nameof(decision), decision, null)
     };
 
     private static ApprovalStatus ToAhp(ApprovalOutcomeStatus status) => status switch
     {
+        ApprovalOutcomeStatus.TurnGrant => ApprovalStatus.TurnGrant,
+        ApprovalOutcomeStatus.ThreadGrant => ApprovalStatus.ThreadGrant,
+        ApprovalOutcomeStatus.ModeGrant => ApprovalStatus.ModeGrant,
+        ApprovalOutcomeStatus.FullAccess => ApprovalStatus.FullAccess,
         ApprovalOutcomeStatus.AutoApproved => ApprovalStatus.AutoApproved,
         ApprovalOutcomeStatus.AssistApproved => ApprovalStatus.AssistApproved,
         ApprovalOutcomeStatus.Declined => ApprovalStatus.Declined,

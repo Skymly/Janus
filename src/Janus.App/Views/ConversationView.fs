@@ -13,9 +13,9 @@ open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
 
-let itemDispatch (p: Theme.Palette) (expandedItems: Set<string>) threadId dispatch (block: ItemView.Block) =
+let private dispatchWithFiles onFile (p: Theme.Palette) (expandedItems: Set<string>) threadId dispatch (block: ItemView.Block) =
     let expanded = Set.contains block.Surface.Id expandedItems
-    ItemView.viewStyled
+    ItemView.viewStyledWithFiles onFile (fun id -> dispatch (AcceptForTurn(threadId, id)))
         p
         expanded
         (fun itemId -> dispatch (ToggleActivityItem itemId))
@@ -25,6 +25,8 @@ let itemDispatch (p: Theme.Palette) (expandedItems: Set<string>) threadId dispat
         (fun id -> dispatch (Approve(threadId, id, false)))
         (fun id -> dispatch (AcceptForThread(threadId, id)))
     |> iview
+
+let itemDispatch = dispatchWithFiles None
 
 let modePillSelector (p: Theme.Palette) (currentMode: string) dispatch =
     Border.create [

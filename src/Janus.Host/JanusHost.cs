@@ -1158,7 +1158,10 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         return ok;
     }
 
-    public bool ForgetThreadGrant(string threadId, out string? error)
+    public bool ForgetThreadGrant(string threadId, out string? error) =>
+        ForgetGrantKind(threadId, "", out error);
+
+    public bool ForgetGrantKind(string threadId, string selected, out string? error)
     {
         _gate.Wait();
         try
@@ -1170,7 +1173,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
                 return false;
             }
 
-            var kinds = ThreadGrants.live(thread);
+            var kinds = ThreadGrants.effective(thread).Where(k => selected.Length == 0 || selected == k).ToArray();
             if (kinds.Length == 0)
             {
                 error = "Nothing to forget.";

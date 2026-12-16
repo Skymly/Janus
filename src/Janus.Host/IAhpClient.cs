@@ -125,6 +125,11 @@ public interface IAhpClient
     bool DetachThreadMcp(string threadId, string name, out string? error);
 
     bool ForgetThreadGrant(string threadId, out string? error);
+    bool ForgetGrantKind(string threadId, string kind, out string? error)
+    {
+        error = "This client does not support selective revocation.";
+        return false;
+    }
 
     bool IsTurnActive(string threadId);
 

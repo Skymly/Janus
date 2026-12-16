@@ -51,7 +51,7 @@ let private framed (backgroundBrush: IBrush) (borderBrush: IBrush) (thickness: T
         Border.child child
     ]
 
-let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForThread =
+let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForTurn onAcceptForThread =
     let approvalSubscription = SubPatchOptions.OnChangeOf surface.ApprovalId
     WrapPanel.create [
         WrapPanel.orientation Orientation.Horizontal
@@ -64,8 +64,14 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
                 Button.margin (Thickness(0., 0., 8., 4.))
                 Button.onClick ((fun _ -> onAccept surface.ApprovalId), approvalSubscription)
             ]
-            subtleButton ("在此对话中允许 · " + surface.ApprovalId) [
-                Button.content "在此对话中允许"
+            if not (surface.Title.StartsWith("[仅本次]", System.StringComparison.Ordinal)) then
+                subtleButton ("本轮允许同类操作 · " + surface.ApprovalId) [
+                    Button.content "本轮允许同类操作"
+                    Button.onClick ((fun _ -> onAcceptForTurn surface.ApprovalId), approvalSubscription)
+                ]
+            subtleButton ("本对话允许同类操作 · " + surface.ApprovalId) [
+                Button.isVisible (not (surface.Title.StartsWith("[仅本次]", System.StringComparison.Ordinal)))
+                Button.content "本对话允许同类操作，含后续轮次"
                 Button.padding (Thickness(11., 7.))
                 Button.margin (Thickness(0., 0., 8., 4.))
                 Button.onClick ((fun _ -> onAcceptForThread surface.ApprovalId), approvalSubscription)
@@ -79,7 +85,7 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
         ]
     ]
 
-let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForThread =
+let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForTurn onAcceptForThread =
     let badge =
         if String.IsNullOrWhiteSpace surface.Kind then "待审批"
         else surface.Kind
@@ -135,7 +141,7 @@ let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept o
                     SelectableTextBlock.textWrapping TextWrapping.Wrap
                     SelectableTextBlock.isVisible detailVisible
                 ]
-                approvalActions p surface onAccept onDecline onAcceptForThread
+                approvalActions p surface onAccept onDecline onAcceptForTurn onAcceptForThread
             ]
         ])
 
@@ -310,6 +316,11 @@ let statusText = function
     | "Failed" -> "失败"
     | "Applied" -> "已应用"
     | "Accepted" -> "已允许"
+    | "AcceptedForTurn" -> "本轮已允许同类操作"
+    | "ThreadGrant" -> "复用对话授权"
+    | "TurnGrant" -> "复用本轮授权"
+    | "ModeGrant" -> "模式默认授权"
+    | "FullAccess" -> "完全访问"
     | "AcceptedForSession" -> "已在此对话中允许"
     | "AutoApproved" | "AssistApproved" -> "已自动批准"
     | "Declined" -> "已拒绝"
@@ -320,7 +331,7 @@ let private activityGlyph (p: Theme.Palette) (surface: ItemSurface) : Geometry *
     match surface.Status with
     | "Running" | "InProgress" | "Pending" -> Icons.statusGlyph, (p.RunningDot :> IBrush)
     | "Failed" | "Declined" | "Not active" -> Icons.close, (p.Danger :> IBrush)
-    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> Icons.check, (p.Success :> IBrush)
+    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AcceptedForTurn" | "ThreadGrant" | "TurnGrant" | "ModeGrant" | "FullAccess" | "AutoApproved" | "AssistApproved" -> Icons.check, (p.Success :> IBrush)
     | _ -> Icons.ring, (p.Muted :> IBrush)
 
 let private activityHeaderTitle (surface: ItemSurface) =
@@ -489,7 +500,7 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
     ]
     |> iview
 
-let viewStyled
+let viewStyledWithFiles (_onFile: (string -> unit) option) (onAcceptForTurn: string -> unit)
     (p: Theme.Palette)
     (expanded: bool)
     (onToggle: string -> unit)
@@ -529,7 +540,7 @@ let viewStyled
         ]
         |> iview
     | ApprovalView when block.Pending ->
-        pendingApproval p surface onAccept onDecline onAcceptForThread |> iview
+        pendingApproval p surface onAccept onDecline onAcceptForTurn onAcceptForThread |> iview
     | ApprovalView when surface.Status = string ApprovalStatus.Pending ->
         collapsibleActivity p surface (Some "Not active") expanded onToggle onCopy
     | ApprovalView ->
@@ -538,6 +549,8 @@ let viewStyled
         planView p surface block.PlanSteps |> iview
     | Thought | CommandLine | FileEdit | ToolUse | Compact ->
         collapsibleActivity p surface None expanded onToggle onCopy
+
+let viewStyled = viewStyledWithFiles None ignore
 
 let view (block: Block) (onAccept: string -> unit) (onDecline: string -> unit) (onAcceptForThread: string -> unit) =
     viewStyled (Theme.current ()) false ignore ignore block onAccept onDecline onAcceptForThread

@@ -241,13 +241,14 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                     match decision with
                     | Accept -> ApprovalStatus.Accepted
                     | Decline -> ApprovalStatus.Declined
+                    | AcceptForTurn -> ApprovalStatus.AcceptedForTurn
                     | AcceptForSession -> ApprovalStatus.AcceptedForSession
                 applyApproval turn approvalId status
                 |> Result.map (fun updated ->
                     let next = replaceTurn thread updated
                     let next =
                         match decision with
-                        | AcceptForSession ->
+                        | AcceptForTurn | AcceptForSession ->
                             let kind =
                                 turn.Items
                                 |> List.tryPick (function
@@ -256,7 +257,7 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                                     | _ -> None)
                             match kind with
                             | Some granted ->
-                                { next with ForgottenKinds = ThreadGrants.remember next.ForgottenKinds granted }
+                                { next with ForgottenKinds = ThreadGrants.remember next.ForgottenKinds (if decision = AcceptForTurn then "turn:" + granted else granted) }
                             | None -> next
                         | _ -> next
                     replaceThread session (touch timestampUtc next)))
@@ -328,7 +329,7 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
                               McpBindings = ThreadMcp.untrust source.McpBindings
-                              ForgottenKinds = source.ForgottenKinds }
+                              ForgottenKinds = List.distinct (source.ForgottenKinds @ ThreadGrants.acceptedKinds prefix) }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
@@ -351,7 +352,9 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
             | None ->
                 let kept = List.take (thread.Turns.Length - count) thread.Turns
                 let keptIds = kept |> List.map (fun turn -> turn.Id) |> Set.ofList
-                let next = replaceThread session (touch timestampUtc { thread with Turns = kept })
+                let removed = thread.Turns |> List.skip kept.Length |> ThreadGrants.acceptedKinds
+                let forgotten = List.distinct (thread.ForgottenKinds @ removed)
+                let next = replaceThread session (touch timestampUtc { thread with Turns = kept; ForgottenKinds = forgotten })
                 Ok
                     { next with
                         Changesets =
@@ -510,7 +513,7 @@ let reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : 
     | ThreadGrantRevoked(threadId, kind) ->
         requireThread session threadId
         |> Result.map (fun thread ->
-            replaceThread session { thread with ForgottenKinds = ThreadGrants.forget thread.ForgottenKinds kind })
+            replaceThread session { thread with ForgottenKinds = ThreadGrants.forget (ThreadGrants.forget thread.ForgottenKinds kind) ("turn:" + kind) })
 
 let reduce session action = reduceAt None session action
 

@@ -248,6 +248,11 @@ let stopTurn model =
         reportResult ok status model, Cmd.none
 
 
+let revokeKind threadId kind model =
+    let mutable error = null
+    let ok = model.Client.ForgetGrantKind(threadId, kind, &error)
+    reportResult ok (if ok then "Grant forgotten." else string error) model, Cmd.none
+
 let forgetGrant model =
     match model.SelectedThreadId with
     | None -> notifyInfo Strings.createThreadFirst model, Cmd.none
@@ -270,6 +275,10 @@ let approve threadId approvalId (accepted: bool) model =
     let status = if ok then "Approval sent." else "discard approval " + approvalId
     (if ok then notify else notifyFailure) status { model with Revision = model.Revision + 1 }, Cmd.none
 
+
+let acceptForTurn threadId approvalId model =
+    let ok = model.Client.ResolveApproval(threadId, approvalId, Janus.Runtime.ApprovalDecision.AcceptForTurn)
+    reportResult ok (if ok then "Approval sent." else "discard approval " + approvalId) model, Cmd.none
 
 let acceptForThread threadId approvalId model =
     let ok = model.Client.ResolveApproval(threadId, approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession)

@@ -68,7 +68,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                       |> iview
                       MenuItem.create [
                           MenuItem.header Strings.menuRevokeGrant
-                          MenuItem.isEnabled (not (List.isEmpty (ThreadGrants.live thread)))
+                          MenuItem.isEnabled (not (List.isEmpty (ThreadGrants.effective thread)))
                           MenuItem.onClick (fun _ -> dispatch ForgetGrant)
                       ]
                       |> iview

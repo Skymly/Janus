@@ -354,20 +354,25 @@ public sealed partial class WorkspaceTools
         }
     }
 
-    private async Task<(bool Allowed, string? DenialMessage)> ApproveAsync(ApprovalContext ctx, string approvalId)
+    private async Task<(bool Allowed, string? DenialMessage)> ApproveAsync(ApprovalContext ctx, string approvalId, bool explicitConsent = false)
     {
-        if (_approvals.IsGranted(_request.ThreadId, ctx.Kind))
+        var risk = explicitConsent || ApprovalRules.IsCatastrophic(ctx, out _);
+        var source = !explicitConsent && _request.ApprovalPolicy == ApprovalPolicyKind.Bypass
+            ? ApprovalOutcomeStatus.FullAccess
+            : risk ? null : _approvals.Source(_request.ThreadId, ctx.Kind);
+        if (source is { } grant)
         {
-            return (true, null);
-        }
-
-        if (_request.ApprovalPolicy == ApprovalPolicyKind.Bypass)
-        {
+            await _emit(new ApprovalEvaluatedEvent(_request.ThreadId, _request.TurnId, approvalId + ":approval",
+                approvalId, ctx.Kind, ctx.Kind.ToString(), grant));
             return (true, null);
         }
 
         var promptSummary = ctx.Summary;
-        if (_request.ApprovalPolicy == ApprovalPolicyKind.Auto)
+        if (risk)
+        {
+            promptSummary = (explicitConsent ? "[仅本次] " : "[仅本次] 高风险操作 · ") + promptSummary;
+        }
+        else if (_request.ApprovalPolicy == ApprovalPolicyKind.Auto)
         {
             var evaluation = ApprovalRules.EvaluateAuto(ctx);
             if (evaluation.Verdict == ApprovalVerdictKind.Allow)
@@ -424,15 +429,16 @@ public sealed partial class WorkspaceTools
             }
         }
 
+        var wait = _approvals.WaitAsync(_request.ThreadId, ctx.Kind, approvalId, _cancellationToken, risk, requirePrompt: true);
         await _emit(new ApprovalRequestedEvent(
             _request.ThreadId,
             _request.TurnId,
             approvalId,
             approvalId,
             ctx.Kind,
-            promptSummary));
+            promptSummary, risk));
 
-        var decision = await _approvals.WaitAsync(_request.ThreadId, ctx.Kind, approvalId, _cancellationToken);
+        var decision = await wait;
         await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, decision));
         return (decision != ApprovalDecision.Decline, null);
     }

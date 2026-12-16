@@ -2031,6 +2031,18 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
+    public void PelicanPermissionOptionsRestrictSingleUse()
+    {
+        var pending = Janus.Ahp.Item.NewApproval("i","id","RunCommand","[仅本次] 测试", Janus.Ahp.ApprovalStatus.Pending);
+        var request = ActionProjector.ToPermissionParams(Janus.Ahp.Action.NewItemUpserted("t","u",pending));
+        Assert.Equal(2, request!["options"]!.AsArray().Count);
+        Assert.DoesNotContain("allow_always", request.ToJsonString());
+        Assert.DoesNotContain("allow_turn", request.ToJsonString());
+        Assert.Equal(Janus.Runtime.ApprovalDecision.AcceptForTurn, ActionProjector.ToDecision("allow_turn"));
+        Assert.Equal(Janus.Runtime.ApprovalDecision.AcceptForSession, ActionProjector.ToDecision("allow_always"));
+    }
+
+    [Fact]
     public void CompactionProjectsAsOtherToolCall()
     {
         var update = ActionProjector.ToSessionUpdate(

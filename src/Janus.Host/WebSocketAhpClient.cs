@@ -364,6 +364,9 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
     public bool DetachThreadMcp(string threadId, string name, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadMcpDetach, new { threadId, name }), out error);
 
+    public bool ForgetGrantKind(string threadId, string kind, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadGrantForget, new { threadId, kind }), out error);
+
     public bool ForgetThreadGrant(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadGrantForget, new { threadId }), out error);
 

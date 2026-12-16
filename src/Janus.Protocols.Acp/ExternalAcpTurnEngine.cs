@@ -166,29 +166,25 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             {
                 var approvalId = request.TurnId + ":ext:" + Guid.NewGuid().ToString("N");
                 var title = notice["params"]?["toolCall"]?["title"]?.GetValue<string>() ?? "external";
-                events.TryWrite(new ApprovalRequestedEvent(
-                    request.ThreadId,
-                    request.TurnId,
-                    approvalId,
-                    approvalId,
-                    ApprovalKind.RunCommand,
-                    relay?.Redact(title) ?? title));
-                ApprovalDecision? decision = null;
-                try
+                var singleUse = request.ApprovalPolicy != ApprovalPolicyKind.Bypass &&
+                    ApprovalRules.IsCatastrophic(new(ApprovalKind.RunCommand, title, request.Workspace, Command: title), out _);
+                ApprovalDecision? decision;
+                if (!singleUse && approvals.Source(request.ThreadId, ApprovalKind.RunCommand) is { } source)
                 {
-                    decision = await approvals.WaitAsync(
-                        request.ThreadId, ApprovalKind.RunCommand, approvalId, cancellationToken).ConfigureAwait(false);
+                    events.TryWrite(new ApprovalEvaluatedEvent(request.ThreadId, request.TurnId, approvalId, approvalId,
+                        ApprovalKind.RunCommand, "External ACP", source));
+                    decision = ApprovalDecision.Accept;
                 }
-                catch (OperationCanceledException)
+                else
                 {
+                    var pending = approvals.WaitAsync(request.ThreadId, ApprovalKind.RunCommand, approvalId,
+                        cancellationToken, singleUse, requirePrompt: true);
+                    events.TryWrite(new ApprovalRequestedEvent(request.ThreadId, request.TurnId, approvalId, approvalId,
+                        ApprovalKind.RunCommand, (singleUse ? "[仅本次] " : "") + (relay?.Redact(title) ?? title), singleUse));
+                    try { decision = await pending.ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return false; }
+                    events.TryWrite(new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value));
                 }
-
-                if (decision is null)
-                {
-                    return false;
-                }
-
-                events.TryWrite(new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value));
                 var option = decision.Value == ApprovalDecision.Decline ? "reject_once" : "allow_once";
                 await client.RespondAsync(
                     notice["id"],

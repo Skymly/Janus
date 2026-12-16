@@ -4,5 +4,6 @@ public enum ApprovalDecision
 {
     Accept,
     Decline,
-    AcceptForSession
+    AcceptForSession,
+    AcceptForTurn
 }

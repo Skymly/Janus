@@ -255,7 +255,7 @@ internal static class AhpMethods
                     out var detachError)
                 ? OkResult.Success()
                 : OkResult.Fail(detachError),
-            ThreadGrantForget => host.ForgetThreadGrant(ReadString(@params, "threadId"), out var forgetError)
+            ThreadGrantForget => host.ForgetGrantKind(ReadString(@params, "threadId"), ReadString(@params, "kind"), out var forgetError)
                 ? OkResult.Success()
                 : OkResult.Fail(forgetError),
             _ => OkResult.Fail("Unknown method: " + method)
@@ -528,8 +528,10 @@ internal static class AhpMethods
         return decision switch
         {
             "Decline" => Janus.Runtime.ApprovalDecision.Decline,
+            "AcceptForTurn" => Janus.Runtime.ApprovalDecision.AcceptForTurn,
             "AcceptForSession" => Janus.Runtime.ApprovalDecision.AcceptForSession,
-            _ => Janus.Runtime.ApprovalDecision.Accept
+            "Accept" => Janus.Runtime.ApprovalDecision.Accept,
+            _ => Janus.Runtime.ApprovalDecision.Decline
         };
     }
 }

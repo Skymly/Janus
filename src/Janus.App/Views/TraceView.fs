@@ -106,13 +106,18 @@ let private statusBrush (p: Theme.Palette) (status: string) : IBrush =
     | "Running" | "InProgress" -> p.RunningDot :> IBrush
     | "Pending" -> p.Warning :> IBrush
     | "Failed" | "Declined" -> p.Danger :> IBrush
-    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AutoApproved" | "AssistApproved" -> p.Success :> IBrush
+    | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AcceptedForTurn" | "ThreadGrant" | "TurnGrant" | "ModeGrant" | "FullAccess" | "AutoApproved" | "AssistApproved" -> p.Success :> IBrush
     | _ -> p.Muted :> IBrush
 
 let private approvalDecisionDetail (status: ApprovalStatus) =
     match status with
     | ApprovalStatus.Pending -> "待审批 (Pending)"
     | ApprovalStatus.Accepted -> "已允许一次 (Accepted)"
+    | ApprovalStatus.AcceptedForTurn -> "本轮已允许同类操作"
+    | ApprovalStatus.ThreadGrant -> "复用对话授权"
+    | ApprovalStatus.TurnGrant -> "复用本轮授权"
+    | ApprovalStatus.ModeGrant -> "模式默认授权"
+    | ApprovalStatus.FullAccess -> "完全访问"
     | ApprovalStatus.AcceptedForSession -> "已在此对话中允许 (AcceptedForSession)"
     | ApprovalStatus.AutoApproved -> "自动审批策略放行 (AutoApproved)"
     | ApprovalStatus.AssistApproved -> "辅助审批放行 (AssistApproved)"

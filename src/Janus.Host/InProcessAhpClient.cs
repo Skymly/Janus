@@ -176,6 +176,9 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool DetachThreadMcp(string threadId, string name, out string? error) =>
         _host.DetachThreadMcp(threadId, name, out error);
 
+    public bool ForgetGrantKind(string threadId, string kind, out string? error) =>
+        _host.ForgetGrantKind(threadId, kind, out error);
+
     public bool ForgetThreadGrant(string threadId, out string? error) =>
         _host.ForgetThreadGrant(threadId, out error);
 

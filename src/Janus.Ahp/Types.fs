@@ -4,6 +4,7 @@ type ApprovalDecision =
     | Accept
     | Decline
     | AcceptForSession
+    | AcceptForTurn
 
 type ApprovalStatus =
     | Pending
@@ -12,6 +13,11 @@ type ApprovalStatus =
     | AcceptedForSession
     | AutoApproved
     | AssistApproved
+    | AcceptedForTurn
+    | TurnGrant
+    | ThreadGrant
+    | ModeGrant
+    | FullAccess
 
 type CommandStatus =
     | Running

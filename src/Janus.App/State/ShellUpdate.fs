@@ -55,6 +55,8 @@ let rec update (msg: Msg) (model: Model) =
     | ClearQueue -> ThreadActions.clearQueue model
     | DropQueue -> ThreadActions.dropQueue model
     | StopTurn -> ThreadActions.stopTurn model
+    | RevokeKind(threadId, kind) -> ThreadActions.revokeKind threadId kind model
+    | AcceptForTurn(threadId, approvalId) -> ThreadActions.acceptForTurn threadId approvalId model
     | ForgetGrant -> ThreadActions.forgetGrant model
     | Cancel threadId -> ThreadActions.cancel threadId model
     | Approve(threadId, approvalId, accepted) -> ThreadActions.approve threadId approvalId accepted model

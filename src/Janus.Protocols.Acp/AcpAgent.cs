@@ -563,7 +563,9 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        var decision = ActionProjector.ToDecision(outcome["optionId"]?.GetValue<string>());
+        var selected = outcome["optionId"]?.GetValue<string>();
+        var offered = permission["options"]?.AsArray().Any(o => o?["optionId"]?.GetValue<string>() == selected) == true;
+        var decision = offered ? ActionProjector.ToDecision(selected) : null;
         _client.ResolveApproval(
             sessionId,
             approvalId,

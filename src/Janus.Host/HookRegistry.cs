@@ -136,7 +136,9 @@ internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
             }
         }
 
-        return new(info.DefinitionId, info.Name, info.Stage, info.Tool, config.TimeoutMs, config.OutputChars, IsTrusted, Start, credentials.ContainsSecret);
+        return new(info.DefinitionId, info.Name, info.Stage, info.Tool, config.TimeoutMs, config.OutputChars, IsTrusted, Start, credentials.ContainsSecret,
+            ApprovalRules.IsCatastrophic(new ApprovalContext(ApprovalKind.RunHook, info.Name, workingDirectory,
+                Command: string.Join(" ", config.Args.Prepend(Path.GetFileNameWithoutExtension(start.FileName)))), out _));
     }
 
     internal bool Describe(string workspace, string id, string hash, out string preview, out string? error)

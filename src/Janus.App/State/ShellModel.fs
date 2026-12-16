@@ -136,6 +136,8 @@ type Msg =
     | DropQueue
     | StopTurn
     | ForgetGrant
+    | RevokeKind of string * string
+    | AcceptForTurn of string * string
     | Cancel of threadId: string
     | Approve of threadId: string * approvalId: string * accepted: bool
     | AcceptForThread of threadId: string * approvalId: string
