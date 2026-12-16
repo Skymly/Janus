@@ -287,7 +287,9 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
     }
 
     private static string? ReadUpdateText(JsonObject notice) =>
-        notice["params"]?["update"]?["content"]?["text"]?.GetValue<string>()
-        ?? notice["params"]?["update"]?["content"]?[0]?["content"]?["text"]?.GetValue<string>()
-        ?? notice["params"]?["update"]?["title"]?.GetValue<string>();
+        notice["params"] is JsonObject parameters && parameters["update"] is JsonObject update
+        && update["sessionUpdate"] is JsonValue kind && kind.TryGetValue<string>(out var name)
+        && name == "agent_message_chunk" && update["content"] is JsonObject content
+        && content["text"] is JsonValue value && value.TryGetValue<string>(out var text)
+            ? text : null;
 }

@@ -275,6 +275,16 @@ public class ExternalAcpMcpTests
                 RemainingTools.TrySetResult(await mcp.ListToolsAsync(cancellationToken: stop.Token));
                 await mcp.DisposeAsync();
 
+                // Model attempts are ACP tool events with an array payload, not assistant text.
+                await WriteAsync(JsonRpcNdjson.Notification("session/update", new JsonObject
+                {
+                    ["sessionId"] = "test", ["update"] = new JsonObject
+                    {
+                        ["sessionUpdate"] = "tool_call", ["title"] = "model attempt",
+                        ["content"] = new JsonArray(new JsonObject { ["type"] = "content",
+                            ["content"] = new JsonObject { ["type"] = "text", ["text"] = "retry" } })
+                    }
+                }));
                 await WriteAsync(JsonRpcNdjson.Notification("session/update", new JsonObject
                 {
                     ["sessionId"] = "test", ["update"] = new JsonObject
