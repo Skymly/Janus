@@ -14,27 +14,34 @@ public sealed class AcpAgent : IDisposable
     private readonly Action<string>? _log;
     private readonly SemaphoreSlim _write = new(1, 1);
     private readonly ConcurrentDictionary<string, List<PendingPrompt>> _prompts = new();
+    private readonly PromptSource _source;
+    private readonly ConcurrentDictionary<Guid, (string ThreadId, PendingPrompt Pending)> _submissions = new();
     private readonly ConcurrentDictionary<string, object> _sessionGates = new();
     private readonly Dictionary<string, int> _acpQueueExpect = new();
     private readonly Dictionary<string, Queue<bool>> _queueOwnedByAcp = new();
     private readonly Dictionary<string, bool> _pendingQueueStartOwnership = new();
     private readonly object _promptGate = new();
-    private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> _clientReplies = new();
+    private readonly ConcurrentDictionary<int, (string? PrivateTurnId, TaskCompletionSource<JsonObject> Reply)> _clientReplies = new();
     private readonly ConcurrentDictionary<string, string> _runningHooks = new();
     private StreamWriter? _output;
     private bool _initialized;
+    private bool _images;
     private int _outboundId;
 
     public AcpAgent(IAhpClient client, Action<string>? log = null)
     {
         _client = client;
         _log = log;
+        _source = new PromptSource(OnPromptReceipt);
         _client.ActionApplied += OnActionApplied;
     }
 
     public async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
+        using var source = _source;
+        using var disconnected = (_client as IAhpPromptClient)?.Disconnected.Register(OnDisconnected);
         using var reader = new StreamReader(input, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
+        var lines = new JsonRpcNdjson.LineReader(reader);
         _output = new StreamWriter(output, new UTF8Encoding(false), bufferSize: 1024, leaveOpen: true)
         {
             AutoFlush = true,
@@ -46,7 +53,13 @@ public sealed class AcpAgent : IDisposable
             string? line;
             try
             {
-                line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                line = await lines.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (JsonRpcNdjson.OversizedFrame ex)
+            {
+                await WriteAsync(JsonRpcNdjson.Failure(ex.Id, JsonRpcNdjson.InvalidParams, ex.Message), cancellationToken)
+                    .ConfigureAwait(false);
+                continue;
             }
             catch (OperationCanceledException)
             {
@@ -74,9 +87,9 @@ public sealed class AcpAgent : IDisposable
         {
             envelope = JsonRpcNdjson.Read(line);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            await WriteAsync(JsonRpcNdjson.Failure(null, JsonRpcNdjson.ParseError, ex.Message), cancellationToken)
+            await WriteAsync(JsonRpcNdjson.Failure(null, JsonRpcNdjson.ParseError, "Invalid ACP message."), cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -85,7 +98,7 @@ public sealed class AcpAgent : IDisposable
         {
             if (JsonRpcNdjson.TryGetIntId(envelope.Id, out var replyId) && _clientReplies.TryRemove(replyId, out var waiter))
             {
-                waiter.TrySetResult(envelope.Message);
+                waiter.Reply.TrySetResult(envelope.Message);
             }
 
             return;
@@ -135,6 +148,7 @@ public sealed class AcpAgent : IDisposable
             switch (inbound)
             {
                 case AcpInbound.Initialize:
+                    if (!_initialized) _images = _client is IAhpPromptClient { SupportsImagePrompts: true };
                     _initialized = true;
                     await WriteAsync(JsonRpcNdjson.Success(Clone(envelope.Id), InitializeResult()), cancellationToken)
                         .ConfigureAwait(false);
@@ -167,11 +181,10 @@ public sealed class AcpAgent : IDisposable
                 var outcome = SessionHostCommand.Run(_client, inbound, envelope.Params);
                 if (outcome.Ok)
                 {
-                    await PromptWaiter.AfterHostCommand(
-                            inbound,
-                            envelope.Params,
-                            sessionId => CompleteFirstUnboundPromptAsync(sessionId, "cancelled"))
-                        .ConfigureAwait(false);
+                    if (!_images)
+                        await PromptWaiter.AfterHostCommand(
+                                inbound, envelope.Params, sessionId => CompleteFirstUnboundPromptAsync(sessionId, "cancelled"))
+                            .ConfigureAwait(false);
                     await WriteAsync(JsonRpcNdjson.Success(Clone(envelope.Id), new JsonObject()), cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -191,7 +204,8 @@ public sealed class AcpAgent : IDisposable
             if (envelope.Id is not null)
             {
                 await WriteAsync(
-                        JsonRpcNdjson.Failure(Clone(envelope.Id), JsonRpcNdjson.InternalError, ex.Message),
+                        JsonRpcNdjson.Failure(Clone(envelope.Id), JsonRpcNdjson.InternalError,
+                            envelope.Method == "session/prompt" ? "Could not process prompt." : ex.Message),
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -279,7 +293,15 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        var text = PromptText.Flatten(@params["prompt"]);
+        string text;
+        ImagePrompt? images;
+        try { (text, images) = PromptContent.Parse(@params["prompt"], _images); }
+        catch (InvalidDataException ex)
+        {
+            await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.InvalidParams, ex.Message), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
         if (string.IsNullOrWhiteSpace(text))
         {
             await WriteAsync(
@@ -289,8 +311,38 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        var pending = new PendingPrompt(Clone(id) ?? JsonValue.Create(0)!);
+        var pending = new PendingPrompt(Clone(id) ?? JsonValue.Create(0)!) { AwaitingImageRequest = images != null };
         string? error = null;
+        // Media-capable Hosts return private receipts for both text and images.
+        // An app or another ACP client can queue/drop an identical description
+        // at any time, so never infer ownership from action timing or text.
+        if (_images && _client is IAhpPromptClient peer)
+        {
+            var request = Guid.NewGuid();
+            _submissions[request] = (sessionId, pending);
+            try
+            {
+                if (peer.TrySubmitPrompt(sessionId, text, images, request, _source, out error)) return;
+            }
+            catch (Exception) when (peer.Disconnected.IsCancellationRequested)
+            {
+                OnPromptReceipt(request, null);
+                return;
+            }
+            catch
+            {
+                if (_submissions.TryRemove(request, out _)) throw;
+                return;
+            }
+            // A receipt may arrive before the command reply. Only the path
+            // that claims the submission can finish its JSON-RPC request.
+            if (_submissions.TryRemove(request, out _))
+                await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Unable to submit prompt."),
+                    cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // Legacy text-only peers do not implement turn/prompt.
         var queued = false;
         lock (SessionGate(sessionId))
         {
@@ -356,6 +408,35 @@ public sealed class AcpAgent : IDisposable
                 JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, error ?? "Unable to start turn."),
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private void OnPromptReceipt(Guid request, string? turnId)
+    {
+        PendingPrompt pending;
+        lock (_promptGate)
+        {
+            if (!_submissions.TryRemove(request, out var submission)) return;
+            pending = submission.Pending;
+            if (turnId != null)
+            {
+                pending.TurnId = turnId;
+                Enqueue(submission.ThreadId, pending);
+                return;
+            }
+        }
+        _ = WriteAsync(JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = "cancelled" }),
+            CancellationToken.None);
+    }
+
+    private void OnDisconnected()
+    {
+        // Neither a receipt nor a terminal action is guaranteed after a disconnect.
+        foreach (var request in _submissions.Keys) OnPromptReceipt(request, null);
+        (string ThreadId, string TurnId)[] bound;
+        lock (_promptGate)
+            bound = _prompts.SelectMany(pair => pair.Value.Where(p => p.TurnId != null)
+                .Select(p => (pair.Key, p.TurnId!))).ToArray();
+        foreach (var (thread, turn) in bound) _ = CompletePromptForTurnAsync(thread, turn, "cancelled");
     }
 
     private void SessionCancel(JsonNode? raw)
@@ -475,11 +556,25 @@ public sealed class AcpAgent : IDisposable
         try
         {
             // Bind / queue ownership must run before any await so TurnCompleted cannot race past an unbound waiter.
-            ApplyPromptBookkeeping(action);
+            if (!_images) ApplyPromptBookkeeping(action);
 
-            if (ActionProjector.ToPermissionParams(action) is { } permission)
+            if (action is AhpAction.ItemUpserted upsert && ActionProjector.ToPermissionParams(action) is { } permission)
             {
-                _ = RequestPermissionAsync(permission);
+                var turn = _client.FindActiveTurn(upsert.threadId);
+                var privateTurn = turn != null && GoalProgress.intent(turn) == ImagePrompt.Intent;
+                var parent = _client.FindThread(upsert.threadId)?.ParentOrNull;
+                if (parent != null && _client.FindActiveTurn(parent.ParentThreadId) is { } owner &&
+                    owner.Id == parent.ParentTurnId && GoalProgress.intent(owner) == ImagePrompt.Intent)
+                    return; // the parent receives the forwarded request
+                PendingPrompt? owned;
+                lock (_promptGate)
+                {
+                    owned = _prompts.GetValueOrDefault(upsert.threadId)?.FirstOrDefault(p => p.TurnId == upsert.turnId);
+                    if (owned != null && upsert.item is Item.Approval { kind: "SendImage" })
+                        owned.AwaitingImageRequest = false;
+                }
+                if (owned != null || !privateTurn)
+                    _ = RequestPermissionAsync(privateTurn ? upsert.turnId : null, permission);
             }
 
             var threadId = ActionProjector.ThreadId(action);
@@ -526,7 +621,7 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private async Task RequestPermissionAsync(JsonObject permission)
+    private async Task RequestPermissionAsync(string? privateTurnId, JsonObject permission)
     {
         var sessionId = permission["sessionId"]?.GetValue<string>();
         var approvalId = permission["toolCall"]?["toolCallId"]?.GetValue<string>();
@@ -537,39 +632,41 @@ public sealed class AcpAgent : IDisposable
 
         var requestId = Interlocked.Increment(ref _outboundId);
         var waiter = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _clientReplies[requestId] = waiter;
-        await WriteAsync(JsonRpcNdjson.Request(requestId, AcpMethods.SessionRequestPermission, permission), CancellationToken.None)
-            .ConfigureAwait(false);
-
-        JsonObject reply;
+        _clientReplies[requestId] = (privateTurnId, waiter);
+        string? selected = null;
         try
         {
+            await WriteAsync(JsonRpcNdjson.Request(requestId, AcpMethods.SessionRequestPermission, permission), CancellationToken.None)
+                .ConfigureAwait(false);
             // The Host publishes under its gate. Even an inline reply must leave that
             // call stack before ResolveApproval acquires the same gate.
-            reply = await waiter.Task.WaitAsync(TimeSpan.FromMinutes(10))
+            var reply = await waiter.Task.WaitAsync(TimeSpan.FromMinutes(10))
                 .ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            if (!reply.ContainsKey("error") && reply["jsonrpc"] is JsonValue version &&
+                version.TryGetValue<string>(out var rpc) && rpc == JsonRpcNdjson.Version &&
+                reply["result"] is JsonObject result && result["outcome"] is JsonObject outcome &&
+                outcome["outcome"] is JsonValue value && value.TryGetValue<string>(out var kind) && kind == "selected" &&
+                outcome["optionId"] is JsonValue option)
+                option.TryGetValue(out selected);
         }
-        catch
+        catch (OperationCanceledException) when (waiter.Task.IsCanceled) { return; }
+        catch (Exception ex) when (ex is TimeoutException or ArgumentException or IOException or ObjectDisposedException)
+        {
+            // Missing or malformed replies never consent. A failed pipe write
+            // can be synchronous while the Host still holds its gate.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+        finally
         {
             _clientReplies.TryRemove(requestId, out _);
-            _client.ResolveApproval(sessionId, approvalId, Janus.Runtime.ApprovalDecision.Decline);
-            return;
         }
 
-        var outcome = reply["result"]?["outcome"];
-        if (outcome?["outcome"]?.GetValue<string>() != "selected")
-        {
-            _client.ResolveApproval(sessionId, approvalId, Janus.Runtime.ApprovalDecision.Decline);
-            return;
-        }
-
-        var selected = outcome["optionId"]?.GetValue<string>();
         var offered = permission["options"]?.AsArray().Any(o => o?["optionId"]?.GetValue<string>() == selected) == true;
-        var decision = offered ? ActionProjector.ToDecision(selected) : null;
-        _client.ResolveApproval(
-            sessionId,
-            approvalId,
-            decision ?? Janus.Runtime.ApprovalDecision.Decline);
+        var decision = (offered ? ActionProjector.ToDecision(selected) : null) ?? Janus.Runtime.ApprovalDecision.Decline;
+        if (privateTurnId != null && _client is IAhpPromptClient peer)
+            peer.ResolvePromptApproval(sessionId, approvalId, decision, _source);
+        else
+            _client.ResolveApproval(sessionId, approvalId, decision);
     }
 
     private object SessionGate(string sessionId) => _sessionGates.GetOrAdd(sessionId, _ => new object());
@@ -691,6 +788,9 @@ public sealed class AcpAgent : IDisposable
     private async Task CompletePromptForTurnAsync(string sessionId, string turnId, string stopReason)
     {
         _runningHooks.TryRemove(turnId, out _);
+        foreach (var (key, request) in _clientReplies)
+            if (request.PrivateTurnId == turnId && _clientReplies.TryRemove(key, out var pendingReply))
+                pendingReply.Reply.TrySetCanceled();
         PendingPrompt? pending;
         lock (_promptGate)
         {
@@ -710,10 +810,13 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        await WriteAsync(
-                JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason }),
-                CancellationToken.None)
-            .ConfigureAwait(false);
+        // A queued model/route can become unavailable before the first
+        // permission request. Never forward arbitrary provider error details.
+        var response = stopReason == "refusal" && pending.AwaitingImageRequest
+            ? JsonRpcNdjson.Failure(pending.Id, JsonRpcNdjson.ServerError,
+                "Could not start image input. Verify the selected model and mode support images, then resend the full prompt.")
+            : JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason });
+        await WriteAsync(response, CancellationToken.None).ConfigureAwait(false);
     }
 
 
@@ -838,13 +941,13 @@ public sealed class AcpAgent : IDisposable
         new JsonObject { ["id"] = "external", ["name"] = "External" }
     ];
 
-    private static JsonObject InitializeResult() => new()
+    private JsonObject InitializeResult() => new()
     {
         ["protocolVersion"] = AcpMethods.ProtocolVersion,
         ["agentCapabilities"] = new JsonObject
         {
             ["loadSession"] = true,
-            ["promptCapabilities"] = PromptContent.Capabilities(),
+            ["promptCapabilities"] = PromptContent.Capabilities(_images),
             ["sessionCapabilities"] = SessionInbound.Capabilities(),
             ["sessionModes"] = AvailableModes()
         },
@@ -879,9 +982,11 @@ public sealed class AcpAgent : IDisposable
     public void Dispose()
     {
         _client.ActionApplied -= OnActionApplied;
+        _source.Dispose();
+        _submissions.Clear();
         foreach (var waiter in _clientReplies.Values)
         {
-            waiter.TrySetCanceled();
+            waiter.Reply.TrySetCanceled();
         }
 
         _write.Dispose();
@@ -891,6 +996,7 @@ public sealed class AcpAgent : IDisposable
     private sealed class PendingPrompt(JsonNode id)
     {
         public JsonNode Id { get; } = id;
+        public bool AwaitingImageRequest { get; set; }
 
         public string? TurnId { get; set; }
     }

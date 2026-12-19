@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Janus.Host;
 using Janus.Runtime;
+using Janus.Tests.Shared;
 
 namespace Janus.Host.Tests;
 
@@ -305,7 +306,7 @@ public class KnowledgeCatalogTests
     }
 }
 
-internal sealed class KnowledgeFixture : IDisposable
+internal sealed class KnowledgeFixture : IDisposable, IAsyncDisposable
 {
     internal string Root { get; } = Path.Combine(Path.GetTempPath(), "janus-knowledge-" + Guid.NewGuid().ToString("N"));
     internal string Data => Path.Combine(Root, "data");
@@ -322,4 +323,6 @@ internal sealed class KnowledgeFixture : IDisposable
         File.WriteAllText(full, text, new UTF8Encoding(false));
     }
     public void Dispose() => Directory.Delete(Root, recursive: true);
+    // A Windows child process can briefly retain its working directory after exit.
+    public ValueTask DisposeAsync() => new(McpTestDirectory.DeleteAsync(Root));
 }

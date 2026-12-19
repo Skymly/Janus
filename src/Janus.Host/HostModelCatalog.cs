@@ -7,6 +7,16 @@ public sealed record HostModels(string[] Models, ModelDescriptor[] Descriptors, 
 
 internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
 {
+    public bool HasImageModel(ITurnEngine engine)
+    {
+        if (!TryLoad(out var resolution, out _) || resolution == null) return false;
+        resolution = resolution with { DiscoverModel = null };
+        return ChatClientFactory.ListModelDescriptors(resolution).Any(descriptor =>
+            descriptor.Capabilities.ImageInput &&
+            ChatClientFactory.TryResolveCatalogModel(resolution, descriptor.Id, out var model, out _) &&
+            model != null && engine.SupportsImageInput(model, model.Model));
+    }
+
     public bool TryList(out string[] modelIds, out string? error)
     {
         var ok = TryLoad(out var resolution, out error);

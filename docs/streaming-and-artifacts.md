@@ -10,7 +10,11 @@
 
 Runtime 立即发送首段文字，在连续更新时约每 75 ms 合并一次界面快照，切换推理和回复、重试或结束前刷新。AHP 客户端仍接收完整 Item。Host 将推理、回复和正在运行的命令按 Thread、Turn、Item 和类型区分。第一版、替换、按长度成倍增长的检查点和必要的结束记录为完整版本。中间追加使用带 UTF-16 偏移的私有 `StreamDelta` 行。积累 4096 个字符、约 250 ms 到期、切换 Item 或遇到其他动作时刷新。
 
+在 DeepSeek 直连或 OpenCode Go 上启用 DeepSeek 思考时，单次网络操作默认最多等待 5 分钟。流式响应每次读取都重新计时。提供商显式设置的超时优先。读取超时后，轨迹会显示「模型响应超时」，主动停止则直接取消，跳过重试。
+
 可恢复的流中断默认最多重试两次，分别退避 600 和 1500 ms。撤回本次未完成的文字和推理，丢弃不完整的工具批次。成功收完整个响应后才调度工具。轨迹按步骤和尝试编号保留最终状态，另列最后活动时间、已报告用量和可观察的 HTTP 发送次数。一次尝试可能对应多次发送。无法观测的次数、缓存和用量显示未知。时间包含本地调度和等待，不用于推算远程服务延迟。
+
+OpenAI 兼容流在所有思考档位使用同一套检查。正文可以实时显示。执行工具前，Runtime 核对原始事件、SDK 分片与解析后的整批调用，检查序号、标识、名称和参数。`stop` 对应无调用的正常结束，`tool_calls` 需要完整批次。合法结束后可省略 `[DONE]`；只有 `[DONE]` 或直接断流且缺少结束原因时，按中断处理。达到长度上限、内容被过滤、结束原因冲突或批次残缺时，本次响应失败，整批不发起审批和调用。同一次尝试重复报告的累计用量取各项最大值。失败尝试已报告的用量也会扣减本轮预算。通过预检后的文件冲突、用户拒绝等仍由每个工具分别处理。
 
 恢复按行读取新旧 JSONL，合并相邻的同一 Item 更新。中断后从能解码的检查点和连续增量恢复，跳过不完整行，并沿用遗留 Turn 的中止处理。刷新间隔内的末尾分片仍可能丢失。不要让旧版 Host 写入新版正在使用的日志。
 
@@ -31,7 +35,7 @@ dotnet run --project src/Janus.Cli -- compact-rollout .\backup\rollout.jsonl .\b
 ## M3　跨轮上下文
 
 - 已完成 Turn 的用户输入、回复、工作区、去重的已应用路径、命令状态、工具检查范围和未完成计划组成下一轮历史。命令及工具记录仅作证据，需核对文件当前状态。再次编辑会使该路径已有的图像检查失效。
-- 原始推理、脚本正文、命令输出和补丁正文保留在可见历史中。DeepSeek 同轮工具协议需要的推理回传仍由运行时单独管理。
+- 脚本正文、命令输出和补丁正文保留在可见历史中。OpenAI 兼容线路的供应商私有推理不写入 Item 或 rollout。DeepSeek 开启思考时，Runtime 在本轮内按助手消息关联 `reasoning_content`，只随对应的后续模型请求回传。
 - 在调用摘要模型之前限制历史，优先保留起始目标和最近的各类材料。摘要输入的历史部分和失败回退使用相同的 30,000 字符预算，已生成的摘要最多保留 16,000 字符。当前请求单独追加。继续和重试还遵循[恢复规则](recovery-and-review.md)。
 
 ## M4　执行与验证
@@ -69,6 +73,16 @@ FAIL caption
 
 主模型和独立模型每次传图都要求对目标与图片单次确认，包括完全访问。主模型收到的图片可能随本轮后续请求重复发送。在供应商配置的对应模型对象上显式设置 `"imageInput": true` 才会向模型附加像素。仅在已确认路由支持图像且允许传输这些内容时启用。单轮最多附加 2 MiB PNG。仅有元数据时无法认定模型看过画面。静态 SVG 只支持受限图元，拒绝脚本、事件、外部引用、内联 CSS 和递归引用。预览输入限 8 MiB 和 1600 万像素，输出长边最大 1280 像素。
 
+### ACP v1 图片输入
+
+- `initialize` 在 Host 有可用的图片模型且引擎支持传图时声明 `promptCapabilities.image`。`session/prompt` 按原顺序把文本与 PNG 交给本轮主模型。发送前再次检查所选模型、快速变体和模式。外部代理、子 Thread 和旧版纯文本 Host 不接收图片。已认证的附加连接通过 AHP `imagePrompts` 协商 `turn/prompt`，只有提交方收到对应回执并能批准这次传输。
+- `imageInput` 只对配置中的模型和服务地址生效。自定义服务须明确配置 HTTPS 或本机回环 HTTP 基础地址，地址不能含账号、查询参数或片段。通过 `JANUS_BASE_URL` 更换默认服务地址后，须在目录中配置目标服务和模型，再显式选择。快速模式若切换模型，实际使用的变体也需要开启图片输入。固定客户端与本轮配置的地址、凭据或自定义请求头不符时，禁止传图。
+- 每条图片请求最多 64 个块、8 张 PNG、131072 个文本字符。每张图须能完整解码，单边最多 16384 像素，总计最多 1600 万像素；图片字节与本轮工具传图共用 2 MiB。Host 同时保留的活动及排队图片请求合计最多 8 条。ACP 单行最多 4194304 个 UTF-16 代码单元，AHP 单条消息最多 4 MiB。
+- `embeddedContext` 支持嵌入文本。资源链接仅显示名称和 URI，不主动读取。音频、非 PNG 图片、二进制资源、内联 `data:` 链接及无效或超限输入会导致整条请求被拒绝；混合输入中的文本也不会单独执行。
+- 所有图片逐张获准后才向模型发送。原图、随附文本和文件来源不会作为输入写入历史；只记录图片数量和本轮有效的说明。模型回复、工具行为等仍按通常规则留存。排队、断连和重启行为见[恢复规则](recovery-and-review.md)。
+
+### 执行限制
+
 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- |
 | JANUS_TOOL_RESULT_BYTES | 24576 | 单结果文本上限 |
@@ -93,4 +107,4 @@ FAIL caption
 dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 ```
 
-重点用例见 `PelicanJourneyTests`、`PelicanTests`、`StreamRecoveryTests`、`WorkspaceReviewTests`、`ArtifactTurnTests`、`ModelContextTests`、`PhaseTwoThreeTests` 和 `PhaseFourTests`。用临时工作区和模拟模型运行。不要将个人历史、真实配置或提供商凭据放入测试夹具。
+重点用例见 `PelicanJourneyTests`、`PelicanTests`、`StreamRecoveryTests`、`WorkspaceReviewTests`、`ArtifactTurnTests`、`ModelContextTests`、`PhaseTwoThreeTests` 和 `PhaseFourTests`。`ChatStreamIntegrityTests` 通过真实 SDK 和分段 HTTP 流验证工具批次，`AcpMediaTests` 通过 ACP 管道与回环 HTTP 检查图片传输。测试使用临时工作区和合成输入，不要将个人历史、真实配置或提供商凭据放入测试夹具。

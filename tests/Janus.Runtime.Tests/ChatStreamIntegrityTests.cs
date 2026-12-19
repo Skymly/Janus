@@ -1,0 +1,757 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+
+namespace Janus.Runtime.Tests;
+
+/// <summary>Real OpenAI + MEAI parser, Turn loop, approval gate and workspace writes. Only HTTP is scripted.</summary>
+public sealed class ChatStreamIntegrityTests : IDisposable
+{
+    private readonly DirectoryInfo _workspace = Directory.CreateTempSubdirectory("janus-batch-");
+    private readonly List<RuntimeEvent> _events = [];
+    private readonly Replies _http = new();
+    private readonly TaskCompletionSource _visible = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private const string Done = "data: [DONE]\n\n";
+    private static string Frame(object delta, string? reason = null) => "data: " + JsonSerializer.Serialize(new
+    {
+        id = "c", @object = "chat.completion.chunk", created = 1, model = "fixture",
+        choices = new[] { new { index = 0, delta, finish_reason = reason } }
+    }) + "\n\n";
+    private static string Text(string value = "ok") => Frame(new { role = "assistant", content = value }, "stop") + Done;
+    private static string Call(int index, bool complete = true)
+    {
+        var args = JsonSerializer.Serialize(new { path = $"file{index}", contents = $"value{index}" });
+        return Frame(new
+        {
+            tool_calls = new[] { new { index, id = $"w{index}", type = "function",
+                function = new { name = "WriteFile", arguments = args[..9] } } }
+        }) + Frame(new { tool_calls = new[] { new { index, function = new { arguments = complete ? args[9..] : args[9..^2] } } } });
+    }
+
+    private static string Partial => Frame(new { role = "assistant", content = "discard-me" }) + Call(0) + Call(1, false);
+    private const string Usage = """
+        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"fixture","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}
+
+
+        """;
+
+    public void Dispose()
+    {
+        _http.Dispose();
+        _workspace.Delete(true);
+    }
+
+    private async Task RunAsync(string? thinking, string provider = "opencode-go", bool cancelRetry = false, int budget = 0,
+        IMcpClient? mcp = null, bool bareSdk = false)
+    {
+        var pilot = ProviderPilots.All.SingleOrDefault(p => p.Id == provider);
+        var model = pilot != null ? new ModelSettings("fixture", pilot.Model, pilot.BaseUrl, provider) { IsPilot = true }
+            : provider == "m3" ? new ModelSettings("fixture", ChatClientFactory.MiniMaxModel, ChatClientFactory.MiniMaxBaseUrl, "minimax")
+            : new ModelSettings("fixture", "other", "https://example.test/v1", "custom");
+        var caps = ModelCapabilityRegistry.Resolve(model.ProviderId, model.Model, null, model.BaseUrl);
+        var options = thinking == null ? null : new ModelOptions(thinking);
+        using var http = pilot == null ? new HttpClient(_http) : PilotTransport.CreateClient(_http);
+        using var client = bareSdk
+            ? new OpenAI.OpenAIClient(new System.ClientModel.ApiKeyCredential("fixture"), new OpenAI.OpenAIClientOptions
+            {
+                Endpoint = new Uri("https://example.test/v1"),
+                Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(http)
+            }).GetChatClient("fixture").AsIChatClient()
+            : ChatClientFactory.CreateChatClient(model, "t", ModelCapabilityRegistry.ResolveEffective(options, caps), http);
+        // A one-byte result limit makes every invocation (including errors) emit a result trace.
+        await using var engine = new CodingLiteTurnEngine(client,
+            harness: new HarnessRuntimeSettings(5, null, null, MaxTurnOutputTokens: budget),
+            tools: WorkspaceToolLimits.Default with { ResultBytes = 1 });
+        var request = new TurnRequest("t", "u", _workspace.FullName, "edit", new CodingLiteMode(),
+            Model: model, ModelOptions: options, ModelCapabilities: caps, ExtraMcp: mcp == null ? null : [mcp]);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var gate = new ApprovalGate();
+        await foreach (var ev in engine.RunAsync(request, gate, new SteerMailbox(), timeout.Token))
+        {
+            _events.Add(ev);
+            if (ev is AgentMessageEvent { Text: "visible" }) _visible.TrySetResult();
+            if (ev is ApprovalRequestedEvent approval)
+            {
+                Assert.True(approval.Kind == ApprovalKind.WriteFile || mcp != null && approval.Kind == ApprovalKind.McpTool);
+                Assert.True(gate.TryResolve(approval.ApprovalId, true));
+            }
+            if (cancelRetry && ev is ModelAttemptEvent { Name: "Retry" }) timeout.Cancel();
+        }
+    }
+
+    private void AssertDispatches(int count)
+    {
+        Assert.Equal(count, _events.OfType<ApprovalRequestedEvent>().Count());
+        Assert.Equal(count, _events.OfType<ToolCallEvent>().Count(e => e.Server == "janus.tools" && e.Name == "WriteFile"));
+        Assert.Equal(count, _events.OfType<FileChangeEvent>().Count(e => e.Status == FileChangeStatus.Applied));
+        Assert.Equal(count, _workspace.GetFiles().Length);
+        for (int i = 0; i < count; i++)
+            Assert.Equal($"value{i}", File.ReadAllText(Path.Combine(_workspace.FullName, $"file{i}")));
+    }
+
+    [Theory]
+    [InlineData(null, "eof")]
+    [InlineData("high", "eof")]
+    [InlineData(null, "done")]
+    [InlineData("high", "done")]
+    [InlineData(null, "exception")]
+    [InlineData("high", "exception")]
+    public async Task InterruptedBatchIsRetractedAndRetriedWithoutDispatch(string? level, string end)
+    {
+        var partial = _http.Add(Partial + (end == "done" ? Done : ""), failAtEnd: end == "exception");
+        _http.Add(Text());
+        await RunAsync(level);
+        Assert.Equal(end == "exception", partial.FaultInjected);
+        Assert.True(partial.Reads > 5);
+        AssertDispatches(0);
+        Assert.Equal(2, _http.Requests.Count);
+        Assert.Equal(level == null ? "disabled" : "enabled", _http.Requests[0]["thinking"]!["type"]!.GetValue<string>());
+        Assert.DoesNotContain("discard-me", _http.Requests[1].ToJsonString());
+        Assert.DoesNotContain("file0", _http.Requests[1].ToJsonString());
+        Assert.Single(_events.OfType<ModelAttemptEvent>(), e => e.Name == "Retry" && e.DelayMs == 600);
+        Assert.Equal("Recovered", _events.OfType<ModelAttemptEvent>().Last().Name);
+        Assert.Contains(_events.OfType<AgentMessageEvent>(), e => e.Text == "discard-me");
+        Assert.Contains(_events.OfType<AgentMessageEvent>(), e => e.Text == "");
+        Assert.Equal("ok", _events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData(null, "length", true)]
+    [InlineData("high", "length", true)]
+    [InlineData(null, "length", false)]
+    [InlineData("high", "length", false)]
+    [InlineData(null, "content_filter", true)]
+    [InlineData(null, "stop", true)]
+    [InlineData(null, "tool_calls", true)]
+    [InlineData("high", "tool_calls", true)]
+    [InlineData(null, "tool_calls", false)]
+    public async Task InvalidFinishOrBrokenArgumentsFailTheWholeResponse(string? level, string reason, bool tools)
+    {
+        var content = tools ? Partial : Frame(new { role = "assistant", content = "discard-me" });
+        _http.Add(content + Frame(new { }, reason) + Usage + Done);
+        _http.Add(Text("unexpected"));
+        await RunAsync(level);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        var failed = Assert.IsType<TurnFailedEvent>(_events.Last());
+        Assert.Contains("未完整", failed.Error);
+        var attempt = _events.OfType<ModelAttemptEvent>().Last();
+        Assert.Equal("Failed", attempt.Name);
+        Assert.Equal(7, attempt.Output);
+        Assert.Equal(7, Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+        Assert.Equal("", _events.OfType<AgentMessageEvent>().Last().Text);
+    }
+
+    [Theory]
+    [InlineData(null, 1, true)]
+    [InlineData("high", 1, true)]
+    [InlineData(null, 2, true)]
+    [InlineData("high", 2, true)]
+    [InlineData(null, 2, false)]
+    [InlineData("high", 2, false)]
+    public async Task FragmentedBatchRunsOnceAndOnlyPrivateReplayReceivesReasoning(string? level, int count, bool done)
+    {
+        _http.Add(Frame(new { role = "assistant", reasoning_content = "private-marker" })
+            + string.Concat(Enumerable.Range(0, count).Select(i => Call(i)))
+            + Frame(new { }, "tool_calls") + Usage + (done ? Done : ""));
+        _http.Add(Text());
+        await RunAsync(level);
+        AssertDispatches(count);
+        Assert.Equal(2, _http.Requests.Count);
+        var followup = _http.Requests.Last()["messages"]!.AsArray();
+        Assert.Equal(count, followup.Count(m => m!["role"]!.GetValue<string>() == "tool"));
+        var assistant = Assert.Single(followup, m => m!["role"]!.GetValue<string>() == "assistant");
+        Assert.Equal(level == null ? null : "private-marker", assistant!["reasoning_content"]?.GetValue<string>());
+        Assert.DoesNotContain(_events, e => e.ToString()!.Contains("private-marker"));
+        Assert.DoesNotContain(_events.OfType<ModelAttemptEvent>(), e => e.Name == "Retry");
+        Assert.Equal(7, _events.OfType<TurnUsageEvent>().Last().OutputTokens);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData("deepseek", null)]
+    [InlineData("deepseek", "high")]
+    [InlineData("m3", null)]
+    [InlineData("m3", "high")]
+    [InlineData("custom", null)]
+    [InlineData("openai", null)]
+    public async Task AllCompatibleRoutesRequireSemanticCompletion(string provider, string? level)
+    {
+        _http.Add(Partial);
+        _http.Add(Frame(new { role = "assistant", content = "正常" }, "stop"));
+        await RunAsync(level, provider);
+        AssertDispatches(0);
+        Assert.Equal(2, _http.Requests.Count);
+        Assert.Single(_events.OfType<ModelAttemptEvent>(), e => e.Name == "Retry");
+        Assert.Equal("Recovered", _events.OfType<ModelAttemptEvent>().Last().Name);
+        Assert.Equal("正常", _events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("high", false)]
+    [InlineData(null, true)]
+    [InlineData("high", true)]
+    public async Task RepeatedInterruptionsRespectRetryLimitAndCancellation(string? level, bool cancel)
+    {
+        _http.Add(Partial);
+        _http.Add(Partial + Done);
+        _http.Add(Partial);
+        await RunAsync(level, cancelRetry: cancel);
+        AssertDispatches(0);
+        Assert.Equal(cancel ? 1 : 3, _http.Requests.Count);
+        var attempts = _events.OfType<ModelAttemptEvent>().ToArray();
+        Assert.Equal(cancel ? [600] : new int?[] { 600, 1500 }, attempts.Where(a => a.Name == "Retry").Select(a => a.DelayMs));
+        Assert.Equal(cancel ? "Cancelled" : "Exhausted", attempts.Last().Name);
+        Assert.Equal(1, attempts.Last().HttpAttempts);
+        Assert.Equal("", _events.OfType<AgentMessageEvent>().Last().Text);
+        if (cancel) Assert.IsType<TurnAbortedEvent>(_events.Last());
+        else Assert.Contains("重试耗尽", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+    }
+
+    [Theory]
+    [InlineData("aborted")]
+    [InlineData("insufficient_system_resource")]
+    public async Task RecoverableProviderInterruptionCannotExecuteOrReplayThePartialBatch(string reason)
+    {
+        _http.Add(Frame(new { role = "assistant", reasoning_content = "failed-thought" }) + Partial + Frame(new { }, reason) + Done);
+        _http.Add(Call(0) + Call(1) + Frame(new { }, "tool_calls") + Done);
+        _http.Add(Text());
+        await RunAsync("high", "deepseek");
+        AssertDispatches(2);
+        Assert.Equal(3, _http.Requests.Count);
+        Assert.DoesNotContain(_http.Requests, r => r.ToJsonString().Contains("failed-thought"));
+        Assert.Single(_events.OfType<ModelAttemptEvent>(), e => e.Name == "Retry");
+        Assert.Single(_events.OfType<ModelAttemptEvent>(), e => e.Name == "Recovered");
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(14)]
+    [InlineData(23)]
+    public async Task InterruptedAttemptChargesReportedUsageBeforeRetryAndBeforeTools(int budget)
+    {
+        _http.Add(Partial + Usage + Done);
+        _http.Add(Call(0) + Frame(new { }, "tool_calls") + Usage + Done);
+        _http.Add(Text());
+        await RunAsync(null, budget: budget);
+        AssertDispatches(budget > 14 ? 1 : 0);
+        Assert.Equal(budget == 7 ? 1 : budget == 14 ? 2 : 3, _http.Requests.Count);
+        var attempts = _events.OfType<ModelAttemptEvent>().ToArray();
+        Assert.Equal(7, attempts.Last(e => e.Step == 1 && e.Attempt == 1).Output);
+        Assert.Equal(budget == 7 ? 7 : 14, _events.OfType<TurnUsageEvent>().Last().OutputTokens);
+        for (var i = 0; i < _http.Requests.Count; i++)
+        {
+            var body = _http.Requests[i];
+            Assert.Equal(budget - 7 * i, (body["max_tokens"] ?? body["max_completion_tokens"])!.GetValue<int>());
+        }
+        if (budget <= 14) Assert.Contains("budget", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+        else Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData("other-choice")]
+    [InlineData("two-choices")]
+    [InlineData("other-id")]
+    [InlineData("legacy")]
+    [InlineData("legacy-fragment")]
+    [InlineData("error")]
+    [InlineData("error-after-finish")]
+    [InlineData("refusal")]
+    public async Task AnotherCompletionOrHiddenErrorCannotCompleteAPartialBatch(string fault)
+    {
+        var finish = Frame(new { }, "tool_calls");
+        const string error = "data: {\"error\":{\"message\":\"private-marker\",\"type\":\"server_error\"}}\n\n";
+        var last = fault switch
+        {
+            "other-choice" => finish.Replace("\"index\":0", "\"index\":1"),
+            "two-choices" => finish.Replace("]}", ",{\"index\":1,\"delta\":{\"content\":\"other\"},\"finish_reason\":\"length\"}]}"),
+            "other-id" => finish.Replace("\"id\":\"c\"", "\"id\":\"other\""),
+            "legacy" => Frame(new { function_call = new { name = "WriteFile", arguments = "{" } }) + finish,
+            "legacy-fragment" => Frame(new { function_call = new { arguments = "{" } }) + finish,
+            "error" => error + finish,
+            "error-after-finish" => finish + error,
+            _ => Frame(new { refusal = "private-marker" }) + finish
+        };
+        _http.Add(Call(0) + last + Usage + Done);
+        _http.Add(Text("unexpected"));
+        await RunAsync(null);
+        AssertDispatches(0);
+        Assert.DoesNotContain(_events, e => e.ToString()!.Contains("private-marker"));
+        Assert.Single(_http.Requests);
+        Assert.Equal("Failed", _events.OfType<ModelAttemptEvent>().Last().Name);
+        Assert.Contains("未完整", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+    }
+
+    [Theory]
+    [InlineData("MultiEditFile", """{"path":"file1","edits":[null]}""")]
+    [InlineData("MultiEditFile", """{"path":"file1","edits":[{"newText":"two"}]}""")]
+    [InlineData("mcp_check", """{"n":[2]}""")]
+    [InlineData("mcp_check", """{"n":1,"members":[{"id":true}]}""")]
+    [InlineData("mcp_check", """{"n":1,"members":[{}]}""")]
+    public async Task EveryCallMustBindBeforeAnyToolStarts(string name, string arguments)
+    {
+        var mcp = new TypedMcp();
+        _http.Add(Call(0) + Frame(new
+        {
+            tool_calls = new[] { new { index = 1, id = "next", type = "function", function = new { name, arguments } } }
+        }, "tool_calls") + Done);
+        await RunAsync(null, mcp: mcp);
+        Assert.Contains(_http.Requests[0]["tools"]!.AsArray(), t => t!["function"]!["name"]!.GetValue<string>() == name);
+        AssertDispatches(0);
+        Assert.Equal(0, mcp.Calls);
+        Assert.Single(_http.Requests);
+        Assert.Contains("未完整", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+    }
+
+    private sealed class TypedMcp : IMcpClient
+    {
+        public int Calls;
+        public string ServerName => "env";
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<McpTool>>([new("check", "Test schema", JsonSerializer.Deserialize<JsonElement>("""
+                {"type":"object","properties":{"n":{"type":"integer"},"members":{"type":"array","items":{
+                 "type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},"required":["n"]}
+                """))]);
+        public Task<string> CallAsync(string name, JsonElement arguments, CancellationToken token)
+        {
+            Calls++;
+            return Task.FromResult("called");
+        }
+    }
+
+    [Fact]
+    public async Task TextIsVisibleBeforeTheNextNetworkFrame()
+    {
+        var first = Frame(new { role = "assistant", content = "visible" });
+        var stream = _http.Add(first + Frame(new { content = " now" }, "stop"));
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        stream.BlockAfter = (Encoding.UTF8.GetByteCount(first), resume.Task);
+        var run = RunAsync(null);
+        try
+        {
+            await _visible.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.False(run.IsCompleted);
+        }
+        finally { resume.TrySetResult(); }
+        await run;
+        Assert.Equal("visible now", _events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData("m3", "high")]
+    [InlineData("deepseek", "high")]
+    [InlineData("opencode-go", null)]
+    [InlineData("openai", null)]
+    public async Task RealisticProviderFramesStreamWithoutProjectingPrivateFields(string provider, string? level)
+    {
+        var head = provider == "m3"
+            ? Frame(new { role = "assistant", name = "MiniMax AI", audio_content = "", reasoning_content = "private-marker" })
+            : Frame(new { role = "assistant", content = "", reasoning_content = "private-marker" });
+        const string usage = """
+            "usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"completion_tokens_details":{"reasoning_tokens":3}}
+            """;
+        var last = Frame(new { }, "stop");
+        var completion = provider switch
+        {
+            "m3" => last.Replace("]}", "]," + usage + ",\"base_resp\":{\"status_code\":0,\"status_msg\":\"\"}}"),
+            "deepseek" => last.Replace("]}", "]," + usage + "}"),
+            _ => last + Usage
+        };
+        _http.Add(":keep-alive\r\n\r\n" + head + Frame(new { content = "answer" }) + completion + Done);
+        await RunAsync(level, provider);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.Equal("answer", _events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.Equal(7, Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+        Assert.DoesNotContain(_events, e => e.ToString()!.Contains("private-marker"));
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Fact]
+    public async Task ValidNestedLocalAndMcpArgumentsStillRun()
+    {
+        var mcp = new TypedMcp();
+        static string Next(int index, string name, object arguments) => Frame(new
+        {
+            tool_calls = new[] { new { index, id = "call" + index, type = "function",
+                function = new { name, arguments = JsonSerializer.Serialize(arguments) } } }
+        });
+        _http.Add(Call(0) + Next(1, "MultiEditFile", new { path = "file0",
+            edits = new[] { new { oldText = "value0", newText = "edited" } } })
+            + Next(2, "mcp_check", new { n = 1, members = new[] { new { id = "id" } } })
+            + Frame(new { }, "tool_calls") + Done);
+        _http.Add(Text());
+        await RunAsync(null, mcp: mcp);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+        Assert.Equal(2, _http.Requests.Count);
+        Assert.Equal(3, _events.OfType<ApprovalRequestedEvent>().Count());
+        Assert.Equal("edited", File.ReadAllText(Path.Combine(_workspace.FullName, "file0")));
+        Assert.Equal(1, mcp.Calls);
+    }
+
+    [Fact]
+    public async Task InterleavedIndicesAreDispatchedInDeclaredOrder()
+    {
+        _http.Add(Call(1) + Call(0) + Frame(new { }, "tool_calls") + Done);
+        _http.Add(Text());
+        await RunAsync(null);
+        AssertDispatches(2);
+        Assert.Equal(["file0", "file1"], _events.OfType<FileChangeEvent>().Select(e => e.Path));
+        Assert.Equal(2, _http.Requests.Count);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData("aborted", true)]
+    [InlineData("insufficient_system_resource", false)]
+    public async Task NonStandardFinishStillChargesItsUsageBeforeRetry(string reason, bool sameFrame)
+    {
+        var end = Frame(new { }, reason);
+        var report = sameFrame
+            ? end.Replace("]}", "],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}")
+            : end + Usage;
+        _http.Add(Partial + report + Done);
+        _http.Add(Text("unexpected"));
+        await RunAsync("high", "deepseek", budget: 7);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.Equal(7, Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+        Assert.Contains("budget", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("length")]
+    [InlineData("aborted")]
+    public async Task ARepeatedCumulativeUsageReportIsChargedOnlyOnce(string reason)
+    {
+        var finish = Frame(new { role = "assistant", content = "answer" }, reason);
+        _http.Add(finish.Replace("]}", "],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}") + Usage + Done);
+        _http.Add(Text());
+        await RunAsync("high", budget: 10);
+        AssertDispatches(0);
+        Assert.Equal(7, _events.OfType<ModelAttemptEvent>().Last(a => a.Attempt == 1).Output);
+        var settled = _events.OfType<TurnUsageEvent>().Last();
+        Assert.Equal(11, settled.InputTokens);
+        Assert.Equal(7, settled.OutputTokens);
+        Assert.Equal(reason == "aborted" ? 2 : 1, _http.Requests.Count);
+        if (reason == "length") Assert.IsType<TurnFailedEvent>(_events.Last());
+        else Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData("tool_calls")]
+    [InlineData("aborted")]
+    public async Task AnEmptyUsageTailCannotResetTheBudgetBeforeDispatchOrRetry(string reason)
+    {
+        var finish = Frame(new { }, reason);
+        var report = finish.Replace("]}", "],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}");
+        _http.Add(Call(0) + report + Usage.Replace("\"completion_tokens\":7,\"total_tokens\":18", "\"completion_tokens\":0,\"total_tokens\":11") + Done);
+        _http.Add(Text("unexpected"));
+        await RunAsync("high", budget: 7);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        var settled = Assert.Single(_events.OfType<TurnUsageEvent>());
+        Assert.Equal(11, settled.InputTokens);
+        Assert.Equal(7, settled.OutputTokens);
+        Assert.Contains("budget", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+    }
+
+    [Theory]
+    [InlineData("length")]
+    [InlineData("content_filter")]
+    [InlineData("unexpected-finish")]
+    public async Task AFailedFinishPrecedesAnyLaterTransportFailure(string reason)
+    {
+        var wire = _http.Add(Partial + Frame(new { }, reason) + Usage, failAtEnd: true);
+        _http.Add(Text("unexpected"));
+        await RunAsync("high");
+        Assert.True(wire.FaultInjected);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.Contains("未完整", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+        Assert.Equal("Failed", _events.OfType<ModelAttemptEvent>().Last().Name);
+        Assert.Equal(7, Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+        Assert.Equal("", _events.OfType<AgentMessageEvent>().Last().Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnInjectedSdkClientCannotAuthorizeAnUnfinishedBatch(bool malformedFinish)
+    {
+        var end = malformedFinish ? Frame(new { }, "tool_calls").Replace("\"index\":0", "\"index\":1") + Done : "";
+        _http.Add(Frame(new { role = "assistant", reasoning_content = "private-marker" }) + Call(0) + end);
+        _http.Add(Text());
+        await RunAsync(null, "custom", bareSdk: true);
+        AssertDispatches(0);
+        Assert.DoesNotContain(_events, e => e.ToString()!.Contains("private-marker"));
+        if (malformedFinish)
+        {
+            Assert.Single(_http.Requests);
+            Assert.IsType<TurnFailedEvent>(_events.Last());
+            return;
+        }
+        Assert.Equal(2, _http.Requests.Count);
+        Assert.Equal("Recovered", _events.OfType<ModelAttemptEvent>().Last().Name);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Fact]
+    public async Task PureFilterAnnotationsAfterStopStillAllowTheCompletedText()
+    {
+        var annotation = Frame(new { }).Replace("\"delta\":{}",
+            "\"delta\":{},\"content_filter_results\":{\"violence\":{\"filtered\":false}},\"content_filter_offsets\":{\"check_offset\":2}");
+        _http.Add(Frame(new { role = "assistant", content = "ok" }, "stop") + annotation + Usage + Done);
+        await RunAsync(null, "custom");
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.Equal("ok", _events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.Equal(7, Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Theory]
+    [InlineData("unknown-finish")]
+    [InlineData("error-choice")]
+    [InlineData("error-event")]
+    [InlineData("invalid-role")]
+    [InlineData("custom-tool")]
+    [InlineData("missing-index")]
+    [InlineData("string-index")]
+    [InlineData("invalid-choice-index")]
+    [InlineData("invalid-delta")]
+    [InlineData("invalid-json")]
+    [InlineData("non-string-content")]
+    [InlineData("non-string-reasoning")]
+    [InlineData("malformed-tool-list")]
+    [InlineData("non-string-arguments")]
+    [InlineData("non-string-name")]
+    [InlineData("duplicate-argument")]
+    [InlineData("extra-payload")]
+    [InlineData("misplaced-root")]
+    [InlineData("misplaced-choice")]
+    [InlineData("misplaced-message")]
+    [InlineData("misplaced-finish")]
+    [InlineData("annotation-with-tools")]
+    [InlineData("filtered-annotation")]
+    public async Task UnsupportedOrAmbiguousFramesMustNotBeSilentlyFlattenedByTheSdk(string fault)
+    {
+        var finish = Frame(new { }, "tool_calls");
+        var call = Call(0);
+        const string hidden = """
+            "tool_calls":[{"index":1,"id":"w1","function":{"name":"WriteFile","arguments":"{"}}],
+            """;
+        var body = fault switch
+        {
+            "misplaced-root" => call + finish.Replace("\"choices\":", hidden + "\"choices\":"),
+            "misplaced-choice" => call + finish.Replace("\"delta\":", hidden + "\"delta\":"),
+            "misplaced-message" => call + finish.Replace("\"choices\":", "\"message\":{" + hidden + "\"role\":\"assistant\"},\"choices\":"),
+            "misplaced-finish" => call + Frame(new { finish_reason = "length" }) + finish,
+            "annotation-with-tools" => call + finish + Frame(new { }).Replace("\"delta\":{}", "\"content_filter_results\":{},\"delta\":{" + hidden + "\"content\":\"\"}"),
+            "filtered-annotation" => call + finish + Frame(new { }).Replace("\"delta\":{}", "\"delta\":{},\"content_filter_results\":{\"violence\":{\"filtered\":true}}"),
+            "unknown-finish" => call + Frame(new { }, "private-marker"),
+            "error-choice" => call + finish.Replace("\"delta\":{}", "\"delta\":{},\"error\":{\"message\":\"private-marker\"}"),
+            "error-event" => call + "event: error\n" + finish,
+            "invalid-role" => Frame(new { role = "user" }) + call + finish,
+            "custom-tool" => call.Replace("\"type\":\"function\"", "\"type\":\"custom\"") + finish,
+            "missing-index" => call.Replace("\"index\":0,\"id\":\"w0\"", "\"id\":\"w0\"") + finish,
+            "string-index" => call + Call(1).Replace("\"index\":1", "\"index\":\"1\"") + finish,
+            "invalid-choice-index" => call + finish.Replace("\"index\":0", "\"index\":true"),
+            "invalid-delta" => call + Frame("private-marker") + finish,
+            "invalid-json" => call + "data: {\"choices\":[\n\n" + finish,
+            "non-string-content" => call + Frame(new { content = 42 }) + finish,
+            "non-string-reasoning" => call + Frame(new { reasoning_content = new { text = "private-marker" } }) + finish,
+            "malformed-tool-list" => call + Frame(new { tool_calls = new { index = 1 } }) + finish,
+            "non-string-arguments" => call + Frame(new { tool_calls = new[] { new { index = 1, id = "w1",
+                function = new { name = "WriteFile", arguments = new { path = "file1", contents = "private-marker" } } } } }) + finish,
+            "non-string-name" => call + Frame(new { tool_calls = new[] { new { index = 1, id = "w1",
+                function = new { name = 1, arguments = "{}" } } } }) + finish,
+            "duplicate-argument" => Frame(new { tool_calls = new[] { new { index = 0, id = "w0", type = "function",
+                function = new { name = "WriteFile", arguments = """{"path":"file0","contents":"private-marker","contents":"value0"}""" } } } }) + finish,
+            _ => call + finish + Frame(new { reasoning_content = "private-marker" })
+        };
+        _http.Add(body + Usage + Done);
+        _http.Add(Text("unexpected"));
+        await RunAsync(null);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.DoesNotContain(_events, e => e.ToString()!.Contains("private-marker"));
+        Assert.Contains("未完整", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+        Assert.Equal(7, Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+    }
+
+    [Fact]
+    public async Task AProviderHttpFailureMustNotProjectRequestOrReasoningEchoes()
+    {
+        _http.Error = HttpStatusCode.BadRequest;
+        await RunAsync(null, "custom");
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.Contains("400", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+        Assert.DoesNotContain(_events, ev => ev.ToString()!.Contains("private-marker"));
+    }
+
+    [Fact]
+    public async Task TransportCancellationWithoutCallerCancellationRetries()
+    {
+        var input = _http.Add(Partial, failAtEnd: true);
+        input.AbortRead = true;
+        _http.Add(Text());
+        await RunAsync("high");
+        Assert.True(input.FaultInjected);
+        AssertDispatches(0);
+        Assert.Equal(2, _http.Requests.Count);
+        Assert.Equal("Recovered", _events.OfType<ModelAttemptEvent>().Last().Name);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Fact]
+    public async Task CompactionAndReusedCallIdsPreserveOnlyTheSurvivingMessagesPrivateReasoning()
+    {
+        var pilot = ProviderPilots.All.Single(p => p.Id == "deepseek");
+        var model = new ModelSettings("fixture", pilot.Model, pilot.BaseUrl, pilot.Id) { IsPilot = true };
+        var effective = ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"),
+            ModelCapabilityRegistry.Resolve(pilot.Id, model.Model, null, model.BaseUrl));
+        using var http = PilotTransport.CreateClient(_http);
+        using var client = ChatClientFactory.CreateChatClient(model, "t", effective, http);
+        List<ChatMessage> messages = [new(ChatRole.User, "discard"), new(ChatRole.User, "stay")];
+        foreach (var tag in new[] { "first", "second", "plain" })
+        {
+            var tool = tag != "plain";
+            _http.Add(Frame(new { role = "assistant", reasoning_content = tag })
+                + (tool ? Call(0) + Frame(new { }, "tool_calls") + Done : Frame(new { content = "pa" }) + Text("rt")));
+            var response = await client.GetStreamingResponseAsync(messages).ToChatResponseAsync();
+            messages.AddRange(response.Messages);
+            messages.Add(tool ? new ChatMessage(ChatRole.Tool, [new FunctionResultContent("w0", "ok")])
+                : new ChatMessage(ChatRole.User, "continue"));
+        }
+        messages.RemoveAt(0);
+        messages.Add(new ChatMessage(ChatRole.Assistant, "part"));
+        _http.Add(Text());
+        await client.GetStreamingResponseAsync(messages).ToChatResponseAsync();
+        var assistants = _http.Requests.Last()["messages"]!.AsArray().Where(m => m!["role"]!.GetValue<string>() == "assistant");
+        Assert.Equal(new string?[] { "first", "second", "plain", null },
+            assistants.Select(m => m!["reasoning_content"]?.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData("no-name")]
+    [InlineData("no-id")]
+    [InlineData("duplicate")]
+    [InlineData("missing-arguments")]
+    [InlineData("null-arguments")]
+    [InlineData("missing-required")]
+    [InlineData("bad-type")]
+    [InlineData("unknown")]
+    [InlineData("conflicting-finish")]
+    [InlineData("provider-error")]
+    public async Task NothingRunsWhenSdkDropsOrMisrepresentsPartOfTheBatch(string fault)
+    {
+        var fragment = new
+        {
+            index = 1, id = fault switch { "no-id" => null, "duplicate" => "w0", _ => "w1" },
+            type = "function",
+            function = new
+            {
+                name = fault switch { "no-name" => null, "unknown" => "unknown_tool", _ => "WriteFile" },
+                arguments = fault switch
+                {
+                    "missing-arguments" => null,
+                    "null-arguments" => "null",
+                    "missing-required" => """{"path":"file1"}""",
+                    "bad-type" => """{"path":"file1","contents":["not text"]}""",
+                    _ => """{"path":"file1","contents":"value1"}"""
+                }
+            }
+        };
+        _http.Add(Call(0) + Frame(new { tool_calls = new[] { fragment } })
+            + Frame(new { }, fault == "provider-error" ? "private-marker" : "tool_calls")
+            + (fault == "conflicting-finish" ? Frame(new { }, "length") : "") + Done);
+        await RunAsync(null);
+        AssertDispatches(0);
+        Assert.Single(_http.Requests);
+        Assert.DoesNotContain(_events, e => e.ToString()!.Contains("private-marker"));
+        Assert.Contains("未完整", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
+    }
+
+    private sealed class Replies : HttpMessageHandler
+    {
+        private readonly Queue<SegmentedStream> _responses = [];
+        internal List<JsonObject> Requests { get; } = [];
+        internal HttpStatusCode? Error { get; set; }
+        internal SegmentedStream Add(string body, bool failAtEnd = false)
+        {
+            var stream = new SegmentedStream(Encoding.UTF8.GetBytes(body), failAtEnd);
+            _responses.Enqueue(stream);
+            return stream;
+        }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Requests.Add(JsonNode.Parse(await request.Content!.ReadAsStringAsync(token))!.AsObject());
+            if (Error is { } code)
+                return new HttpResponseMessage(code)
+                {
+                    ReasonPhrase = "private-marker",
+                    Content = new StringContent("""{"error":{"message":"reasoning_content: private-marker"}}""",
+                        Encoding.UTF8, "application/json")
+                };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(_responses.Dequeue()) { Headers = { ContentType = new("text/event-stream") } }
+            };
+        }
+    }
+
+    // No seek, length or MemoryStream fast paths: every fragment and injected failure crosses Read/ReadAsync.
+    private sealed class SegmentedStream(byte[] body, bool failAtEnd) : Stream
+    {
+        private int _offset;
+        internal int Reads { get; private set; }
+        internal bool FaultInjected { get; private set; }
+        internal bool AbortRead { get; set; }
+        internal (int Offset, Task Resume)? BlockAfter { get; set; }
+        public override int Read(Span<byte> buffer)
+        {
+            if (buffer.IsEmpty) return 0;
+            Reads++;
+            if (_offset == body.Length && failAtEnd)
+            {
+                FaultInjected = true;
+                if (AbortRead) throw new OperationCanceledException("transport cancelled");
+                throw new IOException("injected read failure");
+            }
+            var size = Math.Min(31, Math.Min(buffer.Length, body.Length - _offset));
+            if (BlockAfter is { } block && _offset < block.Offset) size = Math.Min(size, block.Offset - _offset);
+            body.AsSpan(_offset, size).CopyTo(buffer);
+            _offset += size;
+            return size;
+        }
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            if (BlockAfter is { } block && _offset >= block.Offset) await block.Resume.WaitAsync(token);
+            return Read(buffer.Span);
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
+            ReadAsync(buffer.AsMemory(offset, count), token).AsTask();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

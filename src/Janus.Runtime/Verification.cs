@@ -84,6 +84,16 @@ internal sealed class VerificationLedger
     internal void Edited() => Version++;
     internal bool Open => _cases.Values.Any(x => x.State != "通过" || x.Result.Version < Version);
 
+    // A lost write race is not a Janus edit. It does mean that prior evidence
+    // may describe stale contents. Preserve failures and permit a fresh check.
+    internal bool Invalidate()
+    {
+        var current = _cases.Where(p => p.Value.State == "通过" && p.Value.Result.Version == Version).ToArray();
+        foreach (var (key, value) in current)
+            _cases[key] = (value.Result with { Version = Version - 1 }, value.State);
+        return current.Length != 0;
+    }
+
     internal void Record(CheckResult result)
     {
         Version = Math.Max(Version, result.Version);

@@ -7,7 +7,7 @@ internal sealed record VisionRoute(string Target, Func<IChatClient> Create, int 
 
 public sealed partial class WorkspaceTools
 {
-    private const int ImageByteLimit = 2 * 1024 * 1024;
+    private const int ImageByteLimit = ImagePrompt.ByteLimit;
     private int _imageBytes;
     private readonly List<DataContent> _images = [];
     private readonly HashSet<string> _localPreviews = new(StringComparer.Ordinal);
@@ -17,6 +17,27 @@ public sealed partial class WorkspaceTools
         $"有 {_localPreviews.Count} 张图片仅提供本地预览与元数据，模型未收到这些像素，视觉效果尚未核实。";
     internal bool ImageInput { get; set; }
     internal string? ImageModelId { get; set; }
+
+    private string MainImageTarget => _request.Model is { } m
+        ? TurnInstructions.Label(m.ProviderId + "/" + (ImageModelId ?? m.Model), m.ApiKey) ?? "当前主模型" : "当前主模型";
+
+    internal async Task<bool> ApprovePromptAsync(ImagePrompt prompt)
+    {
+        if (!ImageInput || _request.Model == null || _request.Mode.Name == "external") return false;
+        int number = 0;
+        foreach (var image in prompt.Images)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            if (_imageBytes + image.Png.Length > ImageByteLimit) return false;
+            var description = $"发送输入图片 {++number}/{prompt.Images.Count}（{image.Width} × {image.Height}，{image.Png.Length} B PNG）至 {MainImageTarget}"
+                + " · 作为本轮主模型上下文，可能随后续请求重复发送";
+            var permission = await ApproveAsync(new ApprovalContext(ApprovalKind.SendImage, description, _request.Workspace),
+                Guid.NewGuid().ToString("N"), explicitConsent: true);
+            if (!permission.Allowed) return false;
+            _imageBytes += image.Png.Length;
+        }
+        return true;
+    }
 
     internal void AppendImages(List<ChatMessage> messages)
     {
@@ -83,8 +104,7 @@ public sealed partial class WorkspaceTools
             return await LocalOnly("Independent check off, unavailable or missing scope/purpose.");
         if (_imageBytes + image.Png.Length > ImageByteLimit ||
             separate && image.Png.Length > route!.ByteLimit) return await LocalOnly("Image budget exceeded.");
-        var target = separate ? route!.Target : _request.Model is { } m
-            ? TurnInstructions.Label(m.ProviderId + "/" + (ImageModelId ?? m.Model), m.ApiKey) ?? "当前主模型" : "当前主模型";
+        var target = separate ? route!.Target : MainImageTarget;
         var description = $"发送 {source}（{image.Width} × {image.Height}，{image.Png.Length} B PNG）至 {target}";
         if (separate) description += $" · {scope} · {purpose}";
         else description += " · 作为本轮主模型上下文，可能随后续请求重复发送";

@@ -29,6 +29,7 @@ public sealed record TurnRequest(
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }
     internal string? ImageInputVariant { get; init; }
+    internal ImagePrompt? ImagePrompt { get; init; }
     internal VisionRoute? Vision { get; init; }
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     internal VerificationLedger? InitialChecks { get; init; }
@@ -45,6 +46,8 @@ public sealed record TurnRequest(
 
 public interface ITurnEngine
 {
+    bool SupportsImageInput(ModelSettings model, string wireModel) => false;
+
     IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
         ApprovalGate approvals,

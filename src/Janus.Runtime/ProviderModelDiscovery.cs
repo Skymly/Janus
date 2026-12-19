@@ -292,7 +292,7 @@ public static class ProviderModelDiscovery
         return null;
     }
 
-    private static bool TryParseBaseUri(string? baseUrl, [NotNullWhen(true)] out Uri? uri)
+    internal static bool TryParseBaseUri(string? baseUrl, [NotNullWhen(true)] out Uri? uri)
     {
         if (!Uri.TryCreate(baseUrl?.Trim(), UriKind.Absolute, out uri)
             || (uri.Scheme != Uri.UriSchemeHttps && (uri.Scheme != Uri.UriSchemeHttp || !ProviderCatalog.IsLoopback(uri)))

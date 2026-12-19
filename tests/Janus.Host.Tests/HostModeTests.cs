@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
@@ -156,7 +157,7 @@ public class HostModeTests
 
     private sealed class TwoWriteEngine : ITurnEngine
     {
-        public List<WriteWait> Waits { get; } = [];
+        public ConcurrentQueue<WriteWait> Waits { get; } = new();
 
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(
             TurnRequest request,
@@ -176,11 +177,6 @@ public class HostModeTests
                     approvalId,
                     cancellationToken);
                 var completedSynchronously = pending.IsCompleted;
-                lock (Waits)
-                {
-                    Waits.Add(new WriteWait(request.ThreadId, request.Mode.Name, completedSynchronously));
-                }
-
                 if (!completedSynchronously)
                 {
                     yield return new ApprovalRequestedEvent(
@@ -192,6 +188,8 @@ public class HostModeTests
                         "Write file " + index);
                 }
 
+                // TurnSession awaits the Host projection before resuming this iterator.
+                Waits.Enqueue(new WriteWait(request.ThreadId, request.Mode.Name, completedSynchronously));
                 await pending;
             }
 

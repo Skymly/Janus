@@ -18,7 +18,7 @@ public class McpCredentialStdioTests
     [InlineData(true)]
     public async Task RealProcessReceivesCredentialWhileApprovalAndRevocationStillGuardCalls(bool revokeBeforeApproval)
     {
-        using var files = new McpPhase1Files();
+        await using var files = new McpPhase1Files();
         var audit = Path.Combine(files.Data, "credential-audit.txt");
         var source = "JANUS_MCP_CREDENTIAL_TEST_" + Guid.NewGuid().ToString("N");
         const string secret = "stdio-private-sentinel-547183";

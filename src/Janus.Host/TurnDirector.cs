@@ -51,6 +51,42 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly SemaphoreSlim? _hostGate;
     private readonly HarnessRuntimeSettings? _harnessSettings;
     private readonly Dictionary<string, TurnSession> _active = new();
+    // The reducer owns queue order and descriptions. These are volatile receipts
+    // and payloads only. Two submissions can have identical descriptions.
+    private readonly List<(string ThreadId, int Index, QueuedInput Input)> _queuedInputs = [];
+    private readonly Dictionary<string, (PromptSource Source, CancellationTokenRegistration Closed)> _imageSenders = [];
+
+    private sealed class QueuedInput
+    {
+        internal readonly PromptSource Source;
+        internal readonly Guid Request;
+        internal readonly bool HasImages;
+        private readonly CancellationTokenRegistration _closed;
+        private ImagePrompt? _images;
+
+        internal QueuedInput(PromptSource source, Guid request, ImagePrompt? images)
+        {
+            Source = source;
+            Request = request;
+            HasImages = images != null;
+            _images = images;
+            // On disconnect release the data immediately. Retain an empty slot
+            // until consumed so the next request cannot inherit this position.
+            if (HasImages) _closed = source.Closed.Register(() => Interlocked.Exchange(ref _images, null));
+        }
+
+        internal ImagePrompt? Take()
+        {
+            _closed.Unregister();
+            return Interlocked.Exchange(ref _images, null);
+        }
+
+        internal void Drop()
+        {
+            Take();
+            Source.Bind(Request, null);
+        }
+    }
     private readonly Dictionary<string, List<SubagentEntry>> _subagentsByParentTurn = new();
     private readonly Dictionary<string, SubagentEntry> _subagentsByChildThreadId = new(StringComparer.Ordinal);
     private readonly HashSet<string> _cancelledParentTurns = new(StringComparer.Ordinal);
@@ -89,6 +125,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         _harnessSettings ?? HarnessRuntimeSettings.FromEnvironment();
 
     internal int MaxConcurrentSubagents => Math.Max(1, EffectiveHarnessSettings.MaxConcurrentSubagents);
+    internal bool SupportsImagePrompts => _models.HasImageModel(_engine);
 
     public bool TryStart(string threadId, string text, out string? error) =>
         TryStart(threadId, text, forceCompact: false, subagentDepth: 0, allowedWritePaths: null, out error);
@@ -99,6 +136,11 @@ internal sealed class TurnDirector : IAsyncDisposable
     public bool TryRecover(string threadId, string expectedTurnId, bool retry, out string? error)
     {
         var thread = _session().TryThreadOrNull(threadId);
+        if (thread != null && GoalProgress.current(thread).Attempts.Any(t => GoalProgress.intent(t) == ImagePrompt.Intent))
+        {
+            error = "本轮图片输入未保存，请重新附加图片和提示后发送。";
+            return false;
+        }
         if (thread is null || thread.ActiveTurnOrNull is not null ||
             thread.Turns.LastOrDefault()?.Id != expectedTurnId || thread.ParentOrNull is not null ||
             TurnRecovery.From(thread, retry) is not { } recovery)
@@ -110,6 +152,45 @@ internal sealed class TurnDirector : IAsyncDisposable
         return TryStart(threadId, recovery.Input, false, 0, null, out error, recovery);
     }
 
+    private sealed record TurnRoute(ProviderResolution? Resolution, ModelSettings? Model, ModelCapabilities? Capabilities,
+        ModelOptions? Options, string? ImageVariant);
+
+    private TurnRoute? ResolveRoute(AhpThread thread, bool forceCompact, bool images, out string? error)
+    {
+        error = null;
+        if (images && thread.ParentOrNull != null)
+        {
+            // A child inherits its workspace permissions and forwards approvals
+            // to the parent. It cannot also consent on behalf of a new sender.
+            error = "Subagent Threads cannot receive image prompts directly.";
+            return null;
+        }
+        var external = thread.Mode == "external";
+        ModelSettings? model = null;
+        ProviderResolution? resolution = null;
+        if ((!external || forceCompact) &&
+            !_models.TryResolveTurnModel(thread.ModelOrNull, external, out resolution, out model, out error))
+            return null;
+
+        var capabilities = external || resolution is null || model is null ? null :
+            ChatClientFactory.TurnCapabilities(resolution, model);
+        var thinking = thread.ThinkingLevelOrNull;
+        int? context = thread.ContextWindowTokensOrNull.HasValue ? thread.ContextWindowTokensOrNull.Value : null;
+        bool? fast = thread.FastModeOrNull.HasValue ? thread.FastModeOrNull.Value : null;
+        var options = thinking != null || context != null || fast != null ? new ModelOptions(thinking, context, fast) : null;
+        var variant = capabilities == null ? null : ModelCapabilityRegistry.ResolveEffective(options, capabilities).FastModelId;
+        var imageVariant = variant is { Length: > 0 } && model != null && resolution != null &&
+            ChatClientFactory.TurnCapabilities(resolution, model, variant).ImageInput
+            ? variant : null;
+        if (images && (external || model == null || !_engine.SupportsImageInput(model, variant ?? model.Model) ||
+            (variant != null && variant != model.Model ? imageVariant == null : capabilities?.ImageInput != true)))
+        {
+            error = "The selected model or mode does not support image input.";
+            return null;
+        }
+        return new(resolution, model, capabilities, options, imageVariant);
+    }
+
     internal bool TryStart(
         string threadId,
         string text,
@@ -117,7 +198,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         int subagentDepth,
         IReadOnlyList<string>? allowedWritePaths,
         out string? error,
-        TurnRecovery? recovery = null)
+        TurnRecovery? recovery = null,
+        ImagePrompt? images = null,
+        PromptSource? source = null,
+        Guid requestId = default)
     {
         error = null;
         var thread = _session().TryThreadOrNull(threadId);
@@ -133,17 +217,14 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
-        ModelSettings? model = null;
-        ProviderResolution? resolution = null;
         var external = thread.Mode == "external";
-        if ((!external || forceCompact)
-            && !_models.TryResolveTurnModel(thread.ModelOrNull, external, out resolution, out model, out error))
-        {
-            return false;
-        }
+        var route = ResolveRoute(thread, forceCompact, images != null, out error);
+        if (route == null) return false;
+        var (resolution, model, capabilities, modelOptions, imageVariant) = route;
 
         var turnId = Guid.NewGuid().ToString("N");
-        var intent = recovery?.Intent ?? (forceCompact ? "compact" : text == GoalProgress.LegacyContinue ? "new" : null);
+        var intent = images != null ? ImagePrompt.Intent :
+            recovery?.Intent ?? (forceCompact ? "compact" : text == GoalProgress.LegacyContinue ? "new" : null);
         var started = intent is null
             ? AhpAction.NewTurnStarted(threadId, turnId, text)
             : AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent);
@@ -175,18 +256,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         if (thread.Mode == "coding" && thread.ParentOrNull is null && thread.Turns.IsEmpty)
             _reviews.Start(threadId, workspace);
         _apply(started);
+        source?.Bind(requestId, turnId);
         var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
-        var capabilities = external || resolution is null ? null :
-            ChatClientFactory.ResolveCapabilities(resolution, thread.ModelOrNull);
-
-        var thinkingOpt = thread.ThinkingLevelOrNull;
-        int? contextOpt = thread.ContextWindowTokensOrNull.HasValue ? thread.ContextWindowTokensOrNull.Value : null;
-        bool? fastOpt = thread.FastModeOrNull.HasValue ? thread.FastModeOrNull.Value : null;
-        var modelOptions = thinkingOpt is not null || contextOpt is not null || fastOpt is not null
-            ? new ModelOptions(thinkingOpt, contextOpt, fastOpt)
-            : null;
-
-        var fastModel = capabilities is null ? null : ModelCapabilityRegistry.ResolveEffective(modelOptions, capabilities).FastModelId;
         var approvals = CreateGate(thread, pack);
         var scoped = _scopedMcp.Snapshot(thread, plugins);
         var harnessSettings = EffectiveHarnessSettings;
@@ -216,9 +287,8 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
-            ImageInputVariant = fastModel is { Length: > 0 } && model is not null && resolution is not null
-                && ChatClientFactory.ResolveCapabilities(resolution, model.ProviderId + "/" + fastModel)?.ImageInput == true
-                ? fastModel : null,
+            ImagePrompt = images,
+            ImageInputVariant = imageVariant,
             Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&
                 vision.Contains('/') && ChatClientFactory.ResolveCapabilities(resolution, vision)?.ImageInput == true
                 ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, threadId)!) : null,
@@ -231,6 +301,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         };
         var liveTurn = new TurnSession(_engine, request, approvals, _onEvent);
         _active[threadId] = liveTurn;
+        if (images != null && source != null)
+            _imageSenders[threadId] = (source, source.Closed.Register(liveTurn.Cancel));
         _ = ReleaseMcpAsync(liveTurn, scoped);
         return true;
     }
@@ -244,8 +316,30 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
-    public bool TryQueue(string threadId, string text, out string? error)
+    internal bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
     {
+        if (source.Closed.IsCancellationRequested || request == Guid.Empty)
+        {
+            error = "Invalid or disconnected prompt source.";
+            return false;
+        }
+        if (images != null && _imageSenders.Count + _queuedInputs.Count(q =>
+                q.Input.HasImages && !q.Input.Source.Closed.IsCancellationRequested) >= 8)
+        {
+            error = "Image prompt capacity is full.";
+            return false;
+        }
+        return TryQueue(threadId, images?.Description ?? text, out error, images, source, request);
+    }
+
+    public bool TryQueue(string threadId, string text, out string? error, ImagePrompt? images = null,
+        PromptSource? source = null, Guid request = default)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            error = "A queued prompt must contain text or an image.";
+            return false;
+        }
         var thread = _session().TryThreadOrNull(threadId);
         if (thread is null)
         {
@@ -255,7 +349,14 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         if (thread.ActiveTurnOrNull is null)
         {
-            return TryStart(threadId, text, out error);
+            return TryStart(threadId, text, false, 0, null, out error, images: images, source: source, requestId: request);
+        }
+
+        if (images != null)
+        {
+            // Reject unsupported input immediately; the route can change again
+            // while queued, so TryStart also checks the effective model.
+            if (ResolveRoute(thread, false, true, out error) == null) return false;
         }
 
         var queued = AhpAction.NewThreadPromptQueued(threadId, text);
@@ -267,6 +368,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         _apply(queued);
+        if (source != null) _queuedInputs.Add((threadId, thread.QueuedText.Length, new(source, request, images)));
         error = null;
         return true;
     }
@@ -326,7 +428,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         return true;
     }
 
-    public bool TryResolve(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, Action<string> discard)
+    public bool TryResolve(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, Action<string> discard,
+        PromptSource? source = null)
     {
         var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
         if (turn is null)
@@ -334,6 +437,9 @@ internal sealed class TurnDirector : IAsyncDisposable
             discard(approvalId);
             return false;
         }
+        bool OwnsApproval(string id) => !_imageSenders.TryGetValue(id, out var sender) ||
+            sender.Source == source && !sender.Source.Closed.IsCancellationRequested;
+        if (!OwnsApproval(threadId)) return false;
 
         if (_forwardedApprovals.TryGetValue(approvalId, out var forwarded))
         {
@@ -345,7 +451,8 @@ internal sealed class TurnDirector : IAsyncDisposable
                 threadId = forwarded.ParentThreadId;
                 turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
             }
-            if (forwarded.ParentThreadId != threadId || turn?.Id != forwarded.ParentTurnId) return false;
+            if (forwarded.ParentThreadId != threadId || turn?.Id != forwarded.ParentTurnId ||
+                !OwnsApproval(threadId) || !OwnsApproval(forwarded.ChildThreadId)) return false;
             if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline)
                 && _active.TryGetValue(forwarded.ChildThreadId, out var child) && child.Approvals.RequiresSingleUse(approvalId))
                 return false;
@@ -427,6 +534,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             && ended.Request.TurnId == ev.TurnId)
         {
             _active.Remove(ev.ThreadId);
+            if (_imageSenders.Remove(ev.ThreadId, out var sender)) sender.Closed.Unregister();
             CancelChildrenForParentTurn(ev.TurnId);
             DiscardForwardedApprovalsForChild(ev.ThreadId, ev.TurnId);
             OnSubagentTurnEnded(ev.ThreadId);
@@ -1004,14 +1112,23 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
+    internal void ClearImageQueues()
+    {
+        foreach (var id in _queuedInputs.Select(q => q.ThreadId).Distinct().ToArray()) ClearQueue(id);
+    }
+
     public void ClearQueue(string threadId)
     {
-        if (_session().TryThreadOrNull(threadId) is null)
-        {
-            return;
-        }
+        if (_session().TryThreadOrNull(threadId) != null)
+            _apply(AhpAction.NewThreadPromptCleared(threadId));
+        foreach (var entry in _queuedInputs.Where(q => q.ThreadId == threadId)) entry.Input.Drop();
+        _queuedInputs.RemoveAll(q => q.ThreadId == threadId);
+    }
 
-        _apply(AhpAction.NewThreadPromptCleared(threadId));
+    internal void ReleaseDeletedQueues()
+    {
+        foreach (var id in _queuedInputs.Select(q => q.ThreadId).Distinct().ToArray())
+            if (_session().TryThreadOrNull(id) == null) ClearQueue(id);
     }
 
     public void DropQueue(string threadId)
@@ -1021,7 +1138,25 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
+        TakeQueuedPrompt(threadId)?.Drop();
+    }
+
+    private QueuedInput? TakeQueuedPrompt(string threadId)
+    {
         _apply(AhpAction.NewThreadPromptConsumed(threadId));
+        QueuedInput? input = null;
+        for (int i = _queuedInputs.Count - 1; i >= 0; i--)
+        {
+            var entry = _queuedInputs[i];
+            if (entry.ThreadId != threadId) continue;
+            if (entry.Index == 0)
+            {
+                input = entry.Input;
+                _queuedInputs.RemoveAt(i);
+            }
+            else _queuedInputs[i] = (threadId, entry.Index - 1, entry.Input);
+        }
+        return input;
     }
 
     public void RevokeGrant(string threadId, string kindName)
@@ -1041,16 +1176,28 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     private void ConsumeQueue(string threadId)
     {
-        while (_session().TryThreadOrNull(threadId)?.QueuedTextOrNull is { Length: > 0 } queued)
+        while (_session().TryThreadOrNull(threadId)?.QueuedText is { IsEmpty: false } queue)
         {
-            _apply(AhpAction.NewThreadPromptConsumed(threadId));
-            if (TryStart(threadId, queued, out var error))
+            var queued = queue.Head;
+            var input = TakeQueuedPrompt(threadId);
+            if (string.IsNullOrWhiteSpace(queued))
+            {
+                input?.Drop();
+                continue;
+            }
+            var images = input?.Take();
+            if (input is { HasImages: true } && (images == null || input.Source.Closed.IsCancellationRequested))
+                continue;
+            if (TryStart(threadId, queued, false, 0, null, out var error, images: images,
+                source: input?.Source, requestId: input?.Request ?? default))
             {
                 return;
             }
 
             var turnId = Guid.NewGuid().ToString("N");
-            _apply(AhpAction.NewTurnStarted(threadId, turnId, queued));
+            _apply(images == null ? AhpAction.NewTurnStarted(threadId, turnId, queued)
+                : AhpAction.NewTurnStartedWithIntent(threadId, turnId, queued, ImagePrompt.Intent));
+            input?.Source.Bind(input.Request, turnId);
             _apply(AhpAction.NewTurnFailed(threadId, turnId, error ?? "Could not start queued turn."));
         }
     }

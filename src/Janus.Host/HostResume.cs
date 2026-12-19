@@ -27,15 +27,15 @@ internal static class HostResume
         var extras = new List<AhpAction>();
         foreach (var thread in session.Threads)
         {
+            // A crash can fall between the previous terminal action and
+            // ThreadPromptConsumed. Queued inputs may have had volatile images.
+            if (thread.QueuedTextOrNull is not null)
+                extras.Add(AhpAction.NewThreadPromptCleared(thread.Id));
+
             var active = thread.ActiveTurnOrNull;
             if (active is null)
             {
                 continue;
-            }
-
-            if (thread.QueuedTextOrNull is not null)
-            {
-                extras.Add(AhpAction.NewThreadPromptCleared(thread.Id));
             }
 
             extras.Add(AhpAction.NewTurnAborted(thread.Id, active.Id, "leftover"));

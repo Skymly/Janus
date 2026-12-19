@@ -13,12 +13,13 @@ using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
-internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
+internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
 {
     private readonly ClientWebSocket _webSocket;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _send = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
+    private readonly ConcurrentDictionary<Guid, PromptSource> _prompts = new();
     private readonly object _state = new();
     private Session _snapshot = SessionModule.empty;
     private long _lastSeq = -1;
@@ -69,6 +70,7 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
                     string.IsNullOrWhiteSpace(error) ? "AHP token rejected." : error);
             }
 
+            client.SupportsImagePrompts = initialized?["imagePrompts"]?.GetValue<bool>() == true;
             await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
             return client;
         }
@@ -118,6 +120,36 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
 
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnStart, new { threadId, text }), out error);
+
+    public bool SupportsImagePrompts { get; private set; }
+    public CancellationToken Disconnected => _cts.Token;
+
+    public bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
+    {
+        if (!SupportsImagePrompts)
+        {
+            error = "The attached Host does not support image prompts.";
+            return false;
+        }
+        if (!_prompts.TryAdd(request, source))
+        {
+            error = "Duplicate prompt id.";
+            return false;
+        }
+        var accepted = false;
+        try
+        {
+            var result = SendRequest(AhpMethods.TurnPrompt, new
+            {
+                threadId, request, text = images == null ? text : null, parts = images?.Parts
+            });
+            return accepted = ReadOk(result, out error);
+        }
+        finally
+        {
+            if (!accepted) _prompts.TryRemove(request, out _);
+        }
+    }
 
     public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false)
     {
@@ -459,6 +491,13 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         catch (WebSocketException)
         {
         }
+        finally
+        {
+            _cts.Cancel();
+            foreach (var (id, _) in _prompts)
+                if (_prompts.TryRemove(id, out var source)) source.Bind(id, null);
+            foreach (var pending in _pending.Values) pending.TrySetCanceled();
+        }
     }
 
     private void HandleMessage(string text)
@@ -473,6 +512,13 @@ internal sealed class WebSocketAhpClient : IAhpClient, IAsyncDisposable
         if (method == "action")
         {
             HandleAction(message["params"]);
+            return;
+        }
+        if (method == AhpMethods.PromptReceipt)
+        {
+            if (Guid.TryParse(message["params"]?["request"]?.GetValue<string>(), out var request) &&
+                _prompts.TryRemove(request, out var source))
+                source.Bind(request, message["params"]?["turnId"]?.GetValue<string>());
             return;
         }
 

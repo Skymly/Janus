@@ -142,7 +142,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return await Failure(operation, target, ex); }
     }
 
-    private async Task<(bool Added, string Text)> ApplyPathRulesAsync(string path)
+    private async Task<(bool Added, string Text)> ApplyPathRulesAsync(string path, string? target = null)
     {
         WorkspacePath.Resolve(_request.Workspace, path);
         if (_request.Customizations.Access is null) return (false, "");
@@ -151,7 +151,8 @@ public sealed partial class WorkspaceTools
         string dynamicText;
         lock (_knowledgeLock)
         {
-            foreach (var rule in Access.PathRules(path))
+            var rules = Access.PathRules(path);
+            foreach (var rule in target == null || target == path ? rules : rules.Concat(Access.PathRules(target)))
             {
                 if (_pathRules.TryAdd(rule.Id, rule))
                 {

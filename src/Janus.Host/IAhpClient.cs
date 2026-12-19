@@ -8,6 +8,33 @@ namespace Janus.Host;
 
 public sealed record ThreadMcpDeclaration(string Name, string Command, string Arguments);
 
+/// <summary>Local identity of a prompt sender. A receipt binds its request to
+/// the actual Turn, or to null when dropped. Neither travels in the rollout.</summary>
+public sealed class PromptSource(Action<Guid, string?> receipt) : IDisposable
+{
+    private readonly CancellationTokenSource _closed = new();
+    private Action<Guid, string?>? _receipt = receipt;
+    internal CancellationToken Closed => _closed.Token;
+    internal void Bind(Guid request, string? turnId) => _receipt?.Invoke(request, turnId);
+
+    public void Dispose()
+    {
+        _receipt = null;
+        _closed.Cancel();
+    }
+}
+
+/// <summary>Optional, connection-scoped submissions. Older AHP clients retain
+/// their text-only contract and cannot silently accept an image description.</summary>
+public interface IAhpPromptClient : IAhpClient
+{
+    CancellationToken Disconnected => CancellationToken.None;
+    bool SupportsImagePrompts { get; }
+    bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error);
+    bool ResolvePromptApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, PromptSource source) =>
+        ResolveApproval(threadId, approvalId, decision);
+}
+
 public interface IAhpClient
 {
     Session Snapshot { get; }

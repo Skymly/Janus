@@ -4,5 +4,5 @@ namespace Janus.Protocols.Acp;
 
 public static class PromptText
 {
-    public static string Flatten(JsonNode? prompt) => PromptContent.Flatten(prompt);
+    public static string Flatten(JsonNode? prompt) => PromptContent.Parse(prompt, images: false).Text;
 }

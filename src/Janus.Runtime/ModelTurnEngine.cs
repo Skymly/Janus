@@ -6,6 +6,7 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
 {
     private readonly ScriptedTurnEngine _scripted = new(compact);
     private readonly Lazy<IReadOnlyList<IMcpClient>> _mcp = new(ChatClientFactory.CreateMcpClients);
+    public bool SupportsImageInput(ModelSettings model, string wireModel) => true;
 
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
@@ -16,6 +17,11 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
         var chosen = request.Model ?? defaultSettings;
         if (chosen is null)
         {
+            if (request.ImagePrompt != null)
+            {
+                yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "No image input model configured.");
+                yield break;
+            }
             await foreach (var ev in _scripted.RunAsync(request, approvals, mailbox, cancellationToken).ConfigureAwait(false))
             {
                 yield return ev;

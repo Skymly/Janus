@@ -79,6 +79,7 @@ public class AhpMethodsTests
                 AhpMethods.WorkspaceReview,
                 AhpMethods.TurnRecover,
                 AhpMethods.TurnStart,
+                AhpMethods.TurnPrompt,
                 AhpMethods.TurnQueue,
                 AhpMethods.TurnQueueClear,
                 AhpMethods.TurnQueueDrop,

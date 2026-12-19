@@ -83,6 +83,7 @@ internal sealed class InitializeResult
 {
     public string ProtocolVersion { get; set; } = AhpJson.ProtocolVersion;
     public string SessionId { get; set; } = "";
+    public bool ImagePrompts { get; set; }
 }
 
 internal sealed class SubscribeResult

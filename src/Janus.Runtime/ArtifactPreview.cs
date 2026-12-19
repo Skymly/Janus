@@ -44,7 +44,7 @@ public static class ArtifactPreview
         return Draw(format, info.Width, info.Height, canvas => canvas.DrawBitmap(bitmap, 0, 0));
     }
 
-    private static void CheckSize(int width, int height)
+    internal static void CheckSize(int width, int height)
     {
         if (width is < 1 or > 16384 || height is < 1 or > 16384 || (long)width * height > 16_000_000)
             throw new InvalidDataException("Invalid or oversized canvas.");

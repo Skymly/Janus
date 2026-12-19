@@ -185,7 +185,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                result = OkResult.Fail(ex.Message);
+                result = OkResult.Fail(method == AhpMethods.TurnPrompt ? "Unable to submit prompt." : ex.Message);
             }
 
             await connection.SendAsync(AhpJson.Response(id, result), cancellationToken).ConfigureAwait(false);
@@ -204,7 +204,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
 
             connection.Authenticated = true;
-            return new InitializeResult { SessionId = _host.Snapshot.Id };
+            return new InitializeResult { SessionId = _host.Snapshot.Id, ImagePrompts = _host.SupportsImagePrompts };
         }
 
         if (!connection.Authenticated)
@@ -221,7 +221,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
         }
 
-        return AhpMethods.Dispatch(_host, method, @params);
+        return AhpMethods.Dispatch(_host, method, @params, connection.Source);
     }
 
     private static string? ReadToken(JsonNode? @params)
@@ -377,8 +377,16 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         {
             _tcp = tcp;
             WebSocket = webSocket;
+            // The identity is minted here, never chosen by an attached peer.
+            // Reply on the sender's socket only, before publishing its approval.
+            Source = new PromptSource((request, turnId) =>
+            {
+                if (Authenticated)
+                    _ = SendNoticeAsync(this, AhpJson.Notification(AhpMethods.PromptReceipt, new { request, turnId }));
+            });
         }
 
+        public PromptSource Source { get; }
         public WebSocket WebSocket { get; }
 
         public bool Authenticated { get; set; }
@@ -437,6 +445,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
         public async ValueTask DisposeAsync()
         {
+            Source.Dispose();
             try
             {
                 if (WebSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)

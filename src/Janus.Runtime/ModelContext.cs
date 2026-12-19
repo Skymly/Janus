@@ -42,7 +42,7 @@ public static class ModelContext
             ];
         }
 
-        messages.Add(new ChatMessage(ChatRole.User, request.UserText));
+        messages.Add(request.ImagePrompt?.ToMessage() ?? new ChatMessage(ChatRole.User, request.UserText));
         return (messages, compaction);
     }
 
