@@ -24,6 +24,8 @@ type CommandStatus =
     | Completed
     | Failed
     | Declined
+    | Aborted
+    | Unknown
 
 type FileChangeStatus =
     | Proposed
@@ -90,6 +92,24 @@ type TurnOrigin =
     { Intent: string
       PreviousWorkspace: string option
       FirstPlan: PlanStep list }
+
+type ThreadInputKind =
+    | Steer
+    | Queue
+
+type ThreadInputStatus =
+    | Pending
+    | Delivered
+    | Cancelled
+
+type ThreadInput =
+    { Id: string
+      Kind: ThreadInputKind
+      Text: string
+      Status: ThreadInputStatus
+      MediaId: string option }
+
+    member this.MediaIdOrNull = Option.toObj this.MediaId
 
 type Item =
     | UserMessage of id: string * text: string
@@ -272,6 +292,7 @@ type Thread =
       UpdatedAtUtc: int64 option
       Turns: Turn list
       QueuedText: string list
+      Inputs: ThreadInput list
       McpBindings: ThreadMcpBinding list
       ForgottenKinds: string list }
 
@@ -390,6 +411,9 @@ type Action =
     | ThreadPromptQueued of threadId: string * text: string
     | ThreadPromptCleared of threadId: string
     | ThreadPromptConsumed of threadId: string
+    | ThreadInputSubmitted of threadId: string * inputId: string * kind: ThreadInputKind * text: string * mediaId: string option
+    | ThreadInputDelivered of threadId: string * inputId: string
+    | ThreadInputCancelled of threadId: string * inputId: string
     | ThreadTitleSet of threadId: string * title: string
     | ThreadModeSwitched of sourceThreadId: string * threadId: string * title: string * workspace: string * mode: string * workMode: string option
     | ThreadWorkModeSet of threadId: string * workMode: string option
@@ -416,3 +440,5 @@ type ReduceError =
     | ApprovalNotPending of approvalId: string
     | CannotRollbackPastStart of threadId: string
     | EmptyTitle of threadId: string
+    | InputNotFound of threadId: string * inputId: string
+    | InputConflict of threadId: string * inputId: string

@@ -86,6 +86,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         {
             Apply(action);
         }
+        _turns.ResumePendingInputs();
     }
 
     public Session Snapshot => _session;
@@ -213,12 +214,15 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool QueueTurn(string threadId, string text, out string? error)
+    public bool QueueTurn(string threadId, string text, out string? error) =>
+        QueueTurn(threadId, text, out error, null);
+
+    public bool QueueTurn(string threadId, string text, out string? error, string? inputId)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryQueue(threadId, text, out error);
+            return _turns.TryQueue(threadId, text, out error, inputId: inputId);
         }
         finally
         {
@@ -226,12 +230,15 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool Steer(string threadId, string text, out string? error)
+    public bool Steer(string threadId, string text, out string? error) =>
+        Steer(threadId, text, out error, null);
+
+    public bool Steer(string threadId, string text, out string? error, string? inputId)
     {
         _gate.Wait();
         try
         {
-            return _turns.TrySteer(threadId, text, out error);
+            return _turns.TrySteer(threadId, text, out error, inputId);
         }
         finally
         {

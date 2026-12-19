@@ -27,6 +27,7 @@ let private thread title mode turns queued =
       UpdatedAtUtc = None
       Turns = turns
       QueuedText = queued
+      Inputs = []
       McpBindings = []
       ForgottenKinds = [] }
 

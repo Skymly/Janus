@@ -74,6 +74,16 @@ internal static class ActionMapper
                 call.Arguments,
                 ToAhp(call.Status),
                 call.Output)),
+        ToolClaimedEvent claimed => AhpAction.NewItemUpserted(
+            claimed.ThreadId,
+            claimed.TurnId,
+            Item.NewToolCall(
+                claimed.ItemId,
+                claimed.Server,
+                claimed.Name,
+                claimed.Arguments,
+                AhpCommandStatus.Running,
+                "Tool claimed; settlement pending.")),
         PlanUpdatedEvent plan => AhpAction.NewItemUpserted(
             plan.ThreadId,
             plan.TurnId,
@@ -178,6 +188,8 @@ internal static class ActionMapper
         CommandExecutionStatus.Completed => AhpCommandStatus.Completed,
         CommandExecutionStatus.Failed => AhpCommandStatus.Failed,
         CommandExecutionStatus.Declined => AhpCommandStatus.Declined,
+        CommandExecutionStatus.Aborted => AhpCommandStatus.Aborted,
+        CommandExecutionStatus.Unknown => AhpCommandStatus.Unknown,
         _ => AhpCommandStatus.Running
     };
 

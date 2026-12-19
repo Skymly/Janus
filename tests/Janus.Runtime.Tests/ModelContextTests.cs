@@ -135,6 +135,37 @@ public class ModelContextTests
         Assert.Equal("Compact", messages[^1].Text);
     }
 
+    [Fact]
+    public void CompactionCarriesDurableTurnState()
+    {
+        var request = Request(
+            HistoryItem.User("turn1", "old target"),
+            HistoryItem.Agent("turn1", "old response")) with
+        {
+            ForceCompact = true,
+            ContextRetention = new TurnContextRetention(
+                "ship the fix",
+                ["also update the regression test"],
+                ["never write outside the workspace"],
+                "Task Board: verify; Checks: pending",
+                "turn1")
+        };
+
+        var (messages, compaction) = ModelContext.Build(
+            request,
+            "short summary",
+            new CompactSettings(32000, null));
+
+        Assert.NotNull(compaction);
+        var summary = messages[0].Text;
+        Assert.Contains("short summary", summary);
+        Assert.Contains("ship the fix", summary);
+        Assert.Contains("also update the regression test", summary);
+        Assert.Contains("never write outside the workspace", summary);
+        Assert.Contains("Task Board: verify", summary);
+        Assert.Contains("turn1", summary);
+    }
+
     private static TurnRequest Request(params HistoryItem[] history) =>
         new("t1", "turn9", Path.GetTempPath(), "next", new CodingLiteMode(), history);
 }

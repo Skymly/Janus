@@ -26,6 +26,8 @@ public sealed class TurnSession : IAsyncDisposable
 
     public void PostSteer(string text) => _mailbox.Post(text);
 
+    public void PostSteer(string inputId, string text) => _mailbox.Post(inputId, text);
+
     private async Task RunAsync(
         ITurnEngine engine,
         TurnRequest request,

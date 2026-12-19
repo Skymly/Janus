@@ -178,15 +178,22 @@ public sealed class AcpAgent : IDisposable
 
             if (SessionHostCommand.Handles(inbound))
             {
+                var droppedInputId = inbound == AcpInbound.SessionDropQueue
+                    ? CaptureAcpQueuedInputId(envelope.Params)
+                    : null;
                 var outcome = SessionHostCommand.Run(_client, inbound, envelope.Params);
                 if (outcome.Ok)
                 {
-                    if (!_images)
-                        await PromptWaiter.AfterHostCommand(
-                                inbound, envelope.Params, sessionId => CompleteFirstUnboundPromptAsync(sessionId, "cancelled"))
-                            .ConfigureAwait(false);
                     await WriteAsync(JsonRpcNdjson.Success(Clone(envelope.Id), new JsonObject()), cancellationToken)
                         .ConfigureAwait(false);
+                    if (inbound == AcpInbound.SessionDropQueue && droppedInputId is not null)
+                    {
+                        await PromptWaiter.AfterHostCommand(
+                                inbound,
+                                envelope.Params,
+                                sessionId => CompletePromptForInputAsync(sessionId, droppedInputId, "cancelled"))
+                            .ConfigureAwait(false);
+                    }
                 }
                 else
                 {
@@ -354,13 +361,15 @@ public sealed class AcpAgent : IDisposable
 
             if (busy)
             {
+                var inputId = "acp-queue-" + Guid.NewGuid().ToString("N");
+                pending.InputId = inputId;
                 lock (_promptGate)
                 {
                     Enqueue(sessionId, pending);
                     ExpectAcpQueue(sessionId);
                 }
 
-                if (_client.QueueTurn(sessionId, text, out error))
+                if (_client.QueueTurn(sessionId, text, out error, inputId))
                 {
                     queued = true;
                 }
@@ -377,6 +386,7 @@ public sealed class AcpAgent : IDisposable
             {
                 lock (_promptGate)
                 {
+                    pending.AwaitingDirectStart = true;
                     Enqueue(sessionId, pending);
                 }
 
@@ -384,6 +394,7 @@ public sealed class AcpAgent : IDisposable
                 {
                     lock (_promptGate)
                     {
+                        pending.AwaitingDirectStart = false;
                         BindActiveIfNeeded(sessionId, pending);
                     }
 
@@ -393,6 +404,7 @@ public sealed class AcpAgent : IDisposable
                 {
                     lock (_promptGate)
                     {
+                        pending.AwaitingDirectStart = false;
                         RemovePrompt(sessionId, pending);
                     }
                 }
@@ -678,8 +690,17 @@ public sealed class AcpAgent : IDisposable
             case AhpAction.ThreadPromptQueued queued:
                 OnThreadPromptQueued(queued.threadId);
                 break;
+            case AhpAction.ThreadInputSubmitted submitted when submitted.kind == ThreadInputKind.Queue:
+                OnThreadInputSubmitted(submitted.threadId, submitted.inputId);
+                break;
             case AhpAction.ThreadPromptConsumed consumed:
                 OnThreadPromptConsumed(consumed.threadId);
+                break;
+            case AhpAction.ThreadInputDelivered delivered when
+                _client.FindThread(delivered.threadId)?.Inputs.Any(input => input.Id == delivered.inputId) == true:
+                BindDeliveredPrompt(delivered.threadId, delivered.inputId);
+                break;
+            case AhpAction.ThreadInputCancelled cancelled:
                 break;
             case AhpAction.TurnStartedWithIntent resumed:
                 OnTurnStarted(resumed.threadId, resumed.turnId);
@@ -718,6 +739,21 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
+    private void OnThreadInputSubmitted(string sessionId, string inputId)
+    {
+        lock (_promptGate)
+        {
+            // Durable submissions carry the exact identity selected by the ACP
+            // request. Clear the legacy expectation once that identity arrives
+            // so a later app-owned queue cannot consume it.
+            if (_prompts.TryGetValue(sessionId, out var list) &&
+                list.Any(prompt => prompt.InputId == inputId))
+            {
+                CancelAcpQueueExpect(sessionId);
+            }
+        }
+    }
+
     private void OnThreadPromptConsumed(string sessionId)
     {
         lock (_promptGate)
@@ -743,7 +779,33 @@ public sealed class AcpAgent : IDisposable
                 return;
             }
 
-            BindFirstUnbound(sessionId, turnId);
+            if (_prompts.TryGetValue(sessionId, out var list))
+            {
+                var direct = list.FirstOrDefault(prompt =>
+                    prompt.TurnId is null && prompt.AwaitingDirectStart);
+                if (direct is not null)
+                {
+                    direct.TurnId = turnId;
+                    direct.AwaitingDirectStart = false;
+                }
+            }
+        }
+    }
+
+    private void BindDeliveredPrompt(string sessionId, string inputId)
+    {
+        lock (_promptGate)
+        {
+            if (!_prompts.TryGetValue(sessionId, out var list))
+            {
+                return;
+            }
+
+            var pending = list.FirstOrDefault(prompt => prompt.InputId == inputId);
+            if (pending is not null && pending.TurnId is null)
+            {
+                pending.TurnId = _client.FindActiveTurn(sessionId)?.Id;
+            }
         }
     }
 
@@ -754,6 +816,33 @@ public sealed class AcpAgent : IDisposable
             // DropQueue emits ThreadPromptConsumed without TurnStarted. That latch must not
             // attach to a later direct TryStartTurn.
             _pendingQueueStartOwnership.Remove(sessionId);
+        }
+    }
+
+    private string? CaptureAcpQueuedInputId(JsonNode? raw)
+    {
+        var sessionId = (raw as JsonObject)?["sessionId"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return null;
+        }
+
+        var inputId = _client.FindThread(sessionId)?.Inputs
+            .FirstOrDefault(input =>
+                input.Kind == ThreadInputKind.Queue &&
+                input.Status == ThreadInputStatus.Pending)
+            ?.Id;
+        if (inputId is null)
+        {
+            return null;
+        }
+
+        lock (_promptGate)
+        {
+            return _prompts.TryGetValue(sessionId, out var list) &&
+                   list.Any(prompt => prompt.InputId == inputId)
+                ? inputId
+                : null;
         }
     }
 
@@ -843,6 +932,33 @@ public sealed class AcpAgent : IDisposable
 
         await WriteAsync(
                 JsonRpcNdjson.Success(unbound.Id, new JsonObject { ["stopReason"] = stopReason }),
+                CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    private async Task CompletePromptForInputAsync(string sessionId, string inputId, string stopReason)
+    {
+        PendingPrompt? pending;
+        lock (_promptGate)
+        {
+            pending = null;
+            if (_prompts.TryGetValue(sessionId, out var list))
+            {
+                pending = list.FirstOrDefault(prompt => prompt.InputId == inputId);
+                if (pending is not null)
+                {
+                    list.Remove(pending);
+                }
+            }
+        }
+
+        if (pending is null)
+        {
+            return;
+        }
+
+        await WriteAsync(
+                JsonRpcNdjson.Success(pending.Id, new JsonObject { ["stopReason"] = stopReason }),
                 CancellationToken.None)
             .ConfigureAwait(false);
     }
@@ -997,7 +1113,9 @@ public sealed class AcpAgent : IDisposable
     {
         public JsonNode Id { get; } = id;
         public bool AwaitingImageRequest { get; set; }
+        public bool AwaitingDirectStart { get; set; }
 
+        public string? InputId { get; set; }
         public string? TurnId { get; set; }
     }
 }

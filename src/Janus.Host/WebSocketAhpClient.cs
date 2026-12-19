@@ -161,10 +161,16 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         ReadOk(SendRequest(AhpMethods.TurnRecover, new { threadId, expectedTurnId, retry }), out error);
 
     public bool QueueTurn(string threadId, string text, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.TurnQueue, new { threadId, text }), out error);
+        QueueTurn(threadId, text, out error, null);
+
+    public bool QueueTurn(string threadId, string text, out string? error, string? inputId) =>
+        ReadOk(SendRequest(AhpMethods.TurnQueue, new { threadId, text, inputId }), out error);
 
     public bool Steer(string threadId, string text, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.TurnSteer, new { threadId, text }), out error);
+        Steer(threadId, text, out error, null);
+
+    public bool Steer(string threadId, string text, out string? error, string? inputId) =>
+        ReadOk(SendRequest(AhpMethods.TurnSteer, new { threadId, text, inputId }), out error);
 
     public bool Interrupt(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.TurnInterrupt, new { threadId }), out error);
@@ -519,6 +525,11 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
             if (Guid.TryParse(message["params"]?["request"]?.GetValue<string>(), out var request) &&
                 _prompts.TryRemove(request, out var source))
                 source.Bind(request, message["params"]?["turnId"]?.GetValue<string>());
+            return;
+        }
+        if (method == AhpMethods.ResyncRequired)
+        {
+            RequestResubscribe();
             return;
         }
 

@@ -61,6 +61,10 @@ type ActionDto =
       Archived: Nullable<bool>
       TurnId: string
       Text: string | null
+      InputId: string
+      InputKind: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      MediaId: string | null
       ApprovalId: string
       Accepted: bool
       Decision: string
@@ -89,7 +93,7 @@ type ActionDto =
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       TimestampUtc: Nullable<int64> }
 
-let emptyDto =
+let emptyDto : ActionDto =
     { Type = ""
       ThreadId = ""
       Title = ""
@@ -104,6 +108,9 @@ let emptyDto =
       Archived = Nullable()
       TurnId = ""
       Text = ""
+      InputId = ""
+      InputKind = ""
+      MediaId = null
       ApprovalId = ""
       Accepted = false
       Decision = ""
@@ -507,6 +514,18 @@ let toDto action =
         { emptyDto with Type = "ThreadPromptCleared"; ThreadId = threadId }
     | ThreadPromptConsumed(threadId) ->
         { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
+    | ThreadInputSubmitted(threadId, inputId, kind, text, mediaId) ->
+        { emptyDto with
+            Type = "ThreadInputSubmitted"
+            ThreadId = threadId
+            InputId = inputId
+            InputKind = string kind
+            Text = text
+            MediaId = Option.toObj mediaId }
+    | ThreadInputDelivered(threadId, inputId) ->
+        { emptyDto with Type = "ThreadInputDelivered"; ThreadId = threadId; InputId = inputId }
+    | ThreadInputCancelled(threadId, inputId) ->
+        { emptyDto with Type = "ThreadInputCancelled"; ThreadId = threadId; InputId = inputId }
     | ThreadTitleSet(threadId, title) ->
         { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
     | ThreadModeSwitched(source, id, title, workspace, mode, workMode) ->
@@ -616,6 +635,11 @@ let ofDto dto =
     | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, textOrEmpty dto.Text)
     | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
     | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
+    | "ThreadInputSubmitted" ->
+        let kind = if dto.InputKind = "Steer" then ThreadInputKind.Steer else ThreadInputKind.Queue
+        ThreadInputSubmitted(dto.ThreadId, textOrEmpty dto.InputId, kind, textOrEmpty dto.Text, Option.ofObj dto.MediaId)
+    | "ThreadInputDelivered" -> ThreadInputDelivered(dto.ThreadId, textOrEmpty dto.InputId)
+    | "ThreadInputCancelled" -> ThreadInputCancelled(dto.ThreadId, textOrEmpty dto.InputId)
     | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
     | "ThreadModeSwitched" ->
         ThreadModeSwitched(dto.SourceThreadId, dto.ThreadId, dto.Title, dto.Workspace, dto.Mode, Option.ofObj dto.WorkMode)
@@ -674,6 +698,15 @@ type ThreadMcpBindingDto =
       Args: string | null }
 
 [<CLIMutable>]
+type ThreadInputDto =
+    { Id: string
+      Kind: string
+      Text: string
+      Status: string
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      MediaId: string | null }
+
+[<CLIMutable>]
 type ThreadDto =
     { Id: string
       Title: string
@@ -706,6 +739,7 @@ type ThreadDto =
       McpArgs: string
       McpBindings: ThreadMcpBindingDto[]
       ForgottenKinds: string[]
+      Inputs: ThreadInputDto[]
       Turns: TurnDto[] }
 
 [<CLIMutable>]
@@ -833,9 +867,64 @@ let private threadToDto (thread: Thread) : ThreadDto =
               Command = null
               Args = null })
       ForgottenKinds = thread.ForgottenKinds |> List.toArray
+      Inputs =
+        thread.Inputs
+        |> List.map (fun input ->
+            ({ Id = input.Id
+               Kind = string input.Kind
+               Text = input.Text
+               Status = string input.Status
+               MediaId = Option.toObj input.MediaId } : ThreadInputDto))
+        |> List.toArray
       Turns = thread.Turns |> List.map turnToDto |> List.toArray }
 
 let private threadFromDto (dto: ThreadDto) : Thread =
+    let legacyQueue = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
+    let inputs : ThreadInput array =
+        match dto.Inputs with
+        | null ->
+            legacyQueue
+            |> List.mapi (fun index text ->
+                ({ Id = dto.Id + ":legacy-queue:" + string index
+                   Kind = ThreadInputKind.Queue
+                   Text = text
+                   Status = ThreadInputStatus.Pending
+                   MediaId = None } : ThreadInput))
+            |> List.toArray
+        | rows when rows.Length = 0 && not legacyQueue.IsEmpty ->
+            legacyQueue
+            |> List.mapi (fun index text ->
+                ({ Id = dto.Id + ":legacy-queue:" + string index
+                   Kind = ThreadInputKind.Queue
+                   Text = text
+                   Status = ThreadInputStatus.Pending
+                   MediaId = None } : ThreadInput))
+            |> List.toArray
+        | rows ->
+            rows
+            |> Array.choose (fun row ->
+                if isNull (box row) || String.IsNullOrWhiteSpace row.Id then
+                    None
+                else
+                    let kind = if row.Kind = "Steer" then ThreadInputKind.Steer else ThreadInputKind.Queue
+                    let status =
+                        match row.Status with
+                        | "Delivered" -> ThreadInputStatus.Delivered
+                        | "Cancelled" -> ThreadInputStatus.Cancelled
+                        | _ -> ThreadInputStatus.Pending
+                    Some
+                        ({ Id = row.Id
+                           Kind = kind
+                           Text = textOrEmpty row.Text
+                           Status = status
+                           MediaId = Option.ofObj row.MediaId } : ThreadInput))
+            |> Array.ofSeq
+    let queueProjection =
+        inputs
+        |> Array.filter (fun input ->
+            input.Kind = ThreadInputKind.Queue && input.Status = ThreadInputStatus.Pending)
+        |> Array.map _.Text
+        |> Array.toList
     { Id = dto.Id
       Title = dto.Title
       Workspace = dto.Workspace
@@ -866,7 +955,8 @@ let private threadFromDto (dto: ThreadDto) : Thread =
       CreatedAtUtc = Option.ofNullable dto.CreatedAtUtc
       UpdatedAtUtc = Option.ofNullable dto.UpdatedAtUtc
       Turns = arr dto.Turns |> Array.map turnFromDto |> Array.toList
-      QueuedText = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
+      QueuedText = queueProjection
+      Inputs = inputs |> Array.toList
       McpBindings =
         let rows =
             arr dto.McpBindings

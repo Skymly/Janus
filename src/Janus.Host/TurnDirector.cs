@@ -3,6 +3,7 @@ using Janus.Ahp;
 using Janus.Runtime;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
+using AhpCommandStatus = Janus.Ahp.CommandStatus;
 using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Host;
@@ -53,7 +54,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Dictionary<string, TurnSession> _active = new();
     // The reducer owns queue order and descriptions. These are volatile receipts
     // and payloads only. Two submissions can have identical descriptions.
-    private readonly List<(string ThreadId, int Index, QueuedInput Input)> _queuedInputs = [];
+    private readonly List<(string ThreadId, string InputId, QueuedInput Input)> _queuedInputs = [];
     private readonly Dictionary<string, (PromptSource Source, CancellationTokenRegistration Closed)> _imageSenders = [];
 
     private sealed class QueuedInput
@@ -282,6 +283,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         {
             Rules = rules,
             Customizations = knowledge,
+            ContextRetention = TurnContextRetention.FromHistory(
+                recovery?.Prompt ?? text,
+                ThreadHistory.FromCompleted(thread),
+                rules.Text),
             HostManagesMcp = true,
             CreateCompactionClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
@@ -329,11 +334,12 @@ internal sealed class TurnDirector : IAsyncDisposable
             error = "Image prompt capacity is full.";
             return false;
         }
-        return TryQueue(threadId, images?.Description ?? text, out error, images, source, request);
+        return TryQueue(threadId, images?.Description ?? text, out error, images, source, request,
+            request.ToString("N"));
     }
 
     public bool TryQueue(string threadId, string text, out string? error, ImagePrompt? images = null,
-        PromptSource? source = null, Guid request = default)
+        PromptSource? source = null, Guid request = default, string? inputId = null)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -359,7 +365,35 @@ internal sealed class TurnDirector : IAsyncDisposable
             if (ResolveRoute(thread, false, true, out error) == null) return false;
         }
 
-        var queued = AhpAction.NewThreadPromptQueued(threadId, text);
+        var durableId = string.IsNullOrWhiteSpace(inputId)
+            ? "queue-" + Guid.NewGuid().ToString("N")
+            : inputId.Trim();
+        var existing = thread.Inputs.FirstOrDefault(input => input.Id == durableId);
+        if (existing is not null)
+        {
+            if (existing.Kind != ThreadInputKind.Queue || existing.Text != text ||
+                (images is null) != (existing.MediaIdOrNull is null))
+            {
+                error = "The input id is already used for different content.";
+                return false;
+            }
+
+            if (existing.Status == ThreadInputStatus.Cancelled)
+            {
+                error = "The input was cancelled.";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        var queued = AhpAction.NewThreadInputSubmitted(
+            threadId,
+            durableId,
+            ThreadInputKind.Queue,
+            text,
+            images is null ? FSharpOption<string>.None : FSharpOption<string>.Some(durableId));
         var reduced = Reducer.reduce(_session(), queued);
         if (reduced.IsError)
         {
@@ -368,12 +402,12 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         _apply(queued);
-        if (source != null) _queuedInputs.Add((threadId, thread.QueuedText.Length, new(source, request, images)));
+        if (source != null) _queuedInputs.Add((threadId, durableId, new(source, request, images)));
         error = null;
         return true;
     }
 
-    public bool TrySteer(string threadId, string text, out string? error)
+    public bool TrySteer(string threadId, string text, out string? error, string? inputId = null)
     {
         var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
         if (turn is null || !_active.TryGetValue(threadId, out var live))
@@ -392,9 +426,45 @@ internal sealed class TurnDirector : IAsyncDisposable
             catch (InvalidOperationException ex) { error = ex.Message; return false; }
         }
 
-        var itemId = turn.Id + ":user:" + Guid.NewGuid().ToString("N");
+        var durableId = string.IsNullOrWhiteSpace(inputId)
+            ? "steer-" + Guid.NewGuid().ToString("N")
+            : inputId.Trim();
+        var existing = _session().TryThreadOrNull(threadId)!.Inputs.FirstOrDefault(input => input.Id == durableId);
+        if (existing is not null)
+        {
+            if (existing.Kind != ThreadInputKind.Steer || existing.Text != text)
+            {
+                error = "The input id is already used for different content.";
+                return false;
+            }
+
+            if (existing.Status == ThreadInputStatus.Cancelled)
+            {
+                error = "The input was cancelled.";
+                return false;
+            }
+
+            if (existing.Status == ThreadInputStatus.Delivered)
+            {
+                error = null;
+                return true;
+            }
+        }
+
+        if (existing is null)
+        {
+            _apply(AhpAction.NewThreadInputSubmitted(
+                threadId,
+                durableId,
+                ThreadInputKind.Steer,
+                text,
+                FSharpOption<string>.None));
+        }
+
+        var itemId = turn.Id + ":user:" + durableId;
         _apply(AhpAction.NewItemUpserted(threadId, turn.Id, Item.NewUserMessage(itemId, text)));
-        live.PostSteer(text);
+        live.PostSteer(durableId, text);
+        _apply(AhpAction.NewThreadInputDelivered(threadId, durableId));
         error = null;
         return true;
     }
@@ -501,6 +571,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
+        SettleUnfinishedTools(ev);
         var action = ActionMapper.FromEvent(ev);
         if (action is null)
         {
@@ -539,6 +610,41 @@ internal sealed class TurnDirector : IAsyncDisposable
             DiscardForwardedApprovalsForChild(ev.ThreadId, ev.TurnId);
             OnSubagentTurnEnded(ev.ThreadId);
             ConsumeQueue(ev.ThreadId);
+        }
+    }
+
+    private void SettleUnfinishedTools(RuntimeEvent ev)
+    {
+        if (ev is not (TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent))
+        {
+            return;
+        }
+
+        var turn = _session().TryThreadOrNull(ev.ThreadId)?.Turns
+            .FirstOrDefault(candidate => candidate.Id == ev.TurnId);
+        if (turn is null)
+        {
+            return;
+        }
+
+        var status = ev switch
+        {
+            TurnAbortedEvent => AhpCommandStatus.Aborted,
+            _ => AhpCommandStatus.Unknown
+        };
+        var output = ev switch
+        {
+            TurnAbortedEvent => "Tool invocation aborted before settlement.",
+            TurnFailedEvent failed => "Tool settlement is unknown after Turn failure: " + failed.Error,
+            _ => "Tool claim had no settlement event."
+        };
+
+        foreach (var tool in turn.Items.OfType<Item.ToolCall>().Where(item => item.status.IsRunning))
+        {
+            _apply(AhpAction.NewItemUpserted(
+                ev.ThreadId,
+                ev.TurnId,
+                Item.NewToolCall(tool.id, tool.server, tool.name, tool.arguments, status, output)));
         }
     }
 
@@ -1112,6 +1218,43 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
+    internal void ResumePendingInputs()
+    {
+        foreach (var thread in _session().Threads.ToArray())
+        {
+            if (thread.ActiveTurnOrNull is not null)
+            {
+                continue;
+            }
+
+            var pending = thread.Inputs.FirstOrDefault(input => input.Status == ThreadInputStatus.Pending);
+            if (pending is null)
+            {
+                continue;
+            }
+
+            // Image bytes belong to the authenticated submission and are
+            // intentionally not persisted. Keep the durable record cancelled
+            // so recovery never turns its description into a text-only Turn.
+            if (pending.MediaIdOrNull is not null)
+            {
+                _apply(AhpAction.NewThreadInputCancelled(thread.Id, pending.Id));
+                continue;
+            }
+
+            if (pending.Kind == ThreadInputKind.Queue)
+            {
+                ConsumeQueue(thread.Id);
+                continue;
+            }
+
+            if (TryStart(thread.Id, pending.Text, false, 0, null, out _))
+            {
+                _apply(AhpAction.NewThreadInputDelivered(thread.Id, pending.Id));
+            }
+        }
+    }
+
     internal void ClearImageQueues()
     {
         foreach (var id in _queuedInputs.Select(q => q.ThreadId).Distinct().ToArray()) ClearQueue(id);
@@ -1138,25 +1281,30 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
-        TakeQueuedPrompt(threadId)?.Drop();
+        var inputId = _session().TryThreadOrNull(threadId)?.Inputs
+            .FirstOrDefault(input => input.Kind == ThreadInputKind.Queue && input.Status == ThreadInputStatus.Pending)?.Id;
+        if (inputId is null)
+        {
+            return;
+        }
+
+        _apply(AhpAction.NewThreadInputCancelled(threadId, inputId));
+        TakeQueuedPrompt(threadId, inputId)?.Drop();
     }
 
-    private QueuedInput? TakeQueuedPrompt(string threadId)
+    private QueuedInput? TakeQueuedPrompt(string threadId, string inputId)
     {
-        _apply(AhpAction.NewThreadPromptConsumed(threadId));
-        QueuedInput? input = null;
-        for (int i = _queuedInputs.Count - 1; i >= 0; i--)
+        for (var i = _queuedInputs.Count - 1; i >= 0; i--)
         {
             var entry = _queuedInputs[i];
-            if (entry.ThreadId != threadId) continue;
-            if (entry.Index == 0)
+            if (entry.ThreadId == threadId && entry.InputId == inputId)
             {
-                input = entry.Input;
                 _queuedInputs.RemoveAt(i);
+                return entry.Input;
             }
-            else _queuedInputs[i] = (threadId, entry.Index - 1, entry.Input);
         }
-        return input;
+
+        return null;
     }
 
     public void RevokeGrant(string threadId, string kindName)
@@ -1176,24 +1324,37 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     private void ConsumeQueue(string threadId)
     {
-        while (_session().TryThreadOrNull(threadId)?.QueuedText is { IsEmpty: false } queue)
+        while (_session().TryThreadOrNull(threadId) is { } thread)
         {
-            var queued = queue.Head;
-            var input = TakeQueuedPrompt(threadId);
+            var durable = thread.Inputs.FirstOrDefault(input =>
+                input.Kind == ThreadInputKind.Queue && input.Status == ThreadInputStatus.Pending);
+            if (durable is null)
+            {
+                return;
+            }
+
+            var queued = durable.Text;
+            var input = TakeQueuedPrompt(threadId, durable.Id);
             if (string.IsNullOrWhiteSpace(queued))
             {
+                _apply(AhpAction.NewThreadInputCancelled(threadId, durable.Id));
                 input?.Drop();
                 continue;
             }
             var images = input?.Take();
             if (input is { HasImages: true } && (images == null || input.Source.Closed.IsCancellationRequested))
+            {
+                _apply(AhpAction.NewThreadInputCancelled(threadId, durable.Id));
                 continue;
+            }
             if (TryStart(threadId, queued, false, 0, null, out var error, images: images,
                 source: input?.Source, requestId: input?.Request ?? default))
             {
+                _apply(AhpAction.NewThreadInputDelivered(threadId, durable.Id));
                 return;
             }
 
+            _apply(AhpAction.NewThreadInputDelivered(threadId, durable.Id));
             var turnId = Guid.NewGuid().ToString("N");
             _apply(images == null ? AhpAction.NewTurnStarted(threadId, turnId, queued)
                 : AhpAction.NewTurnStartedWithIntent(threadId, turnId, queued, ImagePrompt.Intent));

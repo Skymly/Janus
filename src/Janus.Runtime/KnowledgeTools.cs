@@ -205,7 +205,14 @@ public sealed partial class WorkspaceTools
         !(_request.Model?.ApiKey is { Length: >= 8 } key && text.Contains(key, StringComparison.Ordinal));
 
     private Task Observe(string operation, object metadata, CommandExecutionStatus status, string summary) =>
-        _emit(new CustomizationEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N"), operation, Safe(JsonSerializer.Serialize(metadata)), status, Safe(summary)));
+        EmitCustomizationAsync(new CustomizationEvent(
+            _request.ThreadId,
+            _request.TurnId,
+            Guid.NewGuid().ToString("N"),
+            operation,
+            Safe(JsonSerializer.Serialize(metadata)),
+            status,
+            Safe(summary)));
 
     private async Task<string> Failure(string operation, string target, Exception exception)
     {

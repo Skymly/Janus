@@ -7,22 +7,21 @@ namespace Janus.Host.Tests;
 public class HostResumeTests
 {
     [Fact]
-    public void AbortLeftoversClearsQueueAndAbortsActiveTurn()
+    public void AbortLeftoversPreservesQueueAndAbortsActiveTurn()
     {
         var session = Unwrap(Reducer.reduce(SessionModule.empty, AhpAction.NewThreadCreated("t1", "A", "ws", "coding")));
         session = Unwrap(Reducer.reduce(session, AhpAction.NewTurnStarted("t1", "turn1", "hello")));
         session = Unwrap(Reducer.reduce(session, AhpAction.NewThreadPromptQueued("t1", "queued next")));
 
         var extras = HostResume.AbortLeftovers(session);
-        Assert.Equal(2, extras.Count);
-        Assert.True(extras[0].IsThreadPromptCleared);
-        var aborted = Assert.IsType<AhpAction.TurnAborted>(extras[1]);
+        Assert.Single(extras);
+        var aborted = Assert.IsType<AhpAction.TurnAborted>(extras[0]);
         Assert.Equal("leftover", aborted.error);
 
         var resumed = extras.Aggregate(session, (current, action) => Unwrap(Reducer.reduce(current, action)));
         Assert.True(resumed.TryThreadOrNull("t1")!.Turns[0].Status.IsAborted);
         Assert.Equal("leftover", resumed.TryThreadOrNull("t1")!.Turns[0].ErrorOrNull);
-        Assert.Null(resumed.TryThreadOrNull("t1")!.QueuedTextOrNull);
+        Assert.Equal("queued next", resumed.TryThreadOrNull("t1")!.QueuedTextOrNull);
         Assert.Equal(1, resumed.TryThreadOrNull("t1")!.Turns.Length);
     }
 

@@ -59,7 +59,13 @@ public interface IAhpClient
 
     bool QueueTurn(string threadId, string text, out string? error);
 
+    bool QueueTurn(string threadId, string text, out string? error, string? inputId) =>
+        QueueTurn(threadId, text, out error);
+
     bool Steer(string threadId, string text, out string? error);
+
+    bool Steer(string threadId, string text, out string? error, string? inputId) =>
+        Steer(threadId, text, out error);
 
     bool Interrupt(string threadId, out string? error);
 

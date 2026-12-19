@@ -109,10 +109,13 @@ internal sealed class OkResult
 {
     public bool Ok { get; set; }
     public string? Error { get; set; }
+    public string Code { get; set; } = "";
+    public bool Retryable { get; set; }
 
     public static OkResult Success() => new() { Ok = true };
 
-    public static OkResult Fail(string? error) => new() { Ok = false, Error = error };
+    public static OkResult Fail(string? error, string code = "request_rejected", bool retryable = false) =>
+        new() { Ok = false, Error = error, Code = code, Retryable = retryable };
 }
 
 internal static class AhpSnapshot

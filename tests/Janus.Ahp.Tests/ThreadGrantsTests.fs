@@ -22,6 +22,7 @@ let private thread turns forgotten : Thread =
       UpdatedAtUtc = None
       Turns = turns
       QueuedText = []
+      Inputs = []
       McpBindings = []
       ForgottenKinds = forgotten }
 

@@ -86,7 +86,7 @@ public sealed partial class WorkspaceTools
         if (!allowed)
         {
             _toolOutcome = ToolOutcome.Declined;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
             var message = denial ?? "User declined the MCP tool.";
             return (message, McpToolResult.Text(message, isError: true));
@@ -102,7 +102,7 @@ public sealed partial class WorkspaceTools
             var projected = result is null ? null : projection.Result(result);
             var failed = result?.IsError == true;
             if (failed) _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text,
                 failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, projection.Output(output)));
             return (output, projected);
@@ -110,7 +110,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
             var message = projection.ErrorForModel(ex.Message);
             return (McpFunction.Error(message), McpToolResult.Text(message, isError: true));
@@ -199,8 +199,8 @@ public sealed partial class WorkspaceTools
     {
         _toolOutcome = ToolOutcome.Failed;
         if (Checks.Invalidate())
-            await _emit(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":conflict",
-                CheckResult.Server, "WriteConflict", "", CommandExecutionStatus.Failed, "无法确认文件版本，原有检查待复测。"));
+            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":conflict",
+                CheckResult.Server, "WriteConflict", "", CommandExecutionStatus.Failed, "无法确认文件版本，原有检查待复测。"), settles: false);
         return failure;
     }
 
@@ -291,9 +291,9 @@ public sealed partial class WorkspaceTools
         if (check is null) return;
         Checks.Record(check);
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 };
-        await _emit(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
+        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
-            failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, check.Summary + detail));
+            failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, check.Summary + detail), settles: false);
         if (failed && _toolOutcome != ToolOutcome.Declined) _toolOutcome = ToolOutcome.Failed;
     }
 

@@ -170,7 +170,7 @@ public sealed partial class WorkspaceTools
     private async Task<string> ArtifactResult(string tool, string relative, string summary, bool failed)
     {
         if (failed) _toolOutcome = ToolOutcome.Failed;
-        await _emit(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":artifact",
+        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":artifact",
             ToolResultBudget.Server, tool, relative, failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, summary));
         return failed ? "Error calling " + tool + ": " + summary : summary;
     }

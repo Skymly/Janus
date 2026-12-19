@@ -49,6 +49,7 @@ internal static class SessionBuilder
             FSharpOption<long>.None,
             ListModule.OfSeq([turn]),
             queued,
+            ListModule.Empty<ThreadInput>(),
             ListModule.Empty<ThreadMcpBinding>(),
             ListModule.Empty<string>());
         return new Session(

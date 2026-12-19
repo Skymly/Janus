@@ -26,7 +26,9 @@ public enum CommandExecutionStatus
     Running,
     Completed,
     Failed,
-    Declined
+    Declined,
+    Aborted,
+    Unknown
 }
 
 public enum FileChangeStatus
@@ -114,6 +116,14 @@ public sealed record ToolCallEvent(
     string Arguments,
     CommandExecutionStatus Status,
     string Output) : RuntimeEvent(ThreadId, TurnId);
+
+public sealed record ToolClaimedEvent(
+    string ThreadId,
+    string TurnId,
+    string ItemId,
+    string Server,
+    string Name,
+    string Arguments) : RuntimeEvent(ThreadId, TurnId);
 
 public sealed record CustomizationEvent(string ThreadId, string TurnId, string ItemId, string Operation, string Metadata,
     CommandExecutionStatus Status, string Summary) : RuntimeEvent(ThreadId, TurnId);

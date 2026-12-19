@@ -47,8 +47,14 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
     public bool QueueTurn(string threadId, string text, out string? error) =>
         _host.QueueTurn(threadId, text, out error);
 
+    public bool QueueTurn(string threadId, string text, out string? error, string? inputId) =>
+        _host.QueueTurn(threadId, text, out error, inputId);
+
     public bool Steer(string threadId, string text, out string? error) =>
         _host.Steer(threadId, text, out error);
+
+    public bool Steer(string threadId, string text, out string? error, string? inputId) =>
+        _host.Steer(threadId, text, out error, inputId);
 
     public bool Interrupt(string threadId, out string? error) =>
         _host.Interrupt(threadId, out error);

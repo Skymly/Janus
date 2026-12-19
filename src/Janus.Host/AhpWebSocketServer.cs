@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
 
@@ -62,7 +63,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         var payload = AhpJson.Notification("action", notice);
         foreach (var connection in connections)
         {
-            _ = SendNoticeAsync(connection, payload);
+            connection.TryQueueAction(payload, notice.Seq);
         }
     }
 
@@ -216,7 +217,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         {
             lock (_sync)
             {
-                connection.Subscribed = true;
+                connection.MarkSubscribed();
                 return new SubscribeResult { Seq = _seq, Snapshot = AhpSnapshot.Write(_snapshot) };
             }
         }
@@ -370,8 +371,21 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     internal sealed class Connection : IAsyncDisposable
     {
         internal const int MaxMessageBytes = 4 * 1024 * 1024;
+        private const int MaxOutboundMessages = 256;
         private readonly TcpClient _tcp;
-        private readonly SemaphoreSlim _send = new(1, 1);
+        private readonly Channel<Outbound> _outbound = Channel.CreateBounded<Outbound>(
+            new BoundedChannelOptions(MaxOutboundMessages)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = false
+            });
+        private readonly CancellationTokenSource _sendCts = new();
+        private readonly object _outboundSync = new();
+        private readonly Task _sendLoop;
+        private bool _resyncRequired;
+
+        private sealed record Outbound(string Payload, TaskCompletionSource<bool>? Completion);
 
         public Connection(TcpClient tcp, WebSocket webSocket)
         {
@@ -384,6 +398,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 if (Authenticated)
                     _ = SendNoticeAsync(this, AhpJson.Notification(AhpMethods.PromptReceipt, new { request, turnId }));
             });
+            _sendLoop = SendLoopAsync(_sendCts.Token);
         }
 
         public PromptSource Source { get; }
@@ -393,6 +408,15 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
         public bool Subscribed { get; set; }
 
+        internal void MarkSubscribed()
+        {
+            lock (_outboundSync)
+            {
+                _resyncRequired = false;
+                Subscribed = true;
+            }
+        }
+
         public async Task SendAsync(string payload, CancellationToken cancellationToken)
         {
             if (WebSocket.State != WebSocketState.Open)
@@ -400,22 +424,53 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 return;
             }
 
-            var bytes = Encoding.UTF8.GetBytes(payload);
-            await _send.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_outboundSync)
             {
-                if (WebSocket.State == WebSocketState.Open)
+                if (!_outbound.Writer.TryWrite(new Outbound(payload, completion)))
                 {
-                    await WebSocket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken)
-                        .ConfigureAwait(false);
+                    throw new IOException("AHP connection outbound queue is full.");
                 }
             }
-            catch (WebSocketException)
+            using var registration = cancellationToken.Register(() => completion.TrySetCanceled(cancellationToken));
+            await completion.Task.ConfigureAwait(false);
+        }
+
+        internal bool TryQueueAction(string payload, long seq)
+        {
+            lock (_outboundSync)
+            try
             {
+                if (!Authenticated || !Subscribed || _resyncRequired)
+                {
+                    return true;
+                }
+                if (_outbound.Writer.TryWrite(new Outbound(payload, null)))
+                {
+                    return true;
+                }
+
+                _resyncRequired = true;
+                Subscribed = false;
+                while (_outbound.Reader.TryRead(out var dropped))
+                {
+                    dropped.Completion?.TrySetException(new IOException("AHP action queue overflowed."));
+                }
+
+                var notice = AhpJson.Notification(
+                    AhpMethods.ResyncRequired,
+                    new
+                    {
+                        seq,
+                        reason = "backpressure",
+                        code = "AHP_ACTION_QUEUE_OVERFLOW",
+                        retryable = true
+                    });
+                return _outbound.Writer.TryWrite(new Outbound(notice, null));
             }
-            finally
+            catch
             {
-                _send.Release();
+                return false;
             }
         }
 
@@ -446,6 +501,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         public async ValueTask DisposeAsync()
         {
             Source.Dispose();
+            _outbound.Writer.TryComplete();
+            _sendCts.Cancel();
             try
             {
                 if (WebSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
@@ -459,8 +516,47 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
 
             WebSocket.Dispose();
-            _send.Dispose();
+            try { await _sendLoop.ConfigureAwait(false); }
+            catch { }
+            _sendCts.Dispose();
             _tcp.Dispose();
+        }
+
+        private async Task SendLoopAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await foreach (var outbound in _outbound.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    try
+                    {
+                        if (WebSocket.State != WebSocketState.Open)
+                        {
+                            throw new IOException("AHP WebSocket is closed.");
+                        }
+
+                        var bytes = Encoding.UTF8.GetBytes(outbound.Payload);
+                        await WebSocket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken)
+                            .ConfigureAwait(false);
+                        outbound.Completion?.TrySetResult(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        outbound.Completion?.TrySetException(ex);
+                        throw;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+                while (_outbound.Reader.TryRead(out var pending))
+                {
+                    pending.Completion?.TrySetException(new IOException("AHP send loop stopped."));
+                }
+            }
         }
     }
 }

@@ -22,7 +22,8 @@ public static class ModelContext
         var messages = prefix;
         if ((request.ForceCompact || mappedChars > compact.Chars) && summary is not null)
         {
-            summary = Clip(summary, 16_000);
+            var displaySummary = Clip(summary, 16_000);
+            var contextSummary = WithRetention(displaySummary, request.ContextRetention);
             var history = request.Prior;
             var through = history.Count == 0 ? request.TurnId : ThroughTurnId(history[^1]);
             if (string.IsNullOrEmpty(through))
@@ -34,11 +35,11 @@ public static class ModelContext
                 request.ThreadId,
                 request.TurnId,
                 request.TurnId + ":compaction",
-                summary,
+                displaySummary,
                 through);
             messages =
             [
-                new ChatMessage(ChatRole.Assistant, summary)
+                new ChatMessage(ChatRole.Assistant, contextSummary)
             ];
         }
 
@@ -62,8 +63,14 @@ public static class ModelContext
     {
         var body = string.Join("\n", PrefixMessages(request).Select(message =>
             (message.Role == ChatRole.Assistant ? "Assistant: " : "User: ") + (message.Text ?? "")));
-        return [new ChatMessage(ChatRole.User, SummarizeMarker + "\n" + body)];
+        var retention = request.ContextRetention.IsEmpty
+            ? ""
+            : "\n\n" + request.ContextRetention.Render();
+        return [new ChatMessage(ChatRole.User, SummarizeMarker + "\n" + body + retention)];
     }
+
+    internal static string WithRetention(string summary, TurnContextRetention retention) =>
+        retention.IsEmpty ? summary : summary.TrimEnd() + "\n\n" + retention.Render();
 
     public static List<ChatMessage> PrefixMessages(TurnRequest request) => PrefixMessages(request, null, out _);
 

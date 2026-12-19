@@ -10,6 +10,7 @@ internal static class AhpMethods
 {
     public const string Initialize = "initialize";
     public const string Subscribe = "session/subscribe";
+    public const string ResyncRequired = "session/resync-required";
     public const string ThreadCreate = "thread/create";
     public const string WorkspaceReview = "thread/workspace-review";
     public const string TurnRecover = "turn/recover";
@@ -156,7 +157,8 @@ internal static class AhpMethods
                 ? OkResult.Success()
                 : OkResult.Fail(startError),
             TurnPrompt when host is IAhpPromptClient prompts => SubmitPrompt(prompts, @params, source),
-            TurnQueue => host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError)
+            TurnQueue => host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError,
+                    ReadOptionalString(@params, "inputId"))
                 ? OkResult.Success()
                 : OkResult.Fail(queueError),
             TurnQueueClear => host.ClearQueue(ReadString(@params, "threadId"), out var clearQueueError)
@@ -165,7 +167,8 @@ internal static class AhpMethods
             TurnQueueDrop => host.DropQueue(ReadString(@params, "threadId"), out var dropQueueError)
                 ? OkResult.Success()
                 : OkResult.Fail(dropQueueError),
-            TurnSteer => host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError)
+            TurnSteer => host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError,
+                    ReadOptionalString(@params, "inputId"))
                 ? OkResult.Success()
                 : OkResult.Fail(steerError),
             TurnInterrupt => host.Interrupt(ReadString(@params, "threadId"), out var interruptError)
@@ -527,6 +530,16 @@ internal static class AhpMethods
 
     private static string ReadString(JsonNode? @params, string name) =>
         @params?[name]?.GetValue<string>() ?? "";
+
+    private static string? ReadOptionalString(JsonNode? @params, string name)
+    {
+        if (@params?[name] is not JsonValue value || !value.TryGetValue<string>(out var text))
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+    }
 
     private static bool TryReadBoolean(JsonNode? @params, string name, out bool value)
     {

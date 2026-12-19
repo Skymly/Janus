@@ -25,6 +25,7 @@ public sealed record TurnRequest(
 {
     public StaticRulesSnapshot Rules { get; init; } = StaticRulesSnapshot.Empty;
     public CustomizationSnapshot Customizations { get; init; } = CustomizationSnapshot.Empty;
+    public TurnContextRetention ContextRetention { get; init; } = TurnContextRetention.Empty;
     public bool HostManagesMcp { get; init; }
     public Func<IChatClient>? CreateCompactionClient { get; init; }
     public Func<IChatClient>? CreateApprovalClient { get; init; }

@@ -1,6 +1,7 @@
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
+using AhpAction = Janus.Ahp.Action;
 
 namespace Janus.Host.Tests;
 
@@ -204,5 +205,34 @@ public class HostQueueTests
         Assert.Contains("queue-one", turns[1].Items.OfType<Item.UserMessage>().First().text);
         Assert.Contains("queue-two", turns[2].Items.OfType<Item.UserMessage>().First().text);
         pair.AssertSame(threadId, thread => thread.Turns.Length);
+    }
+
+    [Fact]
+    public async Task RestartResumesDurableQueueAfterAbortingLeftoverTurn()
+    {
+        var data = Path.Combine(Path.GetTempPath(), "janus-host-queue-resume-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(data);
+        var rollout = Path.Combine(data, "rollout.jsonl");
+        using (var store = new RolloutStore(rollout))
+        {
+            store.Append(AhpAction.NewThreadCreated("t1", "Demo", data, "ask"));
+            store.Append(AhpAction.NewTurnStarted("t1", "turn-1", "first"));
+            store.Append(AhpAction.NewThreadInputSubmitted(
+                "t1",
+                "queue-1",
+                ThreadInputKind.Queue,
+                "resume this prompt",
+                Microsoft.FSharp.Core.FSharpOption<string>.None));
+        }
+
+        await using var host = new JanusHost(data, new ScriptedTurnEngine());
+        await HostTurns.WaitFor(() =>
+            host.FindThread("t1")!.Turns.Length == 2
+            && host.FindThread("t1")!.Inputs[0].Status == ThreadInputStatus.Delivered);
+
+        var thread = host.FindThread("t1")!;
+        Assert.True(thread.Turns[0].Status.IsAborted);
+        Assert.Contains("resume this prompt", thread.Turns[1].Items.OfType<Item.UserMessage>().First().text);
+        Assert.Null(thread.QueuedTextOrNull);
     }
 }

@@ -48,7 +48,9 @@ public class ScopedMcpStdioTests
                 Assert.True(host.TryStartTurn(thread, "Call the scoped tools", out error), error);
                 await WaitFor(() => host.FindActiveTurn(thread)?.Items.OfType<Item.Approval>().Any(a => a.status.IsPending) == true);
                 Assert.True(McpHangCommand.IsAlive(Volatile.Read(ref processId)));
-                Assert.Empty(host.FindActiveTurn(thread)!.Items.OfType<Item.ToolCall>());
+                var claimed = Assert.Single(host.FindActiveTurn(thread)!.Items.OfType<Item.ToolCall>());
+                Assert.Equal("mcp_fixture_shape", claimed.name);
+                Assert.True(claimed.status.IsRunning);
                 var approval = host.FindActiveTurn(thread)!.Items.OfType<Item.Approval>().Single(a => a.status.IsPending);
                 Assert.True(host.ResolveApproval(thread, approval.approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession));
                 await WaitFor(() => !host.IsTurnActive(thread));
