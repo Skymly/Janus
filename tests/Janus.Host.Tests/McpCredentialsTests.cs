@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
+using Janus.Tests.Shared;
 
 namespace Janus.Host.Tests;
 
@@ -294,7 +295,7 @@ public class McpCredentialsTests
     }
 }
 
-internal sealed class McpPhase1Files : IDisposable
+internal sealed class McpPhase1Files : IDisposable, IAsyncDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "janus-mcp-phase1-" + Guid.NewGuid().ToString("N"));
     internal string Data => Path.Combine(_root, "data");
@@ -332,6 +333,7 @@ internal sealed class McpPhase1Files : IDisposable
         while (!condition()) await Task.Delay(10, timeout.Token);
     }
     public void Dispose() => Directory.Delete(_root, true);
+    public ValueTask DisposeAsync() => new(McpTestDirectory.DeleteAsync(_root));
 }
 
 internal sealed class McpHeldEngine : ITurnEngine

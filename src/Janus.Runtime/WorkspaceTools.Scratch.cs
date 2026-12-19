@@ -60,7 +60,7 @@ public sealed partial class WorkspaceTools
 
     private async Task TraceScratch(string tool, string name, int bytes)
     {
-        await _emit(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":scratch",
+        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":scratch",
             "janus.temp", tool, name, CommandExecutionStatus.Completed, $"本轮临时材料 · {bytes} B"));
     }
 

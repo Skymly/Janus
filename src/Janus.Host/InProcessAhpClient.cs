@@ -5,7 +5,7 @@ using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
-public sealed class InProcessAhpClient : IAhpClient, IDisposable
+public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
 {
     private readonly JanusHost _host;
     private Session _snapshot = SessionModule.empty;
@@ -31,6 +31,14 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool TryStartTurn(string threadId, string text, out string? error) =>
         _host.TryStartTurn(threadId, text, out error);
 
+    public bool SupportsImagePrompts => _host.SupportsImagePrompts;
+
+    public bool TrySubmitPrompt(string threadId, string text, Janus.Runtime.ImagePrompt? images, Guid request, PromptSource source, out string? error) =>
+        _host.TrySubmitPrompt(threadId, text, images, request, source, out error);
+
+    public bool ResolvePromptApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, PromptSource source) =>
+        _host.ResolvePromptApproval(threadId, approvalId, decision, source);
+
     public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false) => _host.ReviewWorkspace(threadId, existingOnly);
 
     public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error) =>
@@ -39,8 +47,14 @@ public sealed class InProcessAhpClient : IAhpClient, IDisposable
     public bool QueueTurn(string threadId, string text, out string? error) =>
         _host.QueueTurn(threadId, text, out error);
 
+    public bool QueueTurn(string threadId, string text, out string? error, string? inputId) =>
+        _host.QueueTurn(threadId, text, out error, inputId);
+
     public bool Steer(string threadId, string text, out string? error) =>
         _host.Steer(threadId, text, out error);
+
+    public bool Steer(string threadId, string text, out string? error, string? inputId) =>
+        _host.Steer(threadId, text, out error, inputId);
 
     public bool Interrupt(string threadId, out string? error) =>
         _host.Interrupt(threadId, out error);

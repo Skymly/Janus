@@ -6,6 +6,8 @@ public sealed class CompositeTurnEngine : ITurnEngine, IAsyncDisposable
     private readonly ITurnEngine? _external;
     private int _disposed;
 
+    public bool SupportsImageInput(ModelSettings model, string wireModel) => _fallback.SupportsImageInput(model, wireModel);
+
     public CompositeTurnEngine(ITurnEngine fallback, ITurnEngine? external = null)
     {
         _fallback = fallback;

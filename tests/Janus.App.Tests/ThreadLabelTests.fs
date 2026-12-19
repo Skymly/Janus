@@ -25,6 +25,7 @@ let threadLabelMarksMode () =
           UpdatedAtUtc = None
           Turns = []
           QueuedText = []
+          Inputs = []
           McpBindings = []
           ForgottenKinds = [] }
     let cowork = { coding with Id = "w"; Mode = "cowork" }
@@ -56,6 +57,7 @@ let threadLabelMarksQueuedThread () =
           UpdatedAtUtc = None
           Turns = []
           QueuedText = [ "next" ]
+          Inputs = []
           McpBindings = []
           ForgottenKinds = [] }
     let session = { Session.empty with Threads = [ queued ] }
@@ -83,6 +85,7 @@ let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
           UpdatedAtUtc = None
           Turns = []
           QueuedText = []
+          Inputs = []
           McpBindings = []
           ForgottenKinds = [] }
     let session = { Session.empty with Threads = [ orphan ] }

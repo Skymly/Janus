@@ -36,6 +36,7 @@ let private thread title mode =
       UpdatedAtUtc = None
       Turns = []
       QueuedText = []
+      Inputs = []
       McpBindings = []
       ForgottenKinds = [] }
 

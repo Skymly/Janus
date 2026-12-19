@@ -60,7 +60,7 @@ public sealed partial class WorkspaceTools
             await LinkSubagentsToTaskBoardAsync([status]).ConfigureAwait(false);
             var summary = $"Spawned {status.Role} ({status.SubagentId}, {status.State})"
                 + (string.IsNullOrWhiteSpace(status.TaskId) ? "" : $" for task {status.TaskId}");
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "SpawnSubagent", argsJson,
                 CommandExecutionStatus.Completed, summary)).ConfigureAwait(false);
             return JsonSerializer.Serialize(status, SubagentJson);
@@ -68,7 +68,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "SpawnSubagent", argsJson,
                 CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
             return "Error spawning subagent: " + ex.Message;
@@ -141,7 +141,7 @@ public sealed partial class WorkspaceTools
                 ? $"Fan-out {spawned.Count} subagents -> {batch.Counts.Completed}/{batch.Counts.Total} completed"
                 : $"Fan-out {spawned.Count} subagents ({runningCount} running, {queuedCount} queued, maxConcurrency={_request.Subagents.MaxConcurrency})";
             var anyFailed = batch is not null && (batch.Counts.Failed > 0 || batch.Counts.Aborted > 0);
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "SpawnSubagents", argsJson,
                 anyFailed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, summary)).ConfigureAwait(false);
 
@@ -158,7 +158,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "SpawnSubagents", argsJson,
                 CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
             return "Error spawning subagents: " + ex.Message;
@@ -191,7 +191,7 @@ public sealed partial class WorkspaceTools
                   + (batch.TimedOut ? " (timed out)" : string.Empty)
                   + " · " + detail;
             var anyFailed = batch.Counts.Failed > 0 || batch.Counts.Aborted > 0;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "WaitSubagents", argsJson,
                 anyFailed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, summary)).ConfigureAwait(false);
             return JsonSerializer.Serialize(batch, SubagentJson);
@@ -199,7 +199,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "WaitSubagents", argsJson,
                 CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
             return "Error waiting for subagents: " + ex.Message;
@@ -240,7 +240,7 @@ public sealed partial class WorkspaceTools
         try
         {
             var status = await _request.Subagents.SteerAsync(subagentId.Trim(), message, _cancellationToken).ConfigureAwait(false);
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "MessageSubagent", argsJson,
                 CommandExecutionStatus.Completed, $"Steered {status.Role} ({status.SubagentId})")).ConfigureAwait(false);
             return JsonSerializer.Serialize(status, SubagentJson);
@@ -248,7 +248,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "MessageSubagent", argsJson,
                 CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
             return "Error messaging subagent: " + ex.Message;
@@ -275,7 +275,7 @@ public sealed partial class WorkspaceTools
         try
         {
             await _request.Subagents.CancelAsync(subagentId.Trim(), _cancellationToken).ConfigureAwait(false);
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "CancelSubagent", argsJson,
                 CommandExecutionStatus.Completed, $"Cancelled {subagentId.Trim()}")).ConfigureAwait(false);
             return JsonSerializer.Serialize(new { subagentId = subagentId.Trim(), status = "cancelled" }, SubagentJson);
@@ -283,7 +283,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, "subagent", "CancelSubagent", argsJson,
                 CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
             return "Error cancelling subagent: " + ex.Message;

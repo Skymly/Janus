@@ -32,7 +32,8 @@ internal static class LoopCompaction
         List<ChatMessage> SystemPrefix,
         List<ChatMessage> KeptSuffix,
         IReadOnlyList<ChatMessage> RemovedDialogue,
-        int RemovedCount);
+        int RemovedCount,
+        TurnContextRetention Retention);
 
     internal static long EstimateMessages(IEnumerable<ChatMessage> messages) =>
         messages.Sum(EstimateMessage);
@@ -49,7 +50,8 @@ internal static class LoopCompaction
         List<ChatMessage> messages,
         ChatMessage turnPrompt,
         int keepRecentToolBatches = 2,
-        HashSet<ChatMessage>? dialogue = null)
+        HashSet<ChatMessage>? dialogue = null,
+        TurnContextRetention? retention = null)
     {
         var blocks = GroupAtomicBlocks(messages);
         if (blocks.Count <= 2)
@@ -60,15 +62,15 @@ internal static class LoopCompaction
         var toolBatchIndices = new List<int>();
         for (var b = 0; b < blocks.Count; b++)
         {
-            if (blocks[b].IsToolBatch)
+            if (blocks[b].IsCompleteToolBatch)
             {
                 toolBatchIndices.Add(b);
             }
         }
 
-        var protectedStartBlock = toolBatchIndices.Count > keepRecentToolBatches
-            ? toolBatchIndices[^keepRecentToolBatches]
-            : blocks.Count;
+        var protectedStartBlock = toolBatchIndices.Count == 0
+            ? blocks.Count
+            : toolBatchIndices[Math.Max(0, toolBatchIndices.Count - Math.Max(1, keepRecentToolBatches))];
 
         var systemPrefix = new List<ChatMessage>();
         var keptSuffix = new List<ChatMessage>();
@@ -118,6 +120,11 @@ internal static class LoopCompaction
         prompt.AppendLine("1. Completed work and verified facts");
         prompt.AppendLine("2. Key file paths, symbols, and edits already made");
         prompt.AppendLine("3. Open errors, constraints, and immediate next steps");
+        if (retention is { IsEmpty: false })
+        {
+            prompt.AppendLine("4. Durable state that must be copied verbatim into the handoff");
+            prompt.AppendLine(retention.Render());
+        }
         prompt.AppendLine();
         prompt.Append(transcript);
 
@@ -126,19 +133,25 @@ internal static class LoopCompaction
             systemPrefix,
             keptSuffix,
             removedDialogue,
-            removed.Count);
+            removed.Count,
+            retention ?? TurnContextRetention.Empty);
     }
 
     internal static List<ChatMessage> ApplyHandoffSummary(HandoffPlan plan, string summary)
     {
         var result = new List<ChatMessage>(plan.SystemPrefix.Count + 1 + plan.KeptSuffix.Count);
         result.AddRange(plan.SystemPrefix);
-        result.Add(new ChatMessage(ChatRole.Assistant, "[In-Loop Handoff Summary]\n" + summary.Trim()));
+        var text = "[In-Loop Handoff Summary]\n" + summary.Trim();
+        if (!plan.Retention.IsEmpty)
+        {
+            text += "\n\n" + plan.Retention.Render();
+        }
+        result.Add(new ChatMessage(ChatRole.Assistant, text));
         result.AddRange(plan.KeptSuffix);
         return result;
     }
 
-    private readonly record struct AtomicBlock(int Start, int End, bool IsToolBatch);
+    private readonly record struct AtomicBlock(int Start, int End, bool IsCompleteToolBatch);
 
     private static List<AtomicBlock> GroupAtomicBlocks(List<ChatMessage> messages)
     {
@@ -147,8 +160,8 @@ internal static class LoopCompaction
         {
             var head = messages[i];
             end = i + 1;
-            var isToolBatch = head.Role == ChatRole.Assistant && head.Contents.Any(c => c is FunctionCallContent);
-            if (isToolBatch)
+            var hasToolCalls = head.Role == ChatRole.Assistant && head.Contents.Any(c => c is FunctionCallContent);
+            if (hasToolCalls)
             {
                 while (end < messages.Count && messages[end].Role == ChatRole.Tool)
                 {
@@ -156,10 +169,37 @@ internal static class LoopCompaction
                 }
             }
 
-            blocks.Add(new AtomicBlock(i, end, isToolBatch));
+            blocks.Add(new AtomicBlock(i, end, hasToolCalls && IsCompleteToolBatch(messages, i, end)));
         }
 
         return blocks;
+    }
+
+    private static bool IsCompleteToolBatch(List<ChatMessage> messages, int start, int end)
+    {
+        var calls = messages[start].Contents
+            .OfType<FunctionCallContent>()
+            .Select(call => call.CallId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.Ordinal);
+        if (calls.Count == 0)
+        {
+            return false;
+        }
+
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = start + 1; i < end; i++)
+        {
+            foreach (var result in messages[i].Contents.OfType<FunctionResultContent>())
+            {
+                if (!string.IsNullOrWhiteSpace(result.CallId))
+                {
+                    results.Add(result.CallId);
+                }
+            }
+        }
+
+        return calls.SetEquals(results);
     }
 
     private static string FormatTranscriptForHandoff(List<ChatMessage> removed)
@@ -201,7 +241,12 @@ internal static class LoopCompaction
     private static string TrimLine(string text, int max) =>
         text.Length <= max ? text : text[..max] + "...";
 
-    internal static TrimPlan? PlanTrim(List<ChatMessage> messages, ChatMessage turnPrompt, long budget, HashSet<ChatMessage>? dialogue = null)
+    internal static TrimPlan? PlanTrim(
+        List<ChatMessage> messages,
+        ChatMessage turnPrompt,
+        long budget,
+        HashSet<ChatMessage>? dialogue = null,
+        TurnContextRetention? retention = null)
     {
         var costs = messages.Select(EstimateMessage).ToArray();
         var total = costs.Sum();
@@ -238,6 +283,7 @@ internal static class LoopCompaction
                     end++;
                 }
             }
+            var completeToolBatch = toolBatch && IsCompleteToolBatch(messages, i, end);
 
             // Protect system and current Turn user/Steer inputs; keep calls with results for the tool protocol.
             if (total > budget && head.Role != ChatRole.System && !(activeTurn && head.Role == ChatRole.User))
@@ -249,7 +295,7 @@ internal static class LoopCompaction
                 }
 
                 removed += end - i;
-                if (toolBatch && activeTurn && i == lastBatch)
+                if (completeToolBatch && activeTurn && i == lastBatch)
                 {
                     var note = new ChatMessage(ChatRole.Assistant, $"[Compacted a batch of {end - i - 1} tool results.]");
                     var noteCost = EstimateMessage(note);
@@ -272,6 +318,13 @@ internal static class LoopCompaction
         if (removed == 0)
         {
             return null;
+        }
+
+        if (retention is { IsEmpty: false })
+        {
+            var state = new ChatMessage(ChatRole.System, retention.Render());
+            var firstNonSystem = kept.FindIndex(message => message.Role != ChatRole.System);
+            kept.Insert(firstNonSystem < 0 ? kept.Count : firstNonSystem, state);
         }
 
         return new(kept, removedDialogue, $"Compacted {removed} earlier messages in this Turn's model context.");

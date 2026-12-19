@@ -42,6 +42,7 @@ let private makeThread id title workspace turns =
       UpdatedAtUtc = None
       Turns = turns
       QueuedText = []
+      Inputs = []
       McpBindings = []
       ForgottenKinds = [] }
 

@@ -7,7 +7,7 @@ namespace Janus.Host.Tests;
 public class WorkspaceReviewTests
 {
     [Fact]
-    public async Task NetReviewComparesActualFilesAcrossTurnsAndNeverClaimsAttribution()
+    public async Task NetReviewComparesActualFilesAcrossTurnsAndMarksUnattributedChanges()
     {
         using var fixture = new KnowledgeFixture();
         string PathOf(string path) => Path.Combine(fixture.Workspace, path);
@@ -58,7 +58,9 @@ public class WorkspaceReviewTests
             Assert.Equal("my original change", File.ReadAllText(PathOf("mine.txt")));
         }
         await using var reopened = new JanusHost(fixture.Data, new FailingTurnEngine());
-        Assert.False(reopened.ReviewWorkspace(id).BaselineKnown);
-        Assert.Empty(reopened.ReviewWorkspace(id).Changes);
+        var recovered = reopened.ReviewWorkspace(id);
+        Assert.True(recovered.BaselineKnown);
+        Assert.True(recovered.SnapshotRecovered);
+        Assert.Contains(recovered.Changes, change => change.Attribution == "unattributed");
     }
 }

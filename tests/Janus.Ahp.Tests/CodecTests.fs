@@ -123,6 +123,7 @@ let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
                      UpdatedAtUtc = System.Nullable()
                      QueuedText = ""
                      QueuedTexts = [||]
+                     Inputs = [||]
                      McpName = ""
                      McpCommand = ""
                      McpArgs = ""

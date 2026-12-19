@@ -94,6 +94,7 @@ let private makeThread id title workspace mode turns pinned =
       UpdatedAtUtc = None
       Turns = turns
       QueuedText = []
+      Inputs = []
       McpBindings = []
       ForgottenKinds = [] }
 

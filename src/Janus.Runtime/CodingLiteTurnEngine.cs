@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.AI;
 
@@ -31,6 +32,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
     internal Func<ProcessStartInfo, Process?> StartProcess { get; init; } = Process.Start;
     private readonly IChatClient _client;
+    private readonly OpenAIStreamingClient? _openAI;
     private readonly IMode _mode;
     private readonly IReadOnlyList<IMcpClient> _mcp;
     private readonly CompactSettings _compact;
@@ -46,7 +48,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
     public CodingLiteTurnEngine(IChatClient client, IMode? mode, IReadOnlyList<IMcpClient> mcp, CompactSettings? compact = null, HarnessRuntimeSettings? harness = null, WorkspaceToolLimits? tools = null)
     {
         _mode = mode ?? new CodingLiteMode();
-        _client = client;
+        _client = OpenAIStreamingClient.Guard(client);
+        _openAI = _client as OpenAIStreamingClient ?? _client.GetService(typeof(OpenAIStreamingClient)) as OpenAIStreamingClient;
         _mcp = mcp;
         _compact = compact ?? CompactSettings.FromEnvironment();
         _harness = harness ?? HarnessRuntimeSettings.FromEnvironment();
@@ -54,6 +57,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
     }
 
     internal string? BoundRoute { private get; init; }
+    public bool SupportsImageInput(ModelSettings model, string wireModel) =>
+        _openAI == null || _openAI.Matches(model, wireModel);
 
     public async IAsyncEnumerable<RuntimeEvent> RunAsync(
         TurnRequest request,
@@ -74,7 +79,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         var ctx = new WorkspaceTools(
             request,
             approvals,
-            ev => channel.Writer.WriteAsync(ev, ev is CustomizationEvent or HookRunEvent or CommandExecutionEvent ? CancellationToken.None : deadline.Token).AsTask(),
+            // Preserve committed edits and invalidated checks across a racing cancellation.
+            ev => channel.Writer.WriteAsync(ev, ev is CustomizationEvent or HookRunEvent or CommandExecutionEvent
+                or ToolCallEvent { Server: CheckResult.Server, Name: "WriteConflict" }
+                or FileChangeEvent { Status: FileChangeStatus.Applied } ? CancellationToken.None : deadline.Token).AsTask(),
             deadline.Token,
             mcp,
             _tools,
@@ -104,6 +112,24 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var capabilities = request.ModelCapabilities
+                ?? (request.Model is not null ? ModelCapabilityRegistry.Resolve(request.Model.ProviderId, request.Model.Model) : null);
+            var effectiveOptions = capabilities is not null
+                ? ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, capabilities)
+                : null;
+            ctx.ImageModelId = effectiveOptions?.FastModelId;
+            ctx.ImageInput = ctx.ImageModelId is { Length: > 0 } variant && variant != request.Model?.Model
+                ? request.ImageInputVariant == variant
+                : capabilities?.ImageInput == true;
+            if (request.Model is { } model && !SupportsImageInput(model, ctx.ImageModelId ?? model.Model))
+                ctx.ImageInput = false;
+            if (request.ImagePrompt is { } prompt && !await ctx.ApprovePromptAsync(prompt).ConfigureAwait(false))
+            {
+                await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                    "图片传输未获同意或当前模型不支持图片，本次输入未发送。"), cancellationToken);
+                return;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             if (!await ctx.RunLifecycleHookAsync(HookStage.BeforeTurnStart).ConfigureAwait(false))
             {
@@ -190,21 +216,36 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
             }
 
+            var retainedSteers = request.ContextRetention.Steers.ToList();
+            TurnContextRetention CurrentRetention()
+            {
+                var structured = string.Join(
+                    "\n",
+                    new[] { ctx.ActiveTaskBoardText, ctx.Checks.Summary }
+                        .Where(text => !string.IsNullOrWhiteSpace(text)));
+                return request.ContextRetention with
+                {
+                    UnresolvedSteers = retainedSteers.ToArray(),
+                    StructuredState = structured
+                };
+            }
+
             var priorDialogue = ctx.HasHook(HookStage.BeforeCompact) ? new List<ChatMessage>() : null;
-            var (messages, compaction) = ModelContext.Build(request, null, _compact, priorDialogue);
-            if (compaction is null && ModelContext.ShouldAttemptModelSummary(request, _compact))
+            var contextRequest = request with { ContextRetention = CurrentRetention() };
+            var (messages, compaction) = ModelContext.Build(contextRequest, null, _compact, priorDialogue);
+            if (compaction is null && ModelContext.ShouldAttemptModelSummary(contextRequest, _compact))
             {
                 try
                 {
                     using var dedicated = request.CreateCompactionClient?.Invoke();
                     var summarized = await (dedicated ?? _client).GetResponseAsync(
-                        ModelContext.SummarizeRequest(request),
+                        ModelContext.SummarizeRequest(contextRequest),
                         new ChatOptions { Tools = [] },
                         cancellationToken).ConfigureAwait(false);
                     var summary = summarized.Text;
                     if (!string.IsNullOrWhiteSpace(summary))
                     {
-                        (messages, compaction) = ModelContext.Build(request, summary, _compact, priorDialogue);
+                        (messages, compaction) = ModelContext.Build(contextRequest, summary, _compact, priorDialogue);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -224,11 +265,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             }
 
             var maxIterations = _harness.MaxIterations;
-            var capabilities = request.ModelCapabilities
-                ?? (request.Model is not null ? ModelCapabilityRegistry.Resolve(request.Model.ProviderId, request.Model.Model) : null);
-            var effectiveOptions = capabilities is not null
-                ? ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, capabilities)
-                : null;
             var chatOptions = new ChatOptions
             {
                 Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
@@ -248,10 +284,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 chatOptions.AdditionalProperties["service_tier"] = "priority";
             }
 
-            ctx.ImageModelId = effectiveOptions?.FastModelId;
-            ctx.ImageInput = ctx.ImageModelId is { Length: > 0 } variant && variant != request.Model?.Model
-                ? request.ImageInputVariant == variant
-                : capabilities?.ImageInput == true;
             var agentSegmentIndex = 0;
             var anyAgentEmitted = false;
             var reasoningSegmentIndex = 0;
@@ -275,6 +307,28 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             long lastContextTokens = 0;
             long peakGrowth = 0;
             int growthStep = 0;
+            long RecordUsage(UsageDetails? usage)
+            {
+                var stepInput = usage?.InputTokenCount ?? 0;
+                var growth = lastContextTokens == 0 ? 0 : stepInput - lastContextTokens;
+                if (growth > peakGrowth) (peakGrowth, growthStep) = (growth, iteration);
+                totalInputTokens += stepInput;
+                totalOutputTokens += usage?.OutputTokenCount ?? 0;
+                totalCachedInputTokens += ExtractCachedInputTokens(usage);
+                if (stepInput > 0) lastContextTokens = stepInput;
+                writer.TryWrite(new TurnUsageEvent(request.ThreadId, request.TurnId, totalInputTokens, totalOutputTokens,
+                    totalCachedInputTokens, lastContextTokens, stopwatch.ElapsedMilliseconds, iteration)
+                {
+                    Provider = TurnInstructions.Label(request.Model?.ProviderId, request.Model?.ApiKey) ?? "",
+                    Model = TurnInstructions.Label(effectiveOptions?.FastModelId ?? request.Model?.Model, request.Model?.ApiKey) ?? "",
+                    Thinking = TurnInstructions.Label(effectiveOptions?.ThinkingLevel, request.Model?.ApiKey) ?? "",
+                    Window = contextWindow ?? 0,
+                    GrowthStep = growthStep,
+                    Growth = peakGrowth
+                });
+                return growth;
+            }
+
             while (iteration < maxIterations)
             {
                 iteration++;
@@ -282,6 +336,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 foreach (var text in mailbox.Drain())
                 {
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        retainedSteers.Add(text);
+                    }
                     verificationPasses = 0;
                     if (request.Customizations.Access is not null && SkillCommand.TryRead(text, out var skill) && skill is not null)
                         await ctx.LoadSkillAsync(skill).ConfigureAwait(false);
@@ -305,12 +363,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
                 var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
                 var estimatedMessages = inputBudget > 0 ? LoopCompaction.EstimateMessages(messages) : 0;
+                var retention = CurrentRetention();
 
                 if (LoopCompaction.ShouldTriggerCompaction(estimatedMessages, fixedTokens, lastContextTokens, inputBudget))
                 {
                     var compactedViaHandoff = false;
                     if (request.CreateCompactionClient is not null
-                        && LoopCompaction.BuildHandoffPlan(messages, turnPrompt, keepRecentToolBatches: 2, dialogue) is { } handoff)
+                        && LoopCompaction.BuildHandoffPlan(messages, turnPrompt, keepRecentToolBatches: 2, dialogue, retention) is { } handoff)
                     {
                         try
                         {
@@ -347,7 +406,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
 
                     if (!compactedViaHandoff
-                        && LoopCompaction.PlanTrim(messages, turnPrompt, inputBudget - fixedTokens, dialogue) is { } trim)
+                        && LoopCompaction.PlanTrim(messages, turnPrompt, inputBudget - fixedTokens, dialogue, retention) is { } trim)
                     {
                         if (dialogue is not null)
                         {
@@ -373,12 +432,14 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 var updates = new List<ChatResponseUpdate>();
                 var streamAttempt = 0;
                 ChatResponse response;
+                int callCount;
                 while (true)
                 {
                     updates.Clear();
                     using var counter = new AttemptCounter();
                     var activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
-                    void Trace(string phase, string? reason = null, int? delay = null, UsageDetails? usage = null)
+                    UsageDetails? usage = null;
+                    void Trace(string phase, string? reason = null, int? delay = null)
                     {
                         var cached = ExtractCachedInputTokens(usage);
                         writer.TryWrite(new ModelAttemptEvent(request.ThreadId, request.TurnId, iteration, streamAttempt + 1,
@@ -392,6 +453,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         using var stream = new StreamText(writer, request.ThreadId, request.TurnId, agentItemId, reasoningItemId);
                         await foreach (var update in _client.GetStreamingResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false))
                         {
+                            foreach (var report in update.Contents.OfType<UsageContent>())
+                                ObserveUsage(usage ??= new UsageDetails(), report.Details);
                             cancellationToken.ThrowIfCancellationRequested();
                             activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
                             if (updates.Count == 0) Trace("Streaming");
@@ -414,8 +477,12 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             if (!ctx.Checks.Open && !ctx.HasUnseenViews) stream.Append(update.Text, thought: false);
                         }
 
+                        cancellationToken.ThrowIfCancellationRequested();
                         response = updates.ToChatResponse();
-                        Trace(streamAttempt == 0 ? "Completed" : "Recovered", usage: response.Usage);
+                        if (_openAI != null && usage != null) response.Usage = usage;
+                        usage = response.Usage ?? usage;
+                        callCount = ModelResponseGuard.CheckDispatch(response, functions);
+                        Trace(streamAttempt == 0 ? "Completed" : "Recovered");
                         anyAgentEmitted |= agentSeen;
                         break;
                     }
@@ -425,16 +492,43 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         if (agentSeen) writer.TryWrite(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, ""));
                         if (reasoningSeen) writer.TryWrite(new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, ""));
                         updates.Clear();
-                        var reason = ex is HttpIOException io ? io.HttpRequestError.ToString() : ex.GetType().Name;
+                        // A failed attempt can still have a billable usage frame.
+                        if (usage != null) RecordUsage(usage);
                         if (cancellationToken.IsCancellationRequested)
                         {
                             Trace("Cancelled");
                             cancellationToken.ThrowIfCancellationRequested();
                         }
+                        var reason = ex switch
+                        {
+                            HttpIOException io => io.HttpRequestError.ToString(),
+                            TimeoutException => "模型响应超时",
+                            _ => ex.GetType().Name
+                        };
                         if (!IsTransientStreamException(ex, cancellationToken))
                         {
                             Trace("Failed", reason);
-                            throw;
+                            var detail = ex switch
+                            {
+                                IncompleteResponseException => ex.Message,
+                                ClientResultException result => PilotTransport.SafeHttpFailure(result.Status, result.Message),
+                                HttpRequestException { StatusCode: { } status } => $"模型请求失败（HTTP {(int)status}）。",
+                                _ => $"模型响应未完整结束（{reason}）。"
+                            };
+                            await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId, detail), CancellationToken.None);
+                            return;
+                        }
+                        if (_harness.MaxTurnOutputTokens > 0)
+                        {
+                            var remaining = _harness.MaxTurnOutputTokens - totalOutputTokens;
+                            if (remaining <= 0)
+                            {
+                                Trace("Failed", reason);
+                                await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                                    $"Turn output budget reached ({totalOutputTokens} tokens). Response interrupted."), cancellationToken);
+                                return;
+                            }
+                            chatOptions.MaxOutputTokens = (int)Math.Min(remaining, chatOptions.MaxOutputTokens ?? int.MaxValue);
                         }
                         if (streamAttempt >= MaxTransientStreamRetries)
                         {
@@ -462,48 +556,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     reasoningSegmentIndex++;
                 }
 
+                var growth = RecordUsage(response.Usage);
                 cancellationToken.ThrowIfCancellationRequested();
-                var stepInput = response.Usage?.InputTokenCount ?? 0;
-                var stepOutput = response.Usage?.OutputTokenCount ?? 0;
-                var stepCached = ExtractCachedInputTokens(response.Usage);
-                var growth = lastContextTokens == 0 ? 0 : stepInput - lastContextTokens;
-                if (growth > peakGrowth) (peakGrowth, growthStep) = (growth, iteration);
-                totalInputTokens += stepInput;
-                totalOutputTokens += stepOutput;
-                totalCachedInputTokens += stepCached;
-                if (stepInput > 0)
-                {
-                    lastContextTokens = stepInput;
-                }
 
-                await writer.WriteAsync(
-                    new TurnUsageEvent(
-                        request.ThreadId,
-                        request.TurnId,
-                        totalInputTokens,
-                        totalOutputTokens,
-                        totalCachedInputTokens,
-                        lastContextTokens,
-                        stopwatch.ElapsedMilliseconds,
-                        iteration)
-                    {
-                        Provider = TurnInstructions.Label(request.Model?.ProviderId, request.Model?.ApiKey) ?? "",
-                        Model = TurnInstructions.Label(effectiveOptions?.FastModelId ?? request.Model?.Model, request.Model?.ApiKey) ?? "",
-                        Thinking = TurnInstructions.Label(effectiveOptions?.ThinkingLevel, request.Model?.ApiKey) ?? "",
-                        Window = contextWindow ?? 0,
-                        GrowthStep = growthStep,
-                        Growth = peakGrowth
-                    },
-                    cancellationToken).ConfigureAwait(false);
-
-                if (_harness.MaxTurnOutputTokens > 0 && totalOutputTokens >= _harness.MaxTurnOutputTokens &&
-                    response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Any())
+                if (_harness.MaxTurnOutputTokens > 0 && totalOutputTokens >= _harness.MaxTurnOutputTokens && callCount > 0)
                 {
                     await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
                         $"Turn output budget reached ({totalOutputTokens} tokens). Pending tools were not run."), cancellationToken);
                     return;
                 }
-                if (!response.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Any())
+                if (callCount == 0)
                 {
                     var allowWriteMode = workMode is null || workMode.AllowWriteFile;
                     var completionNudge = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges)
@@ -558,7 +620,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
                 // Keep a pure tool batch atomic in small windows. Dialogue-bearing responses still go
                 // through normal compaction so BeforeCompact observes discarded assistant dialogue.
-                var callCount = response.Messages.Sum(m => m.Contents.OfType<FunctionCallContent>().Count());
                 var limits = _tools;
                 if (inputBudget > 0 && response.Messages.All(m => string.IsNullOrEmpty(m.Text)))
                 {
@@ -574,13 +635,40 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     var calls = message.Contents.OfType<FunctionCallContent>().ToArray();
                     if (calls.Length == 0) continue;
                     var timings = new long[calls.Length];
-                    var results = await InvokeToolBatchAsync(ctx, functions, calls, timings, cancellationToken).ConfigureAwait(false);
+                    var batch = await InvokeToolBatchAsync(
+                        request,
+                        ctx,
+                        functions,
+                        calls,
+                        timings,
+                        iteration,
+                        writer,
+                        cancellationToken).ConfigureAwait(false);
+                    var results = batch.Results;
                     for (var idx = 0; idx < calls.Length; idx++)
                     {
                         var projected = budget.Take(calls[idx], results[idx]);
                         results[idx] = projected.Value;
-                        if (projected.Trace)
-                            await writer.WriteAsync(projected.Event(request, calls[idx], timings[idx]), cancellationToken).ConfigureAwait(false);
+                        if (!batch.Settled[idx] && projected.Trace)
+                        {
+                            await writer.WriteAsync(
+                                projected.Event(request, calls[idx], timings[idx], batch.ItemIds[idx]),
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                        else if (!batch.Settled[idx])
+                        {
+                            await writer.WriteAsync(
+                                new ToolCallEvent(
+                                    request.ThreadId,
+                                    request.TurnId,
+                                    batch.ItemIds[idx],
+                                    IsMcp(functions, calls[idx]) ? "mcp" : "janus.tools",
+                                    calls[idx].Name,
+                                    SerializeArguments(calls[idx].Name, calls[idx].Arguments),
+                                    ToolStatus(projected.Value),
+                                    LimitToolOutput(projected.Value)),
+                                cancellationToken).ConfigureAwait(false);
+                        }
                         messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent(calls[idx].CallId, results[idx])]));
                     }
 
@@ -688,7 +776,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         or HttpStatusCode.GatewayTimeout;
                 case ClientResultException clientEx:
                     return clientEx.Status is 0 or 408 or 429 or 500 or 502 or 503 or 504;
-                case TaskCanceledException when !cancellationToken.IsCancellationRequested:
+                case OperationCanceledException when !cancellationToken.IsCancellationRequested:
                     return true;
             }
 
@@ -698,19 +786,73 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         return false;
     }
 
-    private static async Task<object?[]> InvokeToolBatchAsync(
+    private static async Task<ToolBatchResult> InvokeToolBatchAsync(
+        TurnRequest request,
         WorkspaceTools ctx,
         IReadOnlyDictionary<string, AIFunction> functions,
         FunctionCallContent[] calls,
         long[] timings,
+        int iteration,
+        ChannelWriter<RuntimeEvent> writer,
         CancellationToken cancellationToken)
     {
         var results = new object?[calls.Length];
+        var settled = new bool[calls.Length];
+        var itemIds = new string[calls.Length];
+        for (var i = 0; i < calls.Length; i++)
+        {
+            itemIds[i] = ToolItemId(request.TurnId, calls[i], iteration, i);
+            if (IsInvalidMcpCall(functions, calls[i]))
+            {
+                continue;
+            }
+
+            await writer.WriteAsync(
+                new ToolClaimedEvent(
+                    request.ThreadId,
+                    request.TurnId,
+                    itemIds[i],
+                    functions.TryGetValue(calls[i].Name, out var claimedFunction) && claimedFunction is McpFunction
+                        ? "mcp"
+                        : "janus.tools",
+                    calls[i].Name,
+                    SerializeArguments(calls[i].Name, calls[i].Arguments)),
+                cancellationToken).ConfigureAwait(false);
+        }
+
         async Task Invoke(int slot)
         {
             var started = Stopwatch.GetTimestamp();
-            results[slot] = await ctx.InvokeToolAsync(functions, calls[slot]).ConfigureAwait(false);
-            timings[slot] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            try
+            {
+                if (IsInvalidMcpCall(functions, calls[slot]))
+                {
+                    results[slot] = McpFunction.Error("Invalid MCP tool arguments.");
+                    settled[slot] = true;
+                    timings[slot] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    return;
+                }
+
+                var invocation = await ctx.InvokeToolAsync(functions, calls[slot], itemIds[slot]).ConfigureAwait(false);
+                results[slot] = invocation.Value;
+                settled[slot] = invocation.Settled;
+                timings[slot] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            }
+            catch (OperationCanceledException)
+            {
+                await writer.WriteAsync(
+                    new ToolCallEvent(
+                        request.ThreadId,
+                        request.TurnId,
+                        itemIds[slot],
+                        "janus.tools",
+                        calls[slot].Name,
+                        SerializeArguments(calls[slot].Name, calls[slot].Arguments),
+                        CommandExecutionStatus.Aborted,
+                        "Tool invocation aborted."),
+                    CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
         }
         var cursor = 0;
         while (cursor < calls.Length)
@@ -758,7 +900,87 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
-        return results;
+        return new ToolBatchResult(results, settled, itemIds);
+    }
+
+    private sealed record ToolBatchResult(object?[] Results, bool[] Settled, string[] ItemIds);
+
+    private static string ToolItemId(string turnId, FunctionCallContent call, int iteration, int slot) =>
+        turnId + ":tool:" + iteration + ":" +
+        (string.IsNullOrWhiteSpace(call.CallId) ? slot.ToString() : call.CallId);
+
+    private static bool IsMcp(
+        IReadOnlyDictionary<string, AIFunction> functions,
+        FunctionCallContent call) =>
+        functions.TryGetValue(call.Name, out var function) && function is McpFunction;
+
+    private static bool IsInvalidMcpCall(
+        IReadOnlyDictionary<string, AIFunction> functions,
+        FunctionCallContent call)
+    {
+        if (!IsMcp(functions, call))
+        {
+            return false;
+        }
+
+        if (call.Exception is not null)
+        {
+            return true;
+        }
+
+        if (!functions.TryGetValue(call.Name, out var function))
+        {
+            return false;
+        }
+
+        try
+        {
+            JsonSerializer.SerializeToElement(
+                call.Arguments ?? new Dictionary<string, object?>(),
+                function.JsonSerializerOptions);
+            return false;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
+    private static string SerializeArguments(string toolName, IDictionary<string, object?>? arguments)
+    {
+        try
+        {
+            var safe = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var (key, value) in arguments ?? new Dictionary<string, object?>())
+            {
+                safe[key] = key.ToLowerInvariant() switch
+                {
+                    "path" or "name" or "pattern" or "startline" or "endline" or "startchar"
+                        or "maxdepth" or "maxentries" or "checkid" or "scope" or "expectedchecks"
+                        or "visualcheck" => value,
+                    _ => "[redacted]"
+                };
+            }
+
+            return System.Text.Json.JsonSerializer.Serialize(safe);
+        }
+        catch { return "{}"; }
+    }
+
+    private static CommandExecutionStatus ToolStatus(object? result)
+    {
+        var text = result?.ToString() ?? "";
+        if (text.StartsWith("Tool call blocked", StringComparison.OrdinalIgnoreCase))
+            return CommandExecutionStatus.Declined;
+        if (text.StartsWith("Error calling", StringComparison.OrdinalIgnoreCase))
+            return CommandExecutionStatus.Failed;
+        return CommandExecutionStatus.Completed;
+    }
+
+    private static string LimitToolOutput(object? result)
+    {
+        var text = result?.ToString() ?? "";
+        return text.Length <= 8_000 ? text : text[..8_000] + "\n[…tool output omitted…]";
     }
 
     private static bool CanRunConcurrently(WorkspaceTools ctx, FunctionCallContent call) =>
@@ -793,6 +1015,25 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         {
             await client.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private void ObserveUsage(UsageDetails usage, UsageDetails report)
+    {
+        if (_openAI == null)
+        {
+            usage.Add(report);
+            return;
+        }
+
+        // Chat Completions counters are cumulative within one attempt. A
+        // choices:[] tail can repeat or omit counts from the terminal choice.
+        static long? Maximum(long? prior, long? next) =>
+            next.HasValue ? Math.Max(prior ?? 0, next.Value) : prior;
+        usage.InputTokenCount = Maximum(usage.InputTokenCount, report.InputTokenCount);
+        usage.OutputTokenCount = Maximum(usage.OutputTokenCount, report.OutputTokenCount);
+        usage.TotalTokenCount = Maximum(usage.TotalTokenCount, report.TotalTokenCount);
+        var cached = ExtractCachedInputTokens(report);
+        usage.CachedInputTokenCount = Maximum(usage.CachedInputTokenCount, cached > 0 ? cached : report.CachedInputTokenCount);
     }
 
     private static long ExtractCachedInputTokens(UsageDetails? usage)

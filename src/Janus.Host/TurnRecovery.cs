@@ -40,6 +40,8 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         foreach (var item in chain.SelectMany(t => t.Items))
         {
             if (item is Item.FileChange f && f.status.IsApplied) ledger.Edited();
+            if (item is Item.ToolCall { server: CheckResult.Server, name: "WriteConflict" } conflict &&
+                conflict.id.EndsWith(":conflict", StringComparison.Ordinal)) ledger.Invalidate();
             if (item is Item.ToolCall c && c.server == CheckResult.Server && c.name == "Verification"
                 && c.id.EndsWith(":check", StringComparison.Ordinal) && CheckResult.Read(c.arguments) is { } check)
                 ledger.Record(check);

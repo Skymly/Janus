@@ -9,7 +9,7 @@ using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
-public sealed class JanusHost : IAhpClient, IAsyncDisposable
+public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 {
     private readonly RolloutStore _rollout;
     private readonly string _dataDirectory;
@@ -86,6 +86,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         {
             Apply(action);
         }
+        _turns.ResumePendingInputs();
     }
 
     public Session Snapshot => _session;
@@ -175,6 +176,19 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
+    public bool SupportsImagePrompts => _turns.SupportsImagePrompts;
+
+    public bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
+    {
+        _gate.Wait();
+        try
+        {
+            if (_disposed != 0) { error = "Host disposed."; return false; }
+            return _turns.TrySubmitPrompt(threadId, text, images, request, source, out error);
+        }
+        finally { _gate.Release(); }
+    }
+
     public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false)
     {
         var snapshot = Snapshot;
@@ -200,12 +214,15 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
-    public bool QueueTurn(string threadId, string text, out string? error)
+    public bool QueueTurn(string threadId, string text, out string? error) =>
+        QueueTurn(threadId, text, out error, null);
+
+    public bool QueueTurn(string threadId, string text, out string? error, string? inputId)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryQueue(threadId, text, out error);
+            return _turns.TryQueue(threadId, text, out error, inputId: inputId);
         }
         finally
         {
@@ -213,12 +230,15 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
         }
     }
 
-    public bool Steer(string threadId, string text, out string? error)
+    public bool Steer(string threadId, string text, out string? error) =>
+        Steer(threadId, text, out error, null);
+
+    public bool Steer(string threadId, string text, out string? error, string? inputId)
     {
         _gate.Wait();
         try
         {
-            return _turns.TrySteer(threadId, text, out error);
+            return _turns.TrySteer(threadId, text, out error, inputId);
         }
         finally
         {
@@ -647,6 +667,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
             doomed = _scopedMcp.RemoveThread(threadId);
             _reviews.Forget(threadId);
             Apply(deleted);
+            _turns.ReleaseDeletedQueues();
             error = null;
             ok = true;
         }
@@ -750,12 +771,15 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
     public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
         ResolveApproval(threadId, approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
 
-    public bool ResolveApproval(string threadId, string approvalId, ApprovalDecision decision)
+    public bool ResolveApproval(string threadId, string approvalId, ApprovalDecision decision) =>
+        ResolvePromptApproval(threadId, approvalId, decision, null);
+
+    public bool ResolvePromptApproval(string threadId, string approvalId, ApprovalDecision decision, PromptSource? source)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryResolve(threadId, approvalId, decision, LogDiscard);
+            return _turns.TryResolve(threadId, approvalId, decision, LogDiscard, source);
         }
         finally
         {
@@ -1328,6 +1352,7 @@ public sealed class JanusHost : IAhpClient, IAsyncDisposable
 
             // Revoke pooled handles under the Host gate; perform transport teardown outside it.
             // Dispose sessions and processes after release — session teardown posts through OnRuntimeEventAsync which needs _gate.
+            _turns.ClearImageQueues();
             doomed = _scopedMcp.RevokeAll();
         }
         finally

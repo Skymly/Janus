@@ -22,7 +22,8 @@ public sealed partial class WorkspaceTools
         DeliverableVersion++;
         Checks.Edited();
     }
-    private readonly Dictionary<string, string?> _turnFileBaselines = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, (string? Baseline, string Last, bool Rebased)> _turnFileBaselines =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     public WorkspaceTools(
         TurnRequest request,
@@ -85,7 +86,7 @@ public sealed partial class WorkspaceTools
         if (!allowed)
         {
             _toolOutcome = ToolOutcome.Declined;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
             var message = denial ?? "User declined the MCP tool.";
             return (message, McpToolResult.Text(message, isError: true));
@@ -101,7 +102,7 @@ public sealed partial class WorkspaceTools
             var projected = result is null ? null : projection.Result(result);
             var failed = result?.IsError == true;
             if (failed) _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text,
                 failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, projection.Output(output)));
             return (output, projected);
@@ -109,7 +110,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
         {
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new ToolCallEvent(
+            await EmitToolCallAsync(new ToolCallEvent(
                 _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
             var message = projection.ErrorForModel(ex.Message);
             return (McpFunction.Error(message), McpToolResult.Text(message, isError: true));
@@ -149,7 +150,8 @@ public sealed partial class WorkspaceTools
                 WorkspacePath.NormalizeAllowedPaths(_request.Workspace, _request.AllowedWritePaths)));
             return $"Write denied: '{path}' is outside the allowed writable paths ({allowed}).";
         }
-        var rules = await ApplyPathRulesAsync(path);
+        var target = FileTarget(path, full);
+        var rules = await ApplyPathRulesAsync(path, target);
         if (rules.Added)
         {
             _toolOutcome = ToolOutcome.Skipped;
@@ -157,54 +159,95 @@ public sealed partial class WorkspaceTools
         }
         using (await WorkspacePathLock.AcquireAsync(full, _cancellationToken).ConfigureAwait(false))
         {
-            var before = File.Exists(full) ? await File.ReadAllTextAsync(full, _cancellationToken) : null;
-            var stepDiff = UnifiedDiff.Build(path, before, contents);
+            using var version = await WorkspaceFileVersion.ReadAsync(full, _cancellationToken);
+            if (version.HasAliases) return await MultiLinkConflictAsync(path);
+            var before = version.Text;
+            var stepDiff = UnifiedDiff.Build(target, before, contents);
             var stepPatch = string.IsNullOrEmpty(stepDiff.Patch) ? contents : stepDiff.Patch;
             var approvalId = Guid.NewGuid().ToString("N");
-            var ctx = new ApprovalContext(
-                ApprovalKind.WriteFile,
-                before is null ? $"Write {path} (+{stepDiff.Added})" : UnifiedDiff.SummaryLine("Write", path, stepDiff),
-                _request.Workspace,
-                Path: path);
+            var ctx = FileApproval(path, target, "Write", stepDiff, before == null);
             var (allowed, denial) = await ApproveAsync(ctx, approvalId);
             if (!allowed)
             {
                 _toolOutcome = ToolOutcome.Declined;
                 await _emit(new FileChangeEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, stepPatch, FileChangeStatus.Declined));
+                    _request.ThreadId, _request.TurnId, approvalId + ":file", target, stepPatch, FileChangeStatus.Declined));
                 return denial ?? "User declined the write.";
             }
 
-            var directory = Path.GetDirectoryName(full);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            await File.WriteAllTextAsync(full, contents);
-            TrackEdit(path, before, contents);
-            var baseline = RecordFileBaseline(full, before);
-            var netDiff = UnifiedDiff.Build(path, baseline, contents);
-            var netPatch = string.IsNullOrEmpty(netDiff.Patch)
-                ? (baseline is null ? contents : string.Empty)
-                : netDiff.Patch;
-            await _emit(new FileChangeEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":file", path, netPatch, FileChangeStatus.Applied));
-            return "Wrote " + path;
+            return await CommitFileAsync(version, path, full, target, contents, approvalId) ?? "Wrote " + path;
         }
     }
 
-    private string? RecordFileBaseline(string fullPath, string? before)
+    private string FileTarget(string path, string full)
+    {
+        var root = WorkspacePath.CanonicalDirectory(_request.Workspace);
+        if (!WorkspacePath.IsInside(root, full) || WorkspacePath.Resolve(_request.Workspace, path) != full)
+            throw new InvalidOperationException("Workspace path changed during resolution.");
+        var relative = Path.GetRelativePath(root, full);
+        // An NTFS stream can name the default contents of a sensitive file
+        // (including a not-yet-created file) under an unrelated extension.
+        if (OperatingSystem.IsWindows() && relative.Contains(':'))
+            throw new InvalidOperationException("File stream paths are not supported for workspace edits.");
+        return OperatingSystem.IsWindows() ? relative.Replace('\\', '/') : relative;
+    }
+
+    private Task<string> MultiLinkConflictAsync(string path) => WriteConflictAsync(
+        $"Edit failed: write conflict. '{path}' has multiple hard links; modifying it could change other files.");
+
+    private async Task<string> WriteConflictAsync(string failure)
+    {
+        _toolOutcome = ToolOutcome.Failed;
+        if (Checks.Invalidate())
+            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":conflict",
+                CheckResult.Server, "WriteConflict", "", CommandExecutionStatus.Failed, "无法确认文件版本，原有检查待复测。"), settles: false);
+        return failure;
+    }
+
+    private ApprovalContext FileApproval(string path, string target, string verb, UnifiedDiff.DiffResult diff, bool create = false)
+    {
+        var label = path == target ? path : $"{path} → {target}";
+        var summary = create ? $"{verb} {label} (+{diff.Added})" : UnifiedDiff.SummaryLine(verb, label, diff);
+        var original = new ApprovalContext(ApprovalKind.WriteFile, summary, _request.Workspace, Path: path);
+        return ApprovalRules.IsCatastrophic(original, out _) ? original : original with { Path = target };
+    }
+
+    private async Task<string?> CommitFileAsync(WorkspaceFileVersion version, string path, string full, string target,
+        string contents, string approvalId)
+    {
+        string? failure = null;
+        try
+        {
+            if (!await version.TryCommitAsync(_request, path, full, contents, _cancellationToken))
+                failure = $"Edit failed: write conflict. '{path}' changed since review. Read the current file and retry.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            failure = $"Edit failed: write conflict or I/O failure for '{path}': {ex.Message} Check the target before retrying.";
+        }
+        if (failure != null) return await WriteConflictAsync(failure);
+
+        if (version.Text == contents) return null;
+        TrackEdit(target, version.Text, contents);
+        var (baseline, rebased) = RecordFileBaseline(full, version.Text, contents);
+        var patch = UnifiedDiff.Build(target, baseline, contents).Patch;
+        if (rebased) patch = "文件已被外部修改，仅显示此后的变更。\n" + patch;
+        await _emit(new FileChangeEvent(
+            _request.ThreadId, _request.TurnId, approvalId + ":file", target, patch, FileChangeStatus.Applied));
+        return null;
+    }
+
+    private (string? Baseline, bool Rebased) RecordFileBaseline(string fullPath, string? before, string after)
     {
         lock (_fileBaselineLock)
         {
-            if (_turnFileBaselines.TryGetValue(fullPath, out var existing))
-            {
-                return existing;
-            }
-
-            _turnFileBaselines[fullPath] = before;
-            return before;
+            // The Changeset is cumulative only over uninterrupted Janus edits.
+            // The previous Item still describes edits preceding an external save.
+            var prior = _turnFileBaselines.TryGetValue(fullPath, out var previous);
+            var baseline = prior && previous.Last == before ? previous.Baseline : before;
+            var rebased = prior && (previous.Rebased || previous.Last != before);
+            _turnFileBaselines[fullPath] = (baseline, after, rebased);
+            return (baseline, rebased);
         }
     }
 
@@ -248,9 +291,9 @@ public sealed partial class WorkspaceTools
         if (check is null) return;
         Checks.Record(check);
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 };
-        await _emit(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
+        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
-            failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, check.Summary + detail));
+            failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, check.Summary + detail), settles: false);
         if (failed && _toolOutcome != ToolOutcome.Declined) _toolOutcome = ToolOutcome.Failed;
     }
 

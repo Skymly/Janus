@@ -10,10 +10,13 @@ internal static class AhpMethods
 {
     public const string Initialize = "initialize";
     public const string Subscribe = "session/subscribe";
+    public const string ResyncRequired = "session/resync-required";
     public const string ThreadCreate = "thread/create";
     public const string WorkspaceReview = "thread/workspace-review";
     public const string TurnRecover = "turn/recover";
     public const string TurnStart = "turn/start";
+    public const string TurnPrompt = "turn/prompt";
+    public const string PromptReceipt = "turn/prompt-receipt";
     public const string TurnQueue = "turn/queue";
     public const string TurnQueueClear = "turn/queue-clear";
     public const string TurnQueueDrop = "turn/queue-drop";
@@ -68,6 +71,7 @@ internal static class AhpMethods
         WorkspaceReview,
         TurnRecover,
         TurnStart,
+        TurnPrompt,
         TurnQueue,
         TurnQueueClear,
         TurnQueueDrop,
@@ -117,7 +121,28 @@ internal static class AhpMethods
         ThreadGrantForget
     ];
 
-    public static object Dispatch(IAhpClient host, string method, JsonNode? @params) =>
+    private static OkResult SubmitPrompt(IAhpPromptClient host, JsonNode? args, PromptSource? source)
+    {
+        if (source == null || args is not JsonObject || !Guid.TryParse(ReadString(args, "request"), out var request))
+            return OkResult.Fail("Missing prompt sender or request.");
+        ImagePrompt? images = null;
+        if (args["parts"] != null)
+        {
+            if (args["text"] != null || args["parts"] is not JsonArray { Count: > 0 and <= ImagePrompt.PartLimit } parts)
+                return OkResult.Fail("Invalid image prompt.");
+            try { images = new ImagePrompt(parts.Deserialize<ImagePrompt.Part[]>(AhpJson.Options)!); }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException)
+            {
+                return OkResult.Fail("Invalid or oversized image prompt.");
+            }
+        }
+        var text = images?.Description ?? ReadString(args, "text");
+        if (string.IsNullOrWhiteSpace(text)) return OkResult.Fail("Missing prompt.");
+        return host.TrySubmitPrompt(ReadString(args, "threadId"), text, images, request, source, out var error)
+            ? OkResult.Success() : OkResult.Fail(error);
+    }
+
+    public static object Dispatch(IAhpClient host, string method, JsonNode? @params, PromptSource? source = null) =>
         method switch
         {
             ThreadCreate => Create(host, @params),
@@ -131,7 +156,9 @@ internal static class AhpMethods
             TurnStart => host.TryStartTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var startError)
                 ? OkResult.Success()
                 : OkResult.Fail(startError),
-            TurnQueue => host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError)
+            TurnPrompt when host is IAhpPromptClient prompts => SubmitPrompt(prompts, @params, source),
+            TurnQueue => host.QueueTurn(ReadString(@params, "threadId"), ReadString(@params, "text"), out var queueError,
+                    ReadOptionalString(@params, "inputId"))
                 ? OkResult.Success()
                 : OkResult.Fail(queueError),
             TurnQueueClear => host.ClearQueue(ReadString(@params, "threadId"), out var clearQueueError)
@@ -140,7 +167,8 @@ internal static class AhpMethods
             TurnQueueDrop => host.DropQueue(ReadString(@params, "threadId"), out var dropQueueError)
                 ? OkResult.Success()
                 : OkResult.Fail(dropQueueError),
-            TurnSteer => host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError)
+            TurnSteer => host.Steer(ReadString(@params, "threadId"), ReadString(@params, "text"), out var steerError,
+                    ReadOptionalString(@params, "inputId"))
                 ? OkResult.Success()
                 : OkResult.Fail(steerError),
             TurnInterrupt => host.Interrupt(ReadString(@params, "threadId"), out var interruptError)
@@ -151,10 +179,9 @@ internal static class AhpMethods
                 : OkResult.Fail(stopError),
             ApprovalResolve => new OkResult
             {
-                Ok = host.ResolveApproval(
-                    ReadString(@params, "threadId"),
-                    ReadString(@params, "approvalId"),
-                    ReadDecision(@params))
+                Ok = source == null || host is not IAhpPromptClient peer
+                    ? host.ResolveApproval(ReadString(@params, "threadId"), ReadString(@params, "approvalId"), ReadDecision(@params))
+                    : peer.ResolvePromptApproval(ReadString(@params, "threadId"), ReadString(@params, "approvalId"), ReadDecision(@params), source)
             },
             ThreadFork => Fork(host, @params),
             ThreadRollback => host.RollbackThread(ReadString(@params, "threadId"), ReadCount(@params), out var rollbackError)
@@ -503,6 +530,16 @@ internal static class AhpMethods
 
     private static string ReadString(JsonNode? @params, string name) =>
         @params?[name]?.GetValue<string>() ?? "";
+
+    private static string? ReadOptionalString(JsonNode? @params, string name)
+    {
+        if (@params?[name] is not JsonValue value || !value.TryGetValue<string>(out var text))
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+    }
 
     private static bool TryReadBoolean(JsonNode? @params, string name, out bool value)
     {

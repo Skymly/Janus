@@ -67,7 +67,8 @@ public sealed partial class WorkspaceTools
             return "(missing file: " + path + ")";
         }
 
-        var rules = await ApplyPathRulesAsync(path).ConfigureAwait(false);
+        var target = FileTarget(path, full);
+        var rules = await ApplyPathRulesAsync(path, target).ConfigureAwait(false);
         if (rules.Added)
         {
             _toolOutcome = ToolOutcome.Skipped;
@@ -76,7 +77,13 @@ public sealed partial class WorkspaceTools
 
         using (await WorkspacePathLock.AcquireAsync(full, _cancellationToken).ConfigureAwait(false))
         {
-            var before = await File.ReadAllTextAsync(full, _cancellationToken).ConfigureAwait(false);
+            using var version = await WorkspaceFileVersion.ReadAsync(full, _cancellationToken).ConfigureAwait(false);
+            if (version.HasAliases) return await MultiLinkConflictAsync(path).ConfigureAwait(false);
+            if (version.Text is not { } before)
+            {
+                _toolOutcome = ToolOutcome.Skipped;
+                return "(missing file: " + path + ")";
+            }
             var current = before;
             for (var i = 0; i < edits.Count; i++)
             {
@@ -98,29 +105,21 @@ public sealed partial class WorkspaceTools
                 return $"No changes made to {path} (newText matches oldText).";
             }
 
-            var diff = UnifiedDiff.Build(path, before, current);
+            var diff = UnifiedDiff.Build(target, before, current);
             var approvalId = Guid.NewGuid().ToString("N");
             var verb = isBatch ? $"MultiEdit ({edits.Count})" : "Edit";
-            var ctx = new ApprovalContext(
-                ApprovalKind.WriteFile,
-                UnifiedDiff.SummaryLine(verb, path, diff),
-                _request.Workspace,
-                Path: path);
+            var ctx = FileApproval(path, target, verb, diff);
             var (allowed, denial) = await ApproveAsync(ctx, approvalId).ConfigureAwait(false);
             if (!allowed)
             {
                 _toolOutcome = ToolOutcome.Declined;
                 await _emit(new FileChangeEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":file", path, diff.Patch, FileChangeStatus.Declined)).ConfigureAwait(false);
+                    _request.ThreadId, _request.TurnId, approvalId + ":file", target, diff.Patch, FileChangeStatus.Declined)).ConfigureAwait(false);
                 return denial ?? "User declined the edit.";
             }
 
-            await File.WriteAllTextAsync(full, current, _cancellationToken).ConfigureAwait(false);
-            TrackEdit(path, before, current);
-            var baseline = RecordFileBaseline(full, before);
-            var netDiff = UnifiedDiff.Build(path, baseline, current);
-            await _emit(new FileChangeEvent(
-                _request.ThreadId, _request.TurnId, approvalId + ":file", path, netDiff.Patch, FileChangeStatus.Applied)).ConfigureAwait(false);
+            if (await CommitFileAsync(version, path, full, target, current, approvalId).ConfigureAwait(false) is { } errorMessage)
+                return errorMessage;
             return isBatch
                 ? $"Edited {path} ({edits.Count} edits, +{diff.Added} -{diff.Removed})"
                 : $"Edited {path} (+{diff.Added} -{diff.Removed})";

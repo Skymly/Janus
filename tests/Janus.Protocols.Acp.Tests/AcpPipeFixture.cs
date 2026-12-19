@@ -58,10 +58,13 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
     public JanusHost Host => _host ?? throw new InvalidOperationException("Attached ACP fixture has no local Host.");
     public IAhpClient Client => _client;
     public bool OwnsHost => _attached is null;
+    private int _permissions;
+    public int PermissionCount => Volatile.Read(ref _permissions);
     public string DataDirectory { get; }
     public string Workspace { get; }
 
-    public static AcpPipeFixture Start(string? dataDirectory = null, ITurnEngine? engine = null)
+    public static AcpPipeFixture Start(string? dataDirectory = null, ITurnEngine? engine = null,
+        Func<ProviderResolution>? providers = null)
     {
         var root = dataDirectory ?? Path.Combine(Path.GetTempPath(), "janus-acp-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(root, "ws");
@@ -70,7 +73,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
         var inbound = new Pipe();
         var outbound = new Pipe();
-        var host = new JanusHost(root, engine ?? new ScriptedTurnEngine());
+        var host = new JanusHost(root, engine ?? new ScriptedTurnEngine(), providers);
         var agent = new AcpAgent(host);
         var fromAgent = new StreamReader(outbound.Reader.AsStream(), new UTF8Encoding(false));
         var run = agent.RunAsync(inbound.Reader.AsStream(), outbound.Writer.AsStream(), CancellationToken.None);
@@ -141,6 +144,8 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
     public Task NotifyAsync(string method, object? @params) =>
         SendAsync(JsonRpcNdjson.Notification(method, Serialize(@params)));
+
+    public Task SendRawAsync(string line) => _toAgent.WriteLineAsync(line);
 
     public Task RespondAsync(JsonNode? id, object result) =>
         SendAsync(JsonRpcNdjson.Success(id?.DeepClone(), Serialize(result)));
@@ -261,7 +266,8 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         {
         }
 
-        _incoming.Writer.TryComplete();
+        _agent.Dispose();
+        await _outbound.Writer.CompleteAsync();
         try
         {
             await _pump.WaitAsync(TimeSpan.FromSeconds(2));
@@ -270,9 +276,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         {
         }
 
-        _agent.Dispose();
         _fromAgent.Dispose();
-        await _outbound.Writer.CompleteAsync();
         if (_attached is not null)
         {
             await _attached.DisposeAsync();
@@ -296,6 +300,8 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
                 }
 
                 Assert.Equal("2.0", message["jsonrpc"]!.GetValue<string>());
+                if (message["method"]?.GetValue<string>() == "session/request_permission")
+                    Interlocked.Increment(ref _permissions);
                 await _incoming.Writer.WriteAsync(message);
             }
         }

@@ -18,7 +18,7 @@ public class HookTurnTests
     [Fact]
     public async Task HookCanLoadAModuleFromTheInheritedPowerShellModulePath()
     {
-        using var files = new KnowledgeFixture();
+        await using var files = new KnowledgeFixture();
         var moduleRoot = Path.Combine(files.Root, "PowerShell Modules");
         var moduleName = "JanusHookTest" + Guid.NewGuid().ToString("N");
         var moduleDirectory = Path.Combine(moduleRoot, moduleName);
@@ -160,7 +160,7 @@ public class HookTurnTests
     [InlineData(HookOutcome.Cancelled)]
     public async Task HookStopsForTimeoutCombinedOutputBudgetOrInterruption(HookOutcome outcome)
     {
-        using var files = new KnowledgeFixture();
+        await using var files = new KnowledgeFixture();
         var pidPath = Path.Combine(files.Workspace, "hook.pid");
         var script = "[IO.File]::WriteAllText((Join-Path (Get-Location).Path 'hook.pid'), [string]$PID);\n";
         if (outcome == HookOutcome.OutputLimitExceeded)

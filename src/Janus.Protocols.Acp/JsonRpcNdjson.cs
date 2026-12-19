@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -5,6 +6,91 @@ namespace Janus.Protocols.Acp;
 
 public static class JsonRpcNdjson
 {
+    internal sealed class OversizedFrame(JsonNode? id) : Exception("ACP message exceeds the transport limit.")
+    {
+        internal JsonNode? Id => id;
+    }
+
+    // Preserve a bounded outer JSON-RPC object when draining an oversized
+    // request. The id can follow params. Never use a nested id or echo params.
+    private sealed class EnvelopeOutline
+    {
+        private readonly StringBuilder _outer = new();
+        private int _depth;
+        private bool _quoted, _escaped;
+
+        internal void Append(ReadOnlySpan<char> input)
+        {
+            foreach (char c in input)
+            {
+                if (_outer.Length >= 16384) return;
+                var before = _depth;
+                if (_escaped) _escaped = false;
+                else if (_quoted && c == '\\') _escaped = true;
+                else if (c == '"') _quoted = !_quoted;
+                else if (!_quoted)
+                {
+                    if (c is '[' or '{') _depth++;
+                    else if (c is ']' or '}') _depth--;
+                }
+                if (before <= 1 || _depth <= 1) _outer.Append(c);
+            }
+        }
+
+        internal JsonNode? Id()
+        {
+            try
+            {
+                if (JsonNode.Parse(_outer.ToString()) is JsonObject obj && obj["id"] is JsonValue id &&
+                    (id.TryGetValue<long>(out _) || id.TryGetValue<string>(out _))) return id.DeepClone();
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException) { }
+            return null;
+        }
+    }
+
+    // Bound the transport before ReadLineAsync/JSON parsing could allocate for
+    // an arbitrarily long base64 value. Drain the rejected frame to resync.
+    internal sealed class LineReader(StreamReader reader)
+    {
+        private const int MaxChars = 4 * 1024 * 1024;
+        private readonly char[] _buffer = new char[8192];
+        private int _start, _end;
+
+        internal async ValueTask<string?> ReadAsync(CancellationToken token)
+        {
+            var line = new StringBuilder();
+            EnvelopeOutline? outline = null;
+            while (true)
+            {
+                if (_start == _end)
+                {
+                    _start = 0;
+                    _end = await reader.ReadAsync(_buffer.AsMemory(), token).ConfigureAwait(false);
+                    if (_end == 0) break;
+                }
+                int length = _buffer.AsSpan(_start, _end - _start).IndexOfAny('\r', '\n');
+                int take = length < 0 ? _end - _start : length;
+                if (outline == null && line.Length + take > MaxChars)
+                {
+                    outline = new EnvelopeOutline();
+                    foreach (var chunk in line.GetChunks()) outline.Append(chunk.Span);
+                    line = new StringBuilder();
+                }
+                if (outline != null) outline.Append(_buffer.AsSpan(_start, take));
+                else line.Append(_buffer, _start, take);
+                _start += take;
+                if (length >= 0)
+                {
+                    _start++;
+                    break;
+                }
+            }
+            if (outline != null) throw new OversizedFrame(outline.Id());
+            return _end == 0 && line.Length == 0 ? null : line.ToString();
+        }
+    }
+
     public const string Version = "2.0";
     public const int ParseError = -32700;
     public const int MethodNotFound = -32601;

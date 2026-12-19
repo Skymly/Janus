@@ -18,8 +18,17 @@ public sealed partial class WorkspaceTools
     };
 
     private enum ToolOutcome { Completed, Skipped, Declined, Failed }
+    private sealed class ToolInvocationState(string itemId)
+    {
+        internal string ItemId { get; } = itemId;
+        internal bool Settled { get; set; }
+    }
+
+    internal readonly record struct ToolInvocationResult(object? Value, bool Settled);
+
     private sealed class OutcomeHolder { public ToolOutcome Value = ToolOutcome.Completed; }
     private readonly AsyncLocal<OutcomeHolder?> _toolOutcomeLocal = new();
+    private readonly AsyncLocal<ToolInvocationState?> _toolInvocation = new();
     private ToolOutcome _toolOutcome
     {
         get => _toolOutcomeLocal.Value?.Value ?? ToolOutcome.Completed;
@@ -66,33 +75,73 @@ public sealed partial class WorkspaceTools
         return RunHooksAsync(HookStage.BeforeCompact, new(HookStage.BeforeCompact.ToString(), Compaction: kind, Messages: excerpts.ToArray()));
     }
 
-    internal async ValueTask<object?> InvokeToolAsync(IReadOnlyDictionary<string, AIFunction> functions, FunctionCallContent call)
+    internal async ValueTask<ToolInvocationResult> InvokeToolAsync(
+        IReadOnlyDictionary<string, AIFunction> functions,
+        FunctionCallContent call,
+        string itemId)
     {
-        if (!functions.TryGetValue(call.Name, out var function)) return $"Error calling {call.Name}: Unknown function.";
-        if (call.Exception is not null && function is McpFunction) return McpFunction.Error("Invalid MCP tool arguments.");
+        if (!functions.TryGetValue(call.Name, out var function))
+            return new($"Error calling {call.Name}: Unknown function.", false);
+        if (call.Exception is not null && function is McpFunction)
+            // The response parser rejected the call before invocation. The
+            // engine does not claim these calls, so there is no settlement
+            // item to publish.
+            return new(McpFunction.Error("Invalid MCP tool arguments."), true);
 
-        var path = HasHook(HookStage.PreToolUse) || HasHook(HookStage.PostToolUse) ? HookPath(call) : null;
-        if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
-            return "Tool call blocked by a PreToolUse Hook.";
-
-        object? result;
-        var outcomeHolder = new OutcomeHolder { Value = ToolOutcome.Completed };
-        _toolOutcomeLocal.Value = outcomeHolder;
+        var priorInvocation = _toolInvocation.Value;
+        var invocation = new ToolInvocationState(itemId);
+        _toolInvocation.Value = invocation;
         try
         {
-            if (call.Exception is not null) throw call.Exception;
-            var arguments = call.Arguments is null ? new AIFunctionArguments() : new AIFunctionArguments(call.Arguments);
-            result = await function.InvokeAsync(arguments, _cancellationToken).ConfigureAwait(false);
+            var path = HasHook(HookStage.PreToolUse) || HasHook(HookStage.PostToolUse) ? HookPath(call) : null;
+            if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
+                return new("Tool call blocked by a PreToolUse Hook.", invocation.Settled);
+
+            object? result;
+            var outcomeHolder = new OutcomeHolder { Value = ToolOutcome.Completed };
+            _toolOutcomeLocal.Value = outcomeHolder;
+            try
+            {
+                if (call.Exception is not null) throw call.Exception;
+                var arguments = call.Arguments is null ? new AIFunctionArguments() : new AIFunctionArguments(call.Arguments);
+                result = await function.InvokeAsync(arguments, _cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
+            {
+                outcomeHolder.Value = ToolOutcome.Failed;
+                result = $"Error calling {call.Name}: {ex.Message}";
+            }
+
+            if (call.Exception is null)
+                await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, outcomeHolder.Value.ToString()));
+            return new(result, invocation.Settled);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
+        finally
         {
-            outcomeHolder.Value = ToolOutcome.Failed;
-            result = $"Error calling {call.Name}: {ex.Message}";
+            _toolInvocation.Value = priorInvocation;
+        }
+    }
+
+    private Task EmitToolCallAsync(ToolCallEvent ev, bool settles = true)
+    {
+        if (settles && _toolInvocation.Value is { } invocation)
+        {
+            invocation.Settled = true;
+            ev = ev with { ItemId = invocation.ItemId };
         }
 
-        if (call.Exception is null)
-            await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, outcomeHolder.Value.ToString()));
-        return result;
+        return _emit(ev);
+    }
+
+    private Task EmitCustomizationAsync(CustomizationEvent ev)
+    {
+        if (_toolInvocation.Value is { } invocation)
+        {
+            invocation.Settled = true;
+            ev = ev with { ItemId = invocation.ItemId };
+        }
+
+        return _emit(ev);
     }
 
     private async Task<bool> RunHooksAsync(HookStage stage, HookPayload payload)

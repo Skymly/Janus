@@ -50,9 +50,27 @@ internal static class PilotTransport
             string.Equals(new Uri(pilot.BaseUrl).Host, uri.Host, StringComparison.OrdinalIgnoreCase)
             || string.Equals(new Uri(pilot.ProbeUrl).Host, uri.Host, StringComparison.OrdinalIgnoreCase));
 
+    private const string GoForbidden = "OpenCode Go 拒绝了模型推理请求。用量验证通过并不代表有权调用该模型。请在 OpenCode Console 核对当前密钥所属工作区、Go 订阅和模型访问策略。";
+    private static readonly Dictionary<string, string> GoErrors = new()
+    {
+        ["EntitlementError"] = "OpenCode Go (EntitlementError)：请核对该密钥所属工作区的 Go 订阅和账户授权。",
+        ["RegionError"] = "OpenCode Go (RegionError)：推理被区域策略拒绝，请联系工作区管理员核对允许的区域。",
+        ["DataPolicyError"] = "OpenCode Go (DataPolicyError)：推理被工作区数据策略拒绝，请联系管理员核对该模型的隐私设置。"
+    };
+
+    // Keep only diagnostics we generated. SDK exceptions can contain the
+    // complete provider response, including echoed user content or media.
+    internal static string SafeHttpFailure(int status, string message)
+    {
+        var detail = status == 403
+            ? GoErrors.Values.Append(GoForbidden).FirstOrDefault(value => message.Contains(value, StringComparison.Ordinal))
+            : null;
+        return $"模型请求失败（HTTP {status}）。" + detail;
+    }
+
     private static async Task<string> DescribeGoForbiddenAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        const string fallback = "OpenCode Go 拒绝了模型推理请求。用量验证通过并不代表有权调用该模型。请在 OpenCode Console 核对当前密钥所属工作区、Go 订阅和模型访问策略。";
+        const string fallback = GoForbidden;
         try
         {
             if (response.Content.Headers.ContentLength > MaxGoErrorBytes)
@@ -90,13 +108,7 @@ internal static class PilotTransport
                 return fallback;
             }
 
-            return typeElement.GetString() switch
-            {
-                "EntitlementError" => "OpenCode Go (EntitlementError)：请核对该密钥所属工作区的 Go 订阅和账户授权。",
-                "RegionError" => "OpenCode Go (RegionError)：推理被区域策略拒绝，请联系工作区管理员核对允许的区域。",
-                "DataPolicyError" => "OpenCode Go (DataPolicyError)：推理被工作区数据策略拒绝，请联系管理员核对该模型的隐私设置。",
-                _ => fallback
-            };
+            return GoErrors.GetValueOrDefault(typeElement.GetString()!, fallback);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -265,20 +277,21 @@ internal static class OpenCodeSession
 
 internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string? serviceTier, string? thinkingType) : PipelinePolicy
 {
-    private readonly DeepSeekReplay? _replay = thinkingType == "enabled" ? new() : null;
+    internal DeepSeekReplay? Replay { get; } = thinkingType == "enabled" ? new() : null;
+    private readonly bool _rewrite = reasoningEffort != null || serviceTier != null || thinkingType != null;
 
     public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
     {
-        Apply(message);
+        if (_rewrite) Apply(message);
         ProcessNext(message, pipeline, currentIndex);
-        _replay?.Observe(message);
+        OpenAIEventStream.Observe(message);
     }
 
     public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
     {
-        await ApplyAsync(message).ConfigureAwait(false);
+        if (_rewrite) await ApplyAsync(message).ConfigureAwait(false);
         await ProcessNextAsync(message, pipeline, currentIndex).ConfigureAwait(false);
-        _replay?.Observe(message);
+        OpenAIEventStream.Observe(message);
     }
 
     private void Apply(PipelineMessage message)
@@ -326,7 +339,7 @@ internal sealed class ModelRequestOptionsPolicy(string? reasoningEffort, string?
             return null;
         }
 
-        _replay?.Restore(root);
+        Replay?.Restore(root);
         var changed = false;
         if (!string.IsNullOrWhiteSpace(reasoningEffort))
         {

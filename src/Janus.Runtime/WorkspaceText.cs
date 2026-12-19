@@ -14,6 +14,13 @@ public static class WorkspaceText
     ];
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
+    internal static Encoding DetectEncoding(ReadOnlySpan<byte> bytes)
+    {
+        foreach (var candidate in Encodings)
+            if (bytes.StartsWith(candidate.Preamble)) return candidate;
+        return Utf8;
+    }
+
     public static string? MediaType(ReadOnlySpan<byte> data)
     {
         if (data.StartsWith(new byte[] {137,80,78,71,13,10,26,10})) return "image/png";
@@ -36,13 +43,7 @@ public static class WorkspaceText
         TextSlice Binary() => new($"(binary: {media ?? "unknown type or invalid encoding"}, {stream.Length} bytes. " +
             (media?.StartsWith("image/", StringComparison.Ordinal) == true ? "Use GetImageInfo or ViewImage." : "Use a format-specific tool.") + ")", true, false);
         if (media is not null) return Binary();
-        var encoding = Utf8;
-        foreach (var candidate in Encodings)
-        {
-            if (!bytes.StartsWith(candidate.Preamble)) continue;
-            encoding = candidate;
-            break;
-        }
+        var encoding = DetectEncoding(bytes);
         stream.Position = encoding.Preamble.Length;
         using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: false);
         var range = startLine.HasValue || endLine.HasValue;

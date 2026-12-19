@@ -120,6 +120,37 @@ let private touch (ts: int64 option) (thread: Thread) =
     | Some now -> { thread with UpdatedAtUtc = Some now }
     | None -> thread
 
+let private pendingQueueInputs (thread: Thread) =
+    thread.Inputs
+    |> List.filter (fun input ->
+        input.Kind = ThreadInputKind.Queue && input.Status = ThreadInputStatus.Pending)
+
+let private syncQueueProjection (thread: Thread) =
+    { thread with
+        QueuedText = pendingQueueInputs thread |> List.map _.Text }
+
+let private legacyQueueInputId (thread: Thread) =
+    thread.Id + ":legacy-queue:" + string thread.Inputs.Length
+
+let private replaceInputStatus (thread: Thread) inputId status =
+    let mutable found = false
+    let inputs =
+        thread.Inputs
+        |> List.map (fun input ->
+            if input.Id <> inputId then
+                input
+            else
+                found <- true
+                match input.Status, status with
+                | ThreadInputStatus.Cancelled, ThreadInputStatus.Delivered
+                | ThreadInputStatus.Delivered, ThreadInputStatus.Cancelled -> input
+                | _ -> { input with Status = status })
+
+    if found then
+        Ok(syncQueueProjection { thread with Inputs = inputs })
+    else
+        Error(InputNotFound(thread.Id, inputId))
+
 let canSwitchModeInPlace (thread: Thread) =
     thread.Turns.IsEmpty && thread.QueuedText.IsEmpty && thread.Parent.IsNone && thread.ForkedFrom.IsNone
 
@@ -129,7 +160,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
         match session.TryThread threadId with
         | Some _ -> Ok session
         | None ->
-            let thread =
+            let thread : Thread =
                 { Id = threadId
                   Title = title
                   Workspace = workspace
@@ -148,6 +179,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                   UpdatedAtUtc = timestampUtc
                   Turns = []
                   QueuedText = []
+                  Inputs = []
                   McpBindings = []
                   ForgottenKinds = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
@@ -156,7 +188,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
         match session.TryThread threadId with
         | Some _ -> Ok session
         | None ->
-            let thread =
+            let thread : Thread =
                 { Id = threadId
                   Title = title
                   Workspace = workspace
@@ -175,6 +207,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                   UpdatedAtUtc = timestampUtc
                   Turns = []
                   QueuedText = []
+                  Inputs = []
                   McpBindings = []
                   ForgottenKinds = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
@@ -326,7 +359,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                     match prefixThrough sourceTurnId source.Turns with
                     | None -> Error(TurnNotFound(sourceThreadId, sourceTurnId))
                     | Some prefix ->
-                        let thread =
+                        let thread : Thread =
                             { Id = threadId
                               Title = source.Title
                               Workspace = source.Workspace
@@ -345,6 +378,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                               UpdatedAtUtc = timestampUtc
                               Turns = List.map (remapTurn threadId) prefix
                               QueuedText = []
+                              Inputs = []
                               McpBindings = ThreadMcp.untrust source.McpBindings
                               ForgottenKinds = List.distinct (source.ForgottenKinds @ ThreadGrants.acceptedKinds prefix) }
                         let copied =
@@ -381,18 +415,68 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
 
     | ThreadPromptQueued(threadId, text) ->
         requireThread session threadId
-        |> Result.map (fun thread -> replaceThread session (touch timestampUtc { thread with QueuedText = ThreadQueue.enqueue thread.QueuedText text }))
+        |> Result.map (fun thread ->
+            let input =
+                { Id = legacyQueueInputId thread
+                  Kind = ThreadInputKind.Queue
+                  Text = text
+                  Status = ThreadInputStatus.Pending
+                  MediaId = None }
+            replaceThread session (touch timestampUtc (syncQueueProjection { thread with Inputs = thread.Inputs @ [ input ] })))
 
     | ThreadPromptCleared(threadId) ->
         requireThread session threadId
-        |> Result.map (fun thread -> replaceThread session { thread with QueuedText = ThreadQueue.clear })
+        |> Result.map (fun thread ->
+            let inputs =
+                thread.Inputs
+                |> List.map (fun input ->
+                    if input.Kind = ThreadInputKind.Queue && input.Status = ThreadInputStatus.Pending then
+                        { input with Status = ThreadInputStatus.Cancelled }
+                    else
+                        input)
+            replaceThread session (syncQueueProjection { thread with Inputs = inputs }))
 
     | ThreadPromptConsumed(threadId) ->
         requireThread session threadId
         |> Result.map (fun thread ->
-            match ThreadQueue.head thread.QueuedText with
-            | null -> session
-            | _ -> replaceThread session { thread with QueuedText = ThreadQueue.drop thread.QueuedText })
+            match pendingQueueInputs thread with
+            | input :: _ ->
+                match replaceInputStatus thread input.Id ThreadInputStatus.Delivered with
+                | Ok updated -> replaceThread session updated
+                | Error _ -> session
+            | [] ->
+                match ThreadQueue.head thread.QueuedText with
+                | null -> session
+                | _ -> replaceThread session { thread with QueuedText = ThreadQueue.drop thread.QueuedText })
+
+    | ThreadInputSubmitted(threadId, inputId, kind, text, mediaId) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            match thread.Inputs |> List.tryFind (fun input -> input.Id = inputId) with
+            | Some existing when existing.Kind = kind && existing.Text = text && existing.MediaId = mediaId ->
+                Ok session
+            | Some _ -> Error(InputConflict(threadId, inputId))
+            | None ->
+                let input =
+                    { Id = inputId
+                      Kind = kind
+                      Text = text
+                      Status = ThreadInputStatus.Pending
+                      MediaId = mediaId }
+                let updated = syncQueueProjection { thread with Inputs = thread.Inputs @ [ input ] }
+                Ok(replaceThread session (touch timestampUtc updated)))
+
+    | ThreadInputDelivered(threadId, inputId) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            replaceInputStatus thread inputId ThreadInputStatus.Delivered
+            |> Result.map (fun updated -> replaceThread session (touch timestampUtc updated)))
+
+    | ThreadInputCancelled(threadId, inputId) ->
+        requireThread session threadId
+        |> Result.bind (fun thread ->
+            replaceInputStatus thread inputId ThreadInputStatus.Cancelled
+            |> Result.map (fun updated -> replaceThread session (touch timestampUtc updated)))
 
     | ThreadTitleSet(threadId, title) ->
         requireThread session threadId

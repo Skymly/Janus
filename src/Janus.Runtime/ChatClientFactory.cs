@@ -153,9 +153,14 @@ public static class ChatClientFactory
                 options.AddPolicy(new DefaultUserAgentPolicy("Janus/1.0"), PipelinePosition.BeforeTransport);
             }
 
-            if (settings.Headers is { Count: > 0 })
+            if (settings.Headers is { } headers)
             {
-                options.AddPolicy(new CustomHeadersPolicy(settings.Headers), PipelinePosition.BeforeTransport);
+                // Project and tenant headers can select a different recipient.
+                // Snapshot even an empty dictionary: the caller may populate it later.
+                var frozen = ImmutableDictionary.Create<string, string>(StringComparer.OrdinalIgnoreCase).SetItems(headers);
+                settings = settings with { Headers = frozen };
+                if (!frozen.IsEmpty)
+                    options.AddPolicy(new CustomHeadersPolicy(frozen), PipelinePosition.BeforeTransport);
             }
         }
 
@@ -180,21 +185,20 @@ public static class ChatClientFactory
         {
             wireThinking = effort is "low" or "high" or "max" ? effort : null;
             thinkingType = wireThinking is null ? "disabled" : "enabled";
+            // DeepSeek can pause between reasoning chunks longer than the SDK's 100 s read timeout.
+            if (wireThinking is not null)
+                options.NetworkTimeout ??= TimeSpan.FromMinutes(5);
         }
         var wireTier = effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority }
             ? "priority"
             : null;
-        if (wireThinking is not null || wireTier is not null || thinkingType is not null)
-        {
-            options.AddPolicy(
-                new ModelRequestOptionsPolicy(wireThinking, wireTier, thinkingType),
-                PipelinePosition.BeforeTransport);
-        }
-
+        var policy = new ModelRequestOptionsPolicy(wireThinking, wireTier, thinkingType);
+        options.AddPolicy(policy, PipelinePosition.BeforeTransport);
         options.AddPolicy(new AttemptCounter.TransportPolicy(), PipelinePosition.BeforeTransport);
-        return new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
+        var client = new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
             .GetChatClient(wireModel)
             .AsIChatClient();
+        return new OpenAIStreamingClient(client, policy.Replay, settings, wireModel);
     }
 
     public static bool TryResolveCatalogModel(
@@ -310,7 +314,7 @@ public static class ChatClientFactory
             {
                 var qualified = provider.Id + "/" + model.Id;
                 var display = string.IsNullOrWhiteSpace(model.Name) ? qualified : model.Name;
-                var caps = ModelCapabilityRegistry.Resolve(provider.Id, model.Id, model.Capabilities, provider.BaseUrl);
+                var caps = ResolveCapabilities(resolution, provider.Id, model.Id, provider.BaseUrl);
                 seen[qualified] = new ModelDescriptor(qualified, display, provider.Id, caps);
             }
         }
@@ -358,13 +362,7 @@ public static class ChatClientFactory
     {
         if (string.IsNullOrWhiteSpace(modelId))
         {
-            return Resolve(resolution) switch
-            {
-                null => null,
-                { IsCatalog: true } fallback => ResolveCapabilities(resolution, fallback.ProviderId, fallback.Model, fallback.BaseUrl),
-                { IsPilot: true } fallback => ResolvePilotCapabilities(resolution, fallback.ProviderId, fallback.Model),
-                var fallback => ModelCapabilityRegistry.Resolve(fallback.ProviderId, fallback.Model, null, fallback.BaseUrl)
-            };
+            return Resolve(resolution) is { } fallback ? TurnCapabilities(resolution, fallback) : null;
         }
 
         var (providerId, model) = SplitModel(modelId);
@@ -378,13 +376,39 @@ public static class ChatClientFactory
         return ResolveCapabilities(resolution, providerId, model ?? modelId);
     }
 
+    // Use the destination already bound for this Turn, including an environment
+    // override. Image opt-in applies only to the configured model and endpoint.
+    internal static ModelCapabilities TurnCapabilities(ProviderResolution resolution, ModelSettings route, string? variant = null)
+    {
+        var model = variant ?? route.Model;
+        if (route.IsPilot) return ResolvePilotCapabilities(resolution, route.ProviderId, model);
+        return route.IsCatalog
+            ? ResolveCapabilities(resolution, route.ProviderId, model, route.BaseUrl)
+            : ModelCapabilityRegistry.Resolve(route.ProviderId, model, null, route.BaseUrl);
+    }
+
+    internal static bool SameImageEndpoint(string? configured, string? actual)
+    {
+        // The SDK appends chat/completions with one separator. /v1 and /v1/
+        // have the same destination, while /v1// has a different path.
+        static string Prefix(Uri uri) => uri.AbsoluteUri.EndsWith('/') ? uri.AbsoluteUri : uri.AbsoluteUri + "/";
+        return ProviderModelDiscovery.TryParseBaseUri(configured, out var expected) &&
+            (configured == actual || ProviderModelDiscovery.TryParseBaseUri(actual, out var current) &&
+                Prefix(expected) == Prefix(current));
+    }
+
     private static ModelCapabilities ResolveCapabilities(
         ProviderResolution resolution, string? providerId, string model, string? resolvedBaseUrl = null)
     {
         if (providerId is not null && resolution.Catalog.Providers.TryGetValue(providerId, out var provider))
         {
             provider.Models.TryGetValue(model, out var registered);
-            return ModelCapabilityRegistry.Resolve(provider.Id, registered?.Id ?? model, registered?.Capabilities, resolvedBaseUrl ?? provider.BaseUrl);
+            var caps = ModelCapabilityRegistry.Resolve(provider.Id, registered?.Id ?? model, registered?.Capabilities, resolvedBaseUrl ?? provider.BaseUrl);
+            // Missing endpoints fall back to the SDK's default service. A custom
+            // provider's image opt-in cannot authorize that implicit destination.
+            return caps.ImageInput && (registered?.Id != model ||
+                !SameImageEndpoint(provider.BaseUrl, resolvedBaseUrl ?? provider.BaseUrl))
+                ? caps with { ImageInput = false } : caps;
         }
 
         return providerId is not null

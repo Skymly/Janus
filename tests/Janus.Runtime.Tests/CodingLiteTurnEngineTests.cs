@@ -389,6 +389,28 @@ public class CodingLiteTurnEngineTests
     }
 
     [Fact]
+    public void DeterministicTrimAddsDurableStateAfterRemovingDialogue()
+    {
+        var prompt = new ChatMessage(ChatRole.User, "current request");
+        var old = new ChatMessage(ChatRole.User, new string('x', 500));
+        var retention = new TurnContextRetention(
+            "original target",
+            ["unresolved steer"],
+            ["safety rule"],
+            "structured task state",
+            "anchor-turn");
+
+        var plan = Assert.IsType<LoopCompaction.TrimPlan>(
+            LoopCompaction.PlanTrim([old, prompt], prompt, 40, retention: retention));
+
+        Assert.Contains(plan.Kept, message => message.Text!.Contains("original target"));
+        Assert.Contains(plan.Kept, message => message.Text!.Contains("unresolved steer"));
+        Assert.Contains(plan.Kept, message => message.Text!.Contains("safety rule"));
+        Assert.Contains(plan.Kept, message => message.Text!.Contains("structured task state"));
+        Assert.Contains(plan.Kept, message => message.Text!.Contains("anchor-turn"));
+    }
+
+    [Fact]
     public void FakeFactoryStillReturnsScriptedTurnEngine()
     {
         Assert.IsType<ScriptedTurnEngine>(ChatClientFactory.CreateEngine(forceFake: true));

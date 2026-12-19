@@ -142,7 +142,7 @@ public sealed partial class WorkspaceTools
         catch (Exception ex) when (ex is not OperationCanceledException) { return await Failure(operation, target, ex); }
     }
 
-    private async Task<(bool Added, string Text)> ApplyPathRulesAsync(string path)
+    private async Task<(bool Added, string Text)> ApplyPathRulesAsync(string path, string? target = null)
     {
         WorkspacePath.Resolve(_request.Workspace, path);
         if (_request.Customizations.Access is null) return (false, "");
@@ -151,7 +151,8 @@ public sealed partial class WorkspaceTools
         string dynamicText;
         lock (_knowledgeLock)
         {
-            foreach (var rule in Access.PathRules(path))
+            var rules = Access.PathRules(path);
+            foreach (var rule in target == null || target == path ? rules : rules.Concat(Access.PathRules(target)))
             {
                 if (_pathRules.TryAdd(rule.Id, rule))
                 {
@@ -204,7 +205,14 @@ public sealed partial class WorkspaceTools
         !(_request.Model?.ApiKey is { Length: >= 8 } key && text.Contains(key, StringComparison.Ordinal));
 
     private Task Observe(string operation, object metadata, CommandExecutionStatus status, string summary) =>
-        _emit(new CustomizationEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N"), operation, Safe(JsonSerializer.Serialize(metadata)), status, Safe(summary)));
+        EmitCustomizationAsync(new CustomizationEvent(
+            _request.ThreadId,
+            _request.TurnId,
+            Guid.NewGuid().ToString("N"),
+            operation,
+            Safe(JsonSerializer.Serialize(metadata)),
+            status,
+            Safe(summary)));
 
     private async Task<string> Failure(string operation, string target, Exception exception)
     {

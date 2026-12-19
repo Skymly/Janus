@@ -37,7 +37,7 @@ public class HostResumeAbortTests
     }
 
     [Fact]
-    public async Task ResumeClearsQueuedTextWithoutStartingIt()
+    public async Task ResumeConsumesQueuedTextAfterAbortingTheLeftoverTurn()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-resume-abort-queue-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
@@ -57,13 +57,11 @@ public class HostResumeAbortTests
         await File.WriteAllTextAsync(rollout, crashJsonl);
         await using var resumed = new JanusHost(data, new CompletingTurnEngine());
         Assert.True(resumed.FindThread(threadId)!.Turns[0].Status.IsAborted);
-        Assert.Null(resumed.FindThread(threadId)!.QueuedTextOrNull);
-        Assert.Equal(1, resumed.FindThread(threadId)!.Turns.Length);
-        Assert.True(resumed.TryStartTurn(threadId, "fresh", out _));
         await WaitFor(() => resumed.FindThread(threadId)!.Turns.Length == 2);
-        Assert.DoesNotContain(
-            resumed.FindThread(threadId)!.Turns,
-            turn => turn.Items.OfType<Item.UserMessage>().Any(item => item.text == "queued next"));
+        Assert.Null(resumed.FindThread(threadId)!.QueuedTextOrNull);
+        Assert.Contains(
+            resumed.FindThread(threadId)!.Turns[1].Items.OfType<Item.UserMessage>(),
+            item => item.text == "queued next");
     }
 
     [Fact]

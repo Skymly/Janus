@@ -12,7 +12,7 @@ internal static class UnifiedDiff
 
     internal static DiffResult Build(string path, string? before, string after)
     {
-        var normalizedPath = path.Replace('\\', '/');
+        var normalizedPath = OperatingSystem.IsWindows() ? path.Replace('\\', '/') : path;
         var oldLines = before is null ? Array.Empty<string>() : SplitLines(before);
         var newLines = SplitLines(after);
 
@@ -45,7 +45,20 @@ internal static class UnifiedDiff
 
         if (changeIndices.Count == 0)
         {
-            return new DiffResult(string.Empty, 0, 0);
+            // File creation and line-ending-only changes have no normalized line edits.
+            if (before != null)
+            {
+                sb.Append("Line endings:\n");
+                foreach (var (i, line) in Endings(before).Zip(Endings(after)).Index())
+                {
+                    if (line.First == line.Second) continue;
+                    sb.Append(i + 1).Append(": ").Append(line.First).Append(" → ").Append(line.Second).Append('\n');
+                    if (sb.Length < MaxPatchChars) continue;
+                    sb.Append("... (diff truncated)\n");
+                    break;
+                }
+            }
+            return new DiffResult(sb.ToString().TrimEnd('\n'), 0, 0);
         }
 
         var hunkRanges = new List<(int Start, int End)>();
@@ -131,6 +144,19 @@ internal static class UnifiedDiff
         $"{verb} {path} (+{diff.Added} -{diff.Removed})";
 
     private enum EditKind { Equal, Delete, Insert }
+
+    private static IEnumerable<string> Endings(string text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\n') yield return "LF";
+            else if (text[i] == '\r')
+            {
+                if (i + 1 == text.Length || text[i + 1] != '\n') yield return "CR";
+                else { i++; yield return "CRLF"; }
+            }
+        }
+    }
 
     private readonly record struct EditOp(EditKind Kind, int OldLine, int NewLine, string Line);
 

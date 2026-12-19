@@ -62,8 +62,8 @@ public class AcpAgentPipeTests
         Assert.True(capabilities["loadSession"]!.GetValue<bool>());
 
         var prompt = capabilities["promptCapabilities"]?.AsObject();
-        Assert.True(prompt!["image"]!.GetValue<bool>());
-        Assert.True(prompt!["audio"]!.GetValue<bool>());
+        Assert.False(prompt!.ContainsKey("image")); // The scripted engine cannot see images.
+        Assert.False(prompt.ContainsKey("audio"));
         Assert.True(prompt!["embeddedContext"]!.GetValue<bool>());
 
         Assert.False(capabilities.ContainsKey("fs"));
@@ -1335,7 +1335,7 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
-    public async Task SessionPromptAcceptsAudioBlock()
+    public async Task SessionPromptDoesNotAdvertiseOrSubstituteAudio()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-audio-" + Guid.NewGuid().ToString("N"));
         string sessionId;
@@ -1343,19 +1343,19 @@ public class AcpAgentPipeTests
         {
             var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
             Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
-            Assert.True(initialized["agentCapabilities"]!["promptCapabilities"]!["audio"]!.GetValue<bool>());
+            Assert.Null(initialized["agentCapabilities"]!["promptCapabilities"]!["audio"]);
             var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
             sessionId = created["sessionId"]!.GetValue<string>();
-            var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "audio", mimeType = "audio/wav", data = "aa" }]);
-            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
-            var userText = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
-            Assert.Contains("audio/wav", userText);
+            var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.RequestAsync("session/prompt",
+                new { sessionId, prompt = new[] { new { type = "audio", mimeType = "audio/wav", data = "aa" } } }));
+            Assert.Contains("-32602", rejected.Message);
+            Assert.Empty(fixture.Host.FindThread(sessionId)!.Turns);
             using var observer = fixture.Host.Subscribe();
-            Assert.Contains("audio/wav", observer.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+            Assert.Empty(observer.FindThread(sessionId)!.Turns);
         }
 
         await using var restarted = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.Contains("audio/wav", restarted.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.Empty(restarted.FindThread(sessionId)!.Turns);
     }
 
     [Fact]
@@ -1383,7 +1383,7 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
-    public async Task SessionPromptAcceptsImageBlock()
+    public async Task SessionPromptDoesNotSubstituteImageOnScriptedEngine()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-image-" + Guid.NewGuid().ToString("N"));
         string sessionId;
@@ -1391,19 +1391,19 @@ public class AcpAgentPipeTests
         {
             var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
             Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
-            Assert.True(initialized["agentCapabilities"]!["promptCapabilities"]!["image"]!.GetValue<bool>());
+            Assert.Null(initialized["agentCapabilities"]!["promptCapabilities"]!["image"]);
             var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = Array.Empty<object>() });
             sessionId = created["sessionId"]!.GetValue<string>();
-            var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "image", mimeType = "image/png", data = "aa" }]);
-            Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
-            var userText = fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text;
-            Assert.Contains("image/png", userText);
+            var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.RequestAsync("session/prompt",
+                new { sessionId, prompt = new[] { new { type = "image", mimeType = "image/png", data = "aa" } } }));
+            Assert.Contains("-32602", rejected.Message);
+            Assert.Empty(fixture.Host.FindThread(sessionId)!.Turns);
             using var observer = fixture.Host.Subscribe();
-            Assert.Contains("image/png", observer.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+            Assert.Empty(observer.FindThread(sessionId)!.Turns);
         }
 
         await using var restarted = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.Contains("image/png", restarted.FindThread(sessionId)!.Turns[0].Items.OfType<Janus.Ahp.Item.UserMessage>().First().text);
+        Assert.Empty(restarted.FindThread(sessionId)!.Turns);
     }
 
     [Fact]
@@ -1428,7 +1428,7 @@ public class AcpAgentPipeTests
         {
             new { type = "text", text = "edit readme" },
             new { type = "resource_link", uri = "file:///README.md", name = "README.md" },
-            new { type = "image", mimeType = "image/png", data = "aa" }
+            new { type = "resource", resource = new { uri = "file:///note", text = "embedded note" } }
         });
 
         Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
@@ -1442,7 +1442,7 @@ public class AcpAgentPipeTests
         Assert.Contains("edit readme", userText);
         Assert.Contains("README.md", userText);
         Assert.Contains("file:///README.md", userText);
-        Assert.Contains("image/png", userText);
+        Assert.Contains("embedded note", userText);
         Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(fixture.Workspace, "README.md")));
     }
 

@@ -33,11 +33,19 @@ internal static class HostResume
                 continue;
             }
 
-            if (thread.QueuedTextOrNull is not null)
+            foreach (var tool in active.Items.OfType<Item.ToolCall>().Where(item => item.status.IsRunning))
             {
-                extras.Add(AhpAction.NewThreadPromptCleared(thread.Id));
+                extras.Add(AhpAction.NewItemUpserted(
+                    thread.Id,
+                    active.Id,
+                    Item.NewToolCall(
+                        tool.id,
+                        tool.server,
+                        tool.name,
+                        tool.arguments,
+                        CommandStatus.Unknown,
+                        "Tool claim was recovered without a settlement event.")));
             }
-
             extras.Add(AhpAction.NewTurnAborted(thread.Id, active.Id, "leftover"));
         }
 
