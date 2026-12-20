@@ -83,7 +83,7 @@ type App(client: IAhpClient, workspace: string) =
         base.OnFrameworkInitializationCompleted()
 
 module Program =
-    [<EntryPoint>]
+    [<EntryPoint; STAThread>]
     let main args =
         let fake, workspace = ProgramArgs.parse args
         let session =

@@ -40,6 +40,12 @@ let private turn id status items =
       Usage = None }
 
 [<Fact>]
+let desktopEntryPointUsesStaForWindowsClipboard () =
+    let entryPoint = typeof<App>.Assembly.EntryPoint |> nonNull
+    Assert.True(entryPoint.IsDefined(typeof<System.STAThreadAttribute>, false),
+                "The Windows clipboard requires an STA UI thread.")
+
+[<Fact>]
 let itemViewCoversEveryRoleAndPendingOnlyWhenActionable () =
     let items =
         [ UserMessage("u", "hi")

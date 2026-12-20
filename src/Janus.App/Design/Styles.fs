@@ -202,6 +202,53 @@ module DesignStyles =
                 reveal.Setters.Add(Setter(Button.OpacityProperty, 1.))
                 add styles reveal
 
+        let userAction = Style(fun x -> x.OfType<Button>().Class("btn-icon").Class("user-message-action"))
+        userAction.Setters.Add(Setter(Button.HeightProperty, 26.))
+        userAction.Setters.Add(Setter(Button.MinWidthProperty, 26.))
+        userAction.Setters.Add(Setter(Button.PaddingProperty, Thickness 5.))
+        userAction.Setters.Add(Setter(Button.OpacityProperty, 0.52))
+        add styles userAction
+        for state in [ ":pointerover"; ":focus-within" ] do
+            let reveal = Style(fun x -> x.Class("user-message").Class(state).Descendant().OfType<Button>().Class("user-message-action"))
+            reveal.Setters.Add(Setter(Button.OpacityProperty, 1.))
+            add styles reveal
+
+        let selectableText = Style(fun x -> x.OfType<SelectableTextBlock>())
+        selectableText.Setters.Add(Setter(TextBlock.BackgroundProperty, Brushes.Transparent))
+        selectableText.Setters.Add(Setter(SelectableTextBlock.SelectionBrushProperty, dyn "JanusSelectionBgBrush"))
+        selectableText.Setters.Add(Setter(SelectableTextBlock.SelectionForegroundBrushProperty, dyn "JanusTextPrimaryBrush"))
+        add styles selectableText
+        let selectableEnabled = Style(fun x -> x.OfType<SelectableTextBlock>().PropertyEquals(InputElement.IsEnabledProperty, true))
+        let shortcutMod = if OperatingSystem.IsMacOS() then KeyModifiers.Meta else KeyModifiers.Control
+        let copyItem = MenuItem(Header = "复制", InputGesture = KeyGesture(Key.C, shortcutMod))
+        let selectAllItem = MenuItem(Header = "全选", InputGesture = KeyGesture(Key.A, shortcutMod))
+        let selectableFlyout = MenuFlyout(Placement = PlacementMode.Bottom)
+        selectableFlyout.Items.Add(copyItem) |> ignore
+        selectableFlyout.Items.Add(selectAllItem) |> ignore
+        let mutable activeSelectable : WeakReference<SelectableTextBlock> option = None
+        let tryActive () =
+            activeSelectable
+            |> Option.bind (fun wr ->
+                match wr.TryGetTarget() with
+                | true, tb -> Some tb
+                | _ -> None)
+        selectableFlyout.Opening.Add(fun _ ->
+            let target =
+                match selectableFlyout.Target with
+                | :? SelectableTextBlock as tb -> Some tb
+                | _ -> None
+            activeSelectable <- target |> Option.map WeakReference<SelectableTextBlock>
+            copyItem.IsEnabled <- target |> Option.exists (fun tb -> tb.CanCopy))
+        copyItem.Click.Add(fun _ ->
+            tryActive () |> Option.iter (fun tb -> tb.Copy()))
+        selectAllItem.Click.Add(fun _ ->
+            tryActive () |> Option.iter (fun tb ->
+                tb.Focus() |> ignore
+                tb.SelectAll()))
+        selectableEnabled.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.Ibeam)))
+        selectableEnabled.Setters.Add(Setter(Control.ContextFlyoutProperty, selectableFlyout))
+        add styles selectableEnabled
+
         let accessory = Style(fun x -> x.OfType<Button>().Class("hover-accessory"))
         accessory.Setters.Add(Setter(Button.OpacityProperty, 0.))
         accessory.Setters.Add(Setter(InputElement.IsHitTestVisibleProperty, false))

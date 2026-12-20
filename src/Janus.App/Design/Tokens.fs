@@ -287,6 +287,9 @@ let private writeResourceValues (resources: Controls.IResourceDictionary) (mode:
     resources["JanusFocusShadow"] <- p.FocusRing
     resources["JanusUiFont"] <- ui
     resources["JanusTextPrimaryColor"] <- p.TextPrimary.Color
+    let selectionAlpha = match mode with Dark -> 102uy | Light -> 76uy
+    let accent = p.Accent.Color
+    resources["JanusSelectionBgBrush"] <- ImmutableSolidColorBrush(Color.FromArgb(selectionAlpha, accent.R, accent.G, accent.B))
 
 let applyResourceValues (resources: Controls.IResourceDictionary) (mode: Mode) =
     writeResourceValues resources mode

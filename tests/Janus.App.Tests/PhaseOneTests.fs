@@ -675,3 +675,136 @@ let streamingUpdatesKeepRealizedTraceContainersAndUseFreshCommandPayloads () =
             button.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             Assert.Equal<Msg list>([CopyText "list\n51"],List.ofSeq messages)
         finally window.Close())
+
+[<Fact>]
+let userMessageSupportsHitTestedSelectionContextMenuAndQuickCopy () =
+    task {
+        use harness = new Harness("janus-user-msg-sel-", ScriptedTurnEngine())
+        let threadId = harness.Host.CreateThread("Sel", harness.Workspace)
+        let model, _ = init harness.Host harness.Workspace
+        let _ = update Send { model with SelectedThreadId = Some threadId; Composer.Text = "hello world selectable message" }
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (requireThread threadId harness.Host).Turns.Length = 1)
+        onUiThread (fun () ->
+            let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
+            try
+                window.Styles.Add(FluentTheme())
+                Theme.applyResourceValues window.Resources Theme.Dark
+                DesignStyles.register window.Styles
+                // Our headless test host has no global animation clock.
+                let noTransitions = Style(fun x -> x.OfType<Button>())
+                noTransitions.Setters.Add(Setter(Button.TransitionsProperty, Animation.Transitions()))
+                window.Styles.Add(noTransitions)
+                window.Show()
+                window.UpdateLayout()
+                Dispatcher.UIThread.RunJobs()
+                let tb =
+                    window.GetVisualDescendants()
+                    |> Seq.pick (function :? SelectableTextBlock as s when s.Text = "hello world selectable message" -> Some s | _ -> None)
+                tb.ApplyStyling() |> ignore
+
+                let brushColor (brush: Media.IBrush | null) =
+                    Assert.IsAssignableFrom<Media.ISolidColorBrush>(brush).Color
+                let copyBtn =
+                    descendantsOfType<Button> window
+                    |> List.find (fun b -> AutomationProperties.GetName b = "复制消息")
+                let container =
+                    tb.GetLogicalAncestors()
+                    |> Seq.pick (function :? StackPanel as sp when sp.Classes.Contains "user-message" -> Some sp | _ -> None)
+                Assert.Contains("btn-icon", copyBtn.Classes)
+                Assert.Contains("user-message-action", copyBtn.Classes)
+                Assert.False(copyBtn.Content :? string)
+                Assert.Equal(26., copyBtn.Height)
+                Assert.Equal(26., copyBtn.MinWidth)
+                Assert.Equal(0.52, copyBtn.Opacity)
+                (container.Classes :> IPseudoClasses).Set(":pointerover", true)
+                Assert.Equal(1., copyBtn.Opacity)
+                (container.Classes :> IPseudoClasses).Set(":pointerover", false)
+                Assert.Equal(0.52, copyBtn.Opacity)
+                (container.Classes :> IPseudoClasses).Set(":focus-within", true)
+                Assert.Equal(1., copyBtn.Opacity)
+                (container.Classes :> IPseudoClasses).Set(":focus-within", false)
+                Assert.Equal(0.52, copyBtn.Opacity)
+
+                // Transparent background ensures full padded bubble bounds are hit-testable, not just glyph boxes.
+                Assert.Same(Media.Brushes.Transparent, tb.Background)
+                Assert.Equal(Thickness(14., 10.), tb.Padding)
+                Assert.True(tb.Focusable)
+                Assert.Equal(Cursor.Parse("IBeam").ToString(), (nonNull tb.Cursor).ToString())
+                let darkAccent = (Theme.palette Theme.Dark).Accent.Color
+                let expectedDarkSel = Media.Color.FromArgb(102uy, darkAccent.R, darkAccent.G, darkAccent.B)
+                Assert.Equal(expectedDarkSel, brushColor tb.SelectionBrush)
+                Assert.Equal((Theme.palette Theme.Dark).TextPrimary.Color, brushColor tb.SelectionForegroundBrush)
+
+                let border = Assert.IsType<Border>(tb.Parent)
+                let origin = tb.TranslatePoint(Point(0., 0.), window).Value
+                let padPt = Point(origin.X + 8., origin.Y + tb.Bounds.Height / 2.)
+                window.MouseMove(padPt)
+                Assert.Same(tb, window.InputHitTest(padPt))
+                Assert.Same(tb, border.InputHitTest(Point(8., border.Bounds.Height / 2.)))
+
+                // Theme updates dynamically update selection highlight brush.
+                Theme.applyResourceValues window.Resources Theme.Light
+                let lightAccent = (Theme.palette Theme.Light).Accent.Color
+                let expectedLightSel = Media.Color.FromArgb(76uy, lightAccent.R, lightAccent.G, lightAccent.B)
+                Assert.Equal(expectedLightSel, brushColor tb.SelectionBrush)
+                Assert.Equal((Theme.palette Theme.Light).TextPrimary.Color, brushColor tb.SelectionForegroundBrush)
+
+                // Verify Chinese context menu has Copy (disabled when no selection) and Select All.
+                let flyout = Assert.IsType<MenuFlyout>(tb.ContextFlyout)
+                let items = flyout.Items |> Seq.cast<MenuItem> |> Seq.toList
+                Assert.Equal<string list>([ "复制"; "全选" ], items |> List.map (fun mi -> string mi.Header))
+                flyout.ShowAt(tb)
+                try
+                    Assert.False(items[0].IsEnabled)
+                    Assert.True(items[1].IsEnabled)
+                    items[1].RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent))
+                    Assert.Equal("hello world selectable message", tb.SelectedText)
+                    Assert.True(tb.CanCopy)
+                finally
+                    flyout.Hide()
+                flyout.ShowAt(tb)
+                try
+                    Assert.True(items[0].IsEnabled)
+                finally
+                    flyout.Hide()
+
+                // Pointer drag inside the SelectableTextBlock selects text and keeps focus.
+                tb.ClearSelection()
+                let startPt = Point(origin.X + 4., origin.Y + tb.Bounds.Height / 2.)
+                let endPt = Point(origin.X + tb.Bounds.Width - 4., origin.Y + tb.Bounds.Height / 2.)
+                window.MouseMove(startPt)
+                let hitStart = Assert.IsAssignableFrom<Control>(window.InputHitTest(startPt))
+                Assert.Same(tb, hitStart)
+                use pointer = new Pointer(1, PointerType.Mouse, true)
+                let down = PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed)
+                hitStart.RaiseEvent(PointerPressedEventArgs(hitStart, pointer, window, startPt, 0UL, down, KeyModifiers.None, 1))
+                window.MouseMove(endPt)
+                let move = PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.Other)
+                hitStart.RaiseEvent(PointerEventArgs(InputElement.PointerMovedEvent, hitStart, pointer, window, endPt, 1UL, move, KeyModifiers.None))
+                let up = PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased)
+                hitStart.RaiseEvent(PointerReleasedEventArgs(hitStart, pointer, window, endPt, 2UL, up, KeyModifiers.None, MouseButton.Left))
+                Assert.True(tb.IsFocused)
+                Assert.Equal("hello world selectable message", tb.SelectedText)
+                Assert.True(tb.CanCopy)
+
+                // Quick copy button sits directly below the user message bubble.
+                Assert.True(copyBtn.TranslatePoint(Point(), window).Value.Y >= border.TranslatePoint(Point(0., border.Bounds.Height), window).Value.Y)
+            finally
+                window.Close())
+
+        // Verify quick copy button closure updates when replacing the turn text with the same turn/item IDs.
+        let messages = ResizeArray<Msg>()
+        let draw text =
+            let turn = { completedCommandTurn "" with Items = [ UserMessage("u", text); AgentMessage("m", "reply") ] }
+            let thread = makeThread "t" "title" harness.Workspace "coding" [ turn ]
+            ConversationView.renderTurnSection model Theme.darkPalette messages.Add thread (Conversation.section thread turn)
+        onUiThread (fun () ->
+            let first = draw "first prompt"
+            let root = VirtualDom.create first
+            VirtualDom.update (root, first, draw "second prompt")
+            let btn =
+                descendantsOfType<Button> root
+                |> List.find (fun b -> AutomationProperties.GetName b = "复制消息")
+            btn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg list>([ CopyText "second prompt" ], List.ofSeq messages))
+    }

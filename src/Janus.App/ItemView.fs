@@ -518,23 +518,50 @@ let viewStyledWithFiles onFile (onAcceptForTurn: string -> unit)
     let surface = block.Surface
     match surface.Role with
     | UserText ->
-        Border.create [
-            Border.horizontalAlignment HorizontalAlignment.Right
-            Border.maxWidth 620.
-            Border.background p.UserBubble
-            Border.borderBrush p.BorderHairline
-            Border.borderThickness (Thickness 1.)
-            Border.cornerRadius Theme.RadiusBubble
-            Border.padding (Thickness(14., 10.))
-            Border.child (
-                SelectableTextBlock.create [
-                    SelectableTextBlock.text surface.Detail
-                    SelectableTextBlock.foreground p.Text
-                    SelectableTextBlock.fontSize Theme.typeScaleBody.Size
-                    SelectableTextBlock.lineHeight Theme.typeScaleBody.LineHeight
-                    SelectableTextBlock.textWrapping TextWrapping.Wrap
+        StackPanel.create [
+            StackPanel.horizontalAlignment HorizontalAlignment.Right
+            StackPanel.background Brushes.Transparent
+            StackPanel.spacing 2.
+            StackPanel.classes [ "user-message" ]
+            StackPanel.children [
+                Border.create [
+                    Border.horizontalAlignment HorizontalAlignment.Right
+                    Border.maxWidth 620.
+                    Border.background p.UserBubble
+                    Border.borderBrush p.BorderHairline
+                    Border.borderThickness (Thickness 1.)
+                    Border.cornerRadius Theme.RadiusBubble
+                    Border.child (
+                        SelectableTextBlock.create [
+                            SelectableTextBlock.text surface.Detail
+                            SelectableTextBlock.padding (Thickness(14., 10.))
+                            SelectableTextBlock.background Brushes.Transparent
+                            SelectableTextBlock.foreground p.Text
+                            SelectableTextBlock.fontSize Theme.typeScaleBody.Size
+                            SelectableTextBlock.lineHeight Theme.typeScaleBody.LineHeight
+                            SelectableTextBlock.textWrapping TextWrapping.Wrap
+                        ]
+                    )
                 ]
-            )
+                |> iview
+                StackPanel.create [
+                    StackPanel.horizontalAlignment HorizontalAlignment.Right
+                    StackPanel.orientation Orientation.Horizontal
+                    StackPanel.spacing 4.
+                    StackPanel.margin (Thickness(0., 0., 2., 0.))
+                    StackPanel.children [
+                        Button.create [
+                            Button.content (Icons.viewSized 14. Icons.copyGlyph)
+                            Button.classes [ "btn-icon"; "user-message-action" ]
+                            Design.Controls.automationName<Button> "复制消息"
+                            Control.tip "复制消息"
+                            Button.onClick ((fun _ -> onCopy surface.Detail), SubPatchOptions.OnChangeOf surface.Detail)
+                        ]
+                        |> iview
+                    ]
+                ]
+                |> iview
+            ]
         ]
         |> iview
     | AgentText ->
