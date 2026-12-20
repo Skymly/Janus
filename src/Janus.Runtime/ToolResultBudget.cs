@@ -25,7 +25,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
         var bytes = Encoding.UTF8.GetByteCount(text);
         int allowance = Math.Max(0, Math.Min(limits.ResultBytes, _remaining / _calls--));
         var binary = text.StartsWith("(binary:", StringComparison.Ordinal);
-        var command = call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile";
+        var command = call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck";
         // Leave room in the final command envelope for the request-local
         // snapshot. Always prefer usable command metadata in very small budgets.
         if (_calls == 0 && command && allowance >= 512 && stateBytes != null)

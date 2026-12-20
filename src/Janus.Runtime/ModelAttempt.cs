@@ -5,9 +5,11 @@ namespace Janus.Runtime;
 // One projection per attempt. Counts are transport invocations, not provider-side work.
 public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step, int Attempt, string Name,
     long LastActivityUtcMs, int? HttpAttempts = null, string? Category = null, int? DelayMs = null,
-    long? Input = null, long? Output = null, long? Cached = null) : RuntimeEvent(ThreadId, TurnId)
+    long? Input = null, long? Output = null, long? Cached = null, long? ElapsedMs = null,
+    long? FirstUpdateMs = null, int? Updates = null) : RuntimeEvent(ThreadId, TurnId)
 {
     public string ItemId => $"{TurnId}:stream:{Step}:{Attempt}";
+    private static string Duration(long ms) => ms < 1000 ? $"{ms} ms" : $"{ms / 1000.0:0.0} s";
     public string Summary => $"步骤 {Step} · 尝试 {Attempt} · " + (Name switch
     {
         "Streaming" => "正在接收模型输出",
@@ -19,7 +21,9 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
         "Recovered" => "重试已恢复",
         "Completed" => "响应已接收",
         _ => "等待模型响应"
-    });
+    }) + (ElapsedMs is > 0 ? " · " + Duration(ElapsedMs.Value) : "") +
+        (Output.HasValue ? $" · 输出 {Output} tok" : Updates is > 0 ? $" · {Updates} 次更新" : "") +
+        (FirstUpdateMs.HasValue && Name != "Streaming" ? " · 首次更新 " + Duration(FirstUpdateMs.Value) : "");
 }
 
 internal sealed class AttemptCounter : IDisposable

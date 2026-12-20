@@ -86,8 +86,8 @@ public sealed partial class WorkspaceTools
             if (visualCheck != null && checkPaths != null && CheckResult.ValidInputs(checkPaths) &&
                 !CheckResult.Covers(checkPaths, imagePath))
                 checkPaths = [.. checkPaths, imagePath];
-            var before = visualCheck != null && _request.Vision != null && CheckResult.ValidInputs(checkPaths)
-                ? await SampleAsync(checkPaths) : null;
+            var before = CheckResult.Valid(visualCheck) && _request.Vision != null && CheckResult.ValidInputs(checkPaths)
+                ? await SampleAsync(checkPaths,VisualId(visualCheck!),scope) : null;
             var result = tool == "PreviewArtifact" && !ArtifactPreview.Supports(path)
                 ? $"Available in Files · {new FileInfo(full).Length} bytes"
                 : await ObserveImage(ArtifactPreview.Render(_request.Workspace, path), relative, attach, visualCheck, scope, purpose, checkPaths, before);
@@ -99,8 +99,11 @@ public sealed partial class WorkspaceTools
         }
     }
 
+    private static string VisualId(string check) => check.Length <= 57 ? "vision-" + check : "vision-" + Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(check)))[..12];
+
     private async Task<string> ObserveImage(PreviewImage image, string source, bool attach,
-        string? check = null, string? scope = null, string? purpose = null, string[]? checkPaths = null, InputStamp? before = null)
+        string? check = null, string? scope = null, string? purpose = null, string[]? checkPaths = null, InputSample? before = null)
     {
         var summary = image.Description + " · generated and locally renderable";
         var local = summary + " · metadata only. Use local preview and geometry checks; appearance unverified.";
@@ -140,8 +143,7 @@ public sealed partial class WorkspaceTools
                 _localPreviews[key] = error;
                 return await Skipped("InvalidArguments", error) + " " + ViewImageHelp;
             }
-            visualId = check!.Length <= 57 ? "vision-" + check : "vision-" + Convert.ToHexString(
-                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(check)))[..12];
+            visualId = VisualId(check!);
         }
         async Task<string> LocalOnly(string reason, string message)
         {
@@ -196,9 +198,11 @@ public sealed partial class WorkspaceTools
             });
         _sharedPreviews.Add(key);
         var result = CheckResult.Parse(visualId, scope, 1, null, Checks.Version, null, verdict + " " + check, true)!;
-        result = result.Bind(before,await SampleAsync(checkPaths)) with { Inputs = checkPaths };
+        result = result.Bind(before,await SampleAsync(checkPaths,visualId,scope)) with
+            { Inputs = checkPaths, Probe = CheckResult.ProbeId("ViewImage:" + source,purpose) };
         await RecordCheckAsync(OperationId, result, " · " + verdict);
-        return summary + $" · visual check {check}/{scope}: " + (result.Complete ? verdict : result.Summary);
+        return summary + $" · visual check {check}/{scope}: " +
+            (result.Complete ? verdict + Checks.BlockedPasses(result) : result.Summary);
     }
 
     internal async Task<bool> SaveScreenshot(string path, PreviewImage image)

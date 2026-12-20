@@ -263,9 +263,12 @@ let telemetryDetails (thread: Thread) =
         [ yield sprintf "本轮轨迹 %d 项 · 命令 %d 条 · 已应用编辑 %d 次 · 命令或工具失败 %d 次" traces commands edits failures
           if unverified > 0 then yield sprintf "另有 %d 项未核实" unverified
           if legacy then yield TurnActivity.countingNote
-          match turn.Items |> Seq.map Item.surface |> TurnActivity.evidence with
-          | Some record -> yield record + "（详情见轨迹）"
-          | None -> ()
+          match Janus.Host.JanusHost.VerificationReconciliation thread with
+          | null ->
+              match turn.Items |> Seq.map Item.surface |> TurnActivity.evidence with
+              | Some record -> yield record + "（详情见轨迹）"
+              | None -> ()
+          | note -> yield note
           yield TurnActivity.attemptDetail turn
           match turn.Usage with
           | None -> ()

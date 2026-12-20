@@ -40,6 +40,64 @@ public sealed class RecoveryTests
     }
 
     [Theory]
+    [InlineData("same", true)]
+    [InlineData("changed", false)]
+    [InlineData("command", true)]
+    [InlineData("workspace", true)]
+    [InlineData("unlinked", true)]
+    [InlineData("docs", true)]
+    [InlineData("partial", false)]
+    public async Task LegacyUnmeasuredFailureRequiresCorroboratedSourceRetestsAfterRestart(string scenario,bool open)
+    {
+        using var files = new KnowledgeFixture();
+        var engine = new Capture();
+        string id;
+        await using (var host = new JanusHost(files.Data,engine))
+        {
+            id = host.CreateThread("test",files.Workspace);
+            Assert.True(host.TryStartTurn(id,Goal,out _));
+            var turn = (await engine.Next()).TurnId;
+            void Manifest(CheckResult result, string command)
+            {
+                var key = WorkspaceTools.NewOperation();
+                engine.Events.Writer.TryWrite(new CommandExecutionEvent(id,turn,key+":cmd",command,
+                    result.Complete ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed,""));
+                // Deliberately omit all post-upgrade fields.
+                var json = JsonSerializer.Serialize(new {result.Id,result.Scope,result.Version,result.Passed,result.Failed,
+                    result.Complete,result.Inputs,result.Stamp,result.InputIssue});
+                if (scenario=="unlinked") key = WorkspaceTools.NewOperation();
+                engine.Events.Writer.TryWrite(new ToolCallEvent(id,turn,key+":check",CheckResult.Server,"Verification",
+                    json,result.Complete ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed,result.Summary));
+            }
+            var partial = scenario=="partial";
+            Manifest(new("suite","rules",0,[],partial ? ["action","other"] : ["action"],false,
+                Inputs:["bin"],InputIssue:"输入无法安全核对，请缩小 checkPaths"),"run-test");
+            engine.Events.Writer.TryWrite(new FileChangeEvent(id,turn,"f1","src/app.cs","+new",FileChangeStatus.Applied));
+            var stamp = new InputStamp(new('A',64),new('B',64),new('C',64),new('D',64));
+            var pass = new CheckResult("suite","rules",1,partial ? ["action","other"] : ["action"],[],true,Inputs:["src"],Stamp:stamp);
+            Manifest(partial ? pass with { Passed=[],Failed=["other"],Complete=false } : pass,"run-test");
+            engine.Events.Writer.TryWrite(new FileChangeEvent(id,turn,"f2",scenario=="docs"?"README.md":"src/app.cs","+fix",FileChangeStatus.Applied));
+            var current = stamp with { Workspace = scenario=="workspace" ? new('1',64) : stamp.Workspace,
+                Content = scenario=="same" ? stamp.Content : new('2',64) };
+            Manifest(pass with { Version = 2,Stamp = current },scenario=="command"?"echo PASS action":"run-test");
+            engine.Events.Writer.TryWrite(new ToolCallEvent(id,turn,turn+":review",CheckResult.Server,
+                "ReviewNeeded","",CommandExecutionStatus.Failed,"存在失败或待复测项"));
+            await engine.Finish(host,new TurnCompletedEvent(id,turn));
+        }
+        await using var restarted = new JanusHost(files.Data,engine);
+        var thread = restarted.FindThread(id)!;
+        var checks = TurnRecovery.Checks(thread);
+        Assert.Equal(open,checks.NeedsReview);
+        Assert.Equal(open,JanusHost.CanContinue(thread));
+        var note = JanusHost.VerificationReconciliation(thread);
+        if (open) Assert.Null(note);
+        else Assert.Contains($"该轮结束时通过 {(scenario == "partial" ? 2 : 1)} 项，未解决 0 项",note);
+        Assert.Contains(open ? "suite/rules/action · 失败" : "未解决 0 项", checks.FinalSummary);
+        Assert.DoesNotContain("run-test",checks.FinalSummary);
+        Assert.False(engine.Received.Reader.TryRead(out _));
+    }
+
+    [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, false, true)]
     [InlineData(false, true, true)]
@@ -85,6 +143,7 @@ public sealed class RecoveryTests
         Assert.Equal(realFailure, checks.Open);
         if (realFailure) Assert.Contains("vision-board/default/board · 失败", checks.Summary);
         Assert.Equal(realFailure || pendingTask, JanusHost.CanContinue(thread));
+        Assert.Null(JanusHost.VerificationReconciliation(thread));
         Assert.Equal(realFailure || pendingTask, restarted.TryRecoverTurn(id, turn, false, out _));
         if (realFailure || pendingTask)
         {

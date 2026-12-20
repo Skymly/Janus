@@ -188,7 +188,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                                   if not queued.IsEmpty then sprintf "排队 %d 条 · %s" queued.Length queued.Head
                                   elif not pendingOverlay.IsEmpty then "等待审批 · 可追加指令"
                                   else
-                                      selected |> Option.bind _.ActiveTurn |> Option.map TurnActivity.current
+                                      selected |> Option.bind _.ActiveTurn |> Option.map (TurnActivity.currentAt model.RailUi.NowUtcMs)
                                       |> Option.defaultValue "执行中" |> fun state -> state + " · 可追加指令")
                               TextBlock.foreground (if queued.IsEmpty then p.RunningDot else p.Warning)
                               TextBlock.textTrimming TextTrimming.CharacterEllipsis

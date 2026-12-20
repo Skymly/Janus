@@ -87,6 +87,17 @@ let interrupted (model: Model) (p: Theme.Palette) dispatch (thread: Thread) (tur
     ]
     |> iview
 
+let reconciliation (p: Theme.Palette) (thread: Thread) =
+    match Janus.Host.JanusHost.VerificationReconciliation thread with
+    | null -> []
+    | note ->
+        [ TextBlock.create [
+              TextBlock.text note
+              TextBlock.foreground p.TextSecondary
+              TextBlock.textWrapping TextWrapping.Wrap
+              TextBlock.fontSize Theme.typeScaleCaption.Size
+          ] |> iview ]
+
 let review (p: Theme.Palette) (thread: Thread) =
     let scope = GoalProgress.current thread
     match Inspector.latestPlan thread with

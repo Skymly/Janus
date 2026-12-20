@@ -16,17 +16,32 @@ internal static class VerificationReply
     private static readonly Regex Limitation = new(
         @"(?:未能?|无法|没有)(?:通过|看图|验证|查看|看到)|\b(?:not|never|haven't|hasn't|couldn't) (?:verified|confirmed|seen|viewed|checked|passed)\b", Options);
     private static readonly Regex Handoff = new(@"!?\[[^\]\r\n]*\]\([^\r\n)]+\)|`[^`\r\n]+`|(?:运行|启动|run|start)\s*[:：]\s*[^。\r\n]+", Options);
+    private static readonly Regex Launch = new(
+        @"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:运行|启动|run|start)(?:方式|命令|方法)?(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*(?:(`[^`\r\n]+`|[^。；\r\n]+)[。；]?)?", Options);
+    private static readonly Regex CommandOption = new(@"(?:^|\s)--?\w[\w.-]*(?:[ \t]+|=)[a-z0-9_./-]+", Options);
+    private static bool Fence(ReadOnlySpan<char> line) => line.TrimStart().StartsWith("```",StringComparison.Ordinal);
+
+    private static bool ContainsClaim(ReadOnlySpan<char> part, bool fenced)
+    {
+        if (!Verdict.IsMatch(part)) return false;
+        // A CLI option such as "--mode pass" is part of the command. Keep
+        // filtering other assertions, including claims inside a code fence.
+        var prose = fenced ? CommandOption.Replace(part.ToString(),"") : part.ToString();
+        return Verdict.IsMatch(Limitation.Replace(prose,""));
+    }
 
     internal static string Delivery(string text)
     {
         var kept = new StringBuilder();
         var start = 0;
+        var fenced = false;
         for (var i = 0; i < text.Length; i++)
         {
             if (i + 1 < text.Length && text[i] is not ('\n' or '。' or '！' or '？' or '；' or '，') &&
                 !(text[i] is '.' or '!' or '?' or ';' && char.IsWhiteSpace(text[i + 1]))) continue;
             var part = text.AsSpan(start, i + 1 - start);
-            if (!Verdict.IsMatch(part) || Limitation.IsMatch(part) && !Verdict.IsMatch(Limitation.Replace(part.ToString(), "")))
+            if ((start == 0 || text[start-1] == '\n') && Fence(part)) fenced = !fenced;
+            if (!ContainsClaim(part,fenced))
                 kept.Append(part);
             else
             {
@@ -72,26 +87,62 @@ internal static class VerificationReply
         // Keep the command facts in the trace even when an ordinary document
         // update needs no extra verdict or correction in the copyable reply.
         if (canKeepDocumentReply && delivery.Length > 0 && delivery == text.Trim()) return text;
-        return "**Janus 验证状态**\n\n" + evidence +
-            (delivery.Length == 0 ? "" : "\n\n---\n\n**模型交付说明（验收以上方记录为准）**\n\n" + delivery);
+        var body = delivery.Length == 0 ? "" : "**模型交付说明**\n\n" + delivery + "\n\n---\n\n";
+        return body + "**Janus 验证状态**\n\n" + evidence;
+    }
+
+    private static int FencedCommandEnd(string[] lines, int heading)
+    {
+        var start = heading+1;
+        while (start < lines.Length && string.IsNullOrWhiteSpace(lines[start])) start++;
+        return start < lines.Length && Fence(lines[start]) ? Array.FindIndex(lines,start+1,line => Fence(line)) : -1;
+    }
+
+    private static bool HasLaunch(string text)
+    {
+        var lines = text.Split('\n');
+        for (var i=0; i<lines.Length; i++)
+            if (Launch.Match(lines[i]) is { Success:true } m &&
+                (m.Groups[1].Success || FencedCommandEnd(lines,i) >= 0)) return true;
+        return false;
     }
 
     internal static string KeepHandoff(string latest, string previous)
     {
         if (latest.Length == 0) return previous;
         if (previous.Length == 0 || previous == latest) return latest;
-        if (!Handoff.IsMatch(latest) && Handoff.IsMatch(previous)) return previous + "\n\n" + latest;
+        if (latest.Contains(previous, StringComparison.Ordinal)) return latest;
+        if (previous.Contains(latest, StringComparison.Ordinal)) return previous;
 
-        // A response to a reminder can repeat just one link. Keep missing
-        // instructions and limitations from the same, already filtered draft.
+        // Keep whole lines (including headings and fenced commands) from the
+        // filtered draft. A repeated link alone is not a replacement for a handoff.
         var kept = new StringBuilder();
-        foreach (var line in previous.EnumerateLines())
+        var updatedLaunch = HasLaunch(latest);
+        var lines = previous.Split('\n');
+        var fenced = false;
+        for (var i=0; i<lines.Length; i++)
         {
-            if (line.IsWhiteSpace() || latest.AsSpan().Contains(line, StringComparison.Ordinal)) continue;
-            var text = line.ToString();
-            if (Limitation.IsMatch(line) || Handoff.Matches(text).Any(m => !latest.Contains(m.Value, StringComparison.Ordinal)))
-                kept.AppendLine(text);
+            var line = lines[i];
+            if (Fence(line)) fenced = !fenced;
+            else if (!fenced && !string.IsNullOrWhiteSpace(line))
+            {
+                if (updatedLaunch && Launch.Match(line) is { Success:true } launch)
+                {
+                    // A heading followed by a fenced command forms one instruction.
+                    // Preserve any separate sentences following an inline command.
+                    if (!launch.Groups[1].Success)
+                    {
+                        var end = FencedCommandEnd(lines,i);
+                        if (end >= 0) i = end;
+                    }
+                    line = line[launch.Length..].TrimStart();
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                }
+                if (latest.Contains(line.TrimEnd('\r'), StringComparison.Ordinal)) continue;
+            }
+            kept.Append(line).Append('\n');
         }
-        return kept.Length == 0 ? latest : latest + "\n\n" + kept.ToString().TrimEnd();
+        var missing = kept.ToString().Trim();
+        return missing.Length == 0 ? latest : missing + "\n\n" + latest;
     }
 }

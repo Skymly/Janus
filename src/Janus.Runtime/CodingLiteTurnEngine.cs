@@ -170,6 +170,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     tools.Add(AIFunctionFactory.Create(ctx.WriteTurnFileAsync, "WriteTurnFile", "Disposable check in JANUS_TURN_TEMP. Unique name, <=64 KiB."));
                     tools.Add(AIFunctionFactory.Create(ctx.ReadTurnFileAsync, "ReadTurnFile", "Read unchanged Turn script."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunTurnFileAsync, "RunTurnFile", "Run Turn script as RunScript."));
+                    tools.Add(AIFunctionFactory.Create(ctx.RunAvaloniaCheckAsync, "RunAvaloniaCheck", WorkspaceTools.AvaloniaHelp));
                 }
                 tools.Add(AIFunctionFactory.Create(ctx.RunScriptAsync, "RunScript", ctx.EnvironmentInfo.ScriptHelp));
                 tools.Add(AIFunctionFactory.Create(ctx.RunProcessAsync, "RunProcess", "Launch with argv, no shell. Checks as RunCommand."));
@@ -331,6 +332,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             const int retainedBatches = 2;
             var completionReminders = new HashSet<string>(StringComparer.Ordinal);
+            var progressMessages = new ProgressMessages();
             string fallbackDelivery = "";
             while (iteration < maxIterations)
             {
@@ -340,6 +342,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 foreach (var text in mailbox.Drain())
                 {
                     stallDetector.ResetPause();
+                    progressMessages.Reset();
                     fallbackDelivery = "";
                     if (!string.IsNullOrWhiteSpace(text))
                     {
@@ -448,6 +451,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 {
                     updates.Clear();
                     using var counter = new AttemptCounter();
+                    var started = request.Clock.GetTimestamp();
+                    long Elapsed() => (long)request.Clock.GetElapsedTime(started).TotalMilliseconds;
+                    long? firstUpdate = null, stopped = null;
+                    var received = 0;
+                    long lastReport = 0;
                     var activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
                     UsageDetails? usage = null;
                     void Trace(string phase, string? reason = null, int? delay = null)
@@ -455,7 +463,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         var cached = ExtractCachedInputTokens(usage);
                         writer.TryWrite(new ModelAttemptEvent(request.ThreadId, request.TurnId, iteration, streamAttempt + 1,
                             phase, activity, counter.Count, reason, delay, usage?.InputTokenCount, usage?.OutputTokenCount,
-                            cached > 0 ? cached : usage?.CachedInputTokenCount));
+                            cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), firstUpdate, received));
                     }
                     Trace("Waiting");
                     agentSeen = reasoningSeen = false;
@@ -468,7 +476,15 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                                 ObserveUsage(usage ??= new UsageDetails(), report.Details);
                             cancellationToken.ThrowIfCancellationRequested();
                             activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
-                            if (updates.Count == 0) Trace("Streaming");
+                            var elapsed = Elapsed();
+                            firstUpdate ??= elapsed;
+                            // Upsert the same attempt, and only on a real update. A quiet
+                            // connection must not look busy because of a timer.
+                            if (++received == 1 || elapsed - lastReport >= 2000)
+                            {
+                                lastReport = elapsed;
+                                Trace("Streaming");
+                            }
                             updates.Add(update);
                             foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
                             {
@@ -499,6 +515,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
                     catch (Exception ex)
                     {
+                        stopped = Elapsed(); // exclude retry backoff from model time
                         // Dispose flushed the last snapshot. Retract only this attempt before reusing its IDs.
                         if (agentSeen && !guarded) writer.TryWrite(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, ""));
                         if (reasoningSeen) writer.TryWrite(new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, ""));
@@ -578,22 +595,22 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
                 if (callCount == 0)
                 {
-                    await ctx.RecheckAsync();
+                    await ctx.RecheckAsync(forCompletion:true);
                     var allowWriteMode = workMode is null || workMode.AllowWriteFile;
                     var verification = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges);
-                    var completionNudge = verification != null && !completionReminders.Contains(verification)
-                        ? verification : CompletionGate.CheckOpenTasks(
+                    var completionNudge = verification ?? CompletionGate.CheckOpenTasks(
                             ctx.TaskBoardSnapshot,
                             allowWriteMode,
                             ctx.HasStructuredTaskBoard,
                             completionNudges,
                             _harness.MaxCompletionNudges,
                             ctx.HasDisplacedTasks);
-                    if (completionNudge is not null && iteration < maxIterations && completionReminders.Add(completionNudge))
+                    if (completionNudge is not null && iteration < maxIterations &&
+                        (verification != null || completionReminders.Add(completionNudge)))
                     {
                         completionNudges++;
-                        // The reminder may elicit just a verdict. Keep the last usable
-                        // delivery only while no tool call or steer has changed the context.
+                        // Rechecks often return only a verdict. Keep the filtered handoff
+                        // through tool batches; a new user steer starts a fresh one.
                         if (guarded && VerificationReply.Delivery(response.Text) is { Length: > 0 } draft)
                             fallbackDelivery = VerificationReply.KeepHandoff(draft,fallbackDelivery);
                         foreach (var message in response.Messages)
@@ -639,8 +656,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     break;
                 }
 
-                fallbackDelivery = "";
-                if (guarded && agentSeen && VerificationReply.Delivery(response.Text) is { Length: > 0 } progress)
+                if (guarded && agentSeen &&
+                    progressMessages.Filter(VerificationReply.Delivery(response.Text), ctx.DeliverableVersion) is { Length: > 0 } progress)
                 {
                     await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, progress), cancellationToken);
                     anyAgentEmitted = true;

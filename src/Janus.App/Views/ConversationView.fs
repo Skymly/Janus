@@ -352,11 +352,12 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
             | _ -> false)
 
     let headline =
-        TurnActivity.current turn
+        TurnActivity.currentAt model.RailUi.NowUtcMs turn
 
     let statusBanner =
         match turn.Status with
         | Completed when section.CanContinue -> TurnOutcome.review p thread
+        | Completed when section.CanRetry -> TurnOutcome.reconciliation p thread
         | Completed -> []
         | InProgress when hasRunningBeat -> []
         | InProgress ->

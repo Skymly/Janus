@@ -23,6 +23,30 @@ let attempts (turn: Turn) =
         | ModelAttempt(_, phase, data, _, _) -> Some (phase, data)
         | _ -> None)
 
+let private duration (ms: int64) =
+    if ms < 1000L then sprintf "%d ms" ms else sprintf "%.1f s" (float ms / 1000.)
+
+let private stepInfo json =
+    [ match metric "Step" json with Some step -> yield sprintf "第 %d 步" step | None -> ()
+      match metric "ElapsedMs" json with Some ms when ms > 0L -> yield duration ms | _ -> ()
+      match metric "Output" json, metric "Updates" json with
+      | Some tokens, _ -> yield sprintf "输出 %d tok" tokens
+      | _, Some n when n > 0L -> yield sprintf "%d 次更新" n
+      | _ -> () ]
+    |> String.concat " · "
+
+let private running now streaming json =
+    let label = if streaming then "正在接收模型输出" else "等待模型响应"
+    // The existing UI clock may advance during a silent connection. Do not
+    // change the observed timestamp or record synthetic activity in the Turn.
+    let quiet =
+        match metric "LastActivityUtcMs" json with
+        | Some last when last > 0L && now > last && now - last >= 5000L ->
+            let seconds = (now - last) / 1000L
+            if streaming then sprintf "距上次更新 %d 秒" seconds else sprintf "已等待 %d 秒" seconds
+        | _ -> ""
+    [label;stepInfo json;quiet] |> List.filter (String.IsNullOrEmpty >> not) |> String.concat " · "
+
 let attemptDetail (turn: Turn) =
     let all = attempts turn
     let complete = all |> List.filter (fun (state,_) -> state = "Completed" || state = "Recovered")
@@ -35,7 +59,16 @@ let attemptDetail (turn: Turn) =
         |> Option.map (fun n -> " · 最近活动 " + DateTimeOffset.FromUnixTimeMilliseconds(n).ToLocalTime().ToString("HH:mm:ss"))
         |> Option.defaultValue ""
     if all.IsEmpty then "流式尝试、HTTP 次数与逐步用量未知"
-    else sprintf "已完成 %d 步 · 流式尝试 %d 次 · HTTP 发送 %s · 有用量 %d 步%s" complete.Length all.Length count known.Length activity
+    else
+        let latest = all |> List.last |> snd
+        let times = all |> List.choose (fun (_,json) -> metric "ElapsedMs" json |> Option.map (fun ms -> ms,json))
+        [ yield sprintf "已完成 %d 步 · 流式尝试 %d 次 · HTTP 发送 %s · 有用量 %d 步%s" complete.Length all.Length count known.Length activity
+          if (metric "ElapsedMs" latest).IsSome then
+              yield "最近请求：" + stepInfo latest
+          if times.Length > 1 then
+              let _,slowest = List.maxBy fst times
+              yield "耗时最长的已记录请求：" + stepInfo slowest ]
+        |> String.concat Environment.NewLine
 
 let usageCoverage (turn: Turn) =
     let completed = attempts turn |> List.filter (fun (s,_) -> s = "Completed" || s = "Recovered")
@@ -44,7 +77,7 @@ let usageCoverage (turn: Turn) =
         (completed |> List.forall (snd >> metric name >> Option.isSome))
     reported "Input", reported "Output", reported "Cached"
 
-let current (turn: Turn) =
+let currentAt now (turn: Turn) =
     if turn.Status <> InProgress then
         match turn.Status with
         | Completed -> "已结束"
@@ -55,12 +88,14 @@ let current (turn: Turn) =
         turn.Items |> List.rev |> List.tryPick (function
             | CommandExecution(_,command,CommandStatus.Running,_) ->
                 Some (if command.StartsWith("[后台] ",StringComparison.Ordinal) then "后台服务运行中" else "正在执行命令")
-            | ModelAttempt(_,"Streaming",_,CommandStatus.Running,_) -> Some "正在接收模型输出"
+            | ModelAttempt(_,"Streaming",data,CommandStatus.Running,_) -> Some (running now true data)
             | ModelAttempt(_,"Retry",_,CommandStatus.Running,_) -> Some "等待重试"
-            | ModelAttempt(_,_,_,CommandStatus.Running,_) -> Some "等待模型响应"
+            | ModelAttempt(_,_,data,CommandStatus.Running,_) -> Some (running now false data)
             | ToolCall(_,_,_,_,CommandStatus.Running,_) -> Some "正在调用工具"
             | _ -> None)
         |> Option.defaultValue "执行中"
+
+let current turn = currentAt 0L turn
 
 let planClock (turn: Turn) =
     // Older clients stored a separate clock under each tool invocation.

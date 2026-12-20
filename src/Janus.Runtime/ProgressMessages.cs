@@ -1,0 +1,60 @@
+using System.Text.RegularExpressions;
+
+namespace Janus.Runtime;
+
+// Applies only to buffered, intermediate tool narration. Keep the first intent
+// in place; never overwrite a past Item or suppress a final response.
+internal sealed class ProgressMessages
+{
+    private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+    private static readonly Regex Intent = new(
+        @"复测|复核|复跑|重跑|验证|自测|检查|收尾|汇总|交付|\b(?:recheck|verify|rerun|wrap up|finalize)\b", Options);
+    private static readonly Regex Filler = new(
+        @"现在|正在|接下来|随后|再次|重新|继续|最后的?|一次|一遍|一轮|然后|之后|准备|做完|进行|即可|就可|再|将|做|仅[用以]|[一二两三四五六七八九十]+项|[。：！\s.!:]+|\b(?:now|again|then|i'll|i will)\b", Options);
+    private static readonly Regex Separator = new(@"[，、；,;]|并且?|以及|\band\b", Options);
+    private static readonly Regex Startup = new(@"(?:复启|启动|重启)(?:窗口|程序)?冒烟", Options);
+    private static readonly Regex NextAction = new(@"[，,；;]\s*(?:并且?|然后)?(?:确认|核对|检查|读取|查看|记录|测试|验证)", Options);
+    private static readonly Regex Finding = new(
+        @"失败|错误|异常|问题|发现|修复|原因|阻塞|限制|缺少|未|不能|无法|需要|已|完成|通过|\d|[`/\\\[\]\n?？]|\b(?:failed|error|blocked|fixed|found|cannot|not)\b", Options);
+    private readonly HashSet<string> _announced = new(StringComparer.OrdinalIgnoreCase);
+    private int _revision;
+
+    internal void Reset() => _announced.Clear();
+
+    internal string? Filter(string text, int revision)
+    {
+        if (revision != _revision) { Reset(); _revision = revision; }
+        if (text.Length > 100 || !Intent.IsMatch(text)) return text;
+        var finding = Finding.IsMatch(text);
+        // A repeated plan may introduce a new, independent action. Keep that
+        // clause in its original words. Never shorten a result or a finding.
+        if (NextAction.Match(text) is { Success:true } split)
+        {
+            var lead = text[..split.Index];
+            var colon = lead.IndexOfAny(['：',':']);
+            if (colon > 0 && Intent.IsMatch(lead.AsSpan(0,colon))) lead = lead[(colon+1)..];
+            if (Intent.IsMatch(lead) && !Finding.IsMatch(lead))
+            {
+                var next = text[(split.Index+1)..].TrimStart();
+                var fresh = Remember(lead);
+                if (finding) return text;
+                var added = Remember(next);
+                if (fresh) return text;
+                return added ? next : null;
+            }
+        }
+        return finding || Remember(text) ? text : null;
+    }
+
+    private bool Remember(string text)
+    {
+        // A later plan may name only a subset of an earlier list. Remember
+        // each subject, so adding a different one still produces an update.
+        var topics = Separator.Split(Intent.Replace(text,""))
+            .Select(part => Startup.Replace(Filler.Replace(part,""),"启动冒烟").Replace("重建","构建"))
+            .Where(part => part.Length != 0).DefaultIfEmpty("");
+        var publish = false;
+        foreach (var topic in topics) publish |= _announced.Add(topic);
+        return publish;
+    }
+}

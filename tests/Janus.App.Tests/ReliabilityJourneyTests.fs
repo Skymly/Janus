@@ -63,6 +63,80 @@ let private observe (client: InProcessAhpClient) id canContinue =
     }
 
 [<Fact>]
+let desktopCheckInjectsPointerEventsAndWaitsForCallbacksInASeparateProcess () =
+    task {
+        let root = Directory.CreateTempSubdirectory("janus-desktop-")
+        let work = root.CreateSubdirectory("app").FullName
+        let data = root.CreateSubdirectory("state").FullName
+        try
+            let project = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+  <ItemGroup><PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" /></ItemGroup>
+</Project>"""
+            let window = """
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Themes.Fluent;
+public class ExampleApp : Application {
+    public override void Initialize() => Styles.Add(new FluentTheme());
+}
+public class Example : Window {
+    public int Count {get; private set;}
+    public Example() {
+        Width = 300; Height = 200;
+        var action = new Button { Content = "Next", Width = 150, Height = 100,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center };
+        action.Click += async (_,_) => {
+            action.IsEnabled = false;
+            await System.Threading.Tasks.Task.Delay(25);
+            Count++;
+            action.IsEnabled = true;
+        };
+        Content = action;
+    }
+}
+"""
+            let body = """
+Boot<ExampleApp>();
+var w = new Example();
+w.Show();
+Click(w,150,100);
+Check("first",WaitUntil(()=>w.Count == 1));
+Click(w,150,100);
+Check("second",WaitUntil(()=>w.Count == 2));
+Click(w,10,10);
+Check("outside",WaitUntil(()=>w.Count == 3,150));
+w.Close();
+"""
+            File.WriteAllText(Path.Combine(work,"Example.csproj"), project)
+            File.WriteAllText(Path.Combine(work,"Example.cs"), window)
+            let probe =
+                call "ui" "RunAvaloniaCheck"
+                    ["project",box "Example.csproj";"framework",box "net11.0";"avaloniaVersion",box "12.1.6"
+                     "body",box body;"checkId",box "desktop";"scope",box "pointer"
+                     "expectedChecks",box 3;"checkPaths",box [|"Example.cs"|]]
+            let behavior =
+                call "b" "DeclareBehavior"
+                    ["id",box "repeat";"kind",box "interaction";"behavior",box "异步回调后第二次点击"
+                     "checkId",box "desktop";"scope",box "pointer";"caseName",box "second"]
+            use owner = host data (function 1 -> [behavior;probe] | _ -> [TextContent("全部通过。")])
+            use client = owner.Subscribe()
+            let id = start client work
+            do! WalkthroughHarness.waitFor (TimeSpan.FromSeconds 90.) (fun () -> not (client.IsTurnActive id))
+            let! _,turn,text = observe client id true
+            let output = turn.Items |> List.map (Item.surface >> _.Detail) |> String.concat "\n"
+            Assert.True(output.Contains("PASS first") && output.Contains("PASS second") && output.Contains("FAIL outside"),output)
+            Assert.Contains("当前版本通过 2 项，未解决 1 项",text)
+            Assert.Contains("desktop/pointer/outside · 失败",text)
+            Assert.Contains("异步回调后第二次点击 → desktop/pointer/second · 关联断言通过",text)
+            Assert.Contains("视觉：未关联行为",text)
+            Assert.DoesNotContain("全部通过",text)
+            Assert.Empty(Directory.GetDirectories work)
+            Assert.Equal(2, (Directory.GetFiles work).Length)
+        finally root.Delete(true)
+    }
+
+[<Fact>]
 let retryChecksDiskBeforeFirstModelCallAfterRestart () =
     task {
         let root = Directory.CreateTempSubdirectory("janus-retry-")

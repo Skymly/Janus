@@ -106,7 +106,7 @@ public sealed partial class WorkspaceTools
             if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
             {
                 // The tool did not run. Preserve the reason without inventing a process or an exit code.
-                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "StartBackgroundCommand")
+                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck" or "StartBackgroundCommand")
                     Reports.BlockedByHook++;
                 if (preview) PreviewUnavailable = true;
                 return new("Tool call blocked by a PreToolUse Hook.", invocation.Settled, CommandExecutionStatus.Declined);

@@ -36,7 +36,7 @@
 
 新增工具、说明和元数据增加了请求长度。工具集合、路由和规则在每组的六次请求中保持固定；静态部分随版本和本机解释器不同。这里仅测字节布局、次数和可见内容。提供商的真实缓存命中、Token、费用与延迟，以及原生桌面交互仍需独立测量。
 
-## 2026-12-20 离线门禁
+## 2026-12-20 离线门禁（前一轮）
 
 起始工作树通过 1,272 项。修复后，`--list-tests` 与完整运行均返回 0，发现和通过各 1,371 项，失败 0、跳过 0。两次使用相同的离线筛选器。
 
@@ -52,12 +52,33 @@
 
 ## 复现
 
-`ReliabilityJourneyTests.fs` 已加入 `Janus.App.Tests.fsproj`。四个测试实例分别覆盖重启后重试、脚本破坏后的继续与复测、无声明交付和两次独立超时。测试使用真实 `CodingLiteTurnEngine`、隔离的 Host、进程内 AHP 客户端、快照 DTO 往返、磁盘回放及桌面投影。可用 `--list-tests` 单独核对发现数。
+`ReliabilityJourneyTests.fs` 已加入 `Janus.App.Tests.fsproj`。测试覆盖重启后重试、脚本破坏后的继续与复测、无声明交付、两次独立超时和临时桌面程序的交互。测试使用真实 `CodingLiteTurnEngine`、隔离的 Host、进程内 AHP 客户端、快照 DTO 往返、磁盘回放及桌面投影。可用 `--list-tests` 单独核对发现数。
+
+### 超限、复测和交付回归
+
+本轮完整离线回归按项目串行运行，5 个项目共通过 1,414 项（Ahp 86、App 229、Host 342、Protocols.Acp 113、Runtime 644），失败 0，跳过 0。使用已还原的独立构建目录，排除 `MiniMax` 和 `LmStudio` 实时模型套件。此前运行曾出现 Host 子进程等待超时、ACP 等待超时和连接关闭异常，定向复跑及本轮完整运行均通过。未调整超时或采样上限。
+
+对触发这次修复的一轮历史记录做了只读对照：778 条事件经 `RolloutStore` 解码和 `Reducer` 回放，得到 350 个 Item。第 15 版检查引用了约 108 MiB 的构建目录，超过 32 MiB 上限。第 17、20 版的同一命令仍有其他失败，但留下了可比对的源码快照；相关源码修改后，第 21 版完整复测明确通过了原用例。旧逻辑在第 24 版仍显示通过 11 项、未解决 1 项。新逻辑复核为通过 12 项、未解决 0 项，Host 与桌面均关闭继续入口，任务板显示复核说明。这个结果只描述当时记录的证据，没有重新运行历史命令，也不能推断现有工作区状态。
+
+| 对照 | 验收入口与预期 |
+| --- | --- |
+| 输出目录超过 32 MiB | `OversizedOutputFolderCanMigrateAfterARealSourceRepair` 生成 33 MiB 文件。第一次命令报告失败与超限原因，修复源码后沿用同一命令和用例复测，未解决项归零。`VerificationRetestTests` 覆盖换命令、换工作区、无关修改、拒绝审批、执行中断和输入回退。 |
+| 旧日志缺失快照和错误类别 | `LegacyUnmeasuredFailureRequiresCorroboratedSourceRetestsAfterRestart` 用旧格式写入并重启 Host。稳定的中间失败快照可用于比对，只有后续相关修改和明确通过才能解除原失败。相同内容、仅改文档、工作区不同、缺少操作关联或换命令仍保留失败。 |
+| 收尾提醒、正文和进度 | `ReminderAndHandoffSurviveAnUnrelatedSuccess` 从 5 次请求降至 4 次，保留成果、文件、启动方法和限制，过滤“全部通过”。`RepeatedVerificationProgressKeepsFindingsAndTheFinalReply` 的 4 条命令全部执行，中间说明从 3 条减到 2 条，保留新发现。 |
+| 可执行的桌面交互 | `desktopCheckInjectsPointerEventsAndWaitsForCallbacksInASeparateProcess` 生成临时窗口，在异步事件中禁用并重新启用按钮。两次点击各增加一次计数，第三次点空白区，输出应为 `PASS first`、`PASS second`、`FAIL outside`。该反例必须出现在最终验证状态中，且没有视觉通过声明。 |
+| 长时间流式响应 | `StreamingAttemptsReportRealActivityWithoutCountingFramesAsTokens` 在受控时钟上发出 4 个更新，末尾报告 12 个输出 Token。`streamingActivityAndSlowRequestsUseOneItemPerAttempt` 检查同一尝试只计一次、静默时长可见、旧记录仍能显示。 |
+
+`recoveredEvidenceExplainsTheDecisionAndRetainsTheOriginalReply` 对照同一份 AHP 快照中的旧回复、继续入口和遥测。只有可追溯的复测证据足以解除原失败时，才显示历史复核结果。`AChangedVisionQuestionExplainsWhyTheOriginalFailureIsStillOpen` 使用固定的离线视觉客户端，确认改变检查目的得到的 PASS 仍提示原失败。
+
+`SteerSupersedesADraftEvenWhenTheCheckRemainsOpen` 确保追加指令后不带出旧草稿里的命令和链接。`RepeatedRetestPlanKeepsTheNewActionInTheSameMessage` 核对连续两次宣布使用现有产物复测时，第二次保留新增加的核对动作。`EmptyLaunchHeadingCannotReplaceInstructionsAndFencedCommandsKeepTheirArguments` 核对空标题不会覆盖已有启动方法，命令行中的 `--mode pass` 参数也会保留。
+
+另用本地 NuGet 缓存分别运行 C# 和 F# 的 `net8.0` 窗口，版本为 Avalonia.Skia `11.2.3` 和 Avalonia.Headless `11.2.1`。两者均得到相同的两次有效点击和空白区反例，应用目录下没有生成构建目录。仓库的桌面集成测试使用 `net11.0` 和 `12.1.6`。这些测试核对窗口逻辑和回调；原生窗口行为及渲染效果需要独立验收。
 
 ```powershell
 dotnet test tests/Janus.Runtime.Tests --nologo --filter "FullyQualifiedName~ReliabilityTests" --logger "console;verbosity=detailed"
+dotnet test Janus.slnx --nologo --filter "FullyQualifiedName~VerificationRetestTests|FullyQualifiedName~LegacyUnmeasured|FullyQualifiedName~desktopCheckInjects|FullyQualifiedName~streamingActivityAndSlow|FullyQualifiedName~recoveredEvidence|FullyQualifiedName~AChangedVisionQuestion"
 dotnet test Janus.slnx --nologo --filter "FullyQualifiedName~ReliabilityJourneyTests|FullyQualifiedName~PelicanJourneyTests|FullyQualifiedName~WorkspaceReviewTests|FullyQualifiedName~PostHookGetsOutcome|FullyQualifiedName~LocalProgressPair|FullyQualifiedName~ExplicitHookBlock|FullyQualifiedName~ArtifactTurnTests|FullyQualifiedName~PelicanTests|FullyQualifiedName~RunsMultipleToolRoundsWithOnlyTurnInstructions"
-dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+dotnet test Janus.slnx --nologo -m:1 --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 dotnet test Janus.slnx --no-build --nologo --list-tests --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
 git diff --check
 git status --short

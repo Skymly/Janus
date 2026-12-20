@@ -57,7 +57,8 @@ internal static class ActionMapper
             Item.NewModelAttempt(attempt.ItemId, attempt.Name, JsonSerializer.Serialize(new
             {
                 attempt.Step, attempt.Attempt, attempt.LastActivityUtcMs, attempt.HttpAttempts,
-                attempt.Category, attempt.DelayMs, attempt.Input, attempt.Output, attempt.Cached
+                attempt.Category, attempt.DelayMs, attempt.Input, attempt.Output, attempt.Cached,
+                attempt.ElapsedMs, attempt.FirstUpdateMs, attempt.Updates
             }), attempt.Name switch
             {
                 "Waiting" or "Streaming" or "Retry" => AhpCommandStatus.Running,

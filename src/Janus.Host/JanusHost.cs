@@ -202,6 +202,9 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     /// <summary>Pure projection shared with attach clients, including legacy verification recovery.</summary>
     public static bool CanContinue(AhpThread thread) => TurnRecovery.CanContinue(thread);
 
+    /// <summary>Explain a superseded historical verdict without rewriting the original Items.</summary>
+    public static string? VerificationReconciliation(AhpThread thread) => TurnRecovery.Reconciliation(thread);
+
     public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
     {
         _gate.Wait();

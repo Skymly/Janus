@@ -12,6 +12,71 @@ let private finish = TurnCompleted("t","1")
 let private replay events = (Reducer.replay (seed @ events)).Threads.Head
 
 [<Fact>]
+let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
+    let stream step phase data status =
+        ItemUpserted("t","1",ModelAttempt(sprintf "1:stream:%d:1" step,phase,data,status,""))
+    let first = stream 1 "Completed" """{"Step":1,"ElapsedMs":42420,"Output":3089}""" CommandStatus.Completed
+    let waiting = stream 2 "Waiting" """{"Step":2,"ElapsedMs":0,"LastActivityUtcMs":1000}""" CommandStatus.Running
+    let busy = stream 2 "Streaming" """{"Step":2,"ElapsedMs":2000,"Updates":34,"LastActivityUtcMs":3000}""" CommandStatus.Running
+    Assert.Contains("已等待 6 秒", TurnActivity.currentAt 7000L (replay [waiting]).Turns.Head)
+    let active = replay [first;waiting;busy]
+    let label = TurnActivity.current active.Turns.Head
+    Assert.Contains("第 2 步", label)
+    Assert.Contains("34 次更新", label)
+    Assert.DoesNotContain("tok", label)
+    Assert.Contains("距上次更新 8 秒", TurnActivity.currentAt 11000L active.Turns.Head)
+    Assert.DoesNotContain("距上次更新", TurnActivity.currentAt 5000L active.Turns.Head)
+    let doneStep = stream 2 "Completed" """{"Step":2,"ElapsedMs":3000,"Output":321}""" CommandStatus.Completed
+    let thread = replay [first;waiting;busy;doneStep;finish]
+    let details = TaskBoard.telemetryDetails thread
+    Assert.Contains("流式尝试 2 次", details)
+    Assert.Contains("最近请求：第 2 步", details)
+    Assert.Contains("输出 321 tok", details)
+    Assert.Contains("耗时最长的已记录请求：第 1 步", details)
+    Assert.Contains("输出 3089 tok", details)
+    let old = replay [stream 1 "Streaming" "{}" CommandStatus.Running]
+    Assert.Equal("正在接收模型输出", TurnActivity.current old.Turns.Head)
+
+[<Fact>]
+let recoveredEvidenceExplainsTheDecisionAndRetainsTheOriginalReply () =
+    let add item = ItemUpserted("t","1",item)
+    let manifest version (content: string) =
+        let key = "op:" + System.Guid.NewGuid().ToString("N")
+        let passed = version > 0
+        let state = if passed then CommandStatus.Completed else CommandStatus.Failed
+        let digest letter = System.String(letter,64)
+        let json =
+            System.Text.Json.JsonSerializer.Serialize
+                {| Id="test"; Scope="app"; Version=version; Complete=passed
+                   Passed=if passed then [|"tap"|] else [||]
+                   Failed=if passed then [||] else [|"tap"|]
+                   Inputs=if passed then [|"src"|] else [|"out"|]
+                   InputIssue=if passed then null else "输入无法安全核对，请缩小 checkPaths"
+                   Stamp=if passed then box {| Workspace=digest 'A'; Scope=digest 'B'; Content=content; Documents=digest 'C' |} else null |}
+        [ add (CommandExecution(key+":cmd","run-check",state,""))
+          add (ToolCall(key+":check","janus.checks","Verification",json,state,"")) ]
+    let change n = add (FileChange(n,"src/window.fs","+change",FileChangeStatus.Applied))
+    let old = "原始验证记录 · 未解决 1 项"
+    let thread =
+        replay [
+            yield! manifest 0 ""
+            yield change "edit1"
+            yield! manifest 1 (System.String('D',64))
+            yield change "edit2"
+            yield! manifest 2 (System.String('E',64))
+            yield add (ToolCall("1:review","janus.checks","ReviewNeeded","",CommandStatus.Failed,""))
+            yield add (ToolCall("1:evidence","janus.checks","Evidence","",CommandStatus.Completed,old))
+            yield add (AgentMessage("1:reply",old))
+            yield finish
+        ]
+    let turn = thread.Turns.Head
+    Assert.False((Conversation.section thread turn).CanContinue)
+    Assert.Equal(old,Conversation.lastAgentText turn |> Option.get)
+    let details = TaskBoard.telemetryDetails thread
+    Assert.Contains("历史复核 · 该轮结束时通过 1 项，未解决 0 项",details)
+    Assert.DoesNotContain(old,details)
+
+[<Fact>]
 let continueIsUnavailableForDelegatedAndImageInputTurns () =
     let unfinished = replay [plan [a];finish]
     let delegated = { unfinished with Parent = Some { ParentThreadId="parent"; ParentTurnId="p"; Role="worker"; TaskId=None } }

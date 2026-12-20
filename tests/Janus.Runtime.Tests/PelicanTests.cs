@@ -390,6 +390,32 @@ public sealed class PelicanTests : IDisposable
     }
 
     [Fact]
+    public async Task AChangedVisionQuestionExplainsWhyTheOriginalFailureIsStillOpen()
+    {
+        const string svg = """<svg width="32" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="32" height="16"/></svg>""";
+        var source = Path.Combine(_root,"view.svg");
+        File.WriteAllText(source,svg);
+        var request = new TurnRequest("t","u",_root,"look",new CodingLiteMode())
+        {
+            Vision = new VisionRoute("fake/eyes", () => new Vision(false))
+        };
+        using var tools = new WorkspaceTools(request,_gate,e =>
+        {
+            _events.Add(e);
+            if (e is ApprovalRequestedEvent a) Assert.True(_gate.TryResolve(a.ApprovalId,true));
+            return Task.CompletedTask;
+        },default);
+        Assert.Contains("FAIL",await tools.ViewImageAsync("view.svg","frame","main","check close button",["view.svg"]));
+        File.WriteAllText(source,svg.Replace("32","16"));
+        var response = await tools.ViewImageAsync("view.svg","frame","main","bounds",["view.svg"]);
+        Assert.Contains("PASS",response);
+        Assert.Contains("未消除旧失败",response);
+        Assert.Contains("原 v0 checkPaths: view.svg",response);
+        Assert.Contains("vision-frame/main/frame · 失败",tools.Checks.Summary);
+        Assert.Equal(CommandExecutionStatus.Failed,_events.OfType<ToolCallEvent>().Last(t=>t.Name=="Verification").Status);
+    }
+
+    [Fact]
     public async Task VisualEvidenceAlwaysTracksTheActualImageAlongsideDeclaredCode()
     {
         var source = Path.Combine(_root, "view.svg");

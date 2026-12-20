@@ -14,7 +14,7 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     private string FileAt(string path) => Path.Combine(_root.FullName, path);
     public void Dispose() => _root.Delete(true);
 
-    private sealed class Model(Func<int, AIContent[]> script) : IChatClient
+    private sealed class Model(Func<int, AIContent[]> script, Action<int>? beforeUpdate = null) : IChatClient
     {
         public readonly List<(string Instructions, ChatMessage[] Messages)> Calls = [];
         public string[] Results => Calls.Last().Messages.SelectMany(m => m.Contents)
@@ -23,8 +23,12 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
             ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Calls.Add((options?.Instructions ?? "", messages.ToArray()));
+            int index = 0;
             foreach (var part in script(Calls.Count))
+            {
+                beforeUpdate?.Invoke(index++);
                 yield return new ChatResponseUpdate(ChatRole.Assistant, [part]);
+            }
             await Task.CompletedTask;
         }
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
@@ -75,6 +79,100 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     private const string Missing = "dotnet build MissingInput.csproj --no-restore --nologo 2>&1";
+
+    [Fact]
+    public async Task OversizedOutputFolderCanMigrateAfterARealSourceRepair()
+    {
+        Directory.CreateDirectory(FileAt("out"));
+        using (var f = File.Create(FileAt("out/heavy"))) f.SetLength(33 * 1024 * 1024);
+        File.WriteAllText(FileAt("source"), "FAIL action");
+        FunctionCallContent Check(string path) => Call("check", "RunCommand", new
+        {
+            command = Windows ? "type source" : "cat source", checkId = "workflow", scope = "input",
+            expectedChecks = 1, checkPaths = new[] { path }
+        });
+        var model = new Model(i => i switch
+        {
+            1 => [Check("out")],
+            2 => [Call("fix", "WriteFile", new { path = "source", contents = "PASS action" })],
+            3 => [Check("source")],
+            _ => [new TextContent("完成修复。")]
+        });
+        var events = await Run(model);
+        var records = events.OfType<ToolCallEvent>().Where(t => t.Name == "Verification").ToArray();
+        Assert.Equal(2, records.Length);
+        Assert.Contains("32 MiB", records[0].Output);
+        Assert.Contains("out", records[0].Output);
+        Assert.Contains("32 MiB", model.Calls[1].Messages.SelectMany(m=>m.Contents)
+            .OfType<FunctionResultContent>().Last().Result!.ToString());
+        Assert.Equal(4,model.Calls.Count);
+        Assert.Contains("当前版本通过 1 项，未解决 0 项", events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.DoesNotContain(events.OfType<ToolCallEvent>(), e => e.Name == "ReviewNeeded");
+    }
+
+    [Fact]
+    public async Task ReminderAndHandoffSurviveAnUnrelatedSuccess()
+    {
+        const string delivery = "实现了键盘输入。\n[使用说明](README.md)\n启动：`dotnet run`\n尚未验证触屏。";
+        var model = new Model(i => i switch
+        {
+            1 => [Call("bad", "RunCommand", new { command = "echo FAIL key", checkId = "actions", scope = "input", expectedChecks = 1 })],
+            2 => [new TextContent(delivery + "全部通过。")],
+            3 => [Call("other", "RunCommand", new { command = "echo PASS visible", checkId = "actions", scope = "layout", expectedChecks = 1 })],
+            _ => [new TextContent("复核结束。")]
+        });
+        var events = await Run(model);
+        Assert.Equal(4, model.Calls.Count);
+        var final = events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains(delivery,final);
+        Assert.DoesNotContain("全部通过",final);
+        Assert.Contains("actions/input/key · 失败",final);
+    }
+
+    [Fact]
+    public async Task SteerSupersedesADraftEvenWhenTheCheckRemainsOpen()
+    {
+        var mailbox = new SteerMailbox();
+        var checks = new VerificationLedger();
+        checks.Record(new("suite","app",0,[],["callback"],true));
+        var model = new Model(i =>
+        {
+            if (i == 1)
+            {
+                mailbox.Post("Use the new entry point.");
+                return [new TextContent("启动：`obsolete`\n[旧版](old.md)")];
+            }
+            return [new TextContent("启动：`current`")];
+        });
+        await using var engine = new CodingLiteTurnEngine(model);
+        var request = new TurnRequest("t","u",_root.FullName,"deliver",new CodingLiteMode()) {InitialChecks=checks};
+        List<RuntimeEvent> events = [];
+        await foreach (var e in engine.RunAsync(request,new ApprovalGate(),mailbox,default)) events.Add(e);
+        var text = Assert.Single(events.OfType<AgentMessageEvent>()).Text;
+        Assert.Contains("`current`",text);
+        Assert.DoesNotContain("obsolete",text);
+        Assert.DoesNotContain("old.md",text);
+        Assert.Contains("suite/app/callback · 失败",text);
+    }
+
+    [Fact]
+    public async Task RepeatedVerificationProgressKeepsFindingsAndTheFinalReply()
+    {
+        var model = new Model(i => i switch
+        {
+            1 => [Call("first", "RunCommand", new { command="echo ok" })],
+            2 => [new TextContent("正在复测并收尾。"), Call("a", "RunCommand", new { command="echo ok" })],
+            3 => [new TextContent("现在重新验证并汇总交付。"), Call("b", "RunCommand", new { command="echo ok" })],
+            4 => [new TextContent("发现第二次点击失效，正在复测。"), Call("c", "RunCommand", new { command="echo ok" })],
+            _ => [new TextContent("交付 [说明](README.md)。")]
+        });
+        var events = await Run(model);
+        var messages = events.OfType<AgentMessageEvent>().ToArray();
+        Assert.Equal(3, messages.Length);
+        Assert.Contains("第二次点击失效", messages[1].Text);
+        Assert.Contains("[说明]", messages.Last().Text);
+        Assert.Equal(4,events.OfType<CommandExecutionEvent>().Count(c=>c.Status==CommandExecutionStatus.Completed));
+    }
 
     [Theory]
     [InlineData(24576)]
@@ -504,6 +602,29 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         public long Tick;
         public override long GetTimestamp() => Tick;
         public override long TimestampFrequency => 1000;
+    }
+
+    [Fact]
+    public async Task StreamingAttemptsReportRealActivityWithoutCountingFramesAsTokens()
+    {
+        var clock = new Clock();
+        var parts = new AIContent[] { new TextContent("one"), new TextContent("two"), new TextContent("three"),
+            new UsageContent(new UsageDetails { InputTokenCount = 70, OutputTokenCount = 12 }) };
+        var model = new Model(_ => parts, i => clock.Tick = new long[] { 330, 1600, 2450, 2600 }[i]);
+        await using var engine = new CodingLiteTurnEngine(model);
+        var request = new TurnRequest("t","u", _root.FullName,"deliver",new CodingLiteMode()) { Clock = clock };
+        var events = new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request,new ApprovalGate(),new SteerMailbox(),default)) events.Add(ev);
+        var attempts = events.OfType<ModelAttemptEvent>().ToArray();
+        Assert.Single(attempts.Select(a => a.ItemId).Distinct());
+        Assert.Equal(["Waiting","Streaming","Streaming","Completed"], attempts.Select(a => a.Name));
+        Assert.Equal([0L,330L,2450L,2600L], attempts.Select(a=>a.ElapsedMs!.Value));
+        Assert.Equal(3, attempts[2].Updates);
+        Assert.Null(attempts[2].Output);
+        Assert.Contains("3 次更新", attempts[2].Summary);
+        Assert.Equal(330, attempts[^1].FirstUpdateMs);
+        Assert.Contains("输出 12 tok", attempts[^1].Summary);
+        Assert.Equal(12, Assert.Single(events.OfType<TurnUsageEvent>()).OutputTokens);
     }
 
     [Fact]

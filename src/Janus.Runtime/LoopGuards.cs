@@ -104,7 +104,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
                 _nudgesIssued++;
                 _consecutiveSameFailure = 0;
                 _lastFailureSignature = null;
-                if (calls is [{ Name: "RunCommand" or "RunProcess" or "RunTurnFile" or "RunScript" }])
+                if (calls is [{ Name: "RunCommand" or "RunProcess" or "RunTurnFile" or "RunScript" or "RunAvaloniaCheck" }])
                 {
                     _pausedCall = Signature(calls[0]);
                     _pausedAt = clock.GetTimestamp();
@@ -158,7 +158,9 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
 internal static class CompletionGate
 {
     internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit) =>
-        checks.NeedsReview && attempts < limit ? "[Verification Check] Recheck the affected cases or report limitations. Do not repeat side effects.\n" + checks.Summary : null;
+        attempts < limit && checks.TakeVerificationReminder() is { } cases
+            ? $"[Verification Check] {cases}. Recheck changed inputs only or report limits. Do not repeat side effects. Preserve deliverables, links and launch instructions."
+            : null;
 
     internal static string? CheckOpenTasks(
         IReadOnlyList<PlanStepState> tasks,

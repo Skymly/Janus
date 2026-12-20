@@ -75,7 +75,7 @@ internal static class LiveTurnState
                 raw += "\n\n" + state;
                 if (Encoding.UTF8.GetByteCount(raw)>limit) break;
             }
-            else if (name is "TaskCreate" or "TaskUpdate" or "RunProcess" or "RunCommand" or "RunTurnFile" or "RunScript"
+            else if (name is "TaskCreate" or "TaskUpdate" or "RunProcess" or "RunCommand" or "RunTurnFile" or "RunScript" or "RunAvaloniaCheck"
                      or "SpawnSubagent" or "SpawnSubagents" or "WaitSubagents"
                      or "StartBackgroundCommand" or "ReadBackgroundCommand" or "StopBackgroundCommand"
                      && raw.Length>2 && raw[0]=='{' && raw[^1]=='}')

@@ -306,38 +306,49 @@ public sealed partial class WorkspaceTools
         // A rejected sensitive dependency cannot be rechecked. Do not copy its
         // name into the ledger or rollout, including on a declined invocation.
         if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
-            check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [] };
+            check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [], Problem = InputProblem.Private };
         Checks.Record(check);
+        var blocked = Checks.BlockedPasses(check);
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 };
         await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
-            failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, check.Summary + detail), settles: false);
-        if (failed && _toolOutcome == ToolOutcome.Completed)
+            failed || blocked.Length > 0 ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
+            check.Summary + blocked + detail), settles: false);
+        if ((failed || blocked.Length > 0) && _toolOutcome == ToolOutcome.Completed)
             _toolOutcome = check.Failed.Length > 0 ? ToolOutcome.Failed : ToolOutcome.Unverified;
     }
 
-    private Task<InputStamp?> SampleAsync(string[]? paths) =>
-        new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync(paths);
+    private async Task<InputSample> SampleAsync(string[]? paths, string? id, string? scope)
+    {
+        var pass = new VerificationInputs(_request.Workspace,_cancellationToken);
+        var sample = await pass.SampleAsync(paths);
+        if (sample.Stamp == null || id == null || !Checks.NeedsReview) return sample;
+        var compared = await Checks.CompareScopesAsync(pass, id, scope ?? "default", sample.Stamp);
+        return compared.Length == 0 ? sample : sample with { Compared = compared };
+    }
 
     // Reconcile at evidence boundaries, never in a view or on every model step.
-    internal async Task RecheckAsync()
+    internal async Task RecheckAsync(bool forCompletion = false)
     {
         RecheckAfterBatch = false;
         if (!Checks.HasCases) return;
         var pass = new VerificationInputs(_request.Workspace,_cancellationToken);
         foreach (var result in Checks.ToRecheck())
         {
-            var current = await pass.CaptureAsync(result.Inputs);
+            var sample = await pass.SampleAsync(result.Inputs);
+            var current = sample.Stamp;
             var stamp = result.Stamp!;
             if (stamp == current) continue;
             var reason = current == null || stamp.Workspace != current.Workspace || stamp.Scope != current.Scope ? "无法核对输入" :
                 stamp.Content == current.Content ? "文档变化" : "输入变化";
-            var change = new InputDrift(stamp,reason);
+            var change = new InputDrift(stamp,reason,current?.Content,sample.Problem);
             if (!Checks.Invalidate(change)) continue;
+            var detail = sample.Problem == null ? "" : result.SamplingDetail(sample.Problem);
             await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,NewOperation()+":drift",
                 CheckResult.Server,"InputDrift",JsonSerializer.Serialize(change),CommandExecutionStatus.Completed,
-                $"{result.Id}/{result.Scope} · {reason} · 历史证据不代表当前版本"), settles:false);
+                $"{result.Id}/{result.Scope} · {reason}{detail} · 历史证据不代表当前版本"), settles:false);
         }
+        if (forCompletion) await Checks.RefreshPendingAsync(pass);
     }
 
     private async Task<string> RejectCommandAsync(string command, string reason, CheckDeclaration declaration = default)
@@ -390,7 +401,8 @@ public sealed partial class WorkspaceTools
         }
 
         var start = direct ?? CreateShellStartInfo(command);
-        var before = declaration == default ? null : await SampleAsync(declaration.Inputs);
+        var before = declaration == default ? null :
+            await SampleAsync(declaration.Inputs, declaration.ResolveId(command), declaration.Scope);
         System.Diagnostics.Process? launched;
         try { launched = StartProcess(start); }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
@@ -478,12 +490,13 @@ public sealed partial class WorkspaceTools
         bool? assertionPassed = null;
         bool captureComplete = false;
         CheckResult? check = null;
+        string? Verdict() => check == null ? null : check.Summary + Checks.BlockedPasses(check);
         string Report(int? exitCode, bool timedOut)
         {
             lock (bufferLock)
                 return JsonSerializer.Serialize(new
                 {
-                    exitCode, timedOut, assertionPassed, verification = check?.Summary, captureComplete, outerOnly,
+                    exitCode, timedOut, assertionPassed, verification = Verdict(), captureComplete, outerOnly,
                     truncated = buffer.Length > _limits.CommandOutputChars,
                     stdout = Truncate(stdout.ToString(), _limits.CommandOutputChars),
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
@@ -535,7 +548,7 @@ public sealed partial class WorkspaceTools
         captureComplete = finalRaw.Length <= _limits.CommandOutputChars &&
             stdoutTask.IsCompletedSuccessfully && stderrTask.IsCompletedSuccessfully && !readFailed;
         check = declaration.Evaluate(command, Checks.Version, captured, process.ExitCode == 0 && captureComplete);
-        if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs));
+        if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs,check.Id,check.Scope));
         if (!string.IsNullOrEmpty(declaration.Expected) && check is { Complete: true })
         {
             assertionPassed = check.Passed.Length == 1;
@@ -547,7 +560,7 @@ public sealed partial class WorkspaceTools
         await _emit(new CommandExecutionEvent(
             _request.ThreadId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " +
             (outerOnly ? "仅外层退出码，管道上游未核实 · " : "") + (!captureComplete ? "采集不完整 · " : "") +
-            (check?.Summary ?? "未声明验证") + "\n" + output));
+            (Verdict() ?? "未声明验证") + "\n" + output));
         return structured ? Report(process.ExitCode, false) : output.Length == 0 ? status.ToString() : output;
     }
 

@@ -40,8 +40,20 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             chain.Push(turn);
             if (intent is not ("retry" or "continue")) break;
         }
-        foreach (var item in chain.Where(t => t.PreviousWorkspaceOrNull == null || t.PreviousWorkspaceOrNull == thread.Workspace)
-                     .SelectMany(t => t.Items))
+        foreach (var turn in chain.Where(t => t.PreviousWorkspaceOrNull == null || t.PreviousWorkspaceOrNull == thread.Workspace))
+        {
+            var commands = new Dictionary<string,Item.CommandExecution>(StringComparer.Ordinal);
+            foreach (var item in turn.Items)
+            {
+                if (item is Item.CommandExecution cmd && (cmd.status.IsCompleted || cmd.status.IsFailed) &&
+                    cmd.id.Length == 39 && cmd.id.StartsWith("op:", StringComparison.Ordinal) &&
+                    cmd.id.EndsWith(":cmd", StringComparison.Ordinal) && Guid.TryParseExact(cmd.id.AsSpan(3,32),"N",out _))
+                    commands[cmd.id[..^4] + ":check"] = cmd;
+                Apply(item,commands);
+            }
+        }
+
+        void Apply(Item item, Dictionary<string,Item.CommandExecution> commands)
         {
             if (item is Item.FileChange f && f.status.IsApplied) ledger.Edited(f.path);
             if (item is Item.ToolCall { server: CheckResult.Server, name: "Behavior" } behavior &&
@@ -56,12 +68,21 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
                 if (CheckResult.Read(c.arguments) is not { } check)
                 {
                     unreadable = true;
-                    continue;
+                    return;
                 }
                 // Old versions recorded rejected ViewImage preflights as failed checks.
                 // Match the actual tool diagnostic, never a suite name or assistant prose alone.
                 if (LegacyInspectionSkipped(check, c.output)) skipped = true;
-                else ledger.Record(check, replay:true);
+                else
+                {
+                    // Only recover the fingerprint for a linked manifest. A literal's
+                    // expectedStdout is redacted, and must never be guessed from logs.
+                    if (check.Probe == null && commands.TryGetValue(c.id, out var command) &&
+                        (command.status.IsCompleted || !check.Complete && check.Failed.Length > 0) &&
+                        !check.Failed.Contains("literal") && !check.Passed.Contains("literal"))
+                        check = check with { Probe = CheckResult.ProbeId(command.command,null) };
+                    ledger.Record(check, replay:true);
+                }
             }
             if (item is Item.ToolCall { server: CheckResult.Server, name: "InputDrift" } drift &&
                 drift.id.EndsWith(":drift", StringComparison.Ordinal))
@@ -69,7 +90,9 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
                 try
                 {
                     if (System.Text.Json.JsonSerializer.Deserialize<InputDrift>(drift.arguments) is
-                        { Stamp.Valid:true, Reason:"文档变化" or "输入变化" or "无法核对输入" } change)
+                        { Stamp.Valid:true, Reason:"文档变化" or "输入变化" or "无法核对输入" } change &&
+                        (change.Problem == null || Enum.IsDefined(change.Problem.Value)) &&
+                        (change.CurrentContent == null || change.CurrentContent.Length == 64 && change.CurrentContent.All(char.IsAsciiHexDigit)))
                         ledger.Invalidate(change);
                     else unreadable = true;
                 }
@@ -78,7 +101,7 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         }
         // Also account for legacy reminders after an unrelated documentation edit.
         // Preserve an unexplained review marker when the history is incomplete.
-        obsoleteReview = !unreadable && !ledger.NeedsReview && (skipped || ledger.HasEarlierPasses);
+        obsoleteReview = !unreadable && !ledger.NeedsReview && (skipped || ledger.HasEarlierPasses || ledger.ReconciledLegacy);
         return ledger;
     }
 
@@ -94,21 +117,24 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
 
     // The UI can ask on every keystroke. Only cache a decision for the immutable
     // snapshot: a new Turn always gets its own mutable ledger.
-    private sealed record Review(bool Actionable);
+    private sealed record Review(bool Actionable, string? Reconciliation = null);
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Janus.Ahp.Thread, Review> Reviews = new();
 
-    internal static bool CanContinue(Janus.Ahp.Thread thread)
+    internal static bool CanContinue(Janus.Ahp.Thread thread) => ReviewFor(thread).Actionable;
+    internal static string? Reconciliation(Janus.Ahp.Thread thread) => ReviewFor(thread).Reconciliation;
+
+    private static Review ReviewFor(Janus.Ahp.Thread thread) => Reviews.GetValue(thread, static snapshot =>
     {
-        if (thread.ParentOrNull != null) return false;
-        var progress = GoalProgress.current(thread);
-        if (progress.Attempts.Any(t => GoalProgress.intent(t) == ImagePrompt.Intent)) return false;
-        if (!progress.CanContinue || !progress.ReviewOnly) return progress.CanContinue;
-        return Reviews.GetValue(thread, static snapshot =>
-        {
-            RestoreChecks(snapshot, out var obsoleteReview);
-            return new(!obsoleteReview);
-        }).Actionable;
-    }
+        if (snapshot.ParentOrNull != null) return new(false);
+        var progress = GoalProgress.current(snapshot);
+        if (progress.Attempts.Any(t => GoalProgress.intent(t) == ImagePrompt.Intent)) return new(false);
+        if (!progress.CanContinue || !progress.ReviewOnly) return new(progress.CanContinue);
+        var ledger = RestoreChecks(snapshot, out var obsoleteReview);
+        var note = obsoleteReview && ledger.ReconciledLegacy
+            ? $"历史复核 · 该轮结束时通过 {ledger.CurrentPasses} 项，未解决 0 项。依据已有复测记录，未重新执行命令。"
+            : null;
+        return new(!obsoleteReview, note);
+    });
 
     public static TurnRecovery? From(Janus.Ahp.Thread thread, bool retry)
     {

@@ -420,7 +420,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                       StackPanel.children [
                           Icons.viewSemantic Icons.runningGlyph p.RunningDot
                           TextBlock.create [
-                              TextBlock.text (TurnActivity.current turn + elapsed)
+                              TextBlock.text (TurnActivity.currentAt model.RailUi.NowUtcMs turn + elapsed)
                               TextBlock.foreground p.RunningDot
                               TextBlock.fontSize Theme.typeScaleCaption.Size
                               TextBlock.fontWeight FontWeight.Medium
