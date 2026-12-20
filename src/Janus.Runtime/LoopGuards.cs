@@ -8,7 +8,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
 {
     private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.Ordinal)
     {
-        "ReadFile",
+        "ReadFile", "ReadCommandOutput", "ProbeEnvironment",
         "ValidateSvg", "ViewImage", "GetImageInfo", "RenderSvg", "PreviewArtifact",
         "ListDir",
         "Glob",
@@ -26,14 +26,47 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
     private int _consecutiveSameFailure;
     private int _consecutiveReadOnlyIterations;
     private int _nudgesIssued;
+    private string? _pausedCall;
+    private string? _previousScan;
+    private long _pausedAt;
 
-    internal string? RecordIteration(FunctionCallContent[] calls, object?[] results)
+    internal void ResetPause()
     {
+        _pausedCall = _previousScan = _lastFailureSignature = null;
+        _consecutiveSameFailure = 0;
+    }
+
+    // A pause applies only to the next identical single-tool requests.
+    // Never drop part of a batch, cache an apparent success, or relaunch on a timer.
+    internal bool Paused(FunctionCallContent[] calls, TimeProvider clock)
+    {
+        if (_pausedCall == null) return false;
+        if (calls.Length == 1 && _pausedCall == Signature(calls[0]) &&
+            clock.GetElapsedTime(_pausedAt) < TimeSpan.FromSeconds(15)) return true;
+        ResetPause();
+        return false;
+    }
+
+    internal string? RecordIteration(FunctionCallContent[] calls, object?[] results, CommandExecutionStatus[] statuses, TimeProvider clock)
+    {
+        // A dispatched batch (including an edit) ends any previous single-call pause.
+        if (_pausedCall != null) ResetPause();
         if (repeatFailureThreshold <= 0 || calls.Length == 0 || _nudgesIssued >= maxNudges)
         {
             return null;
         }
 
+        var scan = calls is [{ Name: "Glob" or "ListDir" or "Grep" or "ProbeEnvironment" }]
+            ? Signature(calls[0]) + "|" + results[0] : null;
+        if (scan != null && scan == _previousScan)
+        {
+            _pausedCall = Signature(calls[0]);
+            _pausedAt = clock.GetTimestamp();
+            _nudgesIssued++;
+            _previousScan = null;
+            return "[Loop Guard] Unchanged exploration result twice. Narrow the path or pattern, or use existing results.";
+        }
+        _previousScan = scan;
         var allReadOnly = true;
         var failedSignature = (string?)null;
         var failedTool = (string?)null;
@@ -47,10 +80,10 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
             }
 
             var resultText = results[i]?.ToString() ?? string.Empty;
-            if (LooksLikeFailure(resultText))
+            if (statuses[i] is CommandExecutionStatus.Failed or CommandExecutionStatus.Declined or CommandExecutionStatus.Unknown)
             {
                 failedTool = call.Name;
-                failedSignature = call.Name + "|" + NormalizeArgs(call.Arguments) + "|" + FirstLine(resultText, 120);
+                failedSignature = Signature(call) + "|" + statuses[i] + "|" + resultText;
             }
         }
 
@@ -71,6 +104,11 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
                 _nudgesIssued++;
                 _consecutiveSameFailure = 0;
                 _lastFailureSignature = null;
+                if (calls is [{ Name: "RunCommand" or "RunProcess" or "RunTurnFile" or "RunScript" }])
+                {
+                    _pausedCall = Signature(calls[0]);
+                    _pausedAt = clock.GetTimestamp();
+                }
                 return $"[Loop Guard] Tool '{failedTool}' failed {repeatFailureThreshold} times consecutively with the same error. " +
                        "Do not repeat the identical call. Inspect the root cause, adjust your approach, or mark the affected task as 'blocked' via TaskUpdate and explain clearly.";
             }
@@ -100,46 +138,27 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         return null;
     }
 
-    internal static bool LooksLikeFailure(string text)
+    private static string Signature(FunctionCallContent call)
     {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        return (text.StartsWith("{\"exitCode\":", StringComparison.Ordinal) && (!text.StartsWith("{\"exitCode\":0,", StringComparison.Ordinal) || text.Contains("\"assertionPassed\":false", StringComparison.Ordinal)))
-            || text.StartsWith("Error calling ", StringComparison.Ordinal)
-            || text.StartsWith("Edit failed:", StringComparison.Ordinal)
-            || text.StartsWith("Invalid ", StringComparison.Ordinal)
-            || text.StartsWith("Command timed out", StringComparison.Ordinal)
-            || text.StartsWith("Tool call blocked", StringComparison.Ordinal)
-            || text.StartsWith("User declined", StringComparison.Ordinal)
-            || text.StartsWith("{\"error\":", StringComparison.Ordinal);
-    }
-
-    private static string NormalizeArgs(IDictionary<string, object?>? args)
-    {
-        if (args is null || args.Count == 0) return string.Empty;
+        var args = call.Arguments;
+        if (args is null || args.Count == 0) return call.Name;
         try
         {
             var ordered = args.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToDictionary(kv => kv.Key, kv => kv.Value);
-            var raw = JsonSerializer.Serialize(ordered);
-            return raw.Length > 160 ? raw[..160] : raw;
+            return call.Name + "|" + JsonSerializer.Serialize(ordered);
         }
         catch
         {
-            return string.Empty;
+            return Guid.NewGuid().ToString("N");
         }
     }
 
-    private static string FirstLine(string text, int maxChars)
-    {
-        var nl = text.IndexOfAny(['\r', '\n']);
-        var line = nl >= 0 ? text[..nl] : text;
-        return line.Length > maxChars ? line[..maxChars] : line;
-    }
 }
 
 internal static class CompletionGate
 {
     internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit) =>
-        checks.Open && attempts < limit ? "[Verification Check] Recheck the affected cases or report limitations. Do not repeat side effects.\n" + checks.Summary : null;
+        checks.NeedsReview && attempts < limit ? "[Verification Check] Recheck the affected cases or report limitations. Do not repeat side effects.\n" + checks.Summary : null;
 
     internal static string? CheckOpenTasks(
         IReadOnlyList<PlanStepState> tasks,

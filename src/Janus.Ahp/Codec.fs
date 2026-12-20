@@ -348,7 +348,9 @@ let private parseCommandStatus value =
     | "Completed" -> CommandStatus.Completed
     | "Failed" -> CommandStatus.Failed
     | "Declined" -> CommandStatus.Declined
-    | _ -> CommandStatus.Running
+    | "Aborted" -> CommandStatus.Aborted
+    | "Running" -> CommandStatus.Running
+    | _ -> CommandStatus.Unknown
 
 let private parseFileStatus value =
     match value with

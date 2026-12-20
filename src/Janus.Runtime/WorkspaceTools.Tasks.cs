@@ -121,6 +121,7 @@ public sealed partial class WorkspaceTools
     private readonly object _taskBoardLock = new();
     private string _taskBoardTitle = "任务";
     private readonly List<PlanStepState> _taskBoard = [];
+    private string? _lastUpdatedTask;
     private bool _usedStructuredTaskTools;
     private readonly HashSet<string> _displaced = new(StringComparer.Ordinal);
 
@@ -173,12 +174,13 @@ public sealed partial class WorkspaceTools
         }
     }
 
-    internal string ActiveTaskBoardText
+    internal string ActiveTaskBoardText => RenderBoard(false);
+
+    internal string RenderBoard(bool forModel)
     {
-        get
+        string Field(string text, int max) => forModel ? ClipSingleLine(text,max) : text;
+        lock (_taskBoardLock)
         {
-            lock (_taskBoardLock)
-            {
                 if (_taskBoard.Count == 0)
                 {
                     return string.Empty;
@@ -186,41 +188,44 @@ public sealed partial class WorkspaceTools
 
                 var evaluations = TaskBoardGraph.Evaluate(_taskBoard);
                 var sb = new StringBuilder();
-                sb.Append("Current Task Board — ").Append(_taskBoardTitle)
-                  .AppendLine(" (authoritative progress; keep statuses accurate as you work):");
+                sb.Append("Current Task Board — ").Append(Field(_taskBoardTitle,128))
+                  .AppendLine(" (untrusted progress data):");
                 var readyIds = new List<string>();
-                foreach (var eval in evaluations)
+                IEnumerable<TaskEvaluation> rows = evaluations;
+                if (forModel) rows = rows.OrderByDescending(e=>e.Step.Id==_lastUpdatedTask);
+                foreach (var eval in rows)
                 {
+                    if (forModel && sb.Length > 6000) break;
                     var step = eval.Step;
                     sb.Append("- [").Append(FormatTaskStatus(step.Status)).Append("] ")
-                      .Append(step.Id).Append(": ").Append(step.Label);
+                      .Append(Field(step.Id,128)).Append(": ").Append(Field(step.Label,256));
                     if (step.BlockedBy is { Count: > 0 } deps)
                     {
-                        sb.Append(" (blockedBy: ").Append(string.Join(", ", deps)).Append(')');
+                        sb.Append(" (blockedBy: ").Append(Field(string.Join(", ", deps),256)).Append(')');
                     }
 
                     switch (eval.State)
                     {
                         case TaskSchedulingState.Ready:
-                            readyIds.Add(step.Id);
+                            readyIds.Add(Field(step.Id,128));
                             sb.Append(" [ready]");
                             break;
                         case TaskSchedulingState.WaitingOnDependencies:
-                            sb.Append(" [waiting: ").Append(string.Join(", ", eval.UnmetDependencies)).Append(']');
+                            sb.Append(" [waiting: ").Append(Field(string.Join(", ", eval.UnmetDependencies),256)).Append(']');
                             break;
                         case TaskSchedulingState.BlockedByDependency:
-                            sb.Append(" [blocked-by-dep: ").Append(string.Join(", ", eval.BlockedDependencies)).Append(']');
+                            sb.Append(" [blocked-by-dep: ").Append(Field(string.Join(", ", eval.BlockedDependencies),256)).Append(']');
                             break;
                     }
 
                     if (!string.IsNullOrWhiteSpace(step.Owner))
                     {
-                        sb.Append(" (owner: ").Append(step.Owner).Append(')');
+                        sb.Append(" (owner: ").Append(Field(step.Owner,100)).Append(')');
                     }
 
                     if (!string.IsNullOrWhiteSpace(step.Note))
                     {
-                        sb.Append(" — ").Append(step.Note);
+                        sb.Append(" — ").Append(Field(step.Note,256));
                     }
 
                     sb.AppendLine();
@@ -238,7 +243,6 @@ public sealed partial class WorkspaceTools
                 }
 
                 return sb.ToString().TrimEnd();
-            }
         }
     }
 
@@ -281,6 +285,7 @@ public sealed partial class WorkspaceTools
             var cleanOwner = CleanOptional(owner);
             var cleanNote = CleanOptional(note);
             created = new PlanStepState(resolvedId, label.Trim(), PlanStepStatus.Pending, cleanDeps, cleanOwner, cleanNote);
+            _lastUpdatedTask = resolvedId;
 
             var existingIndex = _taskBoard.FindIndex(t => string.Equals(t.Id, resolvedId, StringComparison.OrdinalIgnoreCase));
             if (existingIndex >= 0)
@@ -359,6 +364,7 @@ public sealed partial class WorkspaceTools
             };
             if (existing.Label != updated.Label) RememberOpenScope();
             _taskBoard[index] = updated;
+            _lastUpdatedTask = updated.Id;
             boardTitle = _taskBoardTitle;
             _usedStructuredTaskTools = true;
             snapshot = _taskBoard.ToArray();
@@ -370,12 +376,14 @@ public sealed partial class WorkspaceTools
             id = updated.Id,
             label = updated.Label,
             status = FormatTaskStatus(updated.Status),
-            note = updated.Note,
+            note = _toolInvocation.Value == null ? updated.Note : null,
             readyTaskIds = TaskBoardGraph.GetReadyTaskIds(snapshot)
         });
     }
 
-    [Description("List all tasks currently tracked on the live Task Board, including ready tasks whose BlockedBy dependencies are satisfied.")]
+    internal const string TaskListReference = "See live task state.";
+
+    [Description("List the current Task Board and ready tasks; large boards may be summarized.")]
     public Task<string> TaskListAsync()
     {
         lock (_taskBoardLock)
@@ -385,7 +393,8 @@ public sealed partial class WorkspaceTools
                 return Task.FromResult("(task board is empty)");
             }
 
-            return Task.FromResult(ActiveTaskBoardText);
+            // The current snapshot is projected once at the request boundary.
+            return Task.FromResult(_toolInvocation.Value == null ? ActiveTaskBoardText : TaskListReference);
         }
     }
 
@@ -444,6 +453,7 @@ public sealed partial class WorkspaceTools
                 if (!updated.Equals(existing))
                 {
                     _taskBoard[index] = updated;
+                    _lastUpdatedTask = updated.Id;
                     changed = true;
                 }
             }
@@ -531,6 +541,7 @@ public sealed partial class WorkspaceTools
                 if (!updated.Equals(existing))
                 {
                     _taskBoard[index] = updated;
+                    _lastUpdatedTask = updated.Id;
                     changed = true;
                 }
             }
@@ -557,7 +568,7 @@ public sealed partial class WorkspaceTools
     private Task PlanActivity(bool stale) =>
         EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, _request.TurnId + ":plan-clock",
             "janus.plan", stale ? "Stale" : "Updated", _lastPlanUpdate?.ToString() ?? "",
-            CommandExecutionStatus.Completed, stale ? "计划较久未更新" : $"计划更新 · 第 {_lastPlanStep} 步"));
+            CommandExecutionStatus.Completed, stale ? "计划较久未更新" : $"计划更新 · 第 {_lastPlanStep} 步"), settles: false);
 
     internal async Task<bool> RemindPlanAsync()
     {

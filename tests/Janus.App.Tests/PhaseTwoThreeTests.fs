@@ -232,6 +232,34 @@ let dialogRemovesJanusPrefixExpandsBeatsToTraceAndKeepsApprovalAnchored () =
     }
 
 [<Fact>]
+let collapsedActivityCountsAllPhasesAndSeparatesMissingEvidenceFromFailures () =
+    let blocks =
+        [ CommandExecution("a","build", CommandStatus.Failed,"error")
+          ToolCall("v:check","janus.checks","Verification","""{"Failed":[],"Complete":false}""",CommandStatus.Failed,"")
+          FileChange("f","README.md","+run",FileChangeStatus.Applied)
+          CommandExecution("b","build", CommandStatus.Failed,"error")
+          ToolCall("w:check","janus.checks","Verification","""{"Failed":["bell"],"Complete":true}""",CommandStatus.Failed,"")
+          ToolCall("x:inspection","janus.checks","InspectionSkipped","NoRoute",CommandStatus.Completed,"")
+          ToolCall("t:review","janus.checks","ReviewNeeded","",CommandStatus.Failed,"") ]
+        |> List.map (fun item -> ItemView.block item false)
+    let status index = blocks[index].Surface |> TurnActivity.displayStatus |> ItemView.statusText
+    Assert.Equal("未核实",status 1)
+    Assert.Equal("失败",status 4)
+    Assert.Equal("未核实",status 5)
+    Assert.Equal("核验汇总",status 6)
+    match ConversationTimeline.segment "short" blocks[4..] with
+    | [ ConversationTimeline.ActivityBeat beat ] ->
+        Assert.Contains("1 项失败 · 1 项未核实",ConversationTimeline.beatHeadline beat)
+    | _ -> failwith "Expected a single activity beat"
+    let phases = ConversationTimeline.phases blocks
+    let headline = ConversationTimeline.phaseHeadline phases
+    Assert.Contains("3 项失败",headline)
+    Assert.Contains("2 项未核实",headline)
+    Assert.Contains("3 个阶段",headline)
+    Assert.Contains("7 项轨迹",headline)
+    Assert.Contains("2 项失败",(List.last phases).Label)
+
+[<Fact>]
 let longRunsGroupByVisibleEditsWithoutLosingOrderOrLeakingThoughts () =
     let input =
         [ Reasoning("r", "private")

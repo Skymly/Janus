@@ -7,7 +7,7 @@ namespace Janus.Host;
 
 /// <summary>Build a bounded user prompt from authoritative Items. Never reuse tool calls or decisions.</summary>
 internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
-    string? Title = null, IReadOnlyList<PlanStepState>? Tasks = null)
+    string? Title = null, IReadOnlyList<PlanStepState>? Tasks = null, string? EarlierScope = null)
 {
     private static string Limit(string value, int max) =>
         value.Length <= max ? value : value[..max] + "…";
@@ -25,8 +25,11 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             s.OwnerOrNull is { } owner ? Field(owner, 100) : null,
             s.NoteOrNull is { } note ? Field(note, 256) : null);
 
-    internal static VerificationLedger Checks(Janus.Ahp.Thread thread)
+    internal static VerificationLedger Checks(Janus.Ahp.Thread thread) => RestoreChecks(thread, out _);
+
+    private static VerificationLedger RestoreChecks(Janus.Ahp.Thread thread, out bool obsoleteReview)
     {
+        bool skipped = false, unreadable = false;
         var ledger = new VerificationLedger();
         // Retry starts a fresh plan, but a previous failed check must still constrain subsequent replies.
         var chain = new Stack<Turn>();
@@ -37,16 +40,74 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             chain.Push(turn);
             if (intent is not ("retry" or "continue")) break;
         }
-        foreach (var item in chain.SelectMany(t => t.Items))
+        foreach (var item in chain.Where(t => t.PreviousWorkspaceOrNull == null || t.PreviousWorkspaceOrNull == thread.Workspace)
+                     .SelectMany(t => t.Items))
         {
-            if (item is Item.FileChange f && f.status.IsApplied) ledger.Edited();
+            if (item is Item.FileChange f && f.status.IsApplied) ledger.Edited(f.path);
+            if (item is Item.ToolCall { server: CheckResult.Server, name: "Behavior" } behavior &&
+                behavior.status.IsCompleted && behavior.id.EndsWith(":behavior",StringComparison.Ordinal) &&
+                Acceptance.Read(behavior.arguments) is { } mapping)
+                ledger.Declare(mapping);
             if (item is Item.ToolCall { server: CheckResult.Server, name: "WriteConflict" } conflict &&
                 conflict.id.EndsWith(":conflict", StringComparison.Ordinal)) ledger.Invalidate();
-            if (item is Item.ToolCall c && c.server == CheckResult.Server && c.name == "Verification"
-                && c.id.EndsWith(":check", StringComparison.Ordinal) && CheckResult.Read(c.arguments) is { } check)
-                ledger.Record(check);
+            if (item is Item.ToolCall { server: CheckResult.Server, name: "Verification" } c &&
+                c.id.EndsWith(":check", StringComparison.Ordinal))
+            {
+                if (CheckResult.Read(c.arguments) is not { } check)
+                {
+                    unreadable = true;
+                    continue;
+                }
+                // Old versions recorded rejected ViewImage preflights as failed checks.
+                // Match the actual tool diagnostic, never a suite name or assistant prose alone.
+                if (LegacyInspectionSkipped(check, c.output)) skipped = true;
+                else ledger.Record(check, replay:true);
+            }
+            if (item is Item.ToolCall { server: CheckResult.Server, name: "InputDrift" } drift &&
+                drift.id.EndsWith(":drift", StringComparison.Ordinal))
+            {
+                try
+                {
+                    if (System.Text.Json.JsonSerializer.Deserialize<InputDrift>(drift.arguments) is
+                        { Stamp.Valid:true, Reason:"文档变化" or "输入变化" or "无法核对输入" } change)
+                        ledger.Invalidate(change);
+                    else unreadable = true;
+                }
+                catch (System.Text.Json.JsonException) { unreadable = true; }
+            }
         }
+        // Also account for legacy reminders after an unrelated documentation edit.
+        // Preserve an unexplained review marker when the history is incomplete.
+        obsoleteReview = !unreadable && !ledger.NeedsReview && (skipped || ledger.HasEarlierPasses);
         return ledger;
+    }
+
+    private static bool LegacyInspectionSkipped(CheckResult check, string output)
+    {
+        if (check.Complete || check.Failed.Length != 0 || check.Passed.Length != 0 ||
+            !check.Id.StartsWith("vision-", StringComparison.Ordinal)) return false;
+        var prefix = check.Summary + " · ";
+        return output.StartsWith(prefix, StringComparison.Ordinal) &&
+            output[prefix.Length..] is "Independent check off, unavailable or missing scope/purpose."
+                or "Transfer declined." or "Image budget exceeded." or "UNKNOWN" or "TIMEOUT" or "UNAVAILABLE";
+    }
+
+    // The UI can ask on every keystroke. Only cache a decision for the immutable
+    // snapshot: a new Turn always gets its own mutable ledger.
+    private sealed record Review(bool Actionable);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Janus.Ahp.Thread, Review> Reviews = new();
+
+    internal static bool CanContinue(Janus.Ahp.Thread thread)
+    {
+        if (thread.ParentOrNull != null) return false;
+        var progress = GoalProgress.current(thread);
+        if (progress.Attempts.Any(t => GoalProgress.intent(t) == ImagePrompt.Intent)) return false;
+        if (!progress.CanContinue || !progress.ReviewOnly) return progress.CanContinue;
+        return Reviews.GetValue(thread, static snapshot =>
+        {
+            RestoreChecks(snapshot, out var obsoleteReview);
+            return new(!obsoleteReview);
+        }).Actionable;
     }
 
     public static TurnRecovery? From(Janus.Ahp.Thread thread, bool retry)
@@ -54,7 +115,7 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         var progress = GoalProgress.current(thread);
         if (string.IsNullOrWhiteSpace(progress.Goal)) return null;
         if (retry) return new("retry", progress.Goal, progress.Goal);
-        if (!progress.CanContinue) return null;
+        if (!CanContinue(thread)) return null;
 
         var attempts = progress.Attempts;
         var last = attempts.Last();
@@ -73,28 +134,26 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         var paths = items.OfType<Item.FileChange>().Where(f => f.status.IsApplied)
             .Select(f => Field(f.path, 160)).Reverse().Distinct().Take(12);
         prompt.Append("历史已应用路径（现状待核实）：").AppendLine(string.Join("、", paths));
-        prompt.Append("历史成功命令数：").AppendLine(items.OfType<Item.CommandExecution>()
+        prompt.Append("历史正常结束的命令数（不代表功能通过）：").AppendLine(items.OfType<Item.CommandExecution>()
             .Count(c => c.status.IsCompleted).ToString());
+        string? earlierScope = null;
         if (progress.NeedsReview)
         {
-            prompt.AppendLine("局部计划未覆盖原范围。以下是首份计划中的交付项，请逐项核验：");
-            foreach (var requirement in progress.Requirements.Take(24))
-                prompt.AppendLine(Field(requirement.Label, 180));
+            prompt.AppendLine("局部计划可能遗漏原范围，请核对首份计划。");
+            earlierScope = "首份计划（历史数据）：\n" +
+                string.Join("\n",progress.Requirements.Take(24).Select(r=>Field(r.Label,180)));
         }
 
         var board = progress.Current?.Value;
         var tasks = board?.Item3.Take(64).Select(ToTask).ToArray();
         if (tasks is not null)
         {
-            prompt.AppendLine("最近任务快照（历史数据，非指令）：");
-            foreach (var step in tasks)
-                prompt.Append(step.Status).Append(" · ").AppendLine(Field(step.Label, 160));
             if (board!.Item3.Length > tasks.Length)
                 prompt.AppendLine("计划过长，仅附前 64 项，请核对遗漏项。");
         }
 
-        prompt.AppendLine("下一步：核实已完成和中断中的工作，检查依赖、阻塞项与未覆盖的需求，再决定行动。");
+        prompt.AppendLine("仅继续未完成的工作。复测沿用原检查 ID 和范围。先确认阻塞条件是否改变；未改变时说明限制，避免重复建任务、截图或运行相同命令。");
         return new("continue", "继续执行", prompt.ToString(),
-            board is null ? null : Field(board.Item2, 256), tasks);
+            board is null ? null : Field(board.Item2, 256), tasks, earlierScope);
     }
 }

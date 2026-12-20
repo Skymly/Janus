@@ -106,7 +106,7 @@ let private categoryGlyph (item: Item) =
 let private statusBrush (p: Theme.Palette) (status: string) : IBrush =
     match status with
     | "Running" | "InProgress" -> p.RunningDot :> IBrush
-    | "Pending" -> p.Warning :> IBrush
+    | "Pending" | "Unverified" -> p.Warning :> IBrush
     | "Failed" | "Declined" -> p.Danger :> IBrush
     | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AcceptedForTurn" | "ThreadGrant" | "TurnGrant" | "ModeGrant" | "FullAccess" | "AutoApproved" | "AssistApproved" -> p.Success :> IBrush
     | _ -> p.Muted :> IBrush
@@ -189,9 +189,8 @@ let private monoBlock (p: Theme.Palette) (label: string option) (text: string) (
 let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
     let surface = Item.surface item
     let payload = copyPayload item
-    let statusLabel =
-        if String.IsNullOrWhiteSpace surface.Status then ""
-        else ItemView.statusText surface.Status
+    let status = TurnActivity.displayStatus surface
+    let statusLabel = ItemView.statusText status
     let titleText =
         match item with
         | CommandExecution(_, cmd, _, _) -> cmd
@@ -291,7 +290,7 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
                                   TextBlock.create [
                                       DockPanel.dock Dock.Right
                                       TextBlock.text statusLabel
-                                      TextBlock.foreground (statusBrush p surface.Status)
+                                      TextBlock.foreground (statusBrush p status)
                                       TextBlock.fontSize Theme.typeScaleMicro.Size
                                       TextBlock.fontWeight FontWeight.Medium
                                       TextBlock.margin (Thickness(8., 0., 8., 0.))
@@ -307,7 +306,7 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
                                   Grid.columnSpacing 6.
                                   Grid.verticalAlignment VerticalAlignment.Center
                                   Grid.children [
-                                      Icons.viewSemanticSized 13. (categoryGlyph item) (statusBrush p surface.Status)
+                                      Icons.viewSemanticSized 13. (categoryGlyph item) (statusBrush p status)
                                       TextBlock.create [
                                           Grid.column 1
                                           TextBlock.text (categoryLabel item)

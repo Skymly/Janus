@@ -81,7 +81,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             approvals,
             // Preserve committed edits and invalidated checks across a racing cancellation.
             ev => channel.Writer.WriteAsync(ev, ev is CustomizationEvent or HookRunEvent or CommandExecutionEvent
-                or ToolCallEvent { Server: CheckResult.Server, Name: "WriteConflict" }
+                or ToolCallEvent { Server: CheckResult.Server }
                 or FileChangeEvent { Status: FileChangeStatus.Applied } ? CancellationToken.None : deadline.Token).AsTask(),
             deadline.Token,
             mcp,
@@ -147,7 +147,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 AIFunctionFactory.Create(ctx.GlobAsync, "Glob", "Find files by glob (*, **, ?)."),
                 AIFunctionFactory.Create(ctx.GrepAsync, "Grep", "Search text or regex."),
                 AIFunctionFactory.Create(ctx.GetImageInfoAsync, "GetImageInfo", "Image metadata only."),
-                AIFunctionFactory.Create(ctx.ViewImageAsync, "ViewImage", "Local preview. For optional independent visual inspection specify visualCheck, scope (viewport-camera-theme) and purpose. Requires per-image consent."),
+                AIFunctionFactory.Create(ctx.ViewImageAsync, "ViewImage", ctx.ViewImageHelp),
                 AIFunctionFactory.Create(ctx.ValidateSvgAsync, "ValidateSvg", "Validate static SVG and references."),
                 AIFunctionFactory.Create(ctx.RenderSvgAsync, "RenderSvg", "Render static SVG offline."),
                 AIFunctionFactory.Create(ctx.PreviewArtifactAsync, "PreviewArtifact", "Preview workspace artifact.")
@@ -161,7 +161,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             if (workMode is null || workMode.AllowRunCommand)
             {
+                tools.Add(AIFunctionFactory.Create(ctx.DeclareBehaviorAsync, "DeclareBehavior", Acceptance.Help));
+                tools.Add(AIFunctionFactory.Create(ctx.EnvironmentInfo.Probe, "ProbeEnvironment", "Check 1-12 executable names on PATH, without execution, paths or versions."));
                 tools.Add(AIFunctionFactory.Create(ctx.RunCommandToolAsync, "RunCommand", CommandEnvironment.ShellHelp + CheckResult.Help));
+                tools.Add(AIFunctionFactory.Create(ctx.ReadCommandOutput, "ReadCommandOutput", "Read captured stdout/stderr by outputId and 0-based startChar. Last 8 large results in this Turn only."));
                 if (workMode is not { AllowWriteFile: false } && request.AllowedWritePaths is not { Count: > 0 })
                 {
                     tools.Add(AIFunctionFactory.Create(ctx.WriteTurnFileAsync, "WriteTurnFile", "Disposable check in JANUS_TURN_TEMP. Unique name, <=64 KiB."));
@@ -216,17 +219,14 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
             }
 
+            await ctx.RecheckAsync();
             var retainedSteers = request.ContextRetention.Steers.ToList();
             TurnContextRetention CurrentRetention()
             {
-                var structured = string.Join(
-                    "\n",
-                    new[] { ctx.ActiveTaskBoardText, ctx.Checks.Summary }
-                        .Where(text => !string.IsNullOrWhiteSpace(text)));
                 return request.ContextRetention with
                 {
                     UnresolvedSteers = retainedSteers.ToArray(),
-                    StructuredState = structured
+                    StructuredState = null
                 };
             }
 
@@ -268,7 +268,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var chatOptions = new ChatOptions
             {
                 Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
-                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText + "\n" + ctx.Checks.Summary, subagentsEnabled),
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, subagentsEnabled),
                 Tools = tools
             };
             if (effectiveOptions is { ThinkingLevel: { Length: > 0 } level, ThinkingWire: ThinkingWireKind.ReasoningEffort })
@@ -329,6 +329,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 return growth;
             }
 
+            const int retainedBatches = 2;
+            var completionReminders = new HashSet<string>(StringComparer.Ordinal);
+            string fallbackDelivery = "";
             while (iteration < maxIterations)
             {
                 iteration++;
@@ -336,6 +339,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 foreach (var text in mailbox.Drain())
                 {
+                    stallDetector.ResetPause();
+                    fallbackDelivery = "";
                     if (!string.IsNullOrWhiteSpace(text))
                     {
                         retainedSteers.Add(text);
@@ -346,9 +351,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     messages.Add(new ChatMessage(ChatRole.User, text));
                 }
 
-                // Loaded knowledge and live Task Board belong to this Turn even when earlier tool messages are compacted.
+                // Loaded knowledge survives compaction. Live progress goes into the outgoing copy only.
                 chatOptions.Instructions = TurnInstructions.Build(request.Mode, BoundRoute ?? TurnInstructions.DescribeRoute(request.Model), workMode, request.Rules,
-                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, ctx.ActiveTaskBoardText + "\n" + ctx.Checks.Summary, subagentsEnabled);
+                    ctx.SafeCustomizations, ctx.ActiveCustomizationText, subagentsEnabled);
                 chatOptions.Tools = finalWrapUpOnly ? [] : tools;
                 if (_harness.MaxTurnOutputTokens > 0)
                 {
@@ -361,7 +366,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
                     chatOptions.MaxOutputTokens = (int)Math.Min(remainingOutput, maxOutput is > 0 ? maxOutput.Value : int.MaxValue);
                 }
-                var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) : 0;
+                var state = LiveTurnState.Render(ctx, request.ContextRetention.StructuredState);
+                var fixedTokens = inputBudget > 0 ? LoopCompaction.EstimateOptions(chatOptions) +
+                    (state.Length == 0 ? 0 : 20 + System.Text.Encoding.UTF8.GetByteCount(state) / 4) : 0;
                 var estimatedMessages = inputBudget > 0 ? LoopCompaction.EstimateMessages(messages) : 0;
                 var retention = CurrentRetention();
 
@@ -369,7 +376,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 {
                     var compactedViaHandoff = false;
                     if (request.CreateCompactionClient is not null
-                        && LoopCompaction.BuildHandoffPlan(messages, turnPrompt, keepRecentToolBatches: 2, dialogue, retention) is { } handoff)
+                        && LoopCompaction.BuildHandoffPlan(messages, turnPrompt, retainedBatches, dialogue, retention) is { } handoff)
                     {
                         try
                         {
@@ -421,7 +428,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
                 }
 
+                var outgoing = LiveTurnState.Project(messages,turnPrompt,state,_tools);
                 bool agentSeen = false, reasoningSeen = false;
+                // Buffer constrained replies until the whole response is available. Never stream a
+                // partial claim or publish intermediate drafts from the completion reminders.
+                var guarded = ctx.GuardDelivery;
                 var agentItemId = agentSegmentIndex == 0
                     ? request.TurnId + ":agent"
                     : request.TurnId + ":agent:" + agentSegmentIndex;
@@ -451,7 +462,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     try
                     {
                         using var stream = new StreamText(writer, request.ThreadId, request.TurnId, agentItemId, reasoningItemId);
-                        await foreach (var update in _client.GetStreamingResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false))
+                        await foreach (var update in _client.GetStreamingResponseAsync(outgoing, chatOptions, cancellationToken).ConfigureAwait(false))
                         {
                             foreach (var report in update.Contents.OfType<UsageContent>())
                                 ObserveUsage(usage ??= new UsageDetails(), report.Details);
@@ -474,7 +485,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             }
 
                             agentSeen = true;
-                            if (!ctx.Checks.Open && !ctx.HasUnseenViews) stream.Append(update.Text, thought: false);
+                            if (!guarded) stream.Append(update.Text, thought: false);
                         }
 
                         cancellationToken.ThrowIfCancellationRequested();
@@ -483,13 +494,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         usage = response.Usage ?? usage;
                         callCount = ModelResponseGuard.CheckDispatch(response, functions);
                         Trace(streamAttempt == 0 ? "Completed" : "Recovered");
-                        anyAgentEmitted |= agentSeen;
+                        anyAgentEmitted |= agentSeen && !guarded;
                         break;
                     }
                     catch (Exception ex)
                     {
                         // Dispose flushed the last snapshot. Retract only this attempt before reusing its IDs.
-                        if (agentSeen) writer.TryWrite(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, ""));
+                        if (agentSeen && !guarded) writer.TryWrite(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, ""));
                         if (reasoningSeen) writer.TryWrite(new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, ""));
                         updates.Clear();
                         // A failed attempt can still have a billable usage frame.
@@ -567,48 +578,58 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
                 if (callCount == 0)
                 {
+                    await ctx.RecheckAsync();
                     var allowWriteMode = workMode is null || workMode.AllowWriteFile;
-                    var completionNudge = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges)
-                        ?? CompletionGate.CheckOpenTasks(
-                        ctx.TaskBoardSnapshot,
-                        allowWriteMode,
-                        ctx.HasStructuredTaskBoard,
-                        completionNudges,
-                        _harness.MaxCompletionNudges,
-                        ctx.HasDisplacedTasks);
-                    if (completionNudge is not null && iteration < maxIterations)
+                    var verification = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges);
+                    var completionNudge = verification != null && !completionReminders.Contains(verification)
+                        ? verification : CompletionGate.CheckOpenTasks(
+                            ctx.TaskBoardSnapshot,
+                            allowWriteMode,
+                            ctx.HasStructuredTaskBoard,
+                            completionNudges,
+                            _harness.MaxCompletionNudges,
+                            ctx.HasDisplacedTasks);
+                    if (completionNudge is not null && iteration < maxIterations && completionReminders.Add(completionNudge))
                     {
                         completionNudges++;
+                        // The reminder may elicit just a verdict. Keep the last usable
+                        // delivery only while no tool call or steer has changed the context.
+                        if (guarded && VerificationReply.Delivery(response.Text) is { Length: > 0 } draft)
+                            fallbackDelivery = VerificationReply.KeepHandoff(draft,fallbackDelivery);
                         foreach (var message in response.Messages)
                         {
                             messages.Add(message);
                         }
 
-                        messages.Add(new ChatMessage(ChatRole.User, completionNudge));
+                        messages.Add(new ChatMessage(ChatRole.User, completionNudge.Split('\n')[0]));
                         continue;
                     }
 
-                    if (ctx.Checks.Open)
+                    await ctx.FinishJobsAsync();
+                    await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
+                    if (ctx.HasBackgroundLaunch || ctx.HasHook(HookStage.AfterTurnComplete)) await ctx.RecheckAsync();
+                    if (ctx.Checks.NeedsReview)
                     {
                         await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":review",
                             CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed, "存在失败或待复测项"), cancellationToken);
+                    }
+                    if (guarded)
+                    {
+                        var evidence = VerificationReply.Evidence(ctx);
+                        await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":evidence",
+                            CheckResult.Server,"Evidence","",CommandExecutionStatus.Completed,evidence),cancellationToken);
                         await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId,
-                            ctx.Checks.FinalSummary), cancellationToken);
+                            VerificationReply.Compose(response.Text, evidence, fallbackDelivery, ctx.CanKeepDocumentReply)), cancellationToken);
                         anyAgentEmitted = true;
                     }
 
-                    if (!anyAgentEmitted && ctx.LocalPreviewNotice == null)
+                    if (!anyAgentEmitted)
                     {
                         await writer.WriteAsync(
                             new AgentMessageEvent(request.ThreadId, request.TurnId, request.TurnId + ":agent", "Turn finished."),
                             cancellationToken).ConfigureAwait(false);
                     }
 
-                    if (ctx.LocalPreviewNotice is { } notice)
-                        await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId,
-                            request.TurnId + ":preview-limit", notice), cancellationToken);
-
-                    await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     await writer.WriteAsync(new TurnCompletedEvent(request.ThreadId, request.TurnId), cancellationToken).ConfigureAwait(false);
                     return;
                 }
@@ -618,66 +639,62 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     break;
                 }
 
+                fallbackDelivery = "";
+                if (guarded && agentSeen && VerificationReply.Delivery(response.Text) is { Length: > 0 } progress)
+                {
+                    await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, progress), cancellationToken);
+                    anyAgentEmitted = true;
+                }
+
                 // Keep a pure tool batch atomic in small windows. Dialogue-bearing responses still go
                 // through normal compaction so BeforeCompact observes discarded assistant dialogue.
                 var limits = _tools;
                 if (inputBudget > 0 && response.Messages.All(m => string.IsNullOrEmpty(m.Text)))
                 {
-                    var room = inputBudget - fixedTokens - LoopCompaction.EstimateMessages([turnPrompt, .. response.Messages])
-                        - callCount * 8L - 96;
+                    // In small windows leave space for both protected batches and the handoff.
+                    var batches = request.CreateCompactionClient == null ? 1 : retainedBatches;
+                    var room = (inputBudget - fixedTokens - LoopCompaction.EstimateMessages([turnPrompt]) - 96) / batches
+                        - LoopCompaction.EstimateMessages(response.Messages) - callCount * 8L;
                     if (room > 0 && room * 4 < limits.BatchBytes) limits = limits with { BatchBytes = (int)(room * 4) };
                 }
-                var budget = new ToolResultBudget(limits, callCount);
+                var budget = new ToolResultBudget(limits, callCount, ctx.Reports,
+                    () => LiveTurnState.ReservedBytes(ctx,request.ContextRetention.StructuredState));
                 foreach (var message in response.Messages)
                 {
                     messages.Add(message);
                     if (dialogue is not null && message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(message.Text)) dialogue.Add(message);
                     var calls = message.Contents.OfType<FunctionCallContent>().ToArray();
                     if (calls.Length == 0) continue;
-                    var timings = new long[calls.Length];
+                    if (callCount == 1 && stallDetector.Paused(calls,request.Clock))
+                    {
+                        const string paused = "Not executed: consecutive identical attempts made no progress. Inspect the earlier result, narrow the scope or address the blocker.";
+                        var call = calls[0];
+                        await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, WorkspaceTools.NewOperation()+":tool",
+                            ToolResultBudget.Server,call.Name,"",CommandExecutionStatus.Declined,paused),cancellationToken);
+                        messages.Add(new ChatMessage(ChatRole.Tool,[new FunctionResultContent(call.CallId,budget.Take(call,paused).Value)]));
+                        continue;
+                    }
                     var batch = await InvokeToolBatchAsync(
                         request,
                         ctx,
                         functions,
                         calls,
-                        timings,
-                        iteration,
+                        budget,
                         writer,
                         cancellationToken).ConfigureAwait(false);
-                    var results = batch.Results;
+                    var stallNudge = stallDetector.RecordIteration(calls, batch.Raw, batch.Statuses, request.Clock);
                     for (var idx = 0; idx < calls.Length; idx++)
                     {
-                        var projected = budget.Take(calls[idx], results[idx]);
-                        results[idx] = projected.Value;
-                        if (!batch.Settled[idx] && projected.Trace)
-                        {
-                            await writer.WriteAsync(
-                                projected.Event(request, calls[idx], timings[idx], batch.ItemIds[idx]),
-                                cancellationToken).ConfigureAwait(false);
-                        }
-                        else if (!batch.Settled[idx])
-                        {
-                            await writer.WriteAsync(
-                                new ToolCallEvent(
-                                    request.ThreadId,
-                                    request.TurnId,
-                                    batch.ItemIds[idx],
-                                    IsMcp(functions, calls[idx]) ? "mcp" : "janus.tools",
-                                    calls[idx].Name,
-                                    SerializeArguments(calls[idx].Name, calls[idx].Arguments),
-                                    ToolStatus(projected.Value),
-                                    LimitToolOutput(projected.Value)),
-                                cancellationToken).ConfigureAwait(false);
-                        }
-                        messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent(calls[idx].CallId, results[idx])]));
+                        messages.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent(calls[idx].CallId, batch.Visible[idx])]));
                     }
 
-                    if (stallDetector.RecordIteration(calls, results) is { } stallNudge)
+                    if (stallNudge is not null)
                     {
                         messages.Add(new ChatMessage(ChatRole.User, stallNudge));
                     }
                 }
 
+                if (ctx.RecheckAfterBatch) await ctx.RecheckAsync();
                 ctx.AppendImages(messages);
                 if (await ctx.RemindPlanAsync())
                     messages.Add(new ChatMessage(ChatRole.User,
@@ -691,7 +708,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     ++verificationPasses == _harness.VerificationIterations)
                 {
                     messages.Add(new ChatMessage(ChatRole.User,
-                        $"[Verification] {verificationPasses} checks since deliverable revision {lastVersion}. Review changes made by commands and any outstanding requirements. Avoid repeating ASCII or pixel sampling without new evidence. Finish with limits or address the next concrete defect. Turn scratch files expire automatically.\n{ctx.Checks.Summary}"));
+                        $"[Verification] {verificationPasses} steps since deliverable revision {lastVersion}. Review changes made by commands and any outstanding requirements. Avoid repeating ASCII or pixel sampling without new evidence. Finish with limits or address the next concrete defect. Turn scratch files expire automatically."));
                 }
                 if (!growthWarned && _harness.ContextGrowthTokens > 0 && growth >= _harness.ContextGrowthTokens)
                 {
@@ -791,17 +808,19 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         WorkspaceTools ctx,
         IReadOnlyDictionary<string, AIFunction> functions,
         FunctionCallContent[] calls,
-        long[] timings,
-        int iteration,
+        ToolResultBudget budget,
         ChannelWriter<RuntimeEvent> writer,
         CancellationToken cancellationToken)
     {
         var results = new object?[calls.Length];
+        var visible = new object?[calls.Length];
+        var timings = new long[calls.Length];
         var settled = new bool[calls.Length];
+        var statuses = new CommandExecutionStatus[calls.Length];
         var itemIds = new string[calls.Length];
         for (var i = 0; i < calls.Length; i++)
         {
-            itemIds[i] = ToolItemId(request.TurnId, calls[i], iteration, i);
+            itemIds[i] = WorkspaceTools.NewOperation() + ":tool";
             if (IsInvalidMcpCall(functions, calls[i]))
             {
                 continue;
@@ -829,6 +848,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 {
                     results[slot] = McpFunction.Error("Invalid MCP tool arguments.");
                     settled[slot] = true;
+                    statuses[slot] = CommandExecutionStatus.Failed;
                     timings[slot] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     return;
                 }
@@ -836,6 +856,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 var invocation = await ctx.InvokeToolAsync(functions, calls[slot], itemIds[slot]).ConfigureAwait(false);
                 results[slot] = invocation.Value;
                 settled[slot] = invocation.Settled;
+                statuses[slot] = invocation.Status;
                 timings[slot] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             }
             catch (OperationCanceledException)
@@ -854,27 +875,40 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 throw;
             }
         }
+        // Settle finished calls even when a later call cancels the batch. Keep
+        // the raw outcomes for loop detection and project in provider order.
+        async Task Settle(int first, int end)
+        {
+            for (var i = first; i < end; i++)
+            {
+                if (statuses[i] == CommandExecutionStatus.Running) continue;
+                var call = calls[i];
+                var projected = budget.Take(call, results[i]);
+                visible[i] = projected.Value;
+                if (settled[i]) continue;
+                var ev = projected.Trace
+                    ? projected.Event(request, call, timings[i], itemIds[i], statuses[i])
+                    : new ToolCallEvent(request.ThreadId, request.TurnId, itemIds[i],
+                        IsMcp(functions, call) ? "mcp" : ToolResultBudget.Server,
+                        call.Name, SerializeArguments(call.Name, call.Arguments), statuses[i], LimitToolOutput(projected.Value));
+                await writer.WriteAsync(ev, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
         var cursor = 0;
         while (cursor < calls.Length)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!CanRunConcurrently(ctx, calls[cursor]))
-            {
-                await Invoke(cursor).ConfigureAwait(false);
-                cursor++;
-                continue;
-            }
-
             var batchStart = cursor;
-            while (cursor < calls.Length && CanRunConcurrently(ctx, calls[cursor]))
-            {
-                cursor++;
-            }
+            if (CanRunConcurrently(ctx, calls[cursor]))
+                while (cursor < calls.Length && CanRunConcurrently(ctx, calls[cursor])) cursor++;
+            else cursor++;
 
             var batchCount = cursor - batchStart;
             if (batchCount == 1)
             {
                 await Invoke(batchStart).ConfigureAwait(false);
+                await Settle(batchStart,cursor).ConfigureAwait(false);
                 continue;
             }
 
@@ -897,17 +931,14 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }, cancellationToken);
             }
 
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+            finally { await Settle(batchStart,cursor).ConfigureAwait(false); }
         }
 
-        return new ToolBatchResult(results, settled, itemIds);
+        return new ToolBatchResult(results, visible, statuses);
     }
 
-    private sealed record ToolBatchResult(object?[] Results, bool[] Settled, string[] ItemIds);
-
-    private static string ToolItemId(string turnId, FunctionCallContent call, int iteration, int slot) =>
-        turnId + ":tool:" + iteration + ":" +
-        (string.IsNullOrWhiteSpace(call.CallId) ? slot.ToString() : call.CallId);
+    private sealed record ToolBatchResult(object?[] Raw, object?[] Visible, CommandExecutionStatus[] Statuses);
 
     private static bool IsMcp(
         IReadOnlyDictionary<string, AIFunction> functions,
@@ -965,16 +996,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             return System.Text.Json.JsonSerializer.Serialize(safe);
         }
         catch { return "{}"; }
-    }
-
-    private static CommandExecutionStatus ToolStatus(object? result)
-    {
-        var text = result?.ToString() ?? "";
-        if (text.StartsWith("Tool call blocked", StringComparison.OrdinalIgnoreCase))
-            return CommandExecutionStatus.Declined;
-        if (text.StartsWith("Error calling", StringComparison.OrdinalIgnoreCase))
-            return CommandExecutionStatus.Failed;
-        return CommandExecutionStatus.Completed;
     }
 
     private static string LimitToolOutput(object? result)

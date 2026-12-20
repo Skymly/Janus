@@ -286,7 +286,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             ContextRetention = TurnContextRetention.FromHistory(
                 recovery?.Prompt ?? text,
                 ThreadHistory.FromCompleted(thread),
-                rules.Text),
+                rules.Text) with { StructuredState = recovery?.EarlierScope },
             HostManagesMcp = true,
             CreateCompactionClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
@@ -294,6 +294,7 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
             ImagePrompt = images,
             ImageInputVariant = imageVariant,
+            VisionRouteConfigured = !string.IsNullOrWhiteSpace(resolution?.Catalog.ModelRoutes.Vision),
             Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&
                 vision.Contains('/') && ChatClientFactory.ResolveCapabilities(resolution, vision)?.ImageInput == true
                 ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, threadId)!) : null,

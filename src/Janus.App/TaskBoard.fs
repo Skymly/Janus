@@ -257,9 +257,15 @@ let telemetryDetails (thread: Thread) =
         let count predicate = turn.Items |> List.filter predicate |> List.length
         let commands = count (function CommandExecution _ -> true | _ -> false)
         let edits = count (function FileChange(_,_,_,FileChangeStatus.Applied) -> true | _ -> false)
-        let failures = count (function ToolCall(_,"janus.stream",_,_,_,_) -> false | CommandExecution(_,_,CommandStatus.Failed,_) | ToolCall(_,_,_,_,CommandStatus.Failed,_) -> true | _ -> false)
+        let failures, unverified, legacy =
+            turn.Items |> Seq.map Item.surface |> TurnActivity.countIssues
         let traces = Inspector.traceCount { thread with Turns = [turn] }
         [ yield sprintf "本轮轨迹 %d 项 · 命令 %d 条 · 已应用编辑 %d 次 · 命令或工具失败 %d 次" traces commands edits failures
+          if unverified > 0 then yield sprintf "另有 %d 项未核实" unverified
+          if legacy then yield TurnActivity.countingNote
+          match turn.Items |> Seq.map Item.surface |> TurnActivity.evidence with
+          | Some record -> yield record + "（详情见轨迹）"
+          | None -> ()
           yield TurnActivity.attemptDetail turn
           match turn.Usage with
           | None -> ()
@@ -282,6 +288,23 @@ let telemetryDetails (thread: Thread) =
                   if not route.IsEmpty then yield "本轮模型 " + String.concat " · " route
               | None -> () ]
         |> String.concat Environment.NewLine
+
+let telemetryWithSubagents (snapshot: Session) (thread: Thread) =
+    let details = telemetryDetails thread
+    match snapshot.ContributorsFor thread.Id with
+    | main :: (_::_ as children) ->
+        let turns = main.Turns @ (children |> List.collect _.Turns)
+        let usage = turns |> List.choose _.Usage
+        let complete = turns |> List.forall (fun t ->
+            let input, output, _ = TurnActivity.usageCoverage t
+            t.Usage.IsSome && input && output)
+        let tokens = usage |> List.sumBy (fun u -> u.InputTokens + u.OutputTokens)
+        let reported =
+            if usage.IsEmpty then "用量未知"
+            else sprintf "%s tok%s" (tokens.ToString("N0", Globalization.CultureInfo.InvariantCulture))
+                     (if complete then "" else "（部分）")
+        details + Environment.NewLine + sprintf "对话累计（含 %d 个子代理）· %s" children.Length reported
+    | _ -> details
 
 let telemetrySummary (thread: Thread) (contextWindowTokens: int option) : string option =
     telemetrySummaryWithElapsed thread contextWindowTokens None

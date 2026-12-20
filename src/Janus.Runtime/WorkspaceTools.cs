@@ -15,12 +15,23 @@ public sealed partial class WorkspaceTools
     private readonly object _fileBaselineLock = new();
     internal VerificationLedger Checks { get; }
     internal int DeliverableVersion { get; private set; }
+    internal bool HasBackgroundLaunch { get; private set; }
+    internal bool HasProcess { get; private set; }
+    internal bool HasShell { get; private set; }
+    private bool HasVerificationScope => Checks.HasDelivery || Checks.HasCases || Checks.Open || Checks.HasBehaviors ||
+        HasLocalPreviews || PreviewUnavailable || HasBackgroundLaunch;
+    internal bool GuardDelivery => HasVerificationScope || HasProcess || Reports.HasUnstarted;
+    internal bool CanKeepDocumentReply => DeliverableVersion > 0 && !HasVerificationScope && Reports.OnlyZeroExits;
+    internal CommandReports Reports { get; } = new();
+    // Only set after launching a process with older evidence in scope.
+    // Multiple commands in one dispatch share one reconciliation pass.
+    internal bool RecheckAfterBatch { get; private set; }
 
     private void TrackEdit(string path, string? before, string after)
     {
         if (before == after) return;
         DeliverableVersion++;
-        Checks.Edited();
+        Checks.Edited(path);
     }
     private readonly Dictionary<string, (string? Baseline, string Last, bool Rebased)> _turnFileBaselines =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -125,6 +136,7 @@ public sealed partial class WorkspaceTools
         {
             RememberOpenScope();
             _taskBoardTitle = resolvedTitle;
+            _lastUpdatedTask = null;
             _taskBoard.Clear();
             _taskBoard.AddRange(parsed);
         }
@@ -199,7 +211,7 @@ public sealed partial class WorkspaceTools
     {
         _toolOutcome = ToolOutcome.Failed;
         if (Checks.Invalidate())
-            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":conflict",
+            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, OperationId + ":conflict",
                 CheckResult.Server, "WriteConflict", "", CommandExecutionStatus.Failed, "无法确认文件版本，原有检查待复测。"), settles: false);
         return failure;
     }
@@ -254,23 +266,25 @@ public sealed partial class WorkspaceTools
     public Task<string> RunCommandAsync(string command, int? timeoutMs = null) =>
         ExecuteAsync(command, timeoutMs, null, structured: false);
 
-    internal Task<string> RunCommandToolAsync(string command, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null) =>
-        ExecuteAsync(command, timeoutMs, null, true, new(expectedStdout, checkId, scope, expectedChecks, baseline));
+    internal Task<string> RunCommandToolAsync(string command, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null) =>
+        ExecuteAsync(command, timeoutMs, null, true, new(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths));
 
-    public Task<string> RunProcessAsync(string executable, string[] arguments, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null)
+    public Task<string> RunProcessAsync(string executable, string[] arguments, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null)
     {
         var display = "RunProcess " + JsonSerializer.Serialize(new { executable, arguments });
+        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths);
         if (string.IsNullOrWhiteSpace(executable) || arguments is null || arguments.Any(arg => arg is null))
-            return RejectCommandAsync(display, "Invalid executable or arguments.", new(expectedStdout, checkId, scope, expectedChecks, baseline));
+            return RejectCommandAsync(display, "Invalid executable or arguments.", declaration);
         var start = ProcessStart(executable);
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
-        return ExecuteAsync(display, timeoutMs, start, true, new(expectedStdout, checkId, scope, expectedChecks, baseline));
+        return ExecuteAsync(display, timeoutMs, start, true, declaration);
     }
 
-    public Task<string> RunScriptAsync(string shell, string script, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null)
+    public Task<string> RunScriptAsync(string shell, string script, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null)
     {
         var display = $"RunScript [{shell}]\n{script}";
-        if (string.IsNullOrWhiteSpace(script)) return RejectCommandAsync(display, "Empty script.", new(expectedStdout, checkId, scope, expectedChecks, baseline));
+        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths);
+        if (string.IsNullOrWhiteSpace(script)) return RejectCommandAsync(display, "Empty script.", declaration);
         string[]? args = shell switch
         {
             "powershell" or "pwsh" => ["-NoProfile", "-NonInteractive", "-EncodedCommand",
@@ -280,30 +294,62 @@ public sealed partial class WorkspaceTools
             _ => null
         };
         if (args is null || EnvironmentInfo.Interpreter(shell) is not { } executable)
-            return RejectCommandAsync(display, $"Unsupported or unavailable shell. Available: {EnvironmentInfo.Available}. Use RunProcess with executable and arguments[] for node.", new(expectedStdout, checkId, scope, expectedChecks, baseline));
+            return RejectCommandAsync(display, $"Unsupported or unavailable shell. Available: {EnvironmentInfo.Available}. Use RunProcess with executable and arguments[] for node.", declaration);
         var start = ProcessStart(executable);
         foreach (var arg in args) start.ArgumentList.Add(arg);
-        return ExecuteAsync(display, timeoutMs, start, true, new(expectedStdout, checkId, scope, expectedChecks, baseline));
+        return ExecuteAsync(display, timeoutMs, start, true, declaration);
     }
 
     private async Task RecordCheckAsync(string id, CheckResult? check, string detail = "")
     {
         if (check is null) return;
+        // A rejected sensitive dependency cannot be rechecked. Do not copy its
+        // name into the ledger or rollout, including on a declined invocation.
+        if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
+            check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [] };
         Checks.Record(check);
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 };
         await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
             failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, check.Summary + detail), settles: false);
-        if (failed && _toolOutcome != ToolOutcome.Declined) _toolOutcome = ToolOutcome.Failed;
+        if (failed && _toolOutcome == ToolOutcome.Completed)
+            _toolOutcome = check.Failed.Length > 0 ? ToolOutcome.Failed : ToolOutcome.Unverified;
+    }
+
+    private Task<InputStamp?> SampleAsync(string[]? paths) =>
+        new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync(paths);
+
+    // Reconcile at evidence boundaries, never in a view or on every model step.
+    internal async Task RecheckAsync()
+    {
+        RecheckAfterBatch = false;
+        if (!Checks.HasCases) return;
+        var pass = new VerificationInputs(_request.Workspace,_cancellationToken);
+        foreach (var result in Checks.ToRecheck())
+        {
+            var current = await pass.CaptureAsync(result.Inputs);
+            var stamp = result.Stamp!;
+            if (stamp == current) continue;
+            var reason = current == null || stamp.Workspace != current.Workspace || stamp.Scope != current.Scope ? "无法核对输入" :
+                stamp.Content == current.Content ? "文档变化" : "输入变化";
+            var change = new InputDrift(stamp,reason);
+            if (!Checks.Invalidate(change)) continue;
+            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,NewOperation()+":drift",
+                CheckResult.Server,"InputDrift",JsonSerializer.Serialize(change),CommandExecutionStatus.Completed,
+                $"{result.Id}/{result.Scope} · {reason} · 历史证据不代表当前版本"), settles:false);
+        }
     }
 
     private async Task<string> RejectCommandAsync(string command, string reason, CheckDeclaration declaration = default)
     {
+        Reports.NotStarted++;
+        var invalid = declaration.Error;
         _toolOutcome = ToolOutcome.Failed;
+        var id = OperationId;
         await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId,
-            Guid.NewGuid().ToString("N") + ":cmd", command, CommandExecutionStatus.Failed, reason));
-        await RecordCheckAsync(Guid.NewGuid().ToString("N"), declaration.Evaluate(command, Checks.Version));
-        return "Invalid command: " + reason;
+            id + ":cmd", command, CommandExecutionStatus.Failed, invalid ?? reason));
+        if (invalid == null) await RecordCheckAsync(id, declaration.Evaluate(command, Checks.Version));
+        return "Invalid command: " + (invalid ?? reason);
     }
 
     private static bool UnsafeCmdInput(string command) => OperatingSystem.IsWindows() &&
@@ -314,13 +360,17 @@ public sealed partial class WorkspaceTools
 
     private async Task<string> ExecuteAsync(string command, int? timeoutMs, System.Diagnostics.ProcessStartInfo? direct, bool structured, CheckDeclaration declaration = default)
     {
+        if (declaration.Error is { } invalid) return await RejectCommandAsync(command, invalid);
         if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowRunCommand: false })
             return await RejectCommandAsync(command, "Commands are unavailable in this work mode.", declaration);
         if (direct is null && UnsafeCmdInput(command))
             return await RejectCommandAsync(command, "cmd.exe requires a single line. Use RunScript for PowerShell syntax or RunProcess with arguments[].", declaration);
         var approvalId = Guid.NewGuid().ToString("N");
-        var itemId = approvalId + ":cmd";
-        Task Unverified() => RecordCheckAsync(approvalId, declaration.Evaluate(command, Checks.Version));
+        var operation = OperationId;
+        var itemId = operation + ":cmd";
+        var outerOnly = direct is null || command.StartsWith("RunScript ", StringComparison.Ordinal) ||
+            CommandEnvironment.IsShell(direct.FileName);
+        Task Unverified() => RecordCheckAsync(operation, declaration.Evaluate(command, Checks.Version));
         var ctx = new ApprovalContext(
             ApprovalKind.RunCommand,
             command,
@@ -332,6 +382,7 @@ public sealed partial class WorkspaceTools
         if (!allowed)
         {
             _toolOutcome = ToolOutcome.Declined;
+            Reports.Declined++;
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty));
             await Unverified();
@@ -339,10 +390,12 @@ public sealed partial class WorkspaceTools
         }
 
         var start = direct ?? CreateShellStartInfo(command);
+        var before = declaration == default ? null : await SampleAsync(declaration.Inputs);
         System.Diagnostics.Process? launched;
         try { launched = StartProcess(start); }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
+            Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Failed, "[启动失败] " + error.Message));
@@ -352,6 +405,7 @@ public sealed partial class WorkspaceTools
         using var process = launched;
         if (process is null)
         {
+            Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Failed, "[启动失败]"));
@@ -359,6 +413,10 @@ public sealed partial class WorkspaceTools
             return "Failed to start command.";
         }
 
+        HasProcess = true;
+        HasShell |= outerOnly;
+        RecheckAfterBatch |= Checks.HasCases;
+        var lastEmitTick = _request.Clock.GetTimestamp();
         await _emit(new CommandExecutionEvent(
             _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, string.Empty));
 
@@ -370,7 +428,6 @@ public sealed partial class WorkspaceTools
         var buffer = new System.Text.StringBuilder();
         var stdout = new System.Text.StringBuilder();
         var stderr = new System.Text.StringBuilder();
-        var lastEmitTick = Environment.TickCount64;
         var lastEmittedLen = 0;
         var readFailed = false;
 
@@ -390,8 +447,8 @@ public sealed partial class WorkspaceTools
                         var stream = reader == process.StandardOutput ? stdout : stderr;
                         if (stream.Length < _limits.CommandOutputChars) stream.Append(chunk, 0, read);
 
-                        var now = Environment.TickCount64;
-                        if (buffer.Length > lastEmittedLen && now - lastEmitTick >= 250)
+                        var now = _request.Clock.GetTimestamp();
+                        if (buffer.Length > lastEmittedLen && _request.Clock.GetElapsedTime(lastEmitTick,now).TotalMilliseconds >= 250)
                         {
                             lastEmitTick = now;
                             lastEmittedLen = buffer.Length;
@@ -419,13 +476,15 @@ public sealed partial class WorkspaceTools
         }
 
         bool? assertionPassed = null;
+        bool captureComplete = false;
         CheckResult? check = null;
         string Report(int? exitCode, bool timedOut)
         {
             lock (bufferLock)
                 return JsonSerializer.Serialize(new
                 {
-                    exitCode, timedOut, assertionPassed, verification = check?.Summary, truncated = buffer.Length > _limits.CommandOutputChars,
+                    exitCode, timedOut, assertionPassed, verification = check?.Summary, captureComplete, outerOnly,
+                    truncated = buffer.Length > _limits.CommandOutputChars,
                     stdout = Truncate(stdout.ToString(), _limits.CommandOutputChars),
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
                 });
@@ -440,6 +499,7 @@ public sealed partial class WorkspaceTools
         }
         catch (OperationCanceledException) when (!_cancellationToken.IsCancellationRequested)
         {
+            Reports.TimedOut++;
             _toolOutcome = ToolOutcome.Failed;
             TryKill(process);
             await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
@@ -447,7 +507,7 @@ public sealed partial class WorkspaceTools
             lock (bufferLock) snapshot = buffer.ToString();
             var timedOut = Truncate(snapshot, _limits.CommandOutputChars);
             var message = "Command timed out after " + effectiveTimeoutMs + "ms."
-                + (timedOut.Length == 0 ? string.Empty : Environment.NewLine + timedOut);
+                + (timedOut.Length == 0 ? " [等待期间无输出]" : " [已收到输出]" + Environment.NewLine + timedOut);
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, message));
             await Unverified();
@@ -456,8 +516,9 @@ public sealed partial class WorkspaceTools
         catch (OperationCanceledException)
         {
             TryKill(process);
+            await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
-                CommandExecutionStatus.Failed, "[已取消]"));
+                CommandExecutionStatus.Aborted, "[已取消]"));
             await Unverified();
             throw;
         }
@@ -469,20 +530,24 @@ public sealed partial class WorkspaceTools
             finalRaw = buffer.ToString();
             captured = stdout.ToString();
         }
+        Reports.Exited(process.ExitCode);
         var output = Truncate(finalRaw, _limits.CommandOutputChars);
-        bool complete = process.ExitCode == 0 && finalRaw.Length <= _limits.CommandOutputChars &&
+        captureComplete = finalRaw.Length <= _limits.CommandOutputChars &&
             stdoutTask.IsCompletedSuccessfully && stderrTask.IsCompletedSuccessfully && !readFailed;
-        check = declaration.Evaluate(command, Checks.Version, captured, complete);
+        check = declaration.Evaluate(command, Checks.Version, captured, process.ExitCode == 0 && captureComplete);
+        if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs));
         if (!string.IsNullOrEmpty(declaration.Expected) && check is { Complete: true })
         {
             assertionPassed = check.Passed.Length == 1;
             output += assertionPassed.Value ? "\n[stdout assertion passed]" : "\n[expected text not found in captured stdout]";
         }
-        await RecordCheckAsync(approvalId, check);
+        await RecordCheckAsync(operation, check);
         var status = process.ExitCode == 0 && assertionPassed != false ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
         if (status == CommandExecutionStatus.Failed) _toolOutcome = ToolOutcome.Failed;
         await _emit(new CommandExecutionEvent(
-            _request.ThreadId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " + (check?.Summary ?? "未声明验证") + "\n" + output));
+            _request.ThreadId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " +
+            (outerOnly ? "仅外层退出码，管道上游未核实 · " : "") + (!captureComplete ? "采集不完整 · " : "") +
+            (check?.Summary ?? "未声明验证") + "\n" + output));
         return structured ? Report(process.ExitCode, false) : output.Length == 0 ? status.ToString() : output;
     }
 

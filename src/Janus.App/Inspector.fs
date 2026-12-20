@@ -3,29 +3,26 @@ module Janus.App.Inspector
 open Janus.Ahp
 
 type FileRow =
-    { TurnId: string
+    { ThreadId: string
+      TurnId: string
       Path: string
       Status: string
       Patch: string }
 
 let files (session: Session) threadId =
     let root = session.TryThread threadId |> Option.map _.Workspace |> Option.defaultValue ""
-    let previous =
-        session.TryThread threadId
-        |> Option.map (fun t -> t.Turns |> List.choose (fun turn ->
-            turn.Origin |> Option.bind _.PreviousWorkspace |> Option.map (fun w -> turn.Id,w)) |> Map.ofList)
-        |> Option.defaultValue Map.empty
     let names = System.Collections.Generic.Dictionary<string*string,string>()
-    session.ChangesetsFor threadId
-    |> List.collect (fun changeset ->
+    session.RecordedChangesFor threadId
+    |> List.collect (fun (origin,changeset) ->
+        let workspace = origin |> Option.defaultValue root
         changeset.Files
         |> List.filter (fun file -> file.Status = FileChangeStatus.Applied)
         |> List.map (fun file ->
-            let workspace = Map.tryFind changeset.TurnId previous |> Option.defaultValue root
             let id = workspace, WorkspaceFile.key workspace file.Path
             let prefix = if workspace = root then "" else "[" + workspace + "] "
             names.TryAdd(id, prefix + WorkspaceFile.display workspace file.Path) |> ignore
-            { TurnId = changeset.TurnId
+            { ThreadId = changeset.ThreadId
+              TurnId = changeset.TurnId
               Path = names[id]
               Status = string file.Status
               Patch = file.Patch })
@@ -67,7 +64,7 @@ let changesetStrip (fileRows: FileRow list) (dismissedFingerprint: string option
             |> List.distinct
         let keys =
             fileRows
-            |> List.map (fun f -> sprintf "%d:%s%d:%s:%s:%s" f.TurnId.Length f.TurnId f.Path.Length f.Path f.Status (contentId f.Patch))
+            |> List.map (fun f -> sprintf "%d:%s%d:%s%d:%s:%s:%s" f.ThreadId.Length f.ThreadId f.TurnId.Length f.TurnId f.Path.Length f.Path f.Status (contentId f.Patch))
             |> List.sort
             |> String.concat "|"
         let fingerprint = sprintf "%d:%d:%d:%s" distinctPaths.Length totals.Added totals.Removed keys

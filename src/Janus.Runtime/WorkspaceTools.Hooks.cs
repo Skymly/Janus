@@ -17,29 +17,36 @@ public sealed partial class WorkspaceTools
         AllowDuplicateProperties = false
     };
 
-    private enum ToolOutcome { Completed, Skipped, Declined, Failed }
+    private enum ToolOutcome { Completed, Skipped, Declined, Failed, Unverified }
     private sealed class ToolInvocationState(string itemId)
     {
         internal string ItemId { get; } = itemId;
         internal bool Settled { get; set; }
+        internal ToolOutcome Outcome { get; set; }
     }
 
-    internal readonly record struct ToolInvocationResult(object? Value, bool Settled);
+    internal readonly record struct ToolInvocationResult(object? Value, bool Settled, CommandExecutionStatus Status);
 
-    private sealed class OutcomeHolder { public ToolOutcome Value = ToolOutcome.Completed; }
-    private readonly AsyncLocal<OutcomeHolder?> _toolOutcomeLocal = new();
+    // A fresh ID per invocation links Items without trusting provider call IDs.
+    internal static string NewOperation() => "op:" + Guid.NewGuid().ToString("N");
+    private string OperationId => _toolInvocation.Value is { } current ? current.ItemId[..^5] : NewOperation();
     private readonly AsyncLocal<ToolInvocationState?> _toolInvocation = new();
     private ToolOutcome _toolOutcome
     {
-        get => _toolOutcomeLocal.Value?.Value ?? ToolOutcome.Completed;
+        get => _toolInvocation.Value?.Outcome ?? ToolOutcome.Completed;
         set
         {
-            if (_toolOutcomeLocal.Value is { } holder)
-            {
-                holder.Value = value;
-            }
+            if (_toolInvocation.Value is { } state) state.Outcome = value;
         }
     }
+
+    private CommandExecutionStatus ToolStatus => _toolOutcome switch
+    {
+        ToolOutcome.Declined => CommandExecutionStatus.Declined,
+        ToolOutcome.Failed => CommandExecutionStatus.Failed,
+        ToolOutcome.Unverified => CommandExecutionStatus.Unknown,
+        _ => CommandExecutionStatus.Completed
+    };
 
     private sealed record HookPayload(string Stage, string? Tool = null, string? Path = null, string? Outcome = null,
         string? Compaction = null, IReadOnlyList<Excerpt>? Messages = null);
@@ -81,25 +88,31 @@ public sealed partial class WorkspaceTools
         string itemId)
     {
         if (!functions.TryGetValue(call.Name, out var function))
-            return new($"Error calling {call.Name}: Unknown function.", false);
+            return new($"Error calling {call.Name}: Unknown function.", false, CommandExecutionStatus.Failed);
         if (call.Exception is not null && function is McpFunction)
             // The response parser rejected the call before invocation. The
             // engine does not claim these calls, so there is no settlement
             // item to publish.
-            return new(McpFunction.Error("Invalid MCP tool arguments."), true);
+            return new(McpFunction.Error("Invalid MCP tool arguments."), true, CommandExecutionStatus.Failed);
 
         var priorInvocation = _toolInvocation.Value;
         var invocation = new ToolInvocationState(itemId);
         _toolInvocation.Value = invocation;
         try
         {
+            var preview = call.Name is "ViewImage" or "GetImageInfo" or "ValidateSvg" or "RenderSvg"
+                or "PreviewArtifact" or "BrowserScreenshot";
             var path = HasHook(HookStage.PreToolUse) || HasHook(HookStage.PostToolUse) ? HookPath(call) : null;
             if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
-                return new("Tool call blocked by a PreToolUse Hook.", invocation.Settled);
+            {
+                // The tool did not run. Preserve the reason without inventing a process or an exit code.
+                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "StartBackgroundCommand")
+                    Reports.BlockedByHook++;
+                if (preview) PreviewUnavailable = true;
+                return new("Tool call blocked by a PreToolUse Hook.", invocation.Settled, CommandExecutionStatus.Declined);
+            }
 
             object? result;
-            var outcomeHolder = new OutcomeHolder { Value = ToolOutcome.Completed };
-            _toolOutcomeLocal.Value = outcomeHolder;
             try
             {
                 if (call.Exception is not null) throw call.Exception;
@@ -108,13 +121,16 @@ public sealed partial class WorkspaceTools
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !_cancellationToken.IsCancellationRequested)
             {
-                outcomeHolder.Value = ToolOutcome.Failed;
+                // Path and argument validation can fail before an artifact result exists.
+                if (preview) PreviewUnavailable = true;
+                invocation.Outcome = ToolOutcome.Failed;
                 result = $"Error calling {call.Name}: {ex.Message}";
             }
 
+            var status = ToolStatus;
             if (call.Exception is null)
-                await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, outcomeHolder.Value.ToString()));
-            return new(result, invocation.Settled);
+                await RunHooksAsync(HookStage.PostToolUse, new(HookStage.PostToolUse.ToString(), call.Name, path, invocation.Outcome.ToString()));
+            return new(result, invocation.Settled, status);
         }
         finally
         {

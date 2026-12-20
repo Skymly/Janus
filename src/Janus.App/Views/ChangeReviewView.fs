@@ -70,16 +70,22 @@ let private fileCard (model: Model) (p: Theme.Palette) dispatch key path (stats:
     ] |> View.withKey key |> iview
 
 let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
-    let rows = Inspector.files model.Client.Snapshot thread.Id
+    let snapshot = model.Client.Snapshot
+    let rows = Inspector.files snapshot thread.Id
     let groups = rows |> List.groupBy _.Path
     let historyKey path = thread.Id + ":history:" + path
-    let turns = thread.Turns |> List.mapi (fun i t -> t.Id,i+1) |> Map.ofList
+    let turns =
+        snapshot.ContributorsFor thread.Id
+        |> List.collect (fun owner ->
+            let prefix = if owner.Id = thread.Id then "" else "子代理 " + owner.Title + " · "
+            owner.Turns |> List.mapi (fun i t -> (owner.Id,t.Id), prefix + sprintf "第 %d 轮" (i+1)))
+        |> Map.ofList
     let historical =
         groups |> List.map (fun (path, files) ->
             fileCard model p dispatch (historyKey path) path (Inspector.diffTotals files) (fun () ->
                 files |> List.collect (fun f ->
-                    let number = Map.tryFind f.TurnId turns |> Option.defaultValue 0
-                    [ label p (sprintf "第 %d 轮 · FileChange · 已应用  %s" number (DiffView.formatStats (DiffView.stats f.Patch)))
+                    let origin = Map.tryFind (f.ThreadId,f.TurnId) turns |> Option.defaultValue "历史"
+                    [ label p (sprintf "%s · FileChange · 已应用  %s" origin (DiffView.formatStats (DiffView.stats f.Patch)))
                       DiffView.render p f.Patch ])))
     let net =
         match model.Workbench.Review with
@@ -93,17 +99,23 @@ let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
                   if review.Partial then label p "仅显示可核对的文本范围，部分文件或补丁已省略。"
                   for file in review.Changes do
                       let kind = match file.Kind with "added" -> "新增" | "deleted" -> "删除" | _ -> "修改"
-                      let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed }
-                      fileCard model p dispatch (thread.Id+":net:"+file.Path) (kind+" · "+file.Path) stats
-                          (fun () -> [ DiffView.render p file.Patch ]) ]
+                      let name = kind + " · " + file.Path
+                      if System.String.IsNullOrEmpty file.Patch then
+                          label p (name + " · 无完整补丁，行数未知")
+                      else
+                          let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed }
+                          fileCard model p dispatch (thread.Id+":net:"+file.Path) name stats
+                              (fun () -> [ DiffView.render p file.Patch ]) ]
         | _ -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
     [ if model.Workbench.Reviewing |> Option.exists (fst >> (=) thread.Id) then
           label p "正在核对工作区…"
       else action "核对工作区" (RefreshWorkspaceReview thread.Id) dispatch
       yield! net
-      label p (sprintf "历史涉及 %d 个路径 · %d 条逐轮记录" groups.Length rows.Length)
+      let source = if rows |> List.exists (fun f -> f.ThreadId <> thread.Id) then "历史（含子代理）" else "历史"
+      label p (sprintf "%s涉及 %d 个路径 · %d 条逐轮记录" source groups.Length rows.Length)
       if not rows.IsEmpty then
           label p ("历史补丁合计 " + DiffView.formatStats (Inspector.diffTotals rows) + " · 旧记录可能仅含末次编辑")
+          label p "脚本和外部保存可能改变同一路径。历史补丁与当前净差异分开核对，路径相同也无法确认作者。"
           StackPanel.create [
               StackPanel.orientation Orientation.Horizontal
               StackPanel.spacing 6.

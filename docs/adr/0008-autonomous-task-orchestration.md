@@ -22,7 +22,7 @@
 ### 1. 分阶段垂直切片
 
 1. **Slice 1（编排地基 · 优先落地）**：
-   * **结构化活任务板**：向后兼容演进 `Janus.Ahp.PlanStep`（新增 `Blocked`/`Failed` 状态及 `BlockedBy`/`Owner`/`Note` 字段，通过可选 `StepsJson` 序列化并保留旧 TSV `Steps` 兼容）；Runtime 新增增量工具 `TaskCreate` / `TaskUpdate` / `TaskList`（兼容保留 `UpdatePlan`），并将当前活任务板固定注入每轮 `TurnInstructions.Build`（跨越循环内压缩不丢失）。
+   * **结构化活任务板**：向后兼容演进 `Janus.Ahp.PlanStep`（新增 `Blocked`/`Failed` 状态及 `BlockedBy`/`Owner`/`Note` 字段，通过可选 `StepsJson` 序列化并保留旧 TSV `Steps` 兼容）；Runtime 新增增量工具 `TaskCreate` / `TaskUpdate` / `TaskList`（兼容保留 `UpdatePlan`）。每次请求在压缩后投影当前任务板，见下方决策更新。
    * **现代工作区工具链**：增强 `ReadFile`（可选 `startLine`/`endLine` 与行号输出）；新增全模式可用的只读工具 `ListDir`、`Glob`、`Grep`（严格走 `WorkspacePath.Resolve`）；新增 `EditFile`（精确上下文替换 `oldText` → `newText`，内部自动生成标准 Unified Diff 写入 `FileChangeEvent.Patch` 并在审批摘要呈现；`WriteFile` 同步生成真实 Unified Diff）。
    * **只读工具并发调度**：`CodingLiteTurnEngine` 对单轮连续只读无副作用工具并发执行（受信号量限流，存在对应 Hook 时降级串行），有副作用工具严格按序执行并保序回填 `ChatRole.Tool`。
    * **锚定任务板卡与实时耗时脉冲**：在 `Janus.App` 新增独立 `Views/TaskBoardCard.fs`（不增长 `Shell.fs`），按 [ADR-0007](0007-ui-ux-architecture-and-design-system.md) 中性炭黑/纸白令牌呈现「实时耗时脉冲 + 锚定任务板卡」。
@@ -48,3 +48,11 @@
 * **`Janus.Runtime`**：`WorkspaceTools` 按职责拆分为分部文件（`WorkspaceTools.Explore.cs`、`WorkspaceTools.Edit.cs`、`WorkspaceTools.Tasks.cs` 等），`CodingLiteTurnEngine` 支持只读并发调度与活任务板上下文注入。
 * **`Janus.Host`**：`ActionMapper`、`TurnDirector` 与 `ThreadHistory` 同步承载结构化 `PlanStep` 与跨 Turn 活任务板继承，并为 Slice 2/3 预留清晰扩展点。
 * **`Janus.App`**：新增模块化 `Views/TaskBoardCard.fs`，在输入框上方呈现锚定任务卡与运行中实时耗时脉冲，保持 `Shell.fs` 精简。
+
+## 决策更新：单次请求中的动态状态
+
+原方案将任务板、检查摘要放在 `TurnInstructions.Build`，每次更新都会改变长请求的前部。循环内压缩还会累积过期状态。现由 `LiveTurnState` 在完成历史压缩后生成有界快照，静态指令只说明如何使用这些不可信数据。规则、路由、实际加载的知识发生变化时仍更新指令。
+
+- 在请求副本中扩展最近一批受支持的 Janus 工具结果，例如给命令 JSON 增加 `janusState`。保留原调用标识、助手消息身份和工具配对。文件正文、MCP 数据等保持原样。没有合适结果、空间不足或恢复时，追加一次本地只读的 `TaskList` 调用与结果对。这是协议层表示，不执行工具、不增加模型调用次数，也不写入 `Turn.Items`。
+- 重试复用同一投影；下个步骤从活任务板和验证账本重建。压缩请求、历史和 Steer 不追加这份快照。任务标签、历史范围、备注与验收声明没有授权效力。原有 `Plan`、旧 TSV、AHP 与 ACP 的消息类型不变。
+- 代价是部分请求会多一对消息，极大任务板只提供摘要。启用 DeepSeek 思考回传时，本地调用使用空的 `reasoning_content`，真实助手消息继续按原身份回传。[离线测试](../reliability-validation.md)检查 HTTP 序列化顺序、重复份数和字节前缀；供应商对思考字段、工具历史和缓存的具体处理仍需单独验证。

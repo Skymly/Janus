@@ -5,7 +5,8 @@ namespace Janus.Runtime;
 /// <summary>
 /// State that must survive model-context compaction even when its source
 /// dialogue is removed. The Host may provide durable values and the Runtime
-/// adds steers and live structured state as the Turn advances.
+/// adds steers as the Turn advances. The engine projects structured progress
+/// separately as untrusted tool data after compaction.
 /// </summary>
 public sealed record TurnContextRetention(
     string OriginalTarget,

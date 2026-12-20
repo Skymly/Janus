@@ -172,6 +172,34 @@ public sealed class ChatStreamIntegrityTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("high")]
+    public async Task LocalProgressPairDoesNotBorrowThePreviousCallsReasoning(string? level)
+    {
+        // The 1 B result limit forces the request-only TaskList pair.
+        _http.Add(Frame(new { role = "assistant", reasoning_content = "private-marker" })
+            + Frame(new
+            {
+                tool_calls = new[] { new { index = 0, id = "board", type = "function",
+                    function = new { name = "UpdatePlan", arguments = JsonSerializer.Serialize(new { title = "scope", steps = "- [x] done" }) } } }
+            }, "tool_calls") + Done);
+        _http.Add(Text());
+        await RunAsync(level, "deepseek");
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+        Assert.Equal(2, _http.Requests.Count);
+        var rows = _http.Requests.Last()["messages"]!.AsArray().TakeLast(4).ToArray();
+        Assert.Equal(["assistant", "tool", "assistant", "tool"], rows.Select(r => r!["role"]!.GetValue<string>()));
+        Assert.Equal(level == null ? null : "private-marker", rows[0]!["reasoning_content"]?.GetValue<string>());
+        Assert.Equal("board", rows[1]!["tool_call_id"]!.GetValue<string>());
+        Assert.Equal(level == null ? null : "", rows[2]!["reasoning_content"]?.GetValue<string>());
+        var call = rows[2]!["tool_calls"]![0]!;
+        Assert.Equal("TaskList", call["function"]!["name"]!.GetValue<string>());
+        Assert.Equal(call["id"]!.GetValue<string>(), rows[3]!["tool_call_id"]!.GetValue<string>());
+        Assert.Contains("Current Task Board", rows[3]!["content"]!.GetValue<string>());
+        Assert.DoesNotContain(_events, e => e is ToolCallEvent { Name: "TaskList" } || e.ToString()!.Contains("private-marker"));
+    }
+
+    [Theory]
     [InlineData("deepseek", null)]
     [InlineData("deepseek", "high")]
     [InlineData("m3", null)]

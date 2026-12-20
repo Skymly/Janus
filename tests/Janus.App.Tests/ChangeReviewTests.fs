@@ -10,6 +10,32 @@ let private replay root events =
     Reducer.replay ([ThreadCreated("t","example",root,"coding");TurnStarted("t","a","edit")] @ events @ [TurnCompleted("t","a")])
 
 [<Fact>]
+let parentIncludesOnlyRetainedChildWorkAndKeepsItsOwnTurnMetrics () =
+    let usage input : TurnUsage =
+        { InputTokens=input; OutputTokens=40L; CachedInputTokens=100L; ContextTokens=50L
+          ElapsedMs=1000L; Iterations=2; Metrics=None }
+    let child id parentTurn =
+        let parent = { ParentThreadId="t"; ParentTurnId=parentTurn; Role="worker"; TaskId=None }
+        [ SubagentThreadCreated(id,"UI","/ws","coding",parent)
+          TurnStarted(id,"c","work")
+          ItemUpserted(id,"c",FileChange("edit","a.txt","+two\n+three",Applied))
+          ItemUpserted(id,"c",FileChange("new","ui.fs","+code",Applied))
+          TurnUsageUpdated(id,"c",usage 300L)
+          TurnCompleted(id,"c") ]
+    let snapshot = replay "/ws" ([applied "ok" "a.txt" "+one";TurnUsageUpdated("t","a",usage 200L)] @ child "ui" "a" @ child "orphan" "removed")
+    let parent = snapshot.Threads.Head
+    let rows = Inspector.files snapshot parent.Id
+    Assert.Equal(3, rows.Length)
+    Assert.Equal(2, Inspector.distinctFileCount snapshot parent.Id)
+    Assert.Equal(4, (Inspector.diffTotals rows).Added)
+    Assert.Equal(2, (Inspector.files snapshot "ui").Length)
+    Assert.Contains("本轮 240 tok", (TaskBoard.telemetrySummary parent None).Value)
+    Assert.Contains("580 tok", TaskBoard.telemetryWithSubagents snapshot parent)
+    let rollback = Reducer.apply snapshot (ThreadRolledBack("t",1))
+    Assert.Empty(Inspector.files rollback "t")
+    Assert.DoesNotContain("580 tok",TaskBoard.telemetryWithSubagents rollback rollback.Threads.Head)
+
+[<Fact>]
 let declinedAttemptsRemainInTraceAndCannotOverwriteSuccessfulEdits () =
     let rejected = row "d" "a.txt" "+x\n+y" FileChangeStatus.Declined
     let proposed = row "d" "a.txt" "+x\n+y" FileChangeStatus.Proposed

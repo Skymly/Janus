@@ -16,7 +16,10 @@ type ComposerState =
     { Text: string
       PromptHistory: string list }
 
-type FileCheck = { ThreadId: string; Workspace: string; LastTurn: string; Updated: int64 option }
+type FileCheck =
+    { ThreadId: string
+      Workspace: string
+      Contributors: (string * string option * int64 option) list }
 
 type WorkbenchState =
     { McpName: string

@@ -69,7 +69,8 @@ public class Slice2LongRunTests
             var compact = Assert.Single(events.OfType<CompactionEvent>());
             Assert.Contains("Completed: read earlier chunks", compact.Summary);
             Assert.Contains("[In-Loop Handoff Summary]", mainClient.LastMessageDump);
-            Assert.Contains("[in_progress] t1: 持续推进核心模块", mainClient.LastInstructions);
+            Assert.DoesNotContain("持续推进核心模块", mainClient.LastInstructions);
+            Assert.Contains("[in_progress] t1: 持续推进核心模块", mainClient.LastState);
             Assert.Contains(events, ev => ev is TurnCompletedEvent);
         }
         finally
@@ -233,6 +234,7 @@ public class Slice2LongRunTests
         private int _step;
         public string LastMessageDump { get; private set; } = string.Empty;
         public string LastInstructions { get; private set; } = string.Empty;
+        public string LastState { get; private set; } = string.Empty;
 
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, "ok")]));
@@ -244,6 +246,7 @@ public class Slice2LongRunTests
         {
             _step++;
             LastInstructions = options?.Instructions ?? string.Empty;
+            LastState = messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>().Last().Result!.ToString()!;
             LastMessageDump = string.Join("\n", messages.Select(m => m.Text ?? string.Empty));
 
             if (_step <= 3)

@@ -24,6 +24,7 @@ type Progress =
       Requirements: PlanStep list
       Current: (string * string * PlanStep list) option
       NeedsReview: bool
+      ReviewOnly: bool
       CanContinue: bool }
 
 let private compute (thread: Thread) =
@@ -66,14 +67,16 @@ let private compute (thread: Thread) =
                 | ToolCall(id, "janus.checks", "ReviewNeeded", _, CommandStatus.Failed, _) -> id.EndsWith(":review")
                 | _ -> false))
     let goal = attempts |> List.tryHead |> Option.bind firstInput |> Option.defaultValue ""
+    let remaining = interrupted || missing || List.exists unfinished steps
     { Goal = goal
       Attempts = attempts
       Requirements = requirements
       Current = active
       NeedsReview = missing
+      ReviewOnly = unresolved && not remaining
       CanContinue =
         thread.ActiveTurn.IsNone && not (System.String.IsNullOrWhiteSpace goal)
-        && (interrupted || missing || unresolved || List.exists unfinished steps) }
+        && (remaining || unresolved) }
 
 // Reuse projections for immutable snapshots on composer edits, ticks and per-Turn rendering.
 let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<Thread,Progress>()

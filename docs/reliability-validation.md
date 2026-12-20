@@ -1,0 +1,66 @@
+# 验收、执行与请求开销的离线对照
+
+环境：Windows、.NET 11、Debug。起点为 `f34779f` 加现场已有的未提交修复。以下对照使用独立工作区、固定 `IChatClient`、真实本机子进程，以及连接到内存 HTTP 处理器的 SDK。没有调用线上模型或原游戏。基线数字取自改动前的相同输入；再次运行下面的命令得到当前版本的结果。
+
+## 验收清单
+
+| 项目 | 改动前 | 改动后与回归入口 |
+| --- | --- | --- |
+| A 行为与证据 | 写文件、退出 0、打印 `PASS` 并勾完计划后，分片的“全部通过”直接进入回复。 | `FinishedPlanAndUndeclaredLogDoNotVerifyDelivery` 的 4 次请求保留交付链接和命令，明确功能未核实；`CountsComeOnlyFromCompleteManifests` 以 18 个真实条目计数，声明 17 个或不声明时没有通过项。弱检查记录 2 项通过，独立检查发现 30 次尝试只有 2 次变更、28 次空转，且回调后第二次输入被禁用。 |
+| B 执行与计数 | 缺失项目的构建退出 1，24,576 B 时命令失败而工具成功，96 B 时两者失败。 | `ExitStatusIsIndependentOfPresentationBudget` 在 24,576 / 96 / 1 B 下均为 `Failed/Failed`，模型分别收到 269 / 89 / 0 B。`PipelineOnlyProvesOuterExitWhileDirectProcessPreservesFailure` 中两种 Windows 管道均保留 MSB1009，外层退出 0；`RunProcess` 直启退出 1。桌面集成测试的一次裁剪超时与一次短超时合计 2 次，重启前后相同。 |
+| C 输入有效性 | 已声明读取 `good` 后，编辑工具能使通过过期；脚本、命令、等长且还原修改时间的外部替换仍显示通过。 | `CheckRealInputThenChangeIt` 四条路径均提示待复测。`DirectoryDependenciesAreComparedByContent` 另测后台写入、增删改名、锁定、相同内容和不相关路径。`staleScriptEvidenceSurvivesRestartAndConvergesAfterRealRetest` 对比历史 `+good` 和磁盘 `+bad`，经 AHP、重启、继续、修复及真实复测后恢复为 1 项通过，关闭继续入口。 |
+| D 请求前缀 | 更新状态会改变前部指令，强制压缩后最后一条请求有 6 份任务板。 | `SerializedPrefixAcrossUpdates` 对照见下。另测恶意备注、文件内容、恢复、Steer、重试、极小预算及工具配对。`LocalProgressPairDoesNotBorrowThePreviousCallsReasoning` 区分启用和关闭思考回传的请求。 |
+| E 输出与等待 | 同一诊断连续返回 3 次，每次 2,129 B，合计 6,387 B。 | `RepeatDiagnosticsKeepFirstErrorAndCostLess` 仍为 4 次请求、3 次真实执行，分别 2,169 / 480 / 480 B，合计 3,129 B。`RepeatedScansAndRetriesRequireProgressAndDoNotInventAnExecution` 中模型请求共 9 次（含收尾），提出 8 次工具调用；实际进行 2 次目录查询、3 次相同失败命令及 1 次变更后的命令，2 次明确未执行。另测变更诊断、分页、短超时、正常慢任务、取消、主动停止及子进程退出。 |
+
+### 补充反例
+
+- 只启动后台进程、拒绝执行或由 `PreToolUse` 拦截未声明检查的命令，均保留“功能未核实”，没有虚构失败检查。缺失的 `RunTurnFile` 若有声明，则保留未完成的检查。更新文档不会隐藏命令退出 7 的事实。收尾只重复一个链接时仍保留上次回复中的运行方法和限制。
+- `RunsMultipleToolRoundsWithOnlyTurnInstructions` 和 `SuccessfulDocumentCommandKeepsTheTraceAndFiltersUnsupportedClaims` 覆盖文档编辑后执行成功命令：保留原回复和轨迹顺序；若改为分片声称“全部通过”，则在回复中说明功能未核实。
+- 显式用 `RunProcess` 启动 `cmd.exe` 时，管道上游退出 7 而外层退出 0，输出标注仅外层。1 B 预算下命令输出无法传给模型，真实退出码仍可从命令轨迹和交付回复读取。原始输出字节数可能随 SDK 版本及界面语言变化。
+- 未声明路径时，新增 `docs/guide/overview.md` 只提示此前通过，新增同目录的 `example.cs` 要求复测。`retryChecksDiskBeforeFirstModelCallAfterRestart` 在关闭 Host 后等长改写文件并还原时间戳，重启后第一次模型请求前记录 `InputDrift`，没有重放历史写入。
+- `VisualEvidenceAlwaysTracksTheActualImageAlongsideDeclaredCode` 使用固定视觉客户端。即使只声明了源代码，修改受检图片仍会使结果失效。`UnsafeDependencyIsUnverifiedWithoutDisclosingItsNameInHistory` 检查含敏感目录名的依赖不可核实，事件中不保留其路径。
+- `VisualDependencyLimitIncludesTheInspectedFileBeforeConsent` 覆盖默认范围、16 条路径中已包含图片目录、补入图片后超限。超限时没有申请传图或调用视觉客户端。`MetadataAndFailedPreviewsCannotConfirmAppearance` 复现并修复了无效截图地址曾被记作完成、图片缺失或仅获得元数据后仍可声称看过画面的问题。获准传送像素后再次查询同一图片的元数据，不会撤销已有传输记录。
+- `MissingPathsAndFilesThatQuoteTheDiagnosticHaveDifferentOutcomes` 在同一并发批次中读取真实文件与缺失文件，二者返回相同文本。过去两次都标为完成，现仅实际读取成功；缺失路径上的 `ListDir`、`Glob` 和 `Grep` 也标明失败。
+- `CommandOutputPagesRoundTripUnicodeAndExpireWithinTheTurn` 以 83 B 的单次预算逐页还原包含中文和补充平面字符的输出；跨 Turn 不可读，加入第 9 份不同的报告后淘汰最早的一份。
+
+## 请求字节
+
+固定 12,000 字符的用户输入。依次创建任务、列目录（状态不变）、只更新任务、只登记检查、同批更新任务和检查、结束。长度为请求体 UTF-8 字节数。共同前缀也就是相邻两次请求首个不同字节的零起始偏移；两者完全相同时记录全长。份数按消息中 `Current Task Board` 标记统计。
+
+| 配置 | 六次请求长度 | 五组共同前缀 | 状态份数 |
+| --- | --- | --- | --- |
+| 普通，改动前 | 29897, 30602, 30783, 31127, 31741, 32633 | 972, 14587, 1200, 1239, 1226 | 0, 1, 1, 1, 1, 1 |
+| 普通，改动后 | 32696, 33254, 33641, 33766, 34403, 35331 | 14751, 14995, 15356, 15562, 15977 | 0, 1, 1, 1, 1, 1 |
+| 强制压缩，改动前 | 29897, 30478, 30736, 30890, 31220, 31491 | 972, 2444, 1200, 1239, 1226 | 0, 2, 3, 4, 5, 6 |
+| 强制压缩，改动后 | 32696, 33078, 33078, 33026, 33089, 33090 | 14751, 33078, 15042, 15079, 15068 | 0, 1, 1, 1, 1, 1 |
+
+新增工具、说明和元数据增加了请求长度。工具集合、路由和规则在每组的六次请求中保持固定；静态部分随版本和本机解释器不同。这里仅测字节布局、次数和可见内容。提供商的真实缓存命中、Token、费用与延迟，以及原生桌面交互仍需独立测量。
+
+## 2026-12-20 离线门禁
+
+起始工作树通过 1,272 项。修复后，`--list-tests` 与完整运行均返回 0，发现和通过各 1,371 项，失败 0、跳过 0。两次使用相同的离线筛选器。
+
+| 测试项目 | 起始通过 | 最终发现 | 最终通过 |
+| --- | ---: | ---: | ---: |
+| Ahp | 85 | 86 | 86 |
+| App | 218 | 224 | 224 |
+| Host | 328 | 335 | 335 |
+| Protocols.Acp | 113 | 113 | 113 |
+| Runtime | 528 | 613 | 613 |
+
+另用本地包缓存和独立输出目录分别构建 `f34779f` 归档和当前工作树。两次均为 0 个错误、15 条原有空值警告（`Codec.fs` 1 条 `FS3261`，`ProviderPilotTests.cs` 14 条 `CS8604`）。用新输出的程序集复跑 9 项运行时对照与 4 项端到端测试，13 项全部通过。
+
+## 复现
+
+`ReliabilityJourneyTests.fs` 已加入 `Janus.App.Tests.fsproj`。四个测试实例分别覆盖重启后重试、脚本破坏后的继续与复测、无声明交付和两次独立超时。测试使用真实 `CodingLiteTurnEngine`、隔离的 Host、进程内 AHP 客户端、快照 DTO 往返、磁盘回放及桌面投影。可用 `--list-tests` 单独核对发现数。
+
+```powershell
+dotnet test tests/Janus.Runtime.Tests --nologo --filter "FullyQualifiedName~ReliabilityTests" --logger "console;verbosity=detailed"
+dotnet test Janus.slnx --nologo --filter "FullyQualifiedName~ReliabilityJourneyTests|FullyQualifiedName~PelicanJourneyTests|FullyQualifiedName~WorkspaceReviewTests|FullyQualifiedName~PostHookGetsOutcome|FullyQualifiedName~LocalProgressPair|FullyQualifiedName~ExplicitHookBlock|FullyQualifiedName~ArtifactTurnTests|FullyQualifiedName~PelicanTests|FullyQualifiedName~RunsMultipleToolRoundsWithOnlyTurnInstructions"
+dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+dotnet test Janus.slnx --no-build --nologo --list-tests --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+git diff --check
+git status --short
+```
+
+使用说明与限制见[执行和验证](streaming-and-artifacts.md)、[恢复与审阅](recovery-and-review.md)、[桌面投影](ui-architecture.md)和 [ADR-0008](adr/0008-autonomous-task-orchestration.md)。

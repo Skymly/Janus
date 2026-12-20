@@ -85,7 +85,7 @@ public class Slice1OrchestrationTests
     }
 
     [Fact]
-    public async Task LiveTaskBoardPersistsThroughTurnInstructionsAndCarriesInitialTasks()
+    public async Task LiveTaskBoardPersistsThroughRequestsAndCarriesInitialTasks()
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-taskboard-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(workspace);
@@ -179,7 +179,10 @@ public class Slice1OrchestrationTests
             ChatOptions? options = null,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            seenInstructions.Add(options?.Instructions ?? string.Empty);
+            var state = messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>().Last().Result!.ToString()!;
+            Assert.DoesNotContain("前期盘点",options?.Instructions);
+            Assert.DoesNotContain("生成逻辑类存根",options?.Instructions);
+            seenInstructions.Add(state);
             _turn++;
             if (_turn == 1)
             {

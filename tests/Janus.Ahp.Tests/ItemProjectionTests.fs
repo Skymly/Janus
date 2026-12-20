@@ -4,6 +4,16 @@ open Xunit
 open Janus.Ahp
 
 [<Fact>]
+let operationStatusesSurviveSnapshotAndActionRoundTrips () =
+    for status in [ CommandStatus.Running; CommandStatus.Completed; CommandStatus.Failed
+                    CommandStatus.Declined; CommandStatus.Aborted; CommandStatus.Unknown ] do
+        for item in [ CommandExecution("c", "check", status, "detail")
+                      ToolCall("t", "janus.tools", "RunCommand", "{}", status, "detail") ] do
+            Assert.Equal(item, item |> Codec.itemToDto |> Codec.itemFromDto)
+            let action = ItemUpserted("t", "u", item)
+            Assert.Equal(action, action |> Codec.toDto |> Codec.ofDto)
+
+[<Fact>]
 let surfaceThenTextCoversEveryItemKind () =
     let user = UserMessage("u", "hi")
     Assert.True((Item.surface user).Role.IsUserText)

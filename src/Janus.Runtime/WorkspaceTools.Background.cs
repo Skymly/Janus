@@ -39,6 +39,7 @@ public sealed partial class WorkspaceTools : IDisposable
 
         if (string.IsNullOrWhiteSpace(command))
         {
+            Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             return "Command cannot be empty.";
         }
@@ -48,12 +49,13 @@ public sealed partial class WorkspaceTools : IDisposable
         var runningCount = _backgroundJobs.Values.Count(j => j.IsRunning);
         if (runningCount >= MaxActiveBackgroundJobs)
         {
+            Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             return $"Too many active background commands ({runningCount}/{MaxActiveBackgroundJobs}). Stop an existing job first.";
         }
 
         var approvalId = Guid.NewGuid().ToString("N");
-        var itemId = approvalId + ":cmd";
+        var itemId = OperationId + ":cmd";
         var ctx = new ApprovalContext(
             ApprovalKind.RunCommand,
             "[Background] " + command,
@@ -62,6 +64,7 @@ public sealed partial class WorkspaceTools : IDisposable
         var (allowed, denial) = await ApproveAsync(ctx, approvalId).ConfigureAwait(false);
         if (!allowed)
         {
+            Reports.Declined++;
             _toolOutcome = ToolOutcome.Declined;
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty)).ConfigureAwait(false);
@@ -76,6 +79,7 @@ public sealed partial class WorkspaceTools : IDisposable
         }
         catch (Exception ex)
         {
+            Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
@@ -84,10 +88,15 @@ public sealed partial class WorkspaceTools : IDisposable
 
         if (process is null)
         {
+            Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
+            await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
+                CommandExecutionStatus.Failed, "[启动失败]"));
             return "Failed to start background command.";
         }
 
+        HasProcess = HasBackgroundLaunch = HasShell = true;
+        RecheckAfterBatch |= Checks.HasCases;
         var jobId = "bg-" + Guid.NewGuid().ToString("N")[..8];
         var job = new BackgroundCommandJob(jobId, itemId, "[后台] " + command, process, _limits.CommandOutputChars * 2);
         _backgroundJobs[jobId] = job;
@@ -117,6 +126,8 @@ public sealed partial class WorkspaceTools : IDisposable
         var snapshot = job.DrainOutput(_limits.CommandOutputChars);
         if (!snapshot.IsRunning && job.TryMarkCompletionEmitted())
         {
+            Reports.Exited(snapshot.ExitCode);
+            RecheckAfterBatch |= Checks.HasCases;
             var status = snapshot.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, job.ItemId, job.Command, status, $"[自然退出 {snapshot.ExitCode}]\n" + Truncate(job.FullOutputSnapshot(), _limits.CommandOutputChars))).ConfigureAwait(false);
@@ -151,14 +162,17 @@ public sealed partial class WorkspaceTools : IDisposable
 
     private async Task<string> FinishJob(BackgroundCommandJob job, string initiator)
     {
+        RecheckAfterBatch |= Checks.HasCases;
         var (output, requested, exitCode) = job.StopAndCollect(_limits.CommandOutputChars);
         var reason = requested ? $"主动停止 · {initiator}" : "自然退出";
         var status = requested ? "stopped" : exitCode == 0 ? "completed" : "failed";
         if (job.TryMarkCompletionEmitted())
         {
+            if (requested) Reports.Stopped++;
+            else Reports.Exited(exitCode);
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, job.ItemId, job.Command,
-                status == "failed" ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
+                requested ? CommandExecutionStatus.Aborted : status == "failed" ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
                 $"[{reason} · exit {exitCode?.ToString() ?? "?"}]\n" + output)).ConfigureAwait(false);
         }
 

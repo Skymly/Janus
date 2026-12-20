@@ -7,6 +7,54 @@ namespace Janus.Host.Tests;
 public class WorkspaceReviewTests
 {
     [Fact]
+    public void PreviouslyOmittedEntriesStayUnknownAfterRestart()
+    {
+        using var fixture = new KnowledgeFixture();
+        var file = Path.Combine(fixture.Workspace, "oversize.txt");
+        File.WriteAllText(file,new string('a',140_000));
+        File.WriteAllText(Path.Combine(fixture.Workspace,".env.test"),"omitted-body");
+        var reviews = new WorkspaceReviews(fixture.Data);
+        reviews.Start("t",fixture.Workspace);
+        var store = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Data,"workspace-snapshots")));
+        var stored = File.ReadAllText(store);
+        Assert.DoesNotContain("omitted-body",stored);
+        Assert.DoesNotContain("oversize",stored);
+        Assert.DoesNotContain(".env",stored);
+        File.WriteAllText(file,"small now");
+        foreach (var reader in new[]{reviews,new WorkspaceReviews(fixture.Data)})
+        {
+            var review = reader.Review("t",fixture.Workspace,[]);
+            Assert.True(review.BaselineKnown && review.Partial && review.RequiresApproval);
+            Assert.Empty(review.Changes);
+        }
+        File.WriteAllText(store,"{}");
+        Assert.False(new WorkspaceReviews(fixture.Data).Review("t",fixture.Workspace,[]).BaselineKnown);
+    }
+
+    [Fact]
+    public void PersistedBaselineUsesDigestsAndRecordedPathsDoNotProveAuthorship()
+    {
+        using var fixture = new KnowledgeFixture();
+        var file = Path.Combine(fixture.Workspace, "input.txt");
+        File.WriteAllText(file,"private-original-body");
+        var reviews = new WorkspaceReviews(fixture.Data);
+        reviews.Start("t",fixture.Workspace);
+        var store = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Data,"workspace-snapshots")));
+        Assert.DoesNotContain("private-original-body", File.ReadAllText(store));
+        File.WriteAllText(file,"other-person");
+        var live = reviews.Review("t",fixture.Workspace,["input.txt"]);
+        Assert.Contains("other-person",Assert.Single(live.Changes).Patch);
+        Assert.True(live.RequiresApproval);
+        Assert.Equal("unattributed",live.Changes[0].Attribution);
+        var reopened = new WorkspaceReviews(fixture.Data);
+        var recovered = reopened.Review("t",fixture.Workspace,["input.txt"]);
+        Assert.True(recovered.SnapshotRecovered && recovered.BaselineKnown && recovered.Partial);
+        Assert.Empty(Assert.Single(recovered.Changes).Patch);
+        File.WriteAllText(file,"private-original-body");
+        Assert.Empty(reopened.Review("t",fixture.Workspace,["input.txt"]).Changes);
+    }
+
+    [Fact]
     public async Task NetReviewComparesActualFilesAcrossTurnsAndMarksUnattributedChanges()
     {
         using var fixture = new KnowledgeFixture();

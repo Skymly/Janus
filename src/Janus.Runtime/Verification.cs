@@ -4,24 +4,50 @@ namespace Janus.Runtime;
 
 // Only declared, complete check manifests carry a verdict. Never parse arbitrary logs.
 internal sealed record CheckResult(string Id, string Scope, int Version, string[] Passed, string[] Failed,
-    bool Complete, string? Basis = null, string[]? Excluded = null)
+    bool Complete, string? Basis = null, string[]? Excluded = null, string[]? Inputs = null,
+    InputStamp? Stamp = null, string? InputIssue = null)
 {
     public const string Server = "janus.checks";
-    public const string Help = " Optionally set expectedStdout for a literal assertion, or checkId, scope and expectedChecks (1..128) for stdout containing exactly one PASS id or FAIL id per line. Use stable IDs per suite and case; scope includes viewport/camera/theme. Use baseline for a corrected reference ID. NA id requires a documented reference in baseline and is never a pass. IDs: letters, digits, ._- only, <=64.";
+    internal const string IdFormat = "1-64 letters/digits/._- only; no spaces or slashes";
+    internal const string InputsHelp = " Optional checkPaths: all input files/dirs (1-16 relative paths, / separator, no globs).";
+    public const string Help = " Optional literal expectedStdout OR checkId + scope + expectedChecks (1-128 unique stdout lines: PASS id / FAIL id). Corrected baseline ID required for NA (unverified). Stable IDs incl. scope: " + IdFormat + "." + InputsHelp;
     public static bool Valid(string? id) => id is { Length: > 0 and <= 64 }
         && id.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_');
+
+    internal static bool ValidInputs(string[]? paths) => paths == null ||
+        paths is { Length: > 0 and <= 16 } && paths.All(path => path is { Length: > 0 and <= 256 } &&
+            !path.Any(char.IsControl) && path.IndexOfAny(['\\', ':', '*', '?']) < 0 &&
+            path.Split('/').All(part => part is not ("" or "." or "..") && part.Trim() == part));
+
+    internal static bool Documentation(string path) =>
+        path.Equals("README.md", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith("docs/", StringComparison.OrdinalIgnoreCase) && path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+
+    internal bool AffectedBy(string path)
+    {
+        // Legacy checks have no dependency list. Keep only conventional documentation
+        // edits advisory, and show those results separately from current passes.
+        if (Inputs == null)
+            return !Documentation(path);
+        return Covers(Inputs, path);
+    }
+
+    internal static bool Covers(string[] inputs, string path)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return inputs.Any(input => path.Equals(input, comparison) || path.StartsWith(input + "/", comparison));
+    }
 
     public static CheckResult? Parse(string? id, string? scope, int? count, string? basis, int version,
         bool? assertion, string output, bool complete)
     {
         if (id is null && count is null && assertion is null && scope is null && basis is null) return null;
-        var result = new CheckResult(Valid(id) ? id! : "stdout", Valid(scope) ? scope! : "default",
-            version, [], [], false, Valid(basis) ? basis : null);
-        if (id != null && !Valid(id) || scope != null && !Valid(scope) || basis != null && !Valid(basis)) return result;
+        if (id != null && !Valid(id) || scope != null && !Valid(scope) || basis != null && !Valid(basis)) return null;
+        var result = new CheckResult(id ?? "stdout", scope ?? "default", version, [], [], false, basis);
         if (assertion is bool matched && count is null)
             return result with { Passed = matched && complete ? ["literal"] : [],
                 Failed = !matched && complete ? ["literal"] : [], Complete = complete };
-        if (count is not (>= 1 and <= 128) || !Valid(id) || !Valid(scope) || assertion is not null) return result;
+        if (count is not (>= 1 and <= 128) || id == null || scope == null || assertion is not null) return null;
         var lines = output.Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var names = new HashSet<string>(StringComparer.Ordinal);
         List<string> passed = [], failed = [], excluded = [];
@@ -42,8 +68,16 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
             Failed = [.. failed], Excluded = complete ? [.. excluded] : [] };
     }
 
+    internal CheckResult Bind(InputStamp? before, InputStamp? after)
+    {
+        if (before != null && before == after) return this with { Stamp = before };
+        return this with { Passed = [], Complete = false,
+            InputIssue = before == null || after == null ? "输入无法安全核对，请缩小 checkPaths" : "检查期间输入变化" };
+    }
+
     internal string Summary => $"{Id}/{Scope} v{Version} · " +
         (Complete ? $"通过 {Passed.Length} · 失败 {Failed.Length}" : "证据不完整") +
+        (InputIssue == null ? "" : " · " + InputIssue) +
         (Failed.Length == 0 ? "" : " · " + string.Join(", ", Failed.Take(8))) +
         (Basis is null ? "" : $" · 基准 {Basis}") +
         (Excluded is { Length: > 0 } ? $" · 声明不适用 {string.Join(", ", Excluded.Take(8))}（待核实）" : "");
@@ -53,16 +87,37 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         try
         {
             var c = JsonSerializer.Deserialize<CheckResult>(json);
-            return c is { Passed.Length: <= 128, Failed.Length: <= 128 } && Valid(c.Id) && Valid(c.Scope)
-                && (c.Basis == null || Valid(c.Basis)) && c.Excluded is not { Length: > 128 }
-                && c.Passed.Concat(c.Failed).Concat(c.Excluded ?? []).All(Valid) ? c : null;
+            if (c is not { Passed.Length: <= 128, Failed.Length: <= 128, Version: >= 0 } || !Valid(c.Id) || !Valid(c.Scope)
+                || c.Basis != null && !Valid(c.Basis) || c.Excluded is { Length: > 128 } || !ValidInputs(c.Inputs)
+                || c.Stamp is { Valid:false } || c.Excluded is { Length: > 0 } && c.Basis == null
+                || c.InputIssue is not (null or "输入无法安全核对，请缩小 checkPaths" or "检查期间输入变化")) return null;
+            var names = c.Passed.Concat(c.Failed).Concat(c.Excluded ?? []).ToArray();
+            return names.Length <= 128 && names.All(Valid) && names.Distinct().Count()==names.Length
+                && (!c.Complete || names.Length>0 && c.InputIssue==null) ? c : null;
         }
         catch (JsonException) { return null; }
     }
 }
 
-internal readonly record struct CheckDeclaration(string? Expected, string? Id, string? Scope, int? Count, string? Baseline)
+internal readonly record struct CheckDeclaration(string? Expected, string? Id, string? Scope, int? Count, string? Baseline,
+    string[]? Inputs = null)
 {
+    internal string? Error
+    {
+        get
+        {
+            if (this == default) return null;
+            if (!CheckResult.ValidInputs(Inputs)) return CheckResult.InputsHelp;
+            if (Id != null && !CheckResult.Valid(Id)) return "checkId: " + CheckResult.IdFormat;
+            if (Scope != null && !CheckResult.Valid(Scope)) return "scope: " + CheckResult.IdFormat;
+            if (Baseline != null && !CheckResult.Valid(Baseline)) return "baseline: " + CheckResult.IdFormat;
+            if (Expected != null)
+                return Expected.Length == 0 || Count != null ? "Use nonempty expectedStdout without expectedChecks." : null;
+            return Id == null || Scope == null || Count is not (>= 1 and <= 128)
+                ? "Declare checkId, scope and expectedChecks (1..128) together." : null;
+        }
+    }
+
     internal CheckResult? Evaluate(string command, int version, string output = "", bool complete = false)
     {
         var id = Id;
@@ -73,42 +128,99 @@ internal readonly record struct CheckDeclaration(string? Expected, string? Id, s
             id ??= "literal-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 System.Text.Encoding.UTF8.GetBytes(command + "\0" + Expected)))[..16];
         }
-        return CheckResult.Parse(id, Scope, Count, Baseline, version, assertion, output, complete);
+        var check = CheckResult.Parse(id, Scope, Count, Baseline, version, assertion, output, complete);
+        return check == null ? null : check with { Inputs = Inputs };
     }
 }
 
-internal sealed class VerificationLedger
+internal sealed partial class VerificationLedger
 {
-    private readonly Dictionary<(string Id, string Scope, string Case), (CheckResult Result, string State)> _cases = [];
+    private readonly record struct Evidence(CheckResult Result, string State, int ValidThrough, string? Drift = null);
+    private readonly Dictionary<(string Id, string Scope, string Case), Evidence> _cases = [];
+    // A missing prerequisite is useful feedback for this Turn, never a persisted verdict.
+    private readonly Dictionary<(string Id, string Scope), string> _deferred = [];
     internal int Version { get; private set; }
-    internal void Edited() => Version++;
-    internal bool Open => _cases.Values.Any(x => x.State != "通过" || x.Result.Version < Version);
+    internal bool HasDelivery { get; private set; }
+    internal void Edited(string? path = null)
+    {
+        Version++;
+        if (string.IsNullOrEmpty(path)) return;
+        path = path.Replace(Path.DirectorySeparatorChar, '/');
+        HasDelivery |= Path.GetExtension(path).ToLowerInvariant() is not (".md" or ".mdx" or ".rst" or ".txt" or ".adoc");
+        foreach (var (key, item) in _cases)
+            if (item.ValidThrough == Version - 1 && !item.Result.AffectedBy(path))
+                _cases[key] = item with { ValidThrough = Version };
+    }
+
+    private bool Pending(Evidence x) => x.State != "通过" || x.ValidThrough < Version;
+    private bool Earlier(Evidence x) => !Pending(x) && (x.Result.Version < Version || x.Drift != null);
+    internal bool HasCases => _cases.Count > 0;
+    internal bool HasEarlierPasses => _cases.Values.Any(Earlier);
+    internal bool NeedsReview => _cases.Values.Any(Pending);
+    internal bool Open => _deferred.Count != 0 || NeedsReview;
+    internal void DeferVision(string id, string scope, string reason) => _deferred[(id, scope)] = reason;
 
     // A lost write race is not a Janus edit. It does mean that prior evidence
     // may describe stale contents. Preserve failures and permit a fresh check.
     internal bool Invalidate()
     {
-        var current = _cases.Where(p => p.Value.State == "通过" && p.Value.Result.Version == Version).ToArray();
+        var current = _cases.Where(p => !Pending(p.Value)).ToArray();
         foreach (var (key, value) in current)
-            _cases[key] = (value.Result with { Version = Version - 1 }, value.State);
+            _cases[key] = value with { ValidThrough = Version - 1 };
         return current.Length != 0;
     }
 
-    internal void Record(CheckResult result)
+    internal IEnumerable<CheckResult> ToRecheck() =>
+        _cases.Values.Where(e => e.Result.Stamp != null && e.ValidThrough >= Version && e.Drift != "无法核对输入")
+            .Select(e => e.Result).DistinctBy(r=>r.Stamp).ToArray();
+
+    internal bool Invalidate(InputDrift change)
     {
-        Version = Math.Max(Version, result.Version);
+        bool changed = false;
+        foreach (var (key,item) in _cases)
+        {
+            if (item.Result.Stamp != change.Stamp || item.ValidThrough < Version || item.Drift == change.Reason) continue;
+            changed = true;
+            var advisory = change.Reason == "文档变化";
+            _cases[key] = item with { Drift = change.Reason, ValidThrough = advisory ? item.ValidThrough : Version-1 };
+        }
+        return changed;
+    }
+
+    internal void Record(CheckResult result, bool replay = false)
+    {
+        if (result.Version != Version)
+            result = result with { Complete = false, Passed = [], Version = Version };
+        _deferred.Remove((result.Id, result.Scope));
         var incomplete = (result.Id, result.Scope, "?");
         if (result.Complete) _cases.Remove(incomplete);
-        else _cases[incomplete] = (result, "未核实");
-        foreach (var name in result.Failed) _cases[(result.Id, result.Scope, name)] = (result, "失败");
+        else
+        {
+            _cases[incomplete] = new(result, "未核实", result.Version);
+            foreach (var (key,item) in _cases)
+                if (key.Id == result.Id && key.Scope == result.Scope && item.State == "通过")
+                    _cases[key] = item with { ValidThrough = Version - 1 };
+        }
+        foreach (var name in result.Failed) _cases[(result.Id, result.Scope, name)] = new(result, "失败", result.Version);
         if (!result.Complete) return;
-        foreach (var name in result.Excluded ?? []) _cases[(result.Id, result.Scope, name)] = (result, "不适用声明待核实");
+        foreach (var name in result.Excluded ?? [])
+        {
+            var key = (result.Id,result.Scope,name);
+            if (!_cases.TryGetValue(key,out var prior) || prior.State != "失败")
+                _cases[key] = new(result, "不适用声明待核实", result.Version);
+        }
         foreach (var name in result.Passed)
         {
             var key = (result.Id, result.Scope, name);
             if (_cases.TryGetValue(key, out var old) && old.State != "通过" &&
-                old.Result.Version >= result.Version && (result.Basis == null || old.Result.Basis == result.Basis)) continue;
-            _cases[key] = (result, "通过");
+                (result.Basis == null || old.Result.Basis == result.Basis))
+            {
+                var corrected = old.Result.Stamp is { } previous && result.Stamp is { } current
+                    ? previous.Workspace == current.Workspace && previous.Scope == current.Scope && previous.Content != current.Content
+                    : old.ValidThrough < result.Version && old.Drift == null;
+                if (!corrected) continue;
+            }
+            _cases[key] = new(result, "通过", result.Version, replay && result.Stamp == null ? "旧记录无输入快照" : null);
         }
     }
 
@@ -116,9 +228,10 @@ internal sealed class VerificationLedger
     {
         get
         {
-            var scopes = _cases.Where(entry => entry.Value.State == "通过" && entry.Value.Result.Version == Version)
+            var scopes = _cases.Where(entry => !Pending(entry.Value) && !Earlier(entry.Value))
                 .GroupBy(entry => (entry.Key.Id, entry.Key.Scope))
-                .Take(6).Select(group => $"{group.Key.Id}/{group.Key.Scope}（{group.Count()} 项）").ToArray();
+                .Take(6).Select(group => $"{group.Key.Id}/{group.Key.Scope}（{group.Count()} 项）：" +
+                    string.Join("、", group.Take(4).Select(entry => entry.Key.Case)) + (group.Count() > 4 ? "…" : "")).ToArray();
             return Summary + (scopes.Length == 0 ? "" : "\n当前版本已通过的范围（最多列 6 组）：" + string.Join("、", scopes));
         }
     }
@@ -127,16 +240,25 @@ internal sealed class VerificationLedger
     {
         get
         {
-            if (_cases.Count == 0) return "";
-            var pending = _cases.Where(x => x.Value.State != "通过" || x.Value.Result.Version < Version)
+            var limits = _deferred.Count == 0 ? "" : "视觉效果尚未核实：\n" + string.Join("\n",
+                _deferred.Take(6).Select(entry => $"{entry.Key.Id}/{entry.Key.Scope} · {entry.Value}"));
+            if (_cases.Count == 0) return limits;
+            var earlier = _cases.Where(x => Earlier(x.Value)).ToArray();
+            var pending = _cases.Where(x => Pending(x.Value))
                 .OrderBy(x => x.Value.State == "通过").ToArray();
             var lines = pending.Take(12).Select(x =>
                 $"{x.Key.Id}/{x.Key.Scope}/{x.Key.Case} · {(x.Value.State == "通过" ? "旧版通过" : x.Value.State)}" +
-                (x.Value.Result.Version < Version ? "，修改后待复测" : "") +
+                (x.Value.ValidThrough < Version ? "，修改后待复测" : "") +
+                (x.Value.Drift is { } drift ? $" · {drift}" : "") +
+                (x.Value.Result.InputIssue is { } issue ? $" · {issue}" : "") +
                 (x.Value.Result.Basis is { } b ? $" · 基准 {b}" : ""));
-            return $"验证记录 · 当前版本通过 {_cases.Count - pending.Length} 项，未解决 {pending.Length} 项。" +
+            return $"验证记录 · 当前版本通过 {_cases.Count - pending.Length - earlier.Length} 项，未解决 {pending.Length} 项。" +
+                (earlier.Length == 0 ? "" : $"\n另有 {earlier.Length} 项此前通过，未复测：" +
+                    string.Join("、", earlier.Select(x => x.Key.Id + "/" + x.Key.Scope +
+                        (x.Value.Drift is { } reason ? $"（{reason}）" : "")).Distinct().Take(6))) +
                 (pending.Length == 0 ? "" : "\n" + string.Join("\n", lines) +
-                 (pending.Length > 12 ? "\n其余项目见轨迹。" : "") + "\n仅覆盖已声明的检查，尚不能确认全部通过。");
+                  (pending.Length > 12 ? "\n其余项目见轨迹。" : "") + "\n仅覆盖已声明的检查，仍有项目待核实。") +
+                (limits.Length == 0 ? "" : "\n" + limits);
         }
     }
 }

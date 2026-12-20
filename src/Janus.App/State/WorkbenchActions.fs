@@ -41,21 +41,22 @@ let dismissChangesetStrip threadId fingerprint model =
 
 
 /// Only the Host checks the recorded paths. A full workspace diff is still a manual action.
-let fileCheck (thread: Janus.Ahp.Thread) =
-    if thread.ActiveTurn.IsSome then None
+let fileCheck (snapshot: Janus.Ahp.Session) (thread: Janus.Ahp.Thread) =
+    let contributors = snapshot.ContributorsFor thread.Id
+    if thread.Turns.IsEmpty || contributors |> List.exists (fun t -> t.ActiveTurn.IsSome) then None
     else
-        thread.Turns |> List.tryLast |> Option.map (fun turn ->
-            { ThreadId = thread.Id; Workspace = thread.Workspace; LastTurn = turn.Id; Updated = thread.UpdatedAtUtc })
+        Some { ThreadId = thread.Id; Workspace = thread.Workspace
+               Contributors = contributors |> List.map (fun t -> t.Id, t.Turns |> List.tryLast |> Option.map _.Id, t.UpdatedAtUtc) }
 
 let checkFiles (model:Model, cmd:Cmd<Msg>) =
     let snapshot = model.Client.Snapshot
     let thread = model.SelectedThreadId |> Option.bind snapshot.TryThread
-    match thread |> Option.bind fileCheck with
+    match thread |> Option.bind (fileCheck snapshot) with
     | None -> { model with Workbench.ExistingFiles = None }, cmd
     | Some key when (model.Workbench.ExistingFiles |> Option.map fst) = Some key -> model, cmd
     | Some key ->
         let next = { model with Workbench.ExistingFiles = Some(key,None) }
-        if (snapshot.ChangesetsFor key.ThreadId).IsEmpty then next, cmd
+        if (snapshot.RecordedChangesFor key.ThreadId).IsEmpty then next, cmd
         else
             let count = Cmd.ofEffect (fun dispatch ->
                 task {

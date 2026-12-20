@@ -235,13 +235,11 @@ let renderActivityBeat
             None
     let phases = if beat.Blocks.Length >= 8 then ConversationTimeline.phases beat.Blocks else []
     let headline =
-        let label =
-            if isActiveTurn && beat.Running then ConversationTimeline.liveBeatLabel beat elapsedMs
-            else beat.Summary
-        match List.tryLast phases with
-        | Some phase when isActiveTurn -> phase.Label + " · " + label
-        | Some phase -> sprintf "%s · %d 个阶段 · %d 项轨迹" phase.Label phases.Length beat.Blocks.Length
-        | None -> label
+        match phases, isActiveTurn && beat.Running with
+        | [], true -> ConversationTimeline.liveBeatLabel beat elapsedMs
+        | [], false -> ConversationTimeline.beatHeadline beat
+        | _, true -> ConversationTimeline.phaseHeadline phases + " · " + ConversationTimeline.liveBeatLabel beat elapsedMs
+        | _, false -> ConversationTimeline.phaseHeadline phases
     let details () =
         let row = itemDispatch p model.Timeline.ExpandedItems threadId dispatch
         if phases.IsEmpty then beat.Blocks |> List.map row
@@ -262,7 +260,7 @@ let renderActivityBeat
                           ]
                       ])
                       Button.fontSize Theme.typeScaleCaption.Size
-                      Button.foreground (if phase.Label.Contains "失败" then p.Warning else p.TextSecondary)
+                      Button.foreground (if phase.Failed + phase.Unverified > 0 then p.Warning else p.TextSecondary)
                       Button.onClick ((fun _ -> dispatch (ToggleBeat key)), SubPatchOptions.OnChangeOf key)
                   ] |> iview
                   if shown then yield! phase.Blocks |> List.map row ])

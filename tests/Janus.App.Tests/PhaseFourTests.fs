@@ -66,8 +66,8 @@ let changesetStripShowsCountsDismissesByFingerprintAndReappearsOnNewChange () =
     Assert.True((Inspector.changesetStrip [] None).IsNone)
 
     let firstFiles : Inspector.FileRow list =
-        [ { TurnId = "turn-1"; Path = "src/A.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n-old\n+new1\n+new2" }
-          { TurnId = "turn-1"; Path = "src/B.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n+added" } ]
+        [ { ThreadId = "t"; TurnId = "turn-1"; Path = "src/A.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n-old\n+new1\n+new2" }
+          { ThreadId = "t"; TurnId = "turn-1"; Path = "src/B.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n+added" } ]
     let strip = Inspector.changesetStrip firstFiles None |> Option.get
     Assert.Equal(2, strip.FileCount)
     Assert.Equal(3, strip.Stats.Added)
@@ -79,7 +79,7 @@ let changesetStripShowsCountsDismissesByFingerprintAndReappearsOnNewChange () =
     // A new FileChange invalidates the dismissed fingerprint and automatically shows the strip again.
     let updatedFiles =
         firstFiles
-        @ [ { TurnId = "turn-2"; Path = "src/C.fs"; Status = "Applied"; Patch = "+more" } ]
+        @ [ { ThreadId = "t"; TurnId = "turn-2"; Path = "src/C.fs"; Status = "Applied"; Patch = "+more" } ]
     let reappeared = Inspector.changesetStrip updatedFiles (Some strip.Fingerprint)
     Assert.True(reappeared.IsSome)
     Assert.Equal(3, reappeared.Value.FileCount)

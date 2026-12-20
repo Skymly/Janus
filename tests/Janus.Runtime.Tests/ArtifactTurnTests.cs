@@ -13,6 +13,199 @@ public sealed class ArtifactTurnTests : IDisposable
     public void Dispose() => _workspace.Delete(true);
 
     [Theory]
+    [InlineData(null, null, false, "图像输入")]
+    [InlineData("board", "window", false, "modelRoutes.vision")]
+    [InlineData("check the board", "window", true, "visualCheck")]
+    [InlineData("board", "window 955x737", true, "scope")]
+    [InlineData("board", "window/crop", false, "scope")]
+    public async Task UnavailableInspectionKeepsDeliveryWithoutRetriesOrInventedVerdicts(
+        string? check, string? scope, bool route, string reason)
+    {
+        File.WriteAllText(FileName("board.svg"), """<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>""");
+        var args = new Dictionary<string, object?> { ["path"] = "board.svg" };
+        if (check != null)
+        {
+            args["visualCheck"] = check;
+            args["scope"] = scope;
+            args["purpose"] = "check layout";
+        }
+        var model = new Model(i => i == 1 ? [new FunctionCallContent("v", "ViewImage", args)] :
+            [new TextContent("实现了三档难度。\n运行：dotnet run --project src/Game。界面外观尚未核实。")]);
+        var events = await Run(model, Request with
+        {
+            Vision = route ? new VisionRoute("fake/eyes", () => throw new InvalidOperationException()) : null
+        });
+        Assert.Equal(2, model.Calls.Count);
+        Assert.Empty(events.OfType<ApprovalRequestedEvent>());
+        Assert.DoesNotContain(events.OfType<ToolCallEvent>(), e => e.Name is "ReviewNeeded" or "Verification");
+        var skipped = Assert.Single(events.OfType<ToolCallEvent>(), e => e.Name == "InspectionSkipped");
+        Assert.Contains(reason, skipped.Output);
+        var final = events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("三档难度", final);
+        Assert.Contains("dotnet run --project src/Game", final);
+        Assert.Contains(reason, final);
+        Assert.Contains("尚未核实", final);
+        Assert.Contains("visualCheck", model.ImageHelp);
+        Assert.Contains("64", model.ImageHelp);
+        Assert.Contains(route ? "available" : "disabled", model.ImageHelp);
+    }
+
+    [Fact]
+    public void ConstrainedDeliveryKeepsInstructionsAndAcknowledgedLimitations()
+    {
+        const string instructions = "通过 `dotnet run` 启动。I have not verified the layout.\n已生成[截图](board.png)。\nRun `./bin/pass --help`.";
+        Assert.Equal(instructions, VerificationReply.Delivery(instructions));
+        Assert.Equal("运行：dotnet run", VerificationReply.Delivery("已看过截图，画面正常。运行：dotnet run"));
+        Assert.Equal("运行：`demo`",VerificationReply.Delivery("运行：`demo` 全部通过。"));
+        var text = VerificationReply.Compose("仍需人工确认。","未核实",instructions);
+        Assert.Contains(instructions,text);
+        Assert.Contains("仍需人工确认",text);
+        Assert.DoesNotContain("passed", VerificationReply.Delivery("I have not verified the UI but all tests passed."));
+    }
+
+    [Fact]
+    public async Task VerificationReminderCannotReplaceRunInstructionsWithABareVerdict()
+    {
+        const string delivery = "使用说明：[README](README.md)\n运行：`dotnet run --project src/Game`。";
+        var checks = new VerificationLedger();
+        checks.Record(new CheckResult("game", "windows", 0, [], ["board"], true));
+        var model = new Model(i => [new TextContent(i == 1 ? delivery + "全部测试通过！" : "All checks passed.")]);
+        var events = await Run(model, Request with { InitialChecks = checks });
+        Assert.Equal(2, model.Calls.Count);
+        var final = Assert.Single(events.OfType<AgentMessageEvent>()).Text;
+        Assert.Contains(delivery, final);
+        Assert.Contains("game/windows/board · 失败", final);
+        Assert.DoesNotContain("全部测试通过", final);
+        Assert.DoesNotContain("All checks passed", final);
+    }
+
+    [Fact]
+    public async Task ShortFollowUpRetainsEarlierInstructionsAndLimitations()
+    {
+        const string command = "运行：`dotnet run --project app`。";
+        const string limitation = "尚未验证键盘操作。";
+        const string link = "[说明](README.md)";
+        var checks = new VerificationLedger();
+        checks.Record(new CheckResult("suite", "ui", 0, [], ["input"], true));
+        var model = new Model(i => [new TextContent(i == 1 ? $"{link}\n{command}\n{limitation}" : $"{link}。全部通过。")]);
+        var events = await Run(model, Request with { InitialChecks = checks });
+        Assert.Equal(2, model.Calls.Count);
+        var final = Assert.Single(events.OfType<AgentMessageEvent>()).Text;
+        Assert.Contains("suite/ui/input · 失败", final);
+        Assert.DoesNotContain("全部通过", final);
+        Assert.Equal(2, final.Split(link).Length);
+        Assert.Contains(command, final);
+        Assert.Contains(limitation, final);
+    }
+
+    [Fact]
+    public async Task ARealFailureSurvivesAFalseClaimAndKeepsRunInstructions()
+    {
+        var model = new Model(i => i == 1
+            ? [new FunctionCallContent("check", "RunCommand", new Dictionary<string, object?>
+            {
+                ["command"] = "echo FAIL board", ["checkId"] = "game", ["scope"] = "windows", ["expectedChecks"] = 1
+            })]
+            : [new TextContent("运行：dotnet run --project src/Game。全部测试通过！\nAll checks passed.")]);
+        var events = await Run(model);
+        var final = events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("dotnet run --project src/Game", final);
+        Assert.Contains("game/windows/board · 失败", final);
+        Assert.Contains(events.OfType<ToolCallEvent>(), e => e.Name == "ReviewNeeded");
+        Assert.DoesNotContain(events.OfType<AgentMessageEvent>(), e =>
+            e.Text.Contains("全部测试通过") || e.Text.Contains("All checks passed"));
+    }
+
+    [Fact]
+    public async Task DeclaredCheckPathsSurviveToolDispatchAndDifferentiateCodeAndDocs()
+    {
+        var model = new Model(i => i switch
+        {
+            1 => [new FunctionCallContent("build","RunCommand",new Dictionary<string,object?>
+            {
+                ["command"]="echo PASS compiled", ["checkId"]="build", ["scope"]="app",
+                ["expectedChecks"]=1, ["checkPaths"]=new[] { "src", "project.props" }
+            })],
+            2 => [new FunctionCallContent("docs","WriteFile",new Dictionary<string,object?>
+                { ["path"]="intro.txt", ["contents"]="run" })],
+            _ => [new TextContent("运行：dotnet run")]
+        });
+        var events = await Run(model);
+        var check = Assert.Single(events.OfType<ToolCallEvent>(), e => e.Name == "Verification");
+        Assert.Equal(["src","project.props"], Assert.IsType<string[]>(CheckResult.Read(check.Arguments)?.Inputs));
+        Assert.Equal(3,model.Calls.Count);
+        Assert.DoesNotContain(events.OfType<ToolCallEvent>(), e => e.Name == "ReviewNeeded");
+        Assert.Contains("未复测",events.OfType<AgentMessageEvent>().Last().Text);
+    }
+
+    [Fact]
+    public async Task MalformedScopeRejectsTheCommandBeforeSideEffectsOrPlaceholderChecks()
+    {
+        var events = new List<RuntimeEvent>();
+        using var tools = new WorkspaceTools(Request, new ApprovalGate(), e => { events.Add(e); return Task.CompletedTask; }, default);
+        var error = await tools.RunCommandToolAsync("echo oops > ran.txt", checkId: "suite", scope: "a/b", expectedChecks: 1);
+        Assert.Contains("scope", error);
+        var paths = await tools.RunCommandToolAsync("echo oops > ran.txt", expectedStdout: "ok", checkPaths: ["../src"]);
+        Assert.Contains("checkPaths", paths);
+        Assert.False(File.Exists(FileName("ran.txt")));
+        Assert.False(tools.Checks.Open);
+        Assert.DoesNotContain(events.OfType<ToolCallEvent>(), e => e.Name == "Verification");
+        Assert.Empty(events.OfType<ApprovalRequestedEvent>());
+    }
+
+    [Theory]
+    [InlineData("BrowserScreenshot", CommandExecutionStatus.Failed)]
+    [InlineData("ViewImage", CommandExecutionStatus.Failed)]
+    [InlineData("RenderSvg", CommandExecutionStatus.Failed)]
+    [InlineData("GetImageInfo", CommandExecutionStatus.Completed)]
+    [InlineData("ValidateSvg", CommandExecutionStatus.Completed)]
+    public async Task MetadataAndFailedPreviewsCannotConfirmAppearance(string tool, CommandExecutionStatus expected)
+    {
+        File.WriteAllText(FileName("safe.svg"), """<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>""");
+        var args = tool == "BrowserScreenshot"
+            ? new Dictionary<string,object?> { ["url"] = "file:///invalid" }
+            : new Dictionary<string,object?> { ["path"] = tool switch
+                {
+                    "ViewImage" => "missing.svg",
+                    "RenderSvg" => "../outside.svg",
+                    _ => "safe.svg"
+                } };
+        var model = new Model(i => i == 1 ? [new FunctionCallContent("v", tool, args)]
+            : [new TextContent("已看过截图。布局正常。请在本机打开 [示例](safe.svg)。")]);
+        var events = await Run(model);
+        Assert.Equal(2, model.Calls.Count);
+        Assert.DoesNotContain(events, e => e is ApprovalRequestedEvent or CommandExecutionEvent
+            or ToolCallEvent { Name: "ReviewNeeded" or "Verification" });
+        Assert.Empty(model.Calls.SelectMany(c => c).SelectMany(m => m.Contents).OfType<DataContent>());
+        Assert.Equal(expected, Assert.Single(events.OfType<ToolCallEvent>(), e => e.Name == tool).Status);
+        var reply = Assert.Single(events.OfType<AgentMessageEvent>()).Text;
+        Assert.Contains("[示例](safe.svg)", reply);
+        Assert.DoesNotContain("已看过截图", reply);
+        Assert.DoesNotContain("布局正常", reply);
+        Assert.Contains("视觉效果尚未核实", reply);
+    }
+
+    [Fact]
+    public async Task MetadataDoesNotUndoAConsentedPixelTransfer()
+    {
+        File.WriteAllText(FileName("safe.svg"), """<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>""");
+        var args = new Dictionary<string, object?> { ["path"] = "safe.svg" };
+        var model = new Model(i => i switch
+        {
+            1 => [new FunctionCallContent("before", "GetImageInfo", args)],
+            2 => [new FunctionCallContent("view", "ViewImage", args)],
+            3 => [new FunctionCallContent("after", "ValidateSvg", args)],
+            _ => [new TextContent("已看图。")]
+        });
+        var caps = ModelCapabilityRegistry.Resolve("test", "local", new ModelCapabilityOverrides(ImageInput: true));
+        var events = await Run(model, Request with { ModelCapabilities = caps });
+        Assert.Single(events.OfType<ApprovalRequestedEvent>());
+        Assert.Single(model.Calls.Last().SelectMany(m => m.Contents).OfType<DataContent>());
+        Assert.Equal("已看图。", Assert.Single(events.OfType<AgentMessageEvent>()).Text);
+        Assert.DoesNotContain(events, e => e is ToolCallEvent { Name: "Verification" or "ReviewNeeded" });
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ImageToolsOnlySendPixelsWhenExplicitlySupported(bool vision)
@@ -116,6 +309,11 @@ public sealed class ArtifactTurnTests : IDisposable
             : [new TextContent("done")]);
         var events = await Run(model, settings: new HarnessRuntimeSettings(30,null,null,MaxCompletionNudges:0));
         Assert.Equal(1, model.Calls.Last().Count(m => m.Text.Contains("[Plan Check]")));
+        var clocks = events.OfType<ToolCallEvent>().Where(e => e.Server == "janus.plan").ToArray();
+        Assert.Equal(7, clocks.Length);
+        Assert.All(clocks, clock => Assert.Equal(Request.TurnId + ":plan-clock", clock.ItemId));
+        Assert.Equal("Stale", clocks[^1].Name);
+        Assert.Equal(clocks[^2].Arguments, clocks[^1].Arguments);
         var plan = events.OfType<PlanUpdatedEvent>().Last();
         Assert.Equal("任务", plan.Title);
         Assert.Equal(6, plan.Steps.Count);
@@ -280,11 +478,13 @@ public sealed class ArtifactTurnTests : IDisposable
     {
         public List<ChatMessage[]> Calls { get; } = [];
         public List<string[]> Tools { get; } = [];
+        public string? ImageHelp { get; private set; }
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
             ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             if (stall) await Task.Delay(5000, cancellationToken);
             Calls.Add(messages.ToArray());
+            ImageHelp ??= options?.Tools?.OfType<AIFunction>().FirstOrDefault(f => f.Name == "ViewImage")?.Description;
             Tools.Add(options?.Tools?.OfType<AIFunction>().Select(f => f.Name).ToArray() ?? []);
             if (burst)
             {

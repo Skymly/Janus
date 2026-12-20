@@ -147,6 +147,10 @@ public class Slice4ParallelSubagentHostTests
             var shared = File.ReadAllText(Path.Combine(workspace, "shared.txt"));
             Assert.Contains("lineA=newA", shared);
             Assert.Contains("lineB=newB", shared);
+            Assert.Equal(3, host.ReviewWorkspace(parentId, existingOnly: true).ExistingRecorded);
+            Assert.Equal(3, host.ReviewWorkspace(parentId).ExistingRecorded);
+            foreach (var child in host.Snapshot.SubagentsFor(parentId))
+                Assert.Equal(2, host.ReviewWorkspace(child.Id, existingOnly: true).ExistingRecorded);
         }
         finally
         {

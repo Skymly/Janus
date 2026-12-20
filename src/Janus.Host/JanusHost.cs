@@ -193,13 +193,14 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     {
         var snapshot = Snapshot;
         if (snapshot.TryThreadOrNull(threadId) is not { } thread) return WorkspaceReview.Unavailable;
-        var turns = thread.Turns.Where(t => t.PreviousWorkspaceOrNull is null || t.PreviousWorkspaceOrNull == thread.Workspace)
-            .Select(t => t.Id).ToHashSet();
-        var recorded = snapshot.ChangesetsFor(threadId).Where(c => turns.Contains(c.TurnId)).SelectMany(c => c.Files)
+        var recorded = snapshot.RecordedChangesFor(threadId).Where(c => c.Item1?.Value == thread.Workspace).SelectMany(c => c.Item2.Files)
             .Where(f => f.Status.IsApplied).Select(f => f.Path);
         if (existingOnly) return new WorkspaceReview(false, true, WorkspaceReviews.CountExisting(thread.Workspace, recorded), []);
         return _reviews.Review(threadId, thread.Workspace, recorded);
     }
+
+    /// <summary>Pure projection shared with attach clients, including legacy verification recovery.</summary>
+    public static bool CanContinue(AhpThread thread) => TurnRecovery.CanContinue(thread);
 
     public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
     {

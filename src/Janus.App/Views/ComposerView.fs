@@ -47,7 +47,8 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
                     Some r.ExistingRecorded.Value
                 | _ ->
                     model.Workbench.ExistingFiles
-                    |> Option.bind (fun (key,count) -> if Some key = WorkbenchActions.fileCheck thread then count else None)
+                    |> Option.bind (fun (key,count) -> if Some key = WorkbenchActions.fileCheck model.Client.Snapshot thread then count else None)
+            let history = if files |> List.exists (fun f -> f.ThreadId <> thread.Id) then "历史含子代理" else "历史"
             let sameRoot = thread.Turns |> List.forall (fun t -> isNull t.PreviousWorkspaceOrNull || t.PreviousWorkspaceOrNull = thread.Workspace)
             let current =
                 match present with
@@ -95,7 +96,7 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
                                   StackPanel.children [
                                       Icons.viewSemanticSized 13. Icons.file (p.Muted :> IBrush)
                                       TextBlock.create [
-                                          TextBlock.text (sprintf "历史 %d 个路径 · %s · 补丁合计" strip.FileCount current)
+                                          TextBlock.text (sprintf "%s %d 个路径 · %s · 补丁合计" history strip.FileCount current)
                                           TextBlock.foreground p.TextSecondary
                                           TextBlock.fontSize Theme.typeScaleCaption.Size
                                           TextBlock.verticalAlignment VerticalAlignment.Center
@@ -394,7 +395,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                               ]
                               if expanded then
                                   TextBlock.create [
-                                      TextBlock.text (TaskBoard.telemetryDetails thread)
+                                      TextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot thread)
                                       TextBlock.textWrapping TextWrapping.Wrap
                                       TextBlock.foreground p.TextSecondary
                                       TextBlock.fontSize Theme.typeScaleCaption.Size

@@ -252,7 +252,33 @@ let private summarize workspace (blocks: ItemView.Block list) : string =
                     | list -> String.concat "、" list
                 sprintf "已%s（%d 项轨迹）" joined count
 
-type Phase = { Label: string; Blocks: ItemView.Block list }
+let private withIssues label (failed,unverified,legacy) =
+    [ yield label
+      if failed > 0 then yield sprintf "%d 项失败" failed
+      if unverified > 0 then yield sprintf "%d 项未核实" unverified
+      if legacy then yield TurnActivity.countingNote ]
+    |> String.concat " · "
+
+let private countIssues (blocks: seq<ItemView.Block>) =
+    blocks |> Seq.map _.Surface |> TurnActivity.countIssues
+
+let beatHeadline (beat: ActivityBeat) =
+    let summary = beat.Blocks |> Seq.map _.Surface |> TurnActivity.evidence |> Option.defaultValue beat.Summary
+    withIssues summary (countIssues beat.Blocks)
+
+type Phase =
+    { Title: string
+      Failed: int
+      Unverified: int
+      Legacy: bool
+      Blocks: ItemView.Block list }
+    member this.Label = withIssues this.Title (this.Failed,this.Unverified,this.Legacy)
+
+let phaseHeadline (groups: Phase list) =
+    let blocks = groups |> Seq.collect _.Blocks
+    let summary = blocks |> Seq.map _.Surface |> TurnActivity.evidence |> Option.defaultValue (List.last groups).Title
+    let label = withIssues summary (countIssues blocks)
+    sprintf "%s · %d 个阶段 · %d 项轨迹" label groups.Length (groups |> List.sumBy _.Blocks.Length)
 
 /// Split only on observable activity. Helper files remain in the phase where they were used.
 let phases (blocks: ItemView.Block list) =
@@ -263,7 +289,7 @@ let phases (blocks: ItemView.Block list) =
     let mutable writing = false
     let flush () =
         if pending.Count > 0 then
-            let errors = pending |> Seq.filter (fun b -> b.Surface.Status = "Failed") |> Seq.length
+            let failed, unverified, legacy = countIssues pending
             let completed name =
                 pending |> Seq.exists (fun b ->
                     b.Surface.Role = ToolUse && b.Surface.Title = "janus.tools/" + name && b.Surface.Status = "Completed")
@@ -272,10 +298,9 @@ let phases (blocks: ItemView.Block list) =
                      not (completed "RenderSvg" || completed "ValidateSvg" || completed "BrowserScreenshot") then yield label
                   if completed "RenderSvg" then yield "渲染成功"
                   if completed "ValidateSvg" then yield "SVG 结构检查通过"
-                  if completed "BrowserScreenshot" then yield "已截取页面"
-                  if errors > 0 then yield sprintf "%d 项失败" errors ]
+                  if completed "BrowserScreenshot" then yield "已截取页面" ]
                 |> String.concat " · "
-            groups.Add { Label = summary; Blocks = List.ofSeq pending }
+            groups.Add { Title = summary; Failed = failed; Unverified = unverified; Legacy = legacy; Blocks = List.ofSeq pending }
             pending.Clear()
     for block in blocks do
         let s = block.Surface

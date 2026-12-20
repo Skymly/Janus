@@ -10,13 +10,24 @@ public sealed partial class WorkspaceTools
     private const int ImageByteLimit = ImagePrompt.ByteLimit;
     private int _imageBytes;
     private readonly List<DataContent> _images = [];
-    private readonly HashSet<string> _localPreviews = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _unseenViews = new(StringComparer.Ordinal);
-    internal bool HasUnseenViews => _unseenViews.Count > 0;
+    private readonly Dictionary<string, string> _localPreviews = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _sharedPreviews = new(StringComparer.Ordinal);
+    internal bool PreviewUnavailable { get; private set; }
+    internal bool HasLocalPreviews => _localPreviews.Count > 0;
     internal string? LocalPreviewNotice => _localPreviews.Count == 0 ? null :
-        $"有 {_localPreviews.Count} 张图片仅提供本地预览与元数据，模型未收到这些像素，视觉效果尚未核实。";
+        $"有 {_localPreviews.Count} 张图片仅提供本地预览或元数据，视觉效果尚未核实。" +
+        string.Join(" ", _localPreviews.Values.Where(s => s.Length > 0).Distinct().Take(4));
     internal bool ImageInput { get; set; }
     internal string? ImageModelId { get; set; }
+    private string VisionUnavailable => _request.VisionRouteConfigured
+        ? "modelRoutes.vision 不可用，请检查目标模型及其 imageInput 设置。"
+        : "未配置 modelRoutes.vision，独立检查未执行。";
+
+    internal string ViewImageHelp =>
+        (ImageInput ? "Path: main model pixels." : "Path: metadata only.") +
+        " Per-image consent. Independent check " + (_request.Vision == null ? "disabled; omit" : "available; supply") +
+        " visualCheck=layout, scope=window-dark (stable IDs: " + CheckResult.IdFormat +
+        "), purpose=Check clipping (single line, 1-240 chars)." + (_request.Vision == null ? "" : CheckResult.InputsHelp);
 
     private string MainImageTarget => _request.Model is { } m
         ? TurnInstructions.Label(m.ProviderId + "/" + (ImageModelId ?? m.Model), m.ApiKey) ?? "当前主模型" : "当前主模型";
@@ -47,25 +58,39 @@ public sealed partial class WorkspaceTools
     }
 
     public Task<string> GetImageInfoAsync(string path) => ObserveArtifact(path, "GetImageInfo", false);
-    public Task<string> ViewImageAsync(string path, string? visualCheck = null, string? scope = null, string? purpose = null) =>
-        ObserveArtifact(path, "ViewImage", true, visualCheck, scope, purpose);
+    public Task<string> ViewImageAsync(string path, string? visualCheck = null, string? scope = null, string? purpose = null,
+        string[]? checkPaths = null) => ObserveArtifact(path, "ViewImage", true, visualCheck, scope, purpose, checkPaths);
     public Task<string> ValidateSvgAsync(string path) => ObserveArtifact(path, "ValidateSvg", false);
     public Task<string> RenderSvgAsync(string path) => ObserveArtifact(path, "RenderSvg", true);
     public Task<string> PreviewArtifactAsync(string path) => ObserveArtifact(path, "PreviewArtifact", true);
 
-    private async Task<string> ObserveArtifact(string path, string tool, bool attach, string? visualCheck = null, string? scope = null, string? purpose = null)
+    private async Task<string> ObserveArtifact(string path, string tool, bool attach, string? visualCheck = null, string? scope = null, string? purpose = null,
+        string[]? checkPaths = null)
     {
         var rules = await ApplyPathRulesAsync(path);
-        if (rules.Added) return "Review applicable path Rules before retrying:\n" + rules.Text;
+        if (rules.Added)
+        {
+            PreviewUnavailable = true;
+            _toolOutcome = ToolOutcome.Unverified;
+            return "Review applicable path Rules before retrying:\n" + rules.Text;
+        }
         var full = WorkspacePath.Resolve(_request.Workspace, path);
         var relative = Path.GetRelativePath(WorkspacePath.CanonicalDirectory(_request.Workspace), full);
         try
         {
             if (tool is "RenderSvg" or "ValidateSvg" && !path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Expected an SVG file.");
+            // The inspected image is a known input even when the model only
+            // lists source dependencies. Validate the combined scope before transfer.
+            var imagePath = relative.Replace(Path.DirectorySeparatorChar, '/');
+            if (visualCheck != null && checkPaths != null && CheckResult.ValidInputs(checkPaths) &&
+                !CheckResult.Covers(checkPaths, imagePath))
+                checkPaths = [.. checkPaths, imagePath];
+            var before = visualCheck != null && _request.Vision != null && CheckResult.ValidInputs(checkPaths)
+                ? await SampleAsync(checkPaths) : null;
             var result = tool == "PreviewArtifact" && !ArtifactPreview.Supports(path)
                 ? $"Available in Files · {new FileInfo(full).Length} bytes"
-                : await ObserveImage(ArtifactPreview.Render(_request.Workspace, path), relative, attach, visualCheck, scope, purpose, tool == "ViewImage");
+                : await ObserveImage(ArtifactPreview.Render(_request.Workspace, path), relative, attach, visualCheck, scope, purpose, checkPaths, before);
             return await ArtifactResult(tool, relative, result, false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
@@ -75,48 +100,72 @@ public sealed partial class WorkspaceTools
     }
 
     private async Task<string> ObserveImage(PreviewImage image, string source, bool attach,
-        string? check = null, string? scope = null, string? purpose = null, bool inspecting = false)
+        string? check = null, string? scope = null, string? purpose = null, string[]? checkPaths = null, InputStamp? before = null)
     {
         var summary = image.Description + " · generated and locally renderable";
         var local = summary + " · metadata only. Use local preview and geometry checks; appearance unverified.";
-        var separate = check != null || scope != null || purpose != null;
+        var separate = check != null || scope != null || purpose != null || checkPaths != null;
         var route = _request.Vision;
-        if (!attach) return local;
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image.Png));
-        var suite = CheckResult.Valid(check) ? check! : "unknown";
-        var visualId = suite.Length <= 57 ? "vision-" + suite : "vision-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(suite)))[..12];
-        async Task<string> LocalOnly(string reason)
+        if (!attach)
         {
-            if (separate)
-                await RecordCheckAsync(Guid.NewGuid().ToString("N"),
-                    CheckResult.Parse(visualId, scope, 1, null, Checks.Version, null, "", false), " · " + reason);
-            else
-            {
-                _localPreviews.Add(key);
-                if (inspecting) _unseenViews.Add(key);
-            }
-            return local + " " + reason;
+            // A metadata query after a successful transfer does not undo it.
+            if (!_sharedPreviews.Contains(key)) _localPreviews.TryAdd(key, "");
+            return local;
         }
-        if (!separate && !ImageInput) return await LocalOnly("No pixel input configured.");
-        if (separate && (route == null || !CheckResult.Valid(check) || !CheckResult.Valid(scope) ||
-            string.IsNullOrWhiteSpace(purpose) || purpose.Length > 240 || purpose.Any(char.IsControl)))
-            return await LocalOnly("Independent check off, unavailable or missing scope/purpose.");
+        async Task<string> Skipped(string reason, string message)
+        {
+            _toolOutcome = reason switch
+            {
+                "InvalidArguments" => ToolOutcome.Failed,
+                "Declined" => ToolOutcome.Declined,
+                _ => ToolOutcome.Skipped
+            };
+            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, OperationId + ":inspection",
+                CheckResult.Server, "InspectionSkipped", reason, CommandExecutionStatus.Completed, message), settles: false);
+            return local + " " + message;
+        }
+        var visualId = "";
+        if (separate)
+        {
+            List<string> errors = [];
+            if (!CheckResult.Valid(check)) errors.Add("visualCheck");
+            if (!CheckResult.Valid(scope)) errors.Add("scope");
+            if (!CheckResult.ValidInputs(checkPaths)) errors.Add("checkPaths");
+            if (string.IsNullOrWhiteSpace(purpose) || purpose.Length > 240 || purpose.Any(char.IsControl)) errors.Add("purpose");
+            if (errors.Count > 0)
+            {
+                var error = $"视觉检查参数无效：{string.Join(", ", errors)}。";
+                if (route == null) error += VisionUnavailable;
+                _localPreviews[key] = error;
+                return await Skipped("InvalidArguments", error) + " " + ViewImageHelp;
+            }
+            visualId = check!.Length <= 57 ? "vision-" + check : "vision-" + Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(check)))[..12];
+        }
+        async Task<string> LocalOnly(string reason, string message)
+        {
+            if (separate) Checks.DeferVision(visualId, scope!, message);
+            else _localPreviews[key] = message;
+            return await Skipped(reason, message) + " Do not retry without changed prerequisites.";
+        }
+        if (!separate && !ImageInput) return await LocalOnly("NoImageInput", "主模型未启用图像输入。");
+        if (separate && route == null) return await LocalOnly(_request.VisionRouteConfigured ? "Unavailable" : "NoRoute", VisionUnavailable);
         if (_imageBytes + image.Png.Length > ImageByteLimit ||
-            separate && image.Png.Length > route!.ByteLimit) return await LocalOnly("Image budget exceeded.");
+            separate && image.Png.Length > route!.ByteLimit) return await LocalOnly("OverBudget", "图片超出发送额度，未发送。");
         var target = separate ? route!.Target : MainImageTarget;
         var description = $"发送 {source}（{image.Width} × {image.Height}，{image.Png.Length} B PNG）至 {target}";
         if (separate) description += $" · {scope} · {purpose}";
         else description += " · 作为本轮主模型上下文，可能随后续请求重复发送";
         var permission = await ApproveAsync(new ApprovalContext(ApprovalKind.SendImage, description, _request.Workspace),
             Guid.NewGuid().ToString("N"), explicitConsent: true);
-        if (!permission.Allowed) return await LocalOnly("Transfer declined.");
+        if (!permission.Allowed) return await LocalOnly("Declined", "图片传输未获同意，未发送。");
         _imageBytes += image.Png.Length;
         var pixels = new DataContent(image.Png, "image/png");
         if (!separate)
         {
-            _unseenViews.Remove(key);
             _localPreviews.Remove(key);
+            _sharedPreviews.Add(key);
             _images.Add(pixels);
             return summary + " · PNG attached. No visual verdict yet.";
         }
@@ -137,16 +186,19 @@ public sealed partial class WorkspaceTools
             // No fallback to another provider. Never copy service errors or raw completions into telemetry.
             verdict = error is OperationCanceledException ? "TIMEOUT" : "UNAVAILABLE";
         }
-        var result = CheckResult.Parse(visualId, scope, 1, null, Checks.Version, null,
-            verdict + " " + check, verdict is "PASS" or "FAIL")!;
-        if (verdict is "PASS" or "FAIL")
-        {
-            _unseenViews.Remove(key);
-            _localPreviews.Remove(key);
-        }
-        await RecordCheckAsync(Guid.NewGuid().ToString("N"), result, " · " + verdict);
-        return verdict is "PASS" or "FAIL" ? summary + $" · visual check {check}/{scope}: {verdict}"
-            : local + " Independent result " + verdict + ", transfer authorized; delivery unconfirmed.";
+        _localPreviews.Remove(key);
+        if (verdict is not ("PASS" or "FAIL"))
+            return await LocalOnly(verdict, verdict switch
+            {
+                "TIMEOUT" => "独立检查超时（TIMEOUT），传输已获授权。",
+                "UNAVAILABLE" => "独立检查服务不可用（UNAVAILABLE），传输已获授权。",
+                _ => "独立检查未给出明确结论（UNKNOWN），传输已获授权。"
+            });
+        _sharedPreviews.Add(key);
+        var result = CheckResult.Parse(visualId, scope, 1, null, Checks.Version, null, verdict + " " + check, true)!;
+        result = result.Bind(before,await SampleAsync(checkPaths)) with { Inputs = checkPaths };
+        await RecordCheckAsync(OperationId, result, " · " + verdict);
+        return summary + $" · visual check {check}/{scope}: " + (result.Complete ? verdict : result.Summary);
     }
 
     internal async Task<bool> SaveScreenshot(string path, PreviewImage image)
@@ -169,9 +221,13 @@ public sealed partial class WorkspaceTools
 
     private async Task<string> ArtifactResult(string tool, string relative, string summary, bool failed)
     {
-        if (failed) _toolOutcome = ToolOutcome.Failed;
+        if (failed)
+        {
+            PreviewUnavailable = true;
+            _toolOutcome = ToolOutcome.Failed;
+        }
         await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":artifact",
-            ToolResultBudget.Server, tool, relative, failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, summary));
+            ToolResultBudget.Server, tool, relative, failed ? CommandExecutionStatus.Failed : ToolStatus, summary));
         return failed ? "Error calling " + tool + ": " + summary : summary;
     }
 
@@ -179,22 +235,24 @@ public sealed partial class WorkspaceTools
     public async Task<string> BrowserScreenshotAsync(string url, string? saveAs = null)
     {
         if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowRunCommand: false })
-            return "Invalid command: browser unavailable in this mode.";
+            return await ArtifactResult("BrowserScreenshot", "", "Invalid command: browser unavailable in this mode.", true);
         if (!Uri.TryCreate(url, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https") ||
             target.Host is not ("localhost" or "127.0.0.1" or "[::1]") || target.UserInfo.Length != 0 ||
             target.Query.Length != 0 || target.Fragment.Length != 0)
-            return "Invalid URL: use a local development page on loopback without credentials, query or fragment.";
+            return await ArtifactResult("BrowserScreenshot", "",
+                "Invalid URL: use a local development page on loopback without credentials, query or fragment.", true);
         var program = OperatingSystem.IsWindows()
             ? new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles }
                 .SelectMany(root => new[] { @"Microsoft\Edge\Application\msedge.exe", @"Google\Chrome\Application\chrome.exe" }
                     .Select(file => Path.Combine(Environment.GetFolderPath(root), file))).FirstOrDefault(File.Exists)
             : new[] { "/usr/bin/chromium", "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }.FirstOrDefault(File.Exists);
-        if (program is null) return "Error calling BrowserScreenshot: no local Edge or Chromium found.";
+        if (program is null) return await ArtifactResult("BrowserScreenshot", "", "no local Edge or Chromium found.", true);
         var summary = "Browser screenshot " + target.GetLeftPart(UriPartial.Authority) + " (temporary browser profile)";
         var (allowed, denial) = await ApproveAsync(new ApprovalContext(ApprovalKind.RunCommand, summary,
             _request.Workspace, Command: "BrowserScreenshot " + target.AbsoluteUri), Guid.NewGuid().ToString("N"));
         if (!allowed)
         {
+            PreviewUnavailable = true;
             _toolOutcome = ToolOutcome.Declined;
             return denial ?? "User declined the browser.";
         }
@@ -227,7 +285,7 @@ public sealed partial class WorkspaceTools
                 return await ArtifactResult("BrowserScreenshot", "", "Browser capture failed.", true);
             var image = ArtifactPreview.Render(rootDir.FullName, "page.png");
             var saved = saveAs is not null && await SaveScreenshot(saveAs, image);
-            var observation = await ObserveImage(image, saved ? saveAs! : target.GetLeftPart(UriPartial.Authority), true, inspecting: true);
+            var observation = await ObserveImage(image, saved ? saveAs! : target.GetLeftPart(UriPartial.Authority), true);
             return await ArtifactResult("BrowserScreenshot", saved ? saveAs! : "",
                 observation + (saved ? " · saved " + saveAs : " · temporary capture only"), false);
         }

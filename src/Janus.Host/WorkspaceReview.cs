@@ -10,6 +10,7 @@ namespace Janus.Host;
 public sealed record WorkspaceDelta(string Path, string Kind, string Patch, int Added, int Removed)
 {
     public string Attribution { get; init; } = "unattributed";
+    public bool RecordedPath { get; init; }
     public string Version { get; init; } = "";
     public bool RequiresApproval => Attribution == "unattributed";
 }
@@ -22,7 +23,7 @@ public sealed record WorkspaceReview(bool BaselineKnown, bool Partial, int? Exis
     public bool SnapshotRecovered { get; init; }
 }
 
-/// <summary>Process-local, bounded comparisons. No Git, commands, persisted file bodies or actor inference.</summary>
+/// <summary>Keep text in memory only. Restored digests can show a change without inventing a patch.</summary>
 internal sealed class WorkspaceReviews(string dataDirectory)
 {
     private const int FileLimit = 128 * 1024;
@@ -34,7 +35,25 @@ internal sealed class WorkspaceReviews(string dataDirectory)
         string Root,
         Dictionary<string, string> Files,
         HashSet<string> Omitted,
-        Dictionary<string, string>? Versions = null);
+        Dictionary<string, string>? Versions = null,
+        bool DigestsOnly = false, bool Recovered = false, HashSet<string>? OmittedDigests = null,
+        string? RootIdentity = null);
+
+    private static string PathDigest(string path) =>
+        Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path)));
+
+    private static bool OmittedAtStart(Snapshot start, string path)
+    {
+        for (string? part = path; !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+            if (start.Omitted.Contains(part) || start.OmittedDigests?.Contains(PathDigest(part)) == true) return true;
+        return false;
+    }
+
+    private static string Identity(string root)
+    {
+        var id = WorkspaceFileIdentity.DirectoryId(root);
+        return FormattableString.Invariant($"{id.Volume}:{id.File}:{id.High}");
+    }
     private readonly Dictionary<string, Snapshot> _starts = [];
     private readonly string _snapshotDirectory = Path.Combine(Path.GetFullPath(dataDirectory), "workspace-snapshots");
 
@@ -76,7 +95,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
                 Paths.Equals(root, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) ||
                 Paths.Equals(root, dataDirectory)) return null;
             var stamp = Stopwatch.StartNew();
-            var result = new Snapshot(root, new(Paths), new(Paths), new(Paths));
+            var result = new Snapshot(root, new(Paths), new(Paths), new(Paths), RootIdentity: Identity(root));
             var pending = new Stack<string>();
             pending.Push(root);
             int entries = 0, bytes = 0;
@@ -89,16 +108,16 @@ internal sealed class WorkspaceReviews(string dataDirectory)
                     var path = Path.GetRelativePath(root, entry.FullName);
                     if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || entry.Name.StartsWith('.') ||
                         Paths.Equals(entry.FullName, dataDirectory) ||
-                        entry.Name.ToLowerInvariant() is "node_modules" or "bin" or "obj" or "providers.json" or "ahp-token" or "credentials.json"
-                        || entry.Name.ToLowerInvariant() is ".env" or "secrets" or "credentials" or "id_rsa"
-                        || entry.Extension.ToLowerInvariant() is ".key" or ".pem" or ".pfx" or ".secret" or ".credentials")
+                        entry.Name.ToLowerInvariant() is "node_modules" or "bin" or "obj" ||
+                        VerificationInputs.PrivateName(entry.Name))
                     {
                         result.Omitted.Add(path);
                         continue;
                     }
                     var full = ScopedPath.Resolve(root, path);
                     if (entry is DirectoryInfo) { pending.Push(full); continue; }
-                    if (entry is not FileInfo file || file.Length > FileLimit || bytes + file.Length > 8 * 1024 * 1024)
+                    if (entry is not FileInfo file || file.Length > FileLimit || bytes + file.Length > 8 * 1024 * 1024 ||
+                        !WorkspaceFileIdentity.IsRegularFile(full))
                     {
                         result.Omitted.Add(path);
                         continue;
@@ -106,18 +125,22 @@ internal sealed class WorkspaceReviews(string dataDirectory)
                     try
                     {
                         using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        if (stream.Length != file.Length) return null;
+                        var identity = WorkspaceFileIdentity.Read(stream.SafeFileHandle);
+                        if (identity.Links != 1) { result.Omitted.Add(path); continue; }
+                        if (stream.Length != file.Length || stream.Length > FileLimit) return null;
                         var data = new byte[stream.Length];
                         stream.ReadExactly(data);
+                        if (!identity.StillNamed(full) || identity != WorkspaceFileIdentity.Read(stream.SafeFileHandle) ||
+                            stream.Position != stream.Length || ScopedPath.Resolve(root,path) != full) return null;
                         bytes += data.Length;
-                    if (data.Contains((byte)0)) { result.Omitted.Add(path); continue; }
-                    result.Files.Add(path, Utf8.GetString(data));
-                    result.Versions![path] = Convert.ToHexString(SHA256.HashData(data));
+                        if (data.Contains((byte)0)) { result.Omitted.Add(path); continue; }
+                        result.Files.Add(path, Utf8.GetString(data));
+                        result.Versions![path] = Convert.ToHexString(SHA256.HashData(data));
                     }
                     catch (DecoderFallbackException) { result.Omitted.Add(path); }
                 }
             }
-            return result;
+            return result.RootIdentity == Identity(root) ? result : null;
         }
         catch (Exception ex) when (Inaccessible(ex)) { return null; }
     }
@@ -146,43 +169,49 @@ internal sealed class WorkspaceReviews(string dataDirectory)
     {
         var existing = CountExisting(workspace, recorded);
         Snapshot? start;
-        var recovered = false;
         lock (_starts) _starts.TryGetValue(id, out start);
         if (start is null && (start = Load(id)) is not null)
         {
-            lock (_starts) _starts[id] = start;
-            recovered = true;
+            lock (_starts)
+            {
+                if (_starts.Count >= SnapshotCountLimit) _starts.Remove(_starts.Keys.First());
+                _starts[id] = start;
+            }
         }
-        if (start is null || Capture(workspace) is not { } current || !Paths.Equals(start.Root, current.Root))
+        if (start is null || Capture(workspace) is not { } current || !Paths.Equals(start.Root, current.Root) ||
+            start.RootIdentity != null && start.RootIdentity != current.RootIdentity)
             return new(false, true, existing, []);
 
-        var omitted = start.Omitted.Union(current.Omitted, Paths).ToHashSet(Paths);
         var recordedPaths = recorded
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => path.Replace('\\', '/'))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(Paths);
         var changes = new List<WorkspaceDelta>();
-        var partial = omitted.Count > 0;
+        var partial = start.Omitted.Count > 0 || current.Omitted.Count > 0 || start.OmittedDigests is { Count: > 0 };
         var chars = 0;
-        foreach (var path in start.Files.Keys.Union(current.Files.Keys, Paths).Order(Paths))
+        foreach (var path in start.Versions!.Keys.Union(current.Files.Keys, Paths).Order(Paths))
         {
-            if (omitted.Contains(path) || omitted.Any(dir => path.StartsWith(dir + Path.DirectorySeparatorChar,
-                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))) continue;
+            if (OmittedAtStart(start,path) || OmittedAtStart(current,path)) continue;
             start.Files.TryGetValue(path, out var before);
             current.Files.TryGetValue(path, out var after);
-            if (before == after) continue;
+            var existed = start.Versions.TryGetValue(path,out var previous);
+            if (existed && current.Versions!.TryGetValue(path,out var now) && previous == now) continue;
             if (changes.Count >= 200 || chars >= 512 * 1024) { partial = true; break; }
             var label = path.Replace(Path.DirectorySeparatorChar, '/');
+            var version = current.Versions!.GetValueOrDefault(path,"missing");
+            if (existed && start.DigestsOnly)
+            {
+                partial = true;
+                changes.Add(new WorkspaceDelta(label, after == null ? "deleted" : "modified", "", 0, 0)
+                    { RecordedPath=recordedPaths.Contains(label), Version=version });
+                continue;
+            }
             var diff = UnifiedDiff.Build(label, before, after ?? "");
             var patch = diff.Patch;
             if (after is null && patch.Length > 0)
                 patch = patch.Replace("+++ b/" + label + "\n", "+++ /dev/null\n", StringComparison.Ordinal);
             if (patch.Length == 0 || patch.EndsWith("(diff truncated)\n",StringComparison.Ordinal)) partial = true;
             chars += patch.Length;
-            var attribution = recordedPaths.Contains(label) ? "recorded" : "unattributed";
-            var version = current.Versions is not null && current.Versions.TryGetValue(path, out var hash)
-                ? hash
-                : "missing";
             changes.Add(new WorkspaceDelta(
                 label,
                 before is null ? "added" : after is null ? "deleted" : "modified",
@@ -190,7 +219,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
                 diff.Added,
                 diff.Removed)
             {
-                Attribution = attribution,
+                RecordedPath = recordedPaths.Contains(label),
                 Version = version
             });
         }
@@ -201,7 +230,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
             changes.ToArray())
         {
             RequiresApproval = partial || changes.Any(change => change.RequiresApproval),
-            SnapshotRecovered = recovered
+            SnapshotRecovered = start.Recovered
         };
     }
 
@@ -218,7 +247,13 @@ internal sealed class WorkspaceReviews(string dataDirectory)
             Directory.CreateDirectory(_snapshotDirectory);
             var path = SnapshotPath(id);
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(snapshot));
+            // Do not persist the contents of unrelated files or the names of
+            // omitted entries (which can themselves be sensitive).
+            File.WriteAllText(temporary, JsonSerializer.Serialize(snapshot with
+            {
+                Files = new(Paths), Omitted = new(Paths), DigestsOnly = true,
+                OmittedDigests = snapshot.Omitted.Select(PathDigest).ToHashSet()
+            }));
             File.Move(temporary, path, true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -231,16 +266,19 @@ internal sealed class WorkspaceReviews(string dataDirectory)
         try
         {
             var path = SnapshotPath(id);
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path) || new FileInfo(path).Length > SnapshotCharsLimit * 6L) return null;
             var snapshot = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(path));
-            if (snapshot is null || string.IsNullOrWhiteSpace(snapshot.Root)) return null;
-            if (snapshot.Versions is null)
-            {
-                return snapshot with { Versions = new(Paths) };
-            }
-            return snapshot;
+            if (snapshot is null || string.IsNullOrWhiteSpace(snapshot.Root) || snapshot.Files == null || snapshot.Omitted == null) return null;
+            if (snapshot.DigestsOnly && (snapshot.Versions == null || snapshot.OmittedDigests == null ||
+                snapshot.Files.Count > 0 || snapshot.RootIdentity == null)) return null;
+            var versions = snapshot.Versions ?? snapshot.Files.ToDictionary(k=>k.Key,v=>Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(v.Value))));
+            if (versions.Count > 2000 || versions.Any(pair=>pair.Value is not {Length:64} || !pair.Value.All(char.IsAsciiHexDigit)
+                || string.IsNullOrWhiteSpace(pair.Key) || Path.IsPathRooted(pair.Key)
+                || pair.Key.Split(['/', '\\']).Any(s=>s is "." or ".." or ""))) return null;
+            return snapshot with { Files = new(snapshot.Files,Paths), Omitted = new(snapshot.Omitted,Paths),
+                Versions = new(versions,Paths), Recovered = true };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (Inaccessible(ex) || ex is JsonException)
         {
             return null;
         }

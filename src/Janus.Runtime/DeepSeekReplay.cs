@@ -18,7 +18,10 @@ internal sealed class DeepSeekReplay
     {
         var input = messages as IReadOnlyList<ChatMessage> ?? messages.ToArray();
         _request.Value = input.Where(m => m.Role == ChatRole.Assistant)
-            .Select(m => m.MessageId is { } id && _byMessage.TryGetValue(id, out var value) ? value : null).ToArray();
+            // Local observations have no model reasoning. Use the same empty
+            // field as for a completed tool call with no reasoning deltas.
+            .Select(m => m.MessageId == LiveTurnState.LocalObservationId ? string.Empty :
+                m.MessageId is { } id && _byMessage.TryGetValue(id, out var value) ? value : null).ToArray();
         return input;
     }
 

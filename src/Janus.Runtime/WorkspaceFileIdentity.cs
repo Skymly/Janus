@@ -50,6 +50,10 @@ internal readonly record struct WorkspaceFileIdentity(long Volume, long File, lo
     internal bool StillNamed(string full) => OperatingSystem.IsWindows() ||
         Stat(full, out var stat) == 0 && stat.Device == Volume && stat.Inode == File && stat.HardLinkCount == 1;
 
+    // Never open a named pipe or device while sampling a dependency tree.
+    internal static bool IsRegularFile(string full) => OperatingSystem.IsWindows() ||
+        Stat(full, out var stat) == 0 && (stat.Mode & 0xF000) == 0x8000;
+
     internal static SafeFileHandle? PinDirectory(string path) =>
         OperatingSystem.IsWindows() ? OpenDirectory(path, FileShare.ReadWrite) : null;
 

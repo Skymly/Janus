@@ -386,6 +386,41 @@ type Session =
             | Some parent -> parent.ParentThreadId = parentThreadId
             | None -> false)
 
+    /// Only follow delegation from a retained Turn. Rollback can leave detached
+    /// children in history; forks and unrelated workspace peers are separate.
+    member this.ContributorsFor threadId =
+        match this.TryThread threadId with
+        | None -> []
+        | Some root ->
+            let children =
+                this.Threads
+                |> List.choose (fun t -> t.Parent |> Option.map (fun p -> (p.ParentThreadId,p.ParentTurnId),t))
+                |> List.groupBy fst |> Map.ofList
+            let seen = System.Collections.Generic.HashSet<string>()
+            let rec visit (thread: Thread) =
+                [ if seen.Add thread.Id then
+                      yield thread
+                      for turn in thread.Turns do
+                          match children.TryFind (thread.Id,turn.Id) with
+                          | None -> ()
+                          | Some rows ->
+                              let workspace = turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace
+                              for _,child in rows do
+                                  if child.Workspace = workspace then yield! visit child ]
+            if children.IsEmpty then [root] else visit root
+
+    member this.RecordedChangesFor threadId =
+        let roots =
+            this.ContributorsFor threadId
+            |> List.collect (fun thread -> thread.Turns |> List.map (fun turn ->
+                (thread.Id,turn.Id), (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace)))
+            |> Map.ofList
+        this.Changesets |> List.choose (fun changes ->
+            let workspace = roots.TryFind (changes.ThreadId,changes.TurnId)
+            // Older snapshots may retain a direct Changeset without the originating
+            // Turn. Display its history, but do not use it for disk attribution.
+            if changes.ThreadId = threadId || workspace.IsSome then Some(workspace, changes) else None)
+
 module Session =
     let empty =
         { Id = "default"

@@ -322,6 +322,7 @@ internal static class LoopCompaction
 
         if (retention is { IsEmpty: false })
         {
+            kept.RemoveAll(m => m.Role == ChatRole.System && m.Text.StartsWith("[Durable Turn State]\n",StringComparison.Ordinal));
             var state = new ChatMessage(ChatRole.System, retention.Render());
             var firstNonSystem = kept.FindIndex(message => message.Role != ChatRole.System);
             kept.Insert(firstNonSystem < 0 ? kept.Count : firstNonSystem, state);

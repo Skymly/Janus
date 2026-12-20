@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using Janus.Runtime;
 
@@ -35,6 +36,61 @@ public sealed class RecoveryTests
             while (client.FindThread(end.ThreadId)?.Turns.LastOrDefault() is not { } last ||
                    last.Id != end.TurnId || last.Status.IsInProgress)
                 await Task.Delay(10, timeout.Token);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    public async Task LegacyInspectionPreflightsAndReadmeEditsDoNotKeepCompletedWorkOpen(
+        bool realFailure, bool pendingTask, bool legacyInspection)
+    {
+        using var files = new KnowledgeFixture();
+        var engine = new Capture();
+        string id, turn;
+        await using (var host = new JanusHost(files.Data, engine))
+        {
+            id = host.CreateThread("test", files.Workspace);
+            Assert.True(host.TryStartTurn(id, Goal, out _));
+            turn = (await engine.Next()).TurnId;
+            engine.Events.Writer.TryWrite(new PlanUpdatedEvent(id, turn, "plan", "reader",
+                [new("a", "reader", pendingTask ? PlanStepStatus.Blocked : PlanStepStatus.Completed)]));
+            void Record(string key, CheckResult result, string detail = "") =>
+                engine.Events.Writer.TryWrite(new ToolCallEvent(id, turn, key + ":check", CheckResult.Server, "Verification",
+                    JsonSerializer.Serialize(result), result.Complete && result.Failed.Length == 0
+                        ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed, result.Summary + detail));
+            if (legacyInspection)
+            {
+                foreach (var (suite,scope) in new[] { ("vision-unknown","viewport"), ("vision-unknown","default"), ("vision-board","default") })
+                    Record(suite + scope, new(suite, scope, 0, [], [], false),
+                        " · Independent check off, unavailable or missing scope/purpose.");
+            }
+            Record("build", new("build", "desktop", 0, ["core"], [], true, Inputs: legacyInspection ? ["src"] : null));
+            if (realFailure) Record("bad", new("vision-board", "default", 0, [], ["board"], true), " · FAIL");
+            engine.Events.Writer.TryWrite(new FileChangeEvent(id,turn,"readme:file","README.md","+run",FileChangeStatus.Applied));
+            engine.Events.Writer.TryWrite(new ToolCallEvent(id, turn, turn + ":review", CheckResult.Server,
+                "ReviewNeeded", "", CommandExecutionStatus.Failed, "存在失败或待复测项"));
+            await engine.Finish(host, new TurnCompletedEvent(id, turn));
+        }
+        await using var restarted = new JanusHost(files.Data, engine);
+        var thread = restarted.FindThread(id)!;
+        var checks = TurnRecovery.Checks(thread);
+        Assert.Equal(1, checks.Version);
+        Assert.DoesNotContain("vision-unknown", checks.FinalSummary);
+        Assert.Contains("build/desktop", checks.FinalSummary);
+        Assert.Contains("旧记录无输入快照", checks.FinalSummary);
+        Assert.Contains("当前版本通过 0 项", checks.FinalSummary);
+        Assert.Equal(realFailure, checks.Open);
+        if (realFailure) Assert.Contains("vision-board/default/board · 失败", checks.Summary);
+        Assert.Equal(realFailure || pendingTask, JanusHost.CanContinue(thread));
+        Assert.Equal(realFailure || pendingTask, restarted.TryRecoverTurn(id, turn, false, out _));
+        if (realFailure || pendingTask)
+        {
+            var next = await engine.Next();
+            Assert.Equal(checks.FinalSummary, next.InitialChecks!.FinalSummary);
+            await engine.Finish(restarted, new TurnCompletedEvent(id, next.TurnId));
         }
     }
 

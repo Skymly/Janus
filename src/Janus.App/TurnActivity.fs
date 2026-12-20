@@ -63,13 +63,72 @@ let current (turn: Turn) =
         |> Option.defaultValue "执行中"
 
 let planClock (turn: Turn) =
-    turn.Items |> List.tryPick (function
-        | ToolCall(_, "janus.plan", phase, data, _, _) ->
-            let label =
-                match Int64.TryParse data with
-                | true, n when n >= 0L && n <= 253402300799999L ->
-                    "更新于 " + DateTimeOffset.FromUnixTimeMilliseconds(n).ToLocalTime().ToString("HH:mm:ss")
-                | _ -> "更新时间未知"
-            Some (if phase = "Stale" then label + " · 较久未更新" else label)
+    // Older clients stored a separate clock under each tool invocation.
+    turn.Items |> List.rev |> List.tryPick (function
+        | ToolCall(_, "janus.plan", ("Updated" | "Stale" as phase), data, CommandStatus.Completed, _) ->
+            match Int64.TryParse data with
+            | true, n when n >= 0L && n <= 253402300799999L ->
+                let label = "更新于 " + DateTimeOffset.FromUnixTimeMilliseconds(n).ToLocalTime().ToString("HH:mm:ss")
+                Some (if phase = "Stale" then label + " · 较久未更新" else label)
+            | _ -> None
         | _ -> None)
     |> Option.defaultValue "更新时间未知"
+
+/// The tool status describes execution. Use the actual verdict for both UI projections.
+let displayStatus (surface: ItemSurface) =
+    match surface.Role, surface.Status, surface.Title with
+    | ToolUse, "Unknown", name when name.StartsWith("janus.tools/", StringComparison.Ordinal) && surface.Id.StartsWith("op:",StringComparison.Ordinal) -> "Unverified"
+    | ToolUse, _, "janus.checks/InspectionSkipped" -> "Unverified"
+    | ToolUse, _, "janus.checks/Evidence" -> "ReviewNeeded"
+    | ToolUse, "Failed", "janus.checks/ReviewNeeded" -> "ReviewNeeded"
+    | ToolUse, "Failed", "janus.checks/Verification" ->
+        try
+            use document = JsonDocument.Parse surface.Kind
+            let root = document.RootElement
+            if root.ValueKind = JsonValueKind.Object then
+                match root.TryGetProperty("Failed") with
+                | true, cases when cases.ValueKind = JsonValueKind.Array && cases.GetArrayLength() > 0 -> "Failed"
+                | _ -> "Unverified"
+            else "Unverified"
+        with :? JsonException -> "Unverified"
+    | _ -> surface.Status
+
+/// ReviewNeeded summarizes earlier checks; model attempts have their own counters.
+let issues (surface: ItemSurface) =
+    match surface.Role, displayStatus surface, surface.Title with
+    | ToolUse, "Unverified", _ -> 0,1
+    | ToolUse, "Failed", title when title.StartsWith("janus.stream/", StringComparison.Ordinal) -> 0,0
+    | (CommandLine | ToolUse), "Failed", _ -> 1,0
+    | _ -> 0,0
+
+/// One operation may have a tool, a process and a verdict. Keep old, unlinked
+/// Items independent even if their text and timestamps are identical.
+let countIssues (surfaces: seq<ItemSurface>) =
+    let counts = Collections.Generic.Dictionary<string,int*int>()
+    let mutable legacy = false
+    for surface in surfaces do
+        let failed, unverified = issues surface
+        if failed + unverified > 0 then
+            let id = surface.Id
+            let key =
+                if id.Length > 36 && id.StartsWith("op:", StringComparison.Ordinal) && id[35] = ':'
+                   && (Guid.TryParseExact(id.Substring(3,32),"N") |> fst)
+                   && (match id.Substring(36) with "tool" | "cmd" | "check" | "inspection" | "conflict" -> true | _ -> false)
+                then id.Substring(0,35)
+                else
+                    legacy <- true
+                    id
+            let f,u = counts.TryGetValue key |> function true,pair -> pair | _ -> 0,0
+            counts[key] <- max f failed, max u unverified
+    let failed = counts.Values |> Seq.sumBy fst
+    let unknown = counts.Values |> Seq.sumBy (fun (f,u) -> if f > 0 then 0 else u)
+    failed, unknown, legacy
+
+let countingNote = "含旧记录：无法关联的命令与工具逐条计数"
+
+let evidence (surfaces: seq<ItemSurface>) =
+    surfaces |> Seq.tryPick (fun s ->
+        if s.Role = ToolUse && s.Title = "janus.checks/Evidence"
+           && s.Id.EndsWith(":evidence",StringComparison.Ordinal) && s.Status = "Completed" then
+            s.Detail.Split('\n',2) |> Array.tryHead
+        else None)

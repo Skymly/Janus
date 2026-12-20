@@ -314,6 +314,10 @@ let statusText = function
     | "Queued" -> "已排队"
     | "Completed" -> "已完成"
     | "Failed" -> "失败"
+    | "Aborted" -> "已停止"
+    | "Unknown" -> "状态未知"
+    | "Unverified" -> "未核实"
+    | "ReviewNeeded" -> "核验汇总"
     | "Applied" -> "已应用"
     | "Accepted" -> "已允许"
     | "AcceptedForTurn" -> "本轮已允许同类操作"
@@ -330,6 +334,7 @@ let statusText = function
 let private activityGlyph (p: Theme.Palette) (surface: ItemSurface) : Geometry * IBrush =
     match surface.Status with
     | "Running" | "InProgress" | "Pending" -> Icons.statusGlyph, (p.RunningDot :> IBrush)
+    | "Unverified" -> Icons.ring, (p.Warning :> IBrush)
     | "Failed" | "Declined" | "Not active" -> Icons.close, (p.Danger :> IBrush)
     | "Completed" | "Applied" | "Accepted" | "AcceptedForSession" | "AcceptedForTurn" | "ThreadGrant" | "TurnGrant" | "ModeGrant" | "FullAccess" | "AutoApproved" | "AssistApproved" -> Icons.check, (p.Success :> IBrush)
     | _ -> Icons.ring, (p.Muted :> IBrush)
@@ -428,7 +433,7 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
     let effectiveStatus =
         match statusOverride with
         | Some s -> s
-        | None -> surface.Status
+        | None -> TurnActivity.displayStatus surface
     let surfaceWithStatus = { surface with Status = effectiveStatus }
     let glyph, glyphBrush = activityGlyph p surfaceWithStatus
     let isRunning = effectiveStatus = "Running" || effectiveStatus = "InProgress"

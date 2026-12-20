@@ -5,16 +5,16 @@ using Microsoft.Extensions.AI;
 namespace Janus.Runtime;
 
 /// <summary>Bound model-visible text across all calls in one response, including JSON and MCP results.</summary>
-internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls)
+internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, CommandReports? reports = null,
+    Func<int>? stateBytes = null)
 {
     internal const string Server = "janus.tools";
     private int _remaining = Math.Max(0, limits.BatchBytes);
     private int _calls = calls;
-    internal sealed record Result(object? Value, bool Trace, int Bytes, int Sent, bool Truncated, bool Failed, bool Binary)
+    internal sealed record Result(object? Value, bool Trace, int Bytes, int Sent, bool Truncated, bool Binary)
     {
-        internal ToolCallEvent Event(TurnRequest request, FunctionCallContent call, long elapsed, string? itemId = null) =>
-            new(request.ThreadId, request.TurnId, itemId ?? Guid.NewGuid().ToString("N") + ":result", Server,
-                call.Name, "", Failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
+        internal ToolCallEvent Event(TurnRequest request, FunctionCallContent call, long elapsed, string itemId, CommandExecutionStatus status) =>
+            new(request.ThreadId, request.TurnId, itemId, Server, call.Name, "", status,
                 $"{Bytes} B → {Sent} B · ≈{(Sent + 3L) / 4} tok · {elapsed} ms" +
                 (Binary ? " · binary skipped" : "") + (Truncated ? " · truncated" : ""));
     }
@@ -26,21 +26,30 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls)
         int allowance = Math.Max(0, Math.Min(limits.ResultBytes, _remaining / _calls--));
         var binary = text.StartsWith("(binary:", StringComparison.Ordinal);
         var command = call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile";
-        var failed = text.StartsWith("(missing ", StringComparison.Ordinal) ||
-            text.StartsWith("Error calling ", StringComparison.Ordinal) ||
-            text.StartsWith("Tool call blocked", StringComparison.Ordinal) ||
-            call.Name != "ReadFile" && StallDetector.LooksLikeFailure(text);
-        bool trace = call.Name is "ReadFile" or "ListDir" or "Glob" or "Grep";
+        // Leave room in the final command envelope for the request-local
+        // snapshot. Always prefer usable command metadata in very small budgets.
+        if (_calls == 0 && command && allowance >= 512 && stateBytes != null)
+        {
+            var reserved = stateBytes();
+            if (allowance - reserved >= 512) allowance -= reserved;
+        }
+        bool trace = call.Name is "ReadFile" or "ListDir" or "Glob" or "Grep" or "ReadCommandOutput";
         bool trimmed = bytes > allowance;
         var sent = bytes;
-        if (trimmed && command && text.StartsWith("{\"exitCode\":", StringComparison.Ordinal))
+        if (command && text.StartsWith("{\"exitCode\":", StringComparison.Ordinal))
         {
-            value = FitCommand(text, allowance);
-            sent = Encoding.UTF8.GetByteCount((string)value);
+            var saved = (bytes >= 1024 || trimmed) ? reports?.Remember(text) : null;
+            var repeated = saved?.Repeated == true;
+            if (trimmed || repeated)
+            {
+                value = FitCommand(text, repeated ? Math.Min(480,allowance) : allowance, saved?.Id, repeated);
+                sent = Encoding.UTF8.GetByteCount((string)value);
+                trimmed = true;
+            }
         }
         else if (trimmed)
         {
-            var continuation = call.Name == "ReadFile" && call.Arguments is { } args &&
+            var continuation = call.Name is "ReadFile" or "ReadCommandOutput" && call.Arguments is { } args &&
                 !args.ContainsKey("startLine") && !args.ContainsKey("endLine") &&
                 !text.StartsWith("Applicable path Rules", StringComparison.Ordinal);
             var hint = continuation ? "\n(truncated; startChar=0000000000)" :
@@ -66,11 +75,11 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls)
         }
         _remaining -= sent;
         return new(value, trace || trimmed, bytes, sent, trimmed || text.Contains("(truncated", StringComparison.Ordinal) ||
-            command && text.Contains("\"truncated\":true", StringComparison.Ordinal), failed, binary);
+            command && text.Contains("\"truncated\":true", StringComparison.Ordinal), binary);
     }
 
     // Preserve the command envelope even when the serialized (escaped) streams exceed the batch allowance.
-    private static string FitCommand(string text, int allowance)
+    private static string FitCommand(string text, int allowance, string? outputId, bool repeated)
     {
         using var doc = JsonDocument.Parse(text);
         var root = doc.RootElement;
@@ -82,14 +91,57 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls)
             if (length > 0 && char.IsHighSurrogate(value[length - 1])) length--;
             return value[..length];
         }
+        // Pick an excerpt for display only. Never infer an exit status or verdict from a line.
+        static string? ErrorLine(string stream)
+        {
+            foreach (var line in stream.EnumerateLines())
+            {
+                var at = line.IndexOf("error", StringComparison.OrdinalIgnoreCase);
+                if (at < 0) at = line.IndexOf("错误", StringComparison.Ordinal);
+                if (at >= 0) return Cut(line[Math.Max(0, at - 36)..].ToString(), 120);
+            }
+            return null;
+        }
+        var diagnostic = ErrorLine(stderr) ?? ErrorLine(stdout);
+        if (diagnostic == null)
+            foreach (var line in stderr.EnumerateLines())
+                if (!line.IsWhiteSpace()) { diagnostic = Cut(line.ToString(),120); break; }
         int lo = 0, hi = Math.Min(allowance, Math.Max(stdout.Length, stderr.Length));
         string best = allowance >= 18 ? "{\"truncated\":true}" : allowance >= 2 ? "{}" : "";
+        var minimal = JsonSerializer.Serialize(new
+        {
+            exitCode = root.GetProperty("exitCode"), timedOut = root.GetProperty("timedOut"), truncated = true
+        });
+        if (minimal.Length <= allowance) best = minimal;
         var core = JsonSerializer.Serialize(new
         {
             exitCode = root.GetProperty("exitCode"), timedOut = root.GetProperty("timedOut"),
-            assertionPassed = root.GetProperty("assertionPassed"), truncated = true, stdout = "", stderr = ""
+            assertionPassed = root.GetProperty("assertionPassed"), truncated = true
         });
         if (Encoding.UTF8.GetByteCount(core) <= allowance) best = core;
+        if (outputId != null)
+        {
+            var pointer = minimal[..^1] + ",\"outputId\":" + JsonSerializer.Serialize(outputId) + "}";
+            if (pointer.Length <= allowance) best = pointer;
+            var capture = pointer[..^1] + ",\"captureComplete\":" + root.GetProperty("captureComplete").GetRawText() + "}";
+            if (capture.Length <= allowance) best = capture;
+            var metadata = JsonSerializer.Serialize(new
+            {
+                exitCode = root.GetProperty("exitCode"), timedOut = root.GetProperty("timedOut"),
+                assertionPassed = root.GetProperty("assertionPassed"), truncated = true,
+                captureComplete = root.GetProperty("captureComplete"), outerOnly = root.GetProperty("outerOnly"),
+                outputId, repeated
+            });
+            if (metadata.Length <= allowance) best = metadata;
+            // Escaped non-ASCII text or a long verification summary can eat
+            // the entire excerpt budget. Keep a usable diagnostic in that case.
+            while (diagnostic is { Length: > 0 })
+            {
+                var excerpt = metadata[..^1] + ",\"diagnostic\":" + JsonSerializer.Serialize(diagnostic) + "}";
+                if (excerpt.Length <= allowance) { best = excerpt; break; }
+                diagnostic = Cut(diagnostic, diagnostic.Length / 2);
+            }
+        }
         while (lo <= hi)
         {
             var n = lo + (hi - lo) / 2;
@@ -97,6 +149,8 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls)
             {
                 exitCode = root.GetProperty("exitCode"), timedOut = root.GetProperty("timedOut"),
                 assertionPassed = root.GetProperty("assertionPassed"), truncated = true,
+                captureComplete = root.GetProperty("captureComplete"), outerOnly = root.GetProperty("outerOnly"),
+                outputId, repeated, diagnostic,
                 verification = root.TryGetProperty("verification", out var verification) ? verification.GetString() : null,
                 stdout = Cut(stdout, n), stderr = Cut(stderr, n)
             });

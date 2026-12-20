@@ -12,6 +12,47 @@ let private finish = TurnCompleted("t","1")
 let private replay events = (Reducer.replay (seed @ events)).Threads.Head
 
 [<Fact>]
+let continueIsUnavailableForDelegatedAndImageInputTurns () =
+    let unfinished = replay [plan [a];finish]
+    let delegated = { unfinished with Parent = Some { ParentThreadId="parent"; ParentTurnId="p"; Role="worker"; TaskId=None } }
+    let image = { unfinished.Turns.Head with Origin = Some { Intent="images"; FirstPlan=[a]; PreviousWorkspace=None } }
+    let check expected (thread: Thread) =
+        Assert.Equal<bool>(expected, Janus.Host.JanusHost.CanContinue thread)
+        Assert.Equal<bool>(expected, (Conversation.section thread thread.Turns.Head).CanContinue)
+    check true unfinished
+    check false delegated
+    check false { unfinished with Turns=[image] }
+
+[<Fact>]
+let unlinkedHistoricalItemsUseExplicitCountsWhileOperationsStayIndependent () =
+    let add item = ItemUpserted("t","1",item)
+    let cmd id = add (CommandExecution(id,"same",CommandStatus.Failed,"same"))
+    let tool id = add (ToolCall(id,"janus.tools","RunCommand","",CommandStatus.Failed,"same"))
+    let details events = TaskBoard.telemetryDetails (replay (events @ [finish]))
+    let old = details [cmd "x";tool "y"]
+    Assert.Contains("失败 2 次",old)
+    Assert.Contains(TurnActivity.countingNote,old)
+    let run () =
+        let key = "op:" + System.Guid.NewGuid().ToString("N")
+        [tool (key+":tool"); cmd (key+":cmd")
+         add (ToolCall(key+":check","janus.checks","Verification","""{"Failed":["x"]}""",CommandStatus.Failed,"fail"))]
+    let recent = details (run() @ run())
+    Assert.Contains("失败 2 次",recent)
+    Assert.DoesNotContain(TurnActivity.countingNote,recent)
+
+[<Fact>]
+let planTimeUsesTheMostRecentActivityIncludingStaleAndResumedPlans () =
+    let clock id phase stamp =
+        ItemUpserted("t","1",ToolCall(id,"janus.plan",phase,string stamp, CommandStatus.Completed,""))
+    let time items = TurnActivity.planClock (replay items).Turns.Head
+    let first = clock "call1" "Updated" 1000
+    let next = clock "call2" "Updated" 2000
+    let stale = clock "1:plan-clock" "Stale" 2000
+    Assert.Equal(time [next], time [first;next])
+    Assert.Contains("较久未更新", time [first;next;stale])
+    Assert.Equal(time [next], time [first;stale;next])
+
+[<Fact>]
 let replacingBoardCannotCloseOriginalScopeButFullDeliveryAndNewInputCan () =
     let partial = [plan [a;b];plan [{a with Status=PlanStepStatus.Completed}];finish]
     let thread = replay partial

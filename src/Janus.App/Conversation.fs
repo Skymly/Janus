@@ -51,7 +51,7 @@ let private canRetry (thread: Thread) (turn: Turn) busy =
 let private canContinue (thread: Thread) (turn: Turn) busy =
     not busy && thread.Parent.IsNone
     && (thread.Turns |> List.tryLast |> Option.exists (fun t -> t.Id = turn.Id))
-    && (GoalProgress.current thread).CanContinue
+    && Janus.Host.JanusHost.CanContinue(thread)
 
 let section (thread: Thread) (turn: Turn) : TurnSection =
     let busy = thread.ActiveTurn.IsSome

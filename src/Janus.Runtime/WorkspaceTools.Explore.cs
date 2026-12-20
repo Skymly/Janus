@@ -11,6 +11,21 @@ public sealed partial class WorkspaceTools
     private const int DefaultMaxMatches = 100;
     private const int MaxGrepFileBytes = 1024 * 1024;
     private const int MaxGrepOutputChars = 64 * 1024;
+    private const int MaxScannedEntries = 4096;
+    private const string ScanLimit = "(truncated: directory scan limit reached; narrow path)";
+
+    private string[] ScanDirectory(string dir, ref int remaining)
+    {
+        var entries = new List<string>();
+        foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            if (--remaining < 0) break;
+            entries.Add(entry);
+        }
+        entries.Sort(StringComparer.OrdinalIgnoreCase);
+        return entries.ToArray();
+    }
 
     private static readonly HashSet<string> DefaultIgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -29,7 +44,7 @@ public sealed partial class WorkspaceTools
         var full = WorkspacePath.Resolve(_request.Workspace, path);
         if (!File.Exists(full))
         {
-            _toolOutcome = ToolOutcome.Skipped;
+            _toolOutcome = ToolOutcome.Failed;
             return Directory.Exists(full) ? "(is a directory: " + path + ")" : "(missing file: " + path + ")";
         }
         var slice = WorkspaceText.Read(full, _limits.ReadFileChars, startLine, endLine, Math.Max(0, startChar), _cancellationToken);
@@ -55,7 +70,7 @@ public sealed partial class WorkspaceTools
 
         if (!Directory.Exists(target))
         {
-            _toolOutcome = ToolOutcome.Skipped;
+            _toolOutcome = ToolOutcome.Failed;
             return Task.FromResult(File.Exists(target) ? "(is a file: " + path + ")" : "(missing directory: " + path + ")");
         }
 
@@ -63,6 +78,7 @@ public sealed partial class WorkspaceTools
         var entryLimit = Math.Clamp(maxEntries, 1, 500);
         var entries = new List<string>();
         var truncated = false;
+        var remaining = MaxScannedEntries;
 
         void Walk(string dir, int depth)
         {
@@ -70,8 +86,7 @@ public sealed partial class WorkspaceTools
             IEnumerable<string> children;
             try
             {
-                children = Directory.EnumerateFileSystemEntries(dir)
-                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+                children = ScanDirectory(dir, ref remaining);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -101,7 +116,7 @@ public sealed partial class WorkspaceTools
                 var relative = Path.GetRelativePath(root, child).Replace('\\', '/');
                 entries.Add(isDir ? relative + "/" : relative);
 
-                if (isDir && depth < depthLimit)
+                if (isDir && depth < depthLimit && remaining > 0)
                 {
                     Walk(child, depth + 1);
                     if (truncated) return;
@@ -111,6 +126,7 @@ public sealed partial class WorkspaceTools
 
         Walk(target, 1);
 
+        if (remaining <= 0) entries.Add(ScanLimit);
         if (entries.Count == 0)
         {
             return Task.FromResult("(empty directory)");
@@ -136,7 +152,7 @@ public sealed partial class WorkspaceTools
         _cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(pattern))
         {
-            _toolOutcome = ToolOutcome.Skipped;
+            _toolOutcome = ToolOutcome.Failed;
             return Task.FromResult("Glob pattern cannot be empty.");
         }
 
@@ -147,7 +163,7 @@ public sealed partial class WorkspaceTools
 
         if (!Directory.Exists(searchRoot))
         {
-            _toolOutcome = ToolOutcome.Skipped;
+            _toolOutcome = ToolOutcome.Failed;
             return Task.FromResult("(missing directory: " + path + ")");
         }
 
@@ -156,7 +172,8 @@ public sealed partial class WorkspaceTools
         var results = new List<string>();
         var truncated = false;
 
-        foreach (var file in EnumerateSafeFiles(root, searchRoot))
+        bool limited = false;
+        foreach (var file in EnumerateSafeFiles(root, searchRoot, () => limited=true))
         {
             _cancellationToken.ThrowIfCancellationRequested();
             var relToSearch = Path.GetRelativePath(searchRoot, file).Replace('\\', '/');
@@ -175,6 +192,7 @@ public sealed partial class WorkspaceTools
             results.Add(relToRoot);
         }
 
+        if (limited) results.Add(ScanLimit);
         if (results.Count == 0)
         {
             return Task.FromResult("(no files matched: " + pattern + ")");
@@ -206,7 +224,7 @@ public sealed partial class WorkspaceTools
         _cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrEmpty(pattern))
         {
-            _toolOutcome = ToolOutcome.Skipped;
+            _toolOutcome = ToolOutcome.Failed;
             return Task.FromResult("Search pattern cannot be empty.");
         }
 
@@ -231,17 +249,18 @@ public sealed partial class WorkspaceTools
             : WorkspacePath.Resolve(_request.Workspace, path);
 
         IEnumerable<string> files;
+        bool limited = false;
         if (File.Exists(target))
         {
             files = [target];
         }
         else if (Directory.Exists(target))
         {
-            files = EnumerateSafeFiles(root, target);
+            files = EnumerateSafeFiles(root, target, () => limited=true);
         }
         else
         {
-            _toolOutcome = ToolOutcome.Skipped;
+            _toolOutcome = ToolOutcome.Failed;
             return Task.FromResult("(missing path: " + path + ")");
         }
 
@@ -315,7 +334,8 @@ public sealed partial class WorkspaceTools
             }
         }
 
-        if (matches == 0)
+        if (limited) sb.AppendLine(ScanLimit);
+        if (matches == 0 && !limited)
         {
             return Task.FromResult("(no matches found)");
         }
@@ -328,8 +348,9 @@ public sealed partial class WorkspaceTools
         return Task.FromResult(sb.ToString().TrimEnd());
     }
 
-    private IEnumerable<string> EnumerateSafeFiles(string workspaceRoot, string startDirectory)
+    private IEnumerable<string> EnumerateSafeFiles(string workspaceRoot, string startDirectory, Action onLimit)
     {
+        int remaining = MaxScannedEntries;
         var stack = new Stack<string>();
         stack.Push(startDirectory);
 
@@ -340,8 +361,7 @@ public sealed partial class WorkspaceTools
             string[] entries;
             try
             {
-                entries = Directory.GetFileSystemEntries(dir);
-                Array.Sort(entries, StringComparer.OrdinalIgnoreCase);
+                entries = ScanDirectory(dir, ref remaining);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -369,6 +389,11 @@ public sealed partial class WorkspaceTools
                 }
             }
 
+            if (remaining <= 0)
+            {
+                onLimit();
+                yield break;
+            }
             for (var i = subdirs.Count - 1; i >= 0; i--)
             {
                 stack.Push(subdirs[i]);

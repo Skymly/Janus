@@ -15,6 +15,41 @@ public sealed class HookProcessCollection { }
 [Collection("Hook processes")]
 public class HookTurnTests
 {
+    [Theory]
+    [InlineData("exit 7",null,"Failed")]
+    [InlineData("echo FAIL second",1,"Failed")]
+    [InlineData("echo PASS first",2,"Unverified")]
+    [InlineData("echo FAIL example",null,"Completed")]
+    public async Task PostHookGetsOutcomeBeforeByteClipping(string command,int? expected,string outcome)
+    {
+        using var files = new KnowledgeFixture();
+        HookTestFiles.Add(files,"report",HookStage.PostToolUse,"",tool:"RunCommand");
+        var args = new Dictionary<string,object?> { ["command"]=command };
+        if (expected.HasValue)
+        {
+            args["checkId"]="flow";
+            args["scope"]="test";
+            args["expectedChecks"]=expected.Value;
+            args["checkPaths"]=new[]{"fixture"};
+        }
+        File.WriteAllText(Path.Combine(files.Workspace,"fixture"),"input");
+        var model = new HookModel((round,_)=>round==0 ?
+            [new FunctionCallContent("r","RunCommand",args)] : [new TextContent("done")]);
+        await using var host = new JanusHost(files.Data,new CodingLiteTurnEngine(model,
+            tools:WorkspaceToolLimits.Default with {ResultBytes=1}));
+        var id=host.CreateThread("outcome",files.Workspace);
+        HookTestFiles.TrustAll(host,id);
+        Assert.True(host.SetThreadApprovalPolicy(id,"bypass",out var error),error);
+        Assert.True(host.TryStartTurn(id,"check",out error),error);
+        await HostTurns.WaitFor(()=>!host.IsTurnActive(id));
+        var turn=host.FindThread(id)!.Turns.Single();
+        Assert.True(turn.Status.IsCompleted);
+        Assert.Equal(outcome,HookTestFiles.ReadInput(files,"report").GetProperty("outcome").GetString());
+        var call=Assert.Single(turn.Items.OfType<Item.ToolCall>(),t=>t.name=="RunCommand");
+        Assert.Equal(outcome=="Unverified"?"Unknown":outcome,call.status.ToString());
+        Assert.Equal(command!="exit 7",Assert.Single(turn.Items.OfType<Item.CommandExecution>()).status.IsCompleted);
+    }
+
     [Fact]
     public async Task HookCanLoadAModuleFromTheInheritedPowerShellModulePath()
     {
@@ -132,6 +167,32 @@ public class HookTurnTests
         Assert.False(File.Exists(Path.Combine(files.Workspace, "note.txt")));
         Assert.False(File.Exists(Path.Combine(files.Workspace, "post.input.json")));
         Assert.DoesNotContain("PRIVATE-ERROR", File.ReadAllText(Path.Combine(files.Data, "rollout.jsonl")));
+    }
+
+    [Fact]
+    public async Task ExplicitHookBlockDoesNotEndorseAnUnexecutedCommand()
+    {
+        using var files = new KnowledgeFixture();
+        HookTestFiles.Add(files, "block", HookStage.PreToolUse, "exit 2", tool: "RunCommand");
+        var model = new HookModel((round, _) => round == 0
+            ? [new FunctionCallContent("r", "RunCommand", new Dictionary<string,object?> { ["command"] = "echo ok" })]
+            : [new TextContent("全部通过。运行：`demo`")]);
+        await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model));
+        var id = host.CreateThread("blocked", files.Workspace);
+        HookTestFiles.TrustAll(host, id);
+        Assert.True(host.SetThreadApprovalPolicy(id, "bypass", out var error), error);
+        Assert.True(host.TryStartTurn(id, "check", out error), error);
+        await HostTurns.WaitFor(() => !host.IsTurnActive(id));
+        var turn = host.FindThread(id)!.Turns.Single();
+        Assert.True(turn.Status.IsCompleted);
+        Assert.Empty(turn.Items.OfType<Item.CommandExecution>());
+        Assert.True(Assert.Single(turn.Items.OfType<Item.ToolCall>(), t => t.name == "RunCommand").status.IsDeclined);
+        Assert.Equal("Blocked", Outcome(Assert.Single(HookItems(turn))));
+        var reply = Assert.Single(turn.Items.OfType<Item.AgentMessage>()).text;
+        Assert.Contains("Hook 拦截 × 1", reply);
+        Assert.Contains("功能未核实", reply);
+        Assert.DoesNotContain("全部通过", reply);
+        Assert.Contains("`demo`", reply);
     }
 
     [Fact]

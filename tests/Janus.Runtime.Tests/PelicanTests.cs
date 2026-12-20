@@ -153,6 +153,52 @@ public sealed class PelicanTests : IDisposable
     }
 
     [Fact]
+    public void CheckInputsLimitRetestsAndUnrelatedEditsCannotClearFailures()
+    {
+        var ledger = new VerificationLedger();
+        var build = new CheckResult("build", "desktop", 0, ["app"], [], true, Inputs: ["src", "project.props"]);
+        var visual = new CheckResult("vision-board", "wide", 0, [], ["board"], true, Inputs: ["src/ui"]);
+        ledger.Record(build);
+        ledger.Record(visual);
+        ledger.Edited("README.md");
+        ledger.Record(visual with { Version = 1, Failed = [], Passed = ["board"] });
+        Assert.Contains("wide/board · 失败", ledger.Summary);
+        Assert.DoesNotContain("待复测", ledger.Summary);
+        ledger.Edited("src/ui-tests/demo.cs");
+        Assert.Contains("desktop/app · 旧版通过", ledger.Summary);
+        Assert.DoesNotContain("wide/board · 失败，修改后待复测", ledger.Summary);
+        ledger.Edited("src/ui/Board.fs");
+        ledger.Record(visual with { Version = 3, Failed = [], Passed = ["board"] });
+        Assert.DoesNotContain("wide/board", ledger.Summary);
+        Assert.True(ledger.NeedsReview);
+        ledger.Record(build with { Version = 3 });
+        Assert.False(ledger.Open);
+        Assert.True(ledger.Invalidate());
+        Assert.True(ledger.NeedsReview);
+    }
+
+    [Fact]
+    public void DocumentationChangeDoesNotClaimANewPassOrEraseKnownFailures()
+    {
+        var ledger = new VerificationLedger();
+        ledger.Record(new CheckResult("suite","app",0,["tests"],[],true));
+        ledger.Edited("README.md");
+        Assert.False(ledger.NeedsReview);
+        Assert.Contains("未复测", ledger.Summary);
+        Assert.DoesNotContain("当前版本通过 1", ledger.Summary);
+        ledger.Edited("unknown.config");
+        Assert.True(ledger.NeedsReview);
+        ledger.Edited("README.md");
+        Assert.True(ledger.NeedsReview);
+        Assert.Contains("修改后待复测",ledger.Summary);
+
+        var docs = new VerificationLedger();
+        docs.Record(new CheckResult("links","docs",0,["intro"],[],true, Inputs: ["docs"]));
+        docs.Edited("docs/intro.md");
+        Assert.True(docs.NeedsReview);
+    }
+
+    [Fact]
     public void ScopedManifestRequiresRealRetestAndCompleteOutput()
     {
         var ledger = new VerificationLedger();
@@ -191,6 +237,7 @@ public sealed class PelicanTests : IDisposable
         await tools.ReadBackgroundCommandAsync(id, 4000);
         Assert.Contains("failed", await tools.StopBackgroundCommandAsync(id));
         Assert.Contains("自然退出 7", _events.OfType<CommandExecutionEvent>().Last().Output);
+        Assert.Equal("本轮命令：退出码 7 × 1。", tools.Reports.ExecutionSummary);
     }
 
     [Fact]
@@ -342,6 +389,75 @@ public sealed class PelicanTests : IDisposable
         public void Dispose() { }
     }
 
+    [Fact]
+    public async Task VisualEvidenceAlwaysTracksTheActualImageAlongsideDeclaredCode()
+    {
+        var source = Path.Combine(_root, "view.svg");
+        const string svg = """<svg width="32" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="32" height="16"/></svg>""";
+        File.WriteAllText(source, svg);
+        File.WriteAllText(Path.Combine(_root, "example.cs"), "// code");
+        var request = new TurnRequest("t", "u", _root, "look", new CodingLiteMode())
+        {
+            Vision = new VisionRoute("fake/eyes", () => new Vision(false))
+        };
+        using var tools = new WorkspaceTools(request, _gate, e =>
+        {
+            _events.Add(e);
+            if (e is ApprovalRequestedEvent ask) Assert.True(_gate.TryResolve(ask.ApprovalId, true));
+            return Task.CompletedTask;
+        }, default);
+        Assert.Contains("PASS", await tools.ViewImageAsync("view.svg", "frame", "main", "bounds", ["example.cs"]));
+        Assert.Contains("当前版本通过 1 项", tools.Checks.FinalSummary);
+        File.WriteAllText(source, svg.Replace("32", "16"));
+        await tools.RecheckAsync();
+        Assert.Contains("当前版本通过 0 项", tools.Checks.FinalSummary);
+        Assert.Contains("待复测", tools.Checks.FinalSummary);
+        Assert.Single(_events.OfType<ToolCallEvent>(), t => t.Name == "InputDrift");
+    }
+
+    [Theory]
+    [InlineData("default")]
+    [InlineData("directory")]
+    [InlineData("overflow")]
+    public async Task VisualDependencyLimitIncludesTheInspectedFileBeforeConsent(string mode)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "assets"));
+        var file = Path.Combine(folder.FullName, "view.svg");
+        File.WriteAllText(file, """<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>""");
+        var paths = mode == "default" ? null : Enumerable.Range(0,16).Select(i => "file" + i).ToArray();
+        if (mode == "directory") paths![0] = "assets";
+        var client = new Vision(false);
+        var request = new TurnRequest("t", "u", _root, "look", new CodingLiteMode())
+        {
+            Vision = new VisionRoute("fake/eyes", () => client)
+        };
+        using var tools = new WorkspaceTools(request, _gate, e =>
+        {
+            _events.Add(e);
+            if (e is ApprovalRequestedEvent ask) Assert.True(_gate.TryResolve(ask.ApprovalId, true));
+            return Task.CompletedTask;
+        }, default);
+        var result = await tools.ViewImageAsync("assets/view.svg", "frame", "main", "bounds", paths);
+        if (mode == "overflow")
+        {
+            Assert.Contains("checkPaths", result);
+            Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
+            Assert.Equal(0, client.Calls);
+            Assert.False(tools.Checks.HasCases);
+            Assert.Single(_events.OfType<ToolCallEvent>(), t => t.Name == "InspectionSkipped");
+            return;
+        }
+        Assert.Single(_events.OfType<ApprovalRequestedEvent>());
+        Assert.Equal(1, client.Calls);
+        var check = Assert.Single(_events.OfType<ToolCallEvent>(), t => t.Name == "Verification");
+        Assert.Equal(paths, CheckResult.Read(check.Arguments)!.Inputs);
+        Assert.Contains("当前版本通过 1 项", tools.Checks.FinalSummary);
+        File.Delete(file);
+        await tools.RecheckAsync();
+        Assert.True(tools.Checks.NeedsReview);
+        Assert.Contains("待复测", tools.Checks.FinalSummary);
+    }
+
     [Theory]
     [InlineData("off",0)]
     [InlineData("deny",0)]
@@ -370,10 +486,21 @@ public sealed class PelicanTests : IDisposable
             }
             return Task.CompletedTask;
         },default);
+        if (mode == "allow")
+        {
+            var rejected = await tools.ViewImageAsync("private.svg",new string('x',273),"window 955x737","check bounds");
+            Assert.Contains("visualCheck",rejected);
+            Assert.Contains("scope",rejected);
+            Assert.Empty(_events.OfType<ApprovalRequestedEvent>());
+            Assert.False(tools.Checks.Open);
+            Assert.NotNull(tools.LocalPreviewNotice);
+        }
         var result = await tools.ViewImageAsync("private.svg","frame","portrait-close-dark","check bounds");
         if (mode == "allow")
         {
             Assert.Contains("FAIL",result);
+            Assert.Null(tools.LocalPreviewNotice);
+            Assert.True(tools.Checks.NeedsReview);
             Assert.Contains("PASS", await tools.ViewImageAsync("private.svg","frame","desktop-free-light","check bounds"));
             Assert.Contains("portrait-close-dark",tools.Checks.Summary);
             Assert.DoesNotContain("desktop-free-light",tools.Checks.Summary);
@@ -382,6 +509,14 @@ public sealed class PelicanTests : IDisposable
         {
             Assert.Contains("metadata only",result);
             Assert.True(tools.Checks.Open);
+            Assert.False(tools.Checks.NeedsReview);
+            Assert.DoesNotContain(_events.OfType<ToolCallEvent>(), e => e.Name == "Verification");
+            var skipped = Assert.Single(_events.OfType<ToolCallEvent>(), e => e.Name == "InspectionSkipped");
+            Assert.Equal(mode switch
+            {
+                "off" => "NoRoute", "deny" => "Declined", "limit" => "OverBudget",
+                "timeout" => "TIMEOUT", _ => "UNAVAILABLE"
+            }, skipped.Arguments);
             Assert.Contains("portrait-close-dark",tools.Checks.Summary);
         }
         Assert.Equal(calls,client.Calls);
