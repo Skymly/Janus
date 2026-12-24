@@ -336,7 +336,7 @@ let resolveRowMetadata
             )
     ProviderModel(modelId, name, caps)
 
-let private editCapabilities (original: ModelCapabilityOverrides | null) context (levels: string array) (defaultLevel: string | null) =
+let private editCapabilities (original: ModelCapabilityOverrides | null) context (levels: string array) (defaultLevel: string | null) imageInput =
     let old =
         match original with
         | NonNull caps -> caps
@@ -345,14 +345,15 @@ let private editCapabilities (original: ModelCapabilityOverrides | null) context
     let oldLevels = configuredThinking original
     let thinkingChanged = levels <> oldLevels
     let contextTokens = positiveInt context
-    if not contextChanged && not thinkingChanged && defaultLevel = old.DefaultThinkingLevel then
+    let imageChanged = imageInput <> old.ImageInput.GetValueOrDefault()
+    if not contextChanged && not thinkingChanged && not imageChanged && defaultLevel = old.DefaultThinkingLevel then
         original
     else
         ModelCapabilityOverrides(
             ThinkingLevels = (if not thinkingChanged then old.ThinkingLevels elif levels.Length = 0 then null else levels),
             DefaultThinkingLevel = defaultLevel,
             ThinkingWire = old.ThinkingWire,
-            ImageInput = old.ImageInput,
+            ImageInput = (if imageChanged then Nullable imageInput else old.ImageInput),
             RequiresReasoningReplay = old.RequiresReasoningReplay,
             DefaultContextWindowTokens = (if contextChanged then Option.toNullable contextTokens else old.DefaultContextWindowTokens),
             MaxOutputTokens = old.MaxOutputTokens,
@@ -429,6 +430,7 @@ type private ModelRow =
       Id: TextBox
       Context: TextBox
       ThinkingButton: Button
+      ImageInput: CheckBox
       UpButton: Button
       DownButton: Button
       Original: ProviderModel option
@@ -438,7 +440,7 @@ type private ModelRow =
       mutable Capabilities: ModelCapabilityOverrides | null }
 
 let private modelGrid () =
-    Grid(ColumnDefinitions = ColumnDefinitions("1.35*,1.75*,92,165,Auto"), ColumnSpacing = 7.)
+    Grid(ColumnDefinitions = ColumnDefinitions("1.35*,1.75*,92,150,56,100"), ColumnSpacing = 7.)
 
 let private addColumn (grid: Grid) index (control: Control) =
     Grid.SetColumn(control, index)
@@ -448,7 +450,8 @@ let private modelValue (row: ModelRow) =
     let id = clean row.Id.Text
     let name = optional (clean row.Name.Text)
     let defaultLevel = row.RequestedThinking |> Option.toObj
-    ProviderModel(id, name, editCapabilities row.Capabilities (clean row.Context.Text) row.ThinkingLevels defaultLevel)
+    let imageInput = row.ImageInput.IsChecked = Nullable true
+    ProviderModel(id, name, editCapabilities row.Capabilities (clean row.Context.Text) row.ThinkingLevels defaultLevel imageInput)
 
 let private fileError action (ex: exn) =
     match ex with
@@ -982,6 +985,19 @@ let buildFormView
         let thinkingBtn = Button(HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, MinHeight = 32., Padding = Thickness(10., 5.))
         thinkingBtn.Classes.Add "btn-subtle"
         AutomationProperties.SetName(thinkingBtn, "思考等级")
+        let imageInput = CheckBox(HorizontalAlignment = HorizontalAlignment.Center)
+        imageInput.IsChecked <-
+            match capabilities with
+            | NonNull caps -> Nullable (caps.ImageInput.GetValueOrDefault())
+            | Null -> Nullable false
+        ToolTip.SetTip(imageInput, "仅为支持图片的模型启用。发送图片前仍需单独确认。")
+        let nameImageInput () = AutomationProperties.SetName(imageInput, "图像输入：" + clean idInput.Text)
+        nameImageInput ()
+        // Reset synchronously: TextChanged can arrive after the user saves the form.
+        idInput.PropertyChanged.Add(fun e ->
+            if e.Property = TextBox.TextProperty then
+                imageInput.IsChecked <- Nullable false
+                nameImageInput ())
         let upBtn = Button(Content = Icons.native Icons.up, Padding = Thickness(6., 5.), MinWidth = 28.)
         AutomationProperties.SetName(upBtn, "上移")
         let downBtn = Button(Content = Icons.native Icons.down, Padding = Thickness(6., 5.), MinWidth = 28.)
@@ -999,6 +1015,7 @@ let buildFormView
               Id = idInput
               Context = ctxInput
               ThinkingButton = thinkingBtn
+              ImageInput = imageInput
               UpButton = upBtn
               DownButton = downBtn
               Original = model
@@ -1049,7 +1066,7 @@ let buildFormView
         rowActions.Children.Add upBtn
         rowActions.Children.Add downBtn
         rowActions.Children.Add removeBtn
-        [ nameInput :> Control; idInput; ctxInput; thinkingBtn; rowActions ] |> List.iteri (addColumn grid)
+        [ nameInput :> Control; idInput; ctxInput; thinkingBtn; imageInput; rowActions ] |> List.iteri (addColumn grid)
         rows.Add row
         modelRowsPanel.Children.Add grid
         updateRowButtons ()
@@ -1292,6 +1309,9 @@ let buildFormView
                 occupied.UnionWith(ProviderPilots.All |> Seq.map (fun pilot -> pilot.Id))
                 idBox.Text <- ProviderPresets.suggestProviderId nameBox.Text occupied)
 
+    urlBox.PropertyChanged.Add(fun e ->
+        if e.Property = TextBox.TextProperty then
+            for row in rows do row.ImageInput.IsChecked <- Nullable false)
     urlBox.TextChanged.Add(fun _ ->
         if not templatesUpdating && not isBuiltIn && not (sameEndpoint lastUrl urlBox.Text) then
             apiKeyBox.Text <- ""
@@ -1674,7 +1694,7 @@ let buildFormView
     modelHeaderBar.Children.Add modelActions
 
     let modelHeaders = modelGrid ()
-    [ "菜单显示名"; "实际请求模型"; "上下文窗口"; "思考等级"; "操作" ]
+    [ "菜单显示名"; "实际请求模型"; "上下文窗口"; "思考等级"; "图像输入"; "操作" ]
     |> List.iteri (fun idx lbl -> addColumn modelHeaders idx (hint lbl))
 
     let advancedLayout = StackPanel(Spacing = 10., Margin = Thickness(0., 8., 0., 0.))
@@ -1698,7 +1718,7 @@ let buildFormView
       apiKeyActions
       field (if isBuiltIn then "API 请求地址（内置固定）" else "API 请求地址 *") endpointRow
       modelHeaderBar
-      hint "点击「获取模型列表」拉取并多选可用模型；可调整每行的显示名、上下文窗口与思考等级。"
+      hint "点击「获取模型列表」选择模型。仅为支持图片的模型勾选「图像输入」，保存后可在「模型」中选择独立视觉检查。"
       modelHeaders
       modelRowsPanel
       field "默认使用模型" defaultModelCombo

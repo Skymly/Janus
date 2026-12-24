@@ -24,7 +24,7 @@ public sealed partial class WorkspaceTools
         : "未配置 modelRoutes.vision，独立检查未执行。";
 
     internal string ViewImageHelp =>
-        (ImageInput ? "Path: main model pixels." : "Path: metadata only.") +
+        (ImageInput ? "Path: main model pixels." : "Path: local blank/edge inspection; no semantic verdict.") +
         " Per-image consent. Independent check " + (_request.Vision == null ? "disabled; omit" : "available; supply") +
         " visualCheck=layout, scope=window-dark (stable IDs: " + CheckResult.IdFormat +
         "), purpose=Check clipping (single line, 1-240 chars)." + (_request.Vision == null ? "" : CheckResult.InputsHelp);
@@ -147,6 +147,11 @@ public sealed partial class WorkspaceTools
         }
         async Task<string> LocalOnly(string reason, string message)
         {
+            if (reason is "NoImageInput" or "NoRoute" or "Unavailable")
+            {
+                message += ArtifactPreview.InspectEdges(image);
+                local = summary + " · local geometry only; appearance unverified.";
+            }
             if (separate) Checks.DeferVision(visualId, scope!, message);
             else _localPreviews[key] = message;
             return await Skipped(reason, message) + " Do not retry without changed prerequisites.";

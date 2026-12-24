@@ -9,6 +9,7 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
     long? FirstUpdateMs = null, int? Updates = null) : RuntimeEvent(ThreadId, TurnId)
 {
     public string ItemId => $"{TurnId}:stream:{Step}:{Attempt}";
+    public int? Frames { get; init; }
     private static string Duration(long ms) => ms < 1000 ? $"{ms} ms" : $"{ms / 1000.0:0.0} s";
     public string Summary => $"步骤 {Step} · 尝试 {Attempt} · " + (Name switch
     {
@@ -23,6 +24,7 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
         _ => "等待模型响应"
     }) + (ElapsedMs is > 0 ? " · " + Duration(ElapsedMs.Value) : "") +
         (Output.HasValue ? $" · 输出 {Output} tok" : Updates is > 0 ? $" · {Updates} 次更新" : "") +
+        (Frames is > 0 ? $" · {Frames} 帧" : "") +
         (FirstUpdateMs.HasValue && Name != "Streaming" ? " · 首次更新 " + Duration(FirstUpdateMs.Value) : "");
 }
 
@@ -33,7 +35,13 @@ internal sealed class AttemptCounter : IDisposable
     private int _count;
     internal AttemptCounter() => Active.Value = this;
     internal int? Count => _count == 0 ? null : _count;
-    public void Dispose() => Active.Value = _prior;
+    internal Action? OnFrame { get; set; }
+    internal static void FrameReceived() => Active.Value?.OnFrame?.Invoke();
+    public void Dispose()
+    {
+        OnFrame = null;
+        Active.Value = _prior;
+    }
 
     internal sealed class TransportPolicy : PipelinePolicy
     {

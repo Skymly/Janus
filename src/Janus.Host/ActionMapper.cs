@@ -64,7 +64,7 @@ internal static class ActionMapper
             {
                 attempt.Step, attempt.Attempt, attempt.LastActivityUtcMs, attempt.HttpAttempts,
                 attempt.Category, attempt.DelayMs, attempt.Input, attempt.Output, attempt.Cached,
-                attempt.ElapsedMs, attempt.FirstUpdateMs, attempt.Updates
+                attempt.ElapsedMs, attempt.FirstUpdateMs, attempt.Updates, attempt.Frames
             }), attempt.Name switch
             {
                 "Waiting" or "Streaming" or "Retry" => AhpCommandStatus.Running,

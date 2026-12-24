@@ -9,6 +9,8 @@ internal sealed class ProgressMessages
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly Regex Intent = new(
         @"复测|复核|复跑|重跑|验证|自测|检查|收尾|汇总|交付|\b(?:recheck|verify|rerun|wrap up|finalize)\b", Options);
+    private static readonly Regex BoardAcknowledgement = new(
+        @"^\s*任务板(?:状态)?(?:已确认(?:在案)?|已同步|已核对|正常)(?:[（(：:，,\s]*(?:t\d+(?:\s*[-–至]\s*t\d+)?|其余[一二三四五六七八九十\d]+项)\s*(?:进行中|已完成|待处理)[）)]?)*[。；;：:，,\s]*", Options);
     private static readonly Regex Filler = new(
         @"现在|正在|接下来|随后|再次|重新|继续|最后的?|一次|一遍|一轮|然后|之后|准备|做完|进行|即可|就可|再|将|做|仅[用以]|[一二两三四五六七八九十]+项|[。：！\s.!:]+|\b(?:now|again|then|i'll|i will)\b", Options);
     private static readonly Regex Separator = new(@"[，、；,;]|并且?|以及|\band\b", Options);
@@ -24,6 +26,8 @@ internal sealed class ProgressMessages
     internal string? Filter(string text, int revision)
     {
         if (revision != _revision) { Reset(); _revision = revision; }
+        text = BoardAcknowledgement.Replace(text, "", 1);
+        if (text.Length == 0) return null;
         if (text.Length > 100 || !Intent.IsMatch(text)) return text;
         var finding = Finding.IsMatch(text);
         // A repeated plan may introduce a new, independent action. Keep that

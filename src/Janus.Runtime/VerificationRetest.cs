@@ -108,6 +108,29 @@ internal sealed partial class VerificationLedger
         return "";
     }
 
+    // A pointer-only correction is narrower than a fresh run with baseline.
+    internal string? CorrectionBasis(CheckResult run)
+    {
+        if (run is not { Complete:true, Basis:null, Stamp:not null, PointerProbe:not null, Probe:not null, Failed.Length:0 }
+            || run.Excluded is { Length: > 0 } || run.Version != Version ||
+            run.Id.StartsWith("vision-",StringComparison.Ordinal)) return null;
+        CheckResult? original = null;
+        foreach (var name in run.Passed)
+        {
+            if (!_cases.TryGetValue((run.Id,run.Scope,name),out var old) || old.Drift != null) return null;
+            if (old.State == "通过" && old.Result == run) continue;
+            var prior = old.Result;
+            if (old.State != "失败" || old.Blocked == null || prior is not { Complete:true, Stamp:not null, Probe:not null }
+                || prior.Stamp.Workspace != run.Stamp.Workspace || prior.Stamp.Scope != run.Stamp.Scope ||
+                prior.PointerProbe != run.PointerProbe || prior.Probe == run.Probe ||
+                prior.Basis != null || prior.Excluded is { Length: > 0 } ||
+                original != null && original != prior) return null;
+            original = prior;
+        }
+        return original != null && original.Passed.Concat(original.Failed).ToHashSet().SetEquals(run.Passed)
+            ? $"v{original.Version}" : null;
+    }
+
     // One reminder per unresolved case and input revision. A changed count,
     // plan note, different ordering or success elsewhere does not reset this.
     private readonly HashSet<(string Id,string Scope,string Case,string? Content,int Edit)> _reminded = [];

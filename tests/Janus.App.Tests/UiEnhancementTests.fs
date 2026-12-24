@@ -44,6 +44,73 @@ let modelsSettingsListsEachHostModel () =
     }
 
 [<Fact>]
+let visionMenuOnlyOffersModelsWithImageInput () =
+    task {
+        let catalog = ProviderCatalog.Parse """{"providers":{"local":{"baseUrl":"http://localhost:1234/v1","models":{"text":{},"eyes":{"imageInput":true}}}}}"""
+        let providers = Func<ProviderResolution>(fun () -> ProviderResolution((fun _ -> null), catalog))
+        use harness = new Harness("janus-vision-picker-", ScriptedTurnEngine(), providers)
+        let initial, _ = init harness.Host harness.Workspace
+        let opened, _ = update (OpenSettings SettingsContract.Models) initial
+        Dispatcher.UIThread.Invoke(fun () ->
+            let root = VirtualDom.create (view opened ignore)
+            let choices label =
+                let button =
+                    root.GetLogicalDescendants()
+                    |> Seq.pick (function :? Button as b when AutomationProperties.GetName(b) = label -> Some b | _ -> None)
+                let menu = Assert.IsType<MenuFlyout>(button.Flyout)
+                menu.Items |> Seq.cast<MenuItem> |> Seq.map (fun i -> string i.Header) |> Seq.toList
+            Assert.Contains("local/text", choices "上下文压缩：跟随主模型")
+            Assert.Equal<string list>(["关闭"; "local/eyes"], choices "独立视觉检查：关闭"))
+    }
+
+[<Fact>]
+let providerImageInputOptInIsSavedAndDoesNotFollowAnotherDestination () =
+    let path = Path.GetTempFileName()
+    try
+        File.WriteAllText(path, """{"providers":{"local":{"baseUrl":"http://localhost:1234/v1","models":{"eyes":{"maxOutputTokens":512}}}}}""")
+        Dispatcher.UIThread.Invoke(fun () ->
+            let edit action =
+                let owner = Window()
+                let mutable cleanup = ignore
+                try
+                    let resolution = ProviderResolution((fun _ -> null), ProviderCatalog.Load(path), CatalogPath = path)
+                    let target = ProviderEditor.CustomProvider("local", None, None, Some resolution.Catalog.Providers["local"])
+                    let mutable saved = false
+                    let callbacks : ProviderEditor.FormCallbacks =
+                        { OnBack = ignore; OnSaved = (fun _ -> saved <- true); OnSelectTarget = ignore; OnSwitchPreset = ignore }
+                    let form = ProviderEditor.buildFormView owner path resolution target false callbacks (fun dispose -> cleanup <- dispose)
+                    let controls = form.GetLogicalDescendants() |> Seq.toList
+                    let checkbox =
+                        controls |> List.choose (function :? CheckBox as c when AutomationProperties.GetName c = "图像输入：eyes" -> Some c | _ -> None)
+                        |> Assert.Single
+                    let field label =
+                        controls |> List.pick (function :? TextBox as t when AutomationProperties.GetName t = label -> Some t | _ -> None)
+                    action checkbox field
+                    let save = controls |> List.pick (function :? Button as b when string b.Content = "保存" -> Some b | _ -> None)
+                    save.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                    Assert.True(saved)
+                finally
+                    cleanup ()
+                    owner.Close()
+            edit (fun checkbox _ ->
+                Assert.NotEqual(Nullable true, checkbox.IsChecked)
+                checkbox.IsChecked <- Nullable true)
+            let model = ProviderCatalog.Load(path).Providers["local"].Models["eyes"]
+            let caps = Assert.IsType<ModelCapabilityOverrides>(model.Capabilities)
+            Assert.Equal(Nullable true, caps.ImageInput)
+            Assert.Equal(Nullable 512, caps.MaxOutputTokens)
+            edit (fun checkbox field ->
+                Assert.Equal(Nullable true, checkbox.IsChecked)
+                (field "实际请求模型").Text <- "different"
+                Assert.NotEqual(Nullable true, checkbox.IsChecked)
+                checkbox.IsChecked <- Nullable true
+                (field "API 请求地址").Text <- "http://localhost:5678/v1"
+                Assert.NotEqual(Nullable true, checkbox.IsChecked))
+            let updated = ProviderCatalog.Load(path).Providers["local"].Models["different"]
+            Assert.NotEqual(Nullable true, Assert.IsType<ModelCapabilityOverrides>(updated.Capabilities).ImageInput))
+    finally File.Delete path
+
+[<Fact>]
 let modelSettingsMenuSavesAndClearsAnAuxiliaryModel () =
     task {
         let path = Path.GetTempFileName()

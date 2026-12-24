@@ -347,12 +347,13 @@ public sealed partial class WorkspaceTools : IDisposable
 
         private async Task PumpAsync(StreamReader reader)
         {
+            var pipe = new CommandOutput(reader);
             var chunk = new char[1024];
             try
             {
                 while (true)
                 {
-                    var read = await reader.ReadAsync(chunk, 0, chunk.Length).ConfigureAwait(false);
+                    var read = await pipe.ReadAsync(chunk).ConfigureAwait(false);
                     if (read == 0) break;
                     lock (_lock)
                     {

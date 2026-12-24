@@ -285,11 +285,11 @@ public sealed partial class WorkspaceTools
             var cleanOwner = CleanOptional(owner);
             var cleanNote = CleanOptional(note);
             created = new PlanStepState(resolvedId, label.Trim(), PlanStepStatus.Pending, cleanDeps, cleanOwner, cleanNote);
-            _lastUpdatedTask = resolvedId;
-
             var existingIndex = _taskBoard.FindIndex(t => string.Equals(t.Id, resolvedId, StringComparison.OrdinalIgnoreCase));
             if (existingIndex >= 0)
             {
+                if (SameTask(_taskBoard[existingIndex], created))
+                    return UnchangedTask(_taskBoard[existingIndex]);
                 RememberOpenScope();
                 _taskBoard[existingIndex] = created;
             }
@@ -298,6 +298,7 @@ public sealed partial class WorkspaceTools
                 _taskBoard.Add(created);
             }
 
+            _lastUpdatedTask = resolvedId;
             boardTitle = _taskBoardTitle;
             _usedStructuredTaskTools = true;
             snapshot = _taskBoard.ToArray();
@@ -362,6 +363,7 @@ public sealed partial class WorkspaceTools
                 BlockedBy = blockedBy is null ? existing.BlockedBy : NormalizeDependencies(blockedBy),
                 Owner = owner is null ? existing.Owner : CleanOptional(owner)
             };
+            if (SameTask(existing, updated)) return UnchangedTask(existing);
             if (existing.Label != updated.Label) RememberOpenScope();
             _taskBoard[index] = updated;
             _lastUpdatedTask = updated.Id;
@@ -378,6 +380,20 @@ public sealed partial class WorkspaceTools
             status = FormatTaskStatus(updated.Status),
             note = _toolInvocation.Value == null ? updated.Note : null,
             readyTaskIds = TaskBoardGraph.GetReadyTaskIds(snapshot)
+        });
+    }
+
+    private static bool SameTask(PlanStepState existing, PlanStepState updated) =>
+        existing == updated || existing == updated with { BlockedBy = existing.BlockedBy } &&
+        (existing.BlockedBy ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(updated.BlockedBy ?? []);
+
+    private string UnchangedTask(PlanStepState step)
+    {
+        _usedStructuredTaskTools = true;
+        return JsonSerializer.Serialize(new
+        {
+            id = step.Id, label = step.Label, status = FormatTaskStatus(step.Status), unchanged = true,
+            total = _taskBoard.Count, readyTaskIds = TaskBoardGraph.GetReadyTaskIds(_taskBoard)
         });
     }
 

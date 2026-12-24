@@ -191,6 +191,59 @@ public sealed class VerificationRetestTests : IDisposable
     }
 
     [Theory]
+    [InlineData("coordinates")]
+    [InlineData("assertion")]
+    [InlineData("environment")]
+    [InlineData("drift")]
+    [InlineData("unknown-run")]
+    [InlineData("wrong-baseline")]
+    public async Task OnlyStablePointerCorrectionsCanReuseTheNamedDesktopRun(string scenario)
+    {
+        var project = Path.Combine(_root.FullName,"App.csproj");
+        File.WriteAllText(project,"<Project />");
+        var events = new List<RuntimeEvent>();
+        var launches = 0;
+        using var tools = new WorkspaceTools(new("t","u",_root.FullName,"check",new CodingLiteMode(),
+            ApprovalPolicy:ApprovalPolicyKind.Bypass), new ApprovalGate(),e=> { events.Add(e); return Task.CompletedTask; },default)
+        {
+            // Substitute only the build and window process. The desktop journey exercises real input.
+            StartProcess = start =>
+            {
+                var command = ++launches == 1 ? "echo FAIL callback" : "echo PASS callback";
+                if (OperatingSystem.IsWindows()) start.Arguments = "/d /c " + command;
+                else start.ArgumentList[1] = command;
+                return System.Diagnostics.Process.Start(start);
+            }
+        };
+        Task<string> Run(int y, string assertion, string version) =>
+            tools.RunAvaloniaCheckAsync("App.csproj","net11.0",version,
+                $"ClickControl(w.Board, 30, {y});\nCheck(\"callback\",{assertion});",
+                "app","desktop",1,["App.csproj"]);
+        await Run(100,"w.Count == 1","12.1.6");
+        var report = await Run(38, scenario == "assertion" ? "true" : "w.Count == 1",
+            scenario == "environment" ? "12.1.5" : "12.1.6");
+        var hint = JsonSerializer.Deserialize<JsonElement>(report).GetProperty("verification").GetString()!;
+        Assert.Contains("未消除旧失败", hint);
+        Assert.True(tools.Checks.NeedsReview);
+        if (scenario is "assertion" or "environment")
+        {
+            Assert.DoesNotContain("ConfirmCheckBaseline", hint);
+            return;
+        }
+        var runId = System.Text.RegularExpressions.Regex.Match(hint, @"op:[0-9a-f]{32}").Value;
+        Assert.NotEmpty(runId);
+        if (scenario == "drift") File.AppendAllText(project, " ");
+        await tools.ConfirmCheckBaselineAsync(scenario == "unknown-run" ? "op:other" : runId,
+            scenario == "wrong-baseline" ? "v5" : "v0");
+        Assert.Equal(2, launches);
+        Assert.Equal(scenario != "coordinates", tools.Checks.NeedsReview);
+        var replay = new VerificationLedger();
+        foreach (var check in events.OfType<ToolCallEvent>().Where(t => t.Name == "Verification"))
+            replay.Record(CheckResult.Read(check.Arguments)!, replay:true);
+        Assert.Equal(tools.Checks.FinalSummary,replay.FinalSummary);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task DesktopChecksRespectBothWriteAndCommandApproval(bool allowWrite)
@@ -256,6 +309,16 @@ public sealed class VerificationRetestTests : IDisposable
         const string fenced = "启动：\n```sh\ndotnet run --project App -- --mode pass\n```";
         var body = VerificationReply.Delivery(fenced + "\n全部测试通过。");
         Assert.Equal(fenced,body);
+    }
+
+    [Fact]
+    public void BoardAcknowledgementsDoNotHideNewDiagnosticsOrRepeatThePlan()
+    {
+        var progress = new ProgressMessages();
+        Assert.Null(progress.Filter("任务板已确认：t5 进行中，t1–t4 已完成。", 1));
+        Assert.Equal("正在复测窗口交互。", progress.Filter("任务板状态已同步。正在复测窗口交互。", 1));
+        Assert.Null(progress.Filter("任务板已确认在案；现在复测窗口交互。", 1));
+        Assert.Contains("FS0556", progress.Filter("任务板已确认：t5 进行中，构建失败 FS0556。", 1));
     }
 
     [Fact]

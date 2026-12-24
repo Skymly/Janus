@@ -26,26 +26,35 @@ let attempts (turn: Turn) =
 let private duration (ms: int64) =
     if ms < 1000L then sprintf "%d ms" ms else sprintf "%.1f s" (float ms / 1000.)
 
-let private stepInfo json =
+let private stepInfo sinceUpdate json =
     [ match metric "Step" json with Some step -> yield sprintf "第 %d 步" step | None -> ()
-      match metric "ElapsedMs" json with Some ms when ms > 0L -> yield duration ms | _ -> ()
-      match metric "Output" json, metric "Updates" json with
-      | Some tokens, _ -> yield sprintf "输出 %d tok" tokens
-      | _, Some n when n > 0L -> yield sprintf "%d 次更新" n
+      match metric "ElapsedMs" json with
+      | Some ms when ms > 0L -> yield duration (ms + sinceUpdate)
+      | _ -> ()
+      match metric "Output" json, metric "Frames" json, metric "Updates" json with
+      | Some tokens, _, _ -> yield sprintf "输出 %d tok" tokens
+      | _, Some n, _ when n > 0L -> yield sprintf "%d 帧" n
+      | _, _, Some n when n > 0L -> yield sprintf "%d 次更新" n
       | _ -> () ]
     |> String.concat " · "
 
 let private running now streaming json =
-    let label = if streaming then "正在接收模型输出" else "等待模型响应"
     // The existing UI clock may advance during a silent connection. Do not
     // change the observed timestamp or record synthetic activity in the Turn.
-    let quiet =
+    let elapsed =
         match metric "LastActivityUtcMs" json with
-        | Some last when last > 0L && now > last && now - last >= 5000L ->
-            let seconds = (now - last) / 1000L
+        | Some last when last > 0L && now > last -> now - last
+        | _ -> 0L
+    let label =
+        if not streaming then "等待模型响应"
+        elif elapsed >= 5000L then "等待模型继续输出"
+        else "正在接收模型输出"
+    let quiet =
+        if elapsed >= 5000L then
+            let seconds = elapsed / 1000L
             if streaming then sprintf "距上次更新 %d 秒" seconds else sprintf "已等待 %d 秒" seconds
-        | _ -> ""
-    [label;stepInfo json;quiet] |> List.filter (String.IsNullOrEmpty >> not) |> String.concat " · "
+        else ""
+    [label;stepInfo elapsed json;quiet] |> List.filter (String.IsNullOrEmpty >> not) |> String.concat " · "
 
 let attemptDetail (turn: Turn) =
     let all = attempts turn
@@ -64,10 +73,10 @@ let attemptDetail (turn: Turn) =
         let times = all |> List.choose (fun (_,json) -> metric "ElapsedMs" json |> Option.map (fun ms -> ms,json))
         [ yield sprintf "已完成 %d 步 · 流式尝试 %d 次 · HTTP 发送 %s · 有用量 %d 步%s" complete.Length all.Length count known.Length activity
           if (metric "ElapsedMs" latest).IsSome then
-              yield "最近请求：" + stepInfo latest
+              yield "最近请求：" + stepInfo 0L latest
           if times.Length > 1 then
               let _,slowest = List.maxBy fst times
-              yield "耗时最长的已记录请求：" + stepInfo slowest ]
+              yield "耗时最长的已记录请求：" + stepInfo 0L slowest ]
         |> String.concat Environment.NewLine
 
 let usageCoverage (turn: Turn) =

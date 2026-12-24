@@ -1,15 +1,24 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Janus.Runtime;
 
 public sealed partial class WorkspaceTools
 {
+    // Ignore only literal coordinates in standalone helper calls, not the target,
+    // surrounding test code, assertions, project or package versions.
+    private static readonly Regex PointerCoordinates = new(
+        @"^([ \t]*Click(?:Control)?\([ \t]*[\w.]+[ \t]*,)[ \t]*-?\d+(?:\.\d+)?[ \t]*,[ \t]*-?\d+(?:\.\d+)?[ \t]*(\);[ \t]*\r?)$",
+        RegexOptions.Multiline | RegexOptions.NonBacktracking);
+
     internal const string AvaloniaHelp =
         "Run a disposable C# interaction test against a workspace .csproj/.fsproj with .NET SDK 8+ and cached Avalonia.Skia + Headless. " +
         "Match framework (net8.0 etc.) and avaloniaVersion; optional headlessVersion. Body example: " +
-        "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); Click(w,50,30); Check(\"first\",WaitUntil(()=>w.Title==\"Ready\")); w.Close(); " +
-        "Fully qualify app types. WaitUntil(Func<bool>, timeoutMs=5000) pumps UI callbacks. Check(name,bool) emits one manifest case. " +
+        "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); ClickControl(w.Board,50,30); Check(\"first\",WaitUntil(()=>w.Title==\"Ready\")); w.Close(); " +
+        "Use ClickControl(control[,localX,localY]) after layout (default center); don't cache window offsets. Click(window,x,y) takes window coordinates. " +
+        "CaptureControl(control).Save(path) crops the rendered window, unlike Render(control). Fully qualify app types. " +
+        "WaitUntil(Func<bool>, timeoutMs=5000) pumps UI callbacks. Check(name,bool) emits one manifest case. " +
         "Include source/test files in checkPaths. Same checks as RunCommand. Interaction alone cannot verify appearance.";
 
     internal async Task<string> RunAvaloniaCheckAsync(string project, string framework, string avaloniaVersion,
@@ -52,6 +61,9 @@ public sealed partial class WorkspaceTools
         // Separate from the user's project, the Janus process and other Turn scripts.
         using var temp = new TurnDirectory();
         var display = $"RunAvaloniaCheck · dotnet build + run · {project} · {framework} · Skia {avaloniaVersion} · Headless {headlessVersion}\n{body}";
+        var normalized = PointerCoordinates.Replace(display, "$1<coordinates>$2");
+        if (normalized != display)
+            declaration = declaration with { PointerProbe = CheckResult.ProbeId(normalized, null) };
         var permission = await ApproveAsync(new ApprovalContext(ApprovalKind.WriteFile,
             $"Write temporary Avalonia check for {project} (JanusCheck.csproj, Program.cs)", temp.Root,
             Path:"Program.cs"), Guid.NewGuid().ToString("N"));
@@ -112,16 +124,59 @@ public sealed partial class WorkspaceTools
         void Boot<T>() where T : Application, new() =>
             AppBuilder.Configure<T>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions
                 { UseHeadlessDrawing = false }).SetupWithoutStarting();
-        void Click(Window window, double x, double y)
+        void PumpLayout()
         {
             Dispatcher.UIThread.RunJobs();
-            var point = new Point(x,y);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Dispatcher.UIThread.RunJobs();
+        }
+        Window ReadyWindow(Control control)
+        {
+            PumpLayout();
+            var window = TopLevel.GetTopLevel(control) as Window ?? throw new InvalidOperationException("Detached control.");
+            window.UpdateLayout();
+            if (!control.IsEffectivelyVisible || control.Bounds.Width <= 0 || control.Bounds.Height <= 0)
+                throw new InvalidOperationException("Control is not visible or has no layout.");
+            return window;
+        }
+        void SendClick(Window window, Point point)
+        {
             window.MouseMove(point);
             window.MouseDown(point, MouseButton.Left);
             window.MouseUp(point, MouseButton.Left);
         }
+        void Click(Window window, double x, double y)
+        {
+            PumpLayout();
+            SendClick(window,new Point(x,y));
+        }
+        void ClickControl(Control control, double? localX = null, double? localY = null)
+        {
+            var window = ReadyWindow(control);
+            var local = new Point(localX ?? control.Bounds.Width / 2, localY ?? control.Bounds.Height / 2);
+            var point = control.TranslatePoint(local,window) ?? throw new InvalidOperationException("No window coordinates.");
+            SendClick(window,point);
+        }
+        Avalonia.Media.Imaging.RenderTargetBitmap CaptureControl(Control control)
+        {
+            var window = ReadyWindow(control);
+            using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("No rendered frame.");
+            var transform = control.TransformToVisual(window) ?? throw new InvalidOperationException("No window transform.");
+            var rect = new Rect(control.Bounds.Size).TransformToAABB(transform);
+            if (!new Rect(window.ClientSize).Contains(rect))
+                throw new InvalidOperationException("Control extends outside the window.");
+            var sx = frame.Size.Width / window.ClientSize.Width;
+            var sy = frame.Size.Height / window.ClientSize.Height;
+            var source = new Rect(rect.X*sx,rect.Y*sy,rect.Width*sx,rect.Height*sy);
+            var crop = new Avalonia.Media.Imaging.RenderTargetBitmap(PixelSize.FromSize(rect.Size,window.RenderScaling));
+            using var drawing = crop.CreateDrawingContext();
+            drawing.DrawImage(frame,source,new Rect(crop.Size));
+            return crop;
+        }
         bool WaitUntil(Func<bool> condition, int timeoutMs = 5000)
         {
+            // A size predicate may already be true before the first arrange callback.
+            PumpLayout();
             if (condition()) return true;
             using var stop = new CancellationTokenSource(Math.Clamp(timeoutMs,1,30000));
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
@@ -129,6 +184,7 @@ public sealed partial class WorkspaceTools
             timer.Start();
             try { Dispatcher.UIThread.MainLoop(stop.Token); }
             finally { timer.Stop(); }
+            PumpLayout();
             return condition();
         }
         """;

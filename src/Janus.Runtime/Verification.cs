@@ -8,6 +8,8 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
     InputStamp? Stamp = null, string? InputIssue = null, InputProblem? Problem = null,
     string? WorkspaceId = null, string? Probe = null, InputStamp[]? Compared = null)
 {
+    // Only the current Turn can offer a correction. Replay uses the recorded decision.
+    internal string? PointerProbe { get; init; }
     public const string Server = "janus.checks";
     internal const string Unmeasured = "输入无法安全核对，请缩小 checkPaths";
     private const string Inconsistent = "执行前后采样状态不一致";
@@ -150,7 +152,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
 }
 
 internal readonly record struct CheckDeclaration(string? Expected, string? Id, string? Scope, int? Count, string? Baseline,
-    string[]? Inputs = null)
+    string[]? Inputs = null, string? PointerProbe = null)
 {
     internal string? Error
     {
@@ -175,7 +177,8 @@ internal readonly record struct CheckDeclaration(string? Expected, string? Id, s
     {
         bool? assertion = string.IsNullOrEmpty(Expected) ? null : output.Contains(Expected, StringComparison.Ordinal);
         var check = CheckResult.Parse(ResolveId(command), Scope, Count, Baseline, version, assertion, output, complete);
-        return check == null ? null : check with { Inputs = Inputs, Probe = CheckResult.ProbeId(command, Expected) };
+        return check == null ? null : check with
+            { Inputs = Inputs, Probe = CheckResult.ProbeId(command, Expected), PointerProbe = PointerProbe };
     }
 }
 
@@ -315,6 +318,7 @@ internal sealed partial class VerificationLedger
             string Once(string? detail) => !string.IsNullOrEmpty(detail) && reported.Add(detail) ? detail : "";
             var lines = pending.Take(12).Select(x =>
                 $"{x.Key.Id}/{x.Key.Scope}/{x.Key.Case} · {(x.Value.State == "通过" ? "旧版通过" : x.Value.State)}" +
+                (x.Value.State == "失败" ? $" v{x.Value.Result.Version}" : "") +
                 (x.Value.ValidThrough < Version ? "，修改后待复测" : "") +
                 (x.Value.Drift is { } drift ? $" · {drift}" : "") +
                 Once(x.Value.DriftProblem != null ? x.Value.Result.SamplingDetail(x.Value.DriftProblem) : x.Value.Result.InputDetail) +

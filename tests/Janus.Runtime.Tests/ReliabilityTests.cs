@@ -81,6 +81,29 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     private const string Missing = "dotnet build MissingInput.csproj --no-restore --nologo 2>&1";
 
     [Fact]
+    public async Task DifferentCommandsCannotOfferBaselineReuseForTheSameManifest()
+    {
+        File.WriteAllText(FileAt("before"), "FAIL action");
+        File.WriteAllText(FileAt("after"), "PASS action");
+        FunctionCallContent Check(string path) => Call(path, "RunCommand", new
+        {
+            command = (Windows ? "type " : "cat ") + path, checkId = "workflow", scope = "input",
+            expectedChecks = 1, checkPaths = new[] { "before", "after" }
+        });
+        var model = new Model(i => i switch
+        {
+            1 => [Check("before")],
+            2 => [Check("after")],
+            _ => [new TextContent("Done.")]
+        });
+        var events = await Run(model);
+        var hint = JsonSerializer.Deserialize<JsonElement>(model.Results.Last()).GetProperty("verification").GetString();
+        Assert.Contains("未消除旧失败", hint);
+        Assert.DoesNotContain("ConfirmCheckBaseline", hint);
+        Assert.Contains(events.OfType<ToolCallEvent>(), t => t.Name == "ReviewNeeded");
+    }
+
+    [Fact]
     public async Task OversizedOutputFolderCanMigrateAfterARealSourceRepair()
     {
         Directory.CreateDirectory(FileAt("out"));

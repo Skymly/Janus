@@ -55,10 +55,13 @@ internal sealed class OpenAIEventStream(Stream inner) : Stream
                 !root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return [];
             data = JsonSerializer.SerializeToUtf8Bytes(new { id = _completionId, choices = Array.Empty<object>(), usage });
         }
-        else if (data.Contains((byte)'\n'))
+        else
         {
-            // SseParser joined several data: lines. Emit one compact JSON line.
-            data = JsonSerializer.SerializeToUtf8Bytes(root);
+            // Some providers stream deltas that the SDK buffers or drops.
+            // Signal transport activity without passing any frame contents.
+            AttemptCounter.FrameReceived();
+            if (data.Contains((byte)'\n'))
+                data = JsonSerializer.SerializeToUtf8Bytes(root);
         }
         return [.. "data: "u8, .. data, (byte)'\n', (byte)'\n'];
     }

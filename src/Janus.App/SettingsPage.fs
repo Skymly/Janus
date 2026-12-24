@@ -261,17 +261,24 @@ let private sidebar (state: State) p dispatch =
 
 let private models (state: State) p dispatch =
     let descriptors = state.Descriptors |> List.map (fun d -> d.Id, d) |> Map.ofList
+    let visionModels =
+        state.ModelIds |> List.filter (fun id ->
+            id.Contains('/') && (Map.tryFind id descriptors |> Option.exists (fun d -> d.Capabilities.ImageInput)))
     let routeRow role label help inherited selected =
+        let choices = if role = "vision" then visionModels else state.ModelIds
         let value = Option.ofObj selected
         let current =
             match value with
-            | Some id when not (List.contains id state.ModelIds) -> id + "（不可用）"
+            | Some id when not (List.contains id choices) -> id + "（不可用）"
             | Some id -> id
             | None -> inherited
         settingRow p label help (
             picker p label current
                 [ yield inherited, value.IsNone, SetModelRoute(role, None)
-                  for id in state.ModelIds -> id, value = Some id, SetModelRoute(role, Some id) ] dispatch)
+                  for id in choices -> id, value = Some id, SetModelRoute(role, Some id) ] dispatch)
+    let visionHelp =
+        if visionModels.IsEmpty then "请先在「提供商」中为支持图片的模型勾选「图像输入」，保存后刷新。"
+        else "仅列出已启用图像输入的模型。每张图都需单独确认。"
     [ match state.ModelError with
       | Some error ->
           TextBlock.create [
@@ -329,7 +336,7 @@ let private models (state: State) p dispatch =
                   routeRow "main" "主模型" "输入区选择「默认」的对话从下一轮开始使用此模型。" "Host 默认" routes.Main
                   routeRow "compaction" "上下文压缩" "为较早的对话内容生成摘要。" "跟随主模型" routes.Compaction
                   routeRow "approval" "辅助审批" "在辅助审批模式下评估工具操作。" "跟随主模型" routes.Approval
-                  routeRow "vision" "独立视觉检查" "仅支持已启用图像输入的模型。每张图都需单独确认。" "关闭" routes.Vision
+                  routeRow "vision" "独立视觉检查" visionHelp "关闭" routes.Vision
               ])
           ] |> iview
       | None -> () ]

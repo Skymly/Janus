@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Janus.Runtime;
 
@@ -6,6 +7,53 @@ namespace Janus.Runtime.Tests;
 
 public class WorkspaceToolsTests
 {
+    [Fact]
+    public async Task RunProcessLaunchesRelativeExecutableFromWorkspaceNotHostDirectory()
+    {
+        var root = Directory.CreateTempSubdirectory("janus-launch-");
+        try
+        {
+            using var tools = ToolsFor(root.FullName);
+            var windows = OperatingSystem.IsWindows();
+            var relative = Path.Combine("nested bin", windows ? "fixture.exe" : "fixture");
+            root.CreateSubdirectory("nested bin");
+            File.Copy(windows ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh",
+                Path.Combine(root.FullName, relative));
+            var report = await tools.RunProcessAsync(relative, windows ? ["/d","/c","echo fixture-ok"] : ["-c","echo fixture-ok"]);
+            Assert.Contains("fixture-ok", report);
+            Assert.Contains("\"exitCode\":0", report);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task WindowsCommandDecodesUtf8AndLegacyPipesIndependently()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("janus-encoding-");
+        try
+        {
+            var legacy = CodePagesEncodingProvider.Instance.GetEncoding(936)!;
+            File.WriteAllBytes(Path.Combine(root.FullName,"out.txt"), Encoding.UTF8.GetBytes("正在还原项目"));
+            File.WriteAllBytes(Path.Combine(root.FullName,"err.txt"), legacy.GetBytes("编译错误"));
+            using var tools = new WorkspaceTools(new("t","u",root.FullName,"task",new CodingLiteMode(),
+                ApprovalPolicy: ApprovalPolicyKind.Bypass), new ApprovalGate(), _ => Task.CompletedTask, default)
+            {
+                StartProcess = start =>
+                {
+                    // Simulate a desktop host using the Chinese Windows console code page.
+                    start.StandardOutputEncoding ??= legacy;
+                    start.StandardErrorEncoding ??= legacy;
+                    return Process.Start(start);
+                }
+            };
+            using var report = JsonDocument.Parse(await tools.RunCommandToolAsync("type out.txt & type err.txt 1>&2"));
+            Assert.Equal("正在还原项目", report.RootElement.GetProperty("stdout").GetString());
+            Assert.Equal("编译错误", report.RootElement.GetProperty("stderr").GetString());
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task CapturedMcpBindingDoesNotDispatchToSameNamedEarlierClient()
     {

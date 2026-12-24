@@ -106,6 +106,23 @@ Click(w,150,100);
 Check("second",WaitUntil(()=>w.Count == 2));
 Click(w,10,10);
 Check("outside",WaitUntil(()=>w.Count == 3,150));
+var target = new Border { Width=40, Height=32, Background=Avalonia.Media.Brushes.Red };
+var panel = new Canvas { Children = { target } };
+w.Content = panel;
+Canvas.SetLeft(target, 50);
+Canvas.SetTop(target, 100);
+w.UpdateLayout();
+int hits = 0;
+target.PointerPressed += (_,_) => hits++;
+Dispatcher.UIThread.Post(() => Canvas.SetTop(target,38));
+WaitUntil(()=>target.Bounds.Width==40);
+var point = target.TranslatePoint(new Point(20,16),w).Value;
+Click(w,point.X,point.Y);
+Check("first-layout",hits==1);
+Dispatcher.UIThread.Post(() => Canvas.SetTop(target,100));
+ClickControl(target,20,16);
+Check("moved",hits==2);
+using (var crop = CaptureControl(target)) crop.Save("target.png");
 w.Close();
 """
             File.WriteAllText(Path.Combine(work,"Example.csproj"), project)
@@ -114,7 +131,7 @@ w.Close();
                 call "ui" "RunAvaloniaCheck"
                     ["project",box "Example.csproj";"framework",box "net11.0";"avaloniaVersion",box "12.1.6"
                      "body",box body;"checkId",box "desktop";"scope",box "pointer"
-                     "expectedChecks",box 3;"checkPaths",box [|"Example.cs"|]]
+                     "expectedChecks",box 5;"checkPaths",box [|"Example.cs"|]]
             let behavior =
                 call "b" "DeclareBehavior"
                     ["id",box "repeat";"kind",box "interaction";"behavior",box "异步回调后第二次点击"
@@ -126,13 +143,20 @@ w.Close();
             let! _,turn,text = observe client id true
             let output = turn.Items |> List.map (Item.surface >> _.Detail) |> String.concat "\n"
             Assert.True(output.Contains("PASS first") && output.Contains("PASS second") && output.Contains("FAIL outside"),output)
-            Assert.Contains("当前版本通过 2 项，未解决 1 项",text)
+            Assert.Contains("PASS first-layout",output)
+            Assert.Contains("PASS moved",output)
+            use image = SkiaSharp.SKBitmap.Decode(Path.Combine(work,"target.png"))
+            Assert.Equal(40,image.Width)
+            Assert.Equal(32,image.Height)
+            Assert.Equal(SkiaSharp.SKColors.Red,image.GetPixel(20,31))
+            Assert.Equal(SkiaSharp.SKColors.Red,image.GetPixel(20,0))
+            Assert.Contains("当前版本通过 4 项，未解决 1 项",text)
             Assert.Contains("desktop/pointer/outside · 失败",text)
             Assert.Contains("异步回调后第二次点击 → desktop/pointer/second · 关联断言通过",text)
             Assert.Contains("视觉：未关联行为",text)
             Assert.DoesNotContain("全部通过",text)
             Assert.Empty(Directory.GetDirectories work)
-            Assert.Equal(2, (Directory.GetFiles work).Length)
+            Assert.Equal(3, (Directory.GetFiles work).Length)
         finally root.Delete(true)
     }
 

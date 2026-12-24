@@ -50,6 +50,42 @@ public static class ArtifactPreview
             throw new InvalidDataException("Invalid or oversized canvas.");
     }
 
+    // Inspect the bounded, locally rendered preview, never arbitrary input bytes.
+    // Edge imbalance is a diagnostic, not proof that the intended scene fits.
+    internal static string InspectEdges(PreviewImage preview)
+    {
+        using var bitmap = SKBitmap.Decode(preview.Png);
+        if (bitmap == null) return "本地预览无法解码。";
+        var w = bitmap.Width;
+        var h = bitmap.Height;
+        var pixels = bitmap.Pixels;
+        int SolidBand(int start, int step, int stride, int length, int lines)
+        {
+            var color = pixels[start];
+            for (var i = 0; i < lines; i++, start += stride)
+                for (var j = 0; j < length; j++)
+                    if (pixels[start + j * step] != color) return i;
+            return lines;
+        }
+        var top = SolidBand(0, 1, w, w, h);
+        if (top == h) return pixels[0].Alpha == 0 ? "本地检查：整张图片透明。" : "本地检查：整张图片为纯色。";
+        var bottom = SolidBand((h - 1) * w, 1, -w, w, h);
+        var left = SolidBand(0, w, 1, h, w);
+        var right = SolidBand(w - 1, w, -1, h, w);
+        List<string> warnings = [];
+        void Inspect(int margin, int opposite, int size, string edge)
+        {
+            if (margin >= Math.Max(4, size / 12) && opposite == 0)
+                warnings.Add(edge + "可能裁切");
+        }
+        Inspect(top, bottom, h, "底部");
+        Inspect(bottom, top, h, "顶部");
+        Inspect(left, right, w, "右侧");
+        Inspect(right, left, w, "左侧");
+        return $"本地检查：预览 {w}×{h}，纯色边带（上/右/下/左）{top}/{right}/{bottom}/{left} px，" +
+            (warnings.Count == 0 ? "未发现明显单边裁切" : string.Join("、", warnings)) + "。";
+    }
+
     private static PreviewImage Draw(string format, int width, int height, Action<SKCanvas> paint, int elements = 0)
     {
         CheckSize(width, height);

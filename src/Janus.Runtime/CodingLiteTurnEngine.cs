@@ -171,6 +171,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     tools.Add(AIFunctionFactory.Create(ctx.ReadTurnFileAsync, "ReadTurnFile", "Read unchanged Turn script."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunTurnFileAsync, "RunTurnFile", "Run Turn script as RunScript."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunAvaloniaCheckAsync, "RunAvaloniaCheck", WorkspaceTools.AvaloniaHelp));
+                    tools.Add(AIFunctionFactory.Create(ctx.ConfirmCheckBaselineAsync, "ConfirmCheckBaseline",
+                        "Only for a corrected Avalonia click position. Use the exact runId and baseline offered by the last check. Revalidates inputs without rerunning the command."));
                 }
                 tools.Add(AIFunctionFactory.Create(ctx.RunScriptAsync, "RunScript", ctx.EnvironmentInfo.ScriptHelp));
                 tools.Add(AIFunctionFactory.Create(ctx.RunProcessAsync, "RunProcess", "Launch with argv, no shell. Checks as RunCommand."));
@@ -184,7 +186,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 tools.Add(AIFunctionFactory.Create(ctx.UpdatePlanAsync, "UpdatePlan", "Replace the entire Task Board with a list of steps (supports Markdown '- [x]'/'- [ ]' or 'id | label | status'). Prefer TaskCreate/TaskUpdate when tasks already exist."));
                 tools.Add(AIFunctionFactory.Create(ctx.TaskCreateAsync, "TaskCreate", "Add task. Only UpdatePlan renames board."));
-                tools.Add(AIFunctionFactory.Create(ctx.TaskUpdateAsync, "TaskUpdate", "Update task by id."));
+                tools.Add(AIFunctionFactory.Create(ctx.TaskUpdateAsync, "TaskUpdate", "Only changed task fields by id. Never refresh unchanged status or repeat check results as notes."));
                 tools.Add(AIFunctionFactory.Create(ctx.TaskListAsync, "TaskList", "List tasks."));
             }
 
@@ -455,6 +457,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     long Elapsed() => (long)request.Clock.GetElapsedTime(started).TotalMilliseconds;
                     long? firstUpdate = null, stopped = null;
                     var received = 0;
+                    var frames = 0;
                     long lastReport = 0;
                     var activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
                     UsageDetails? usage = null;
@@ -463,9 +466,22 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         var cached = ExtractCachedInputTokens(usage);
                         writer.TryWrite(new ModelAttemptEvent(request.ThreadId, request.TurnId, iteration, streamAttempt + 1,
                             phase, activity, counter.Count, reason, delay, usage?.InputTokenCount, usage?.OutputTokenCount,
-                            cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), firstUpdate, received));
+                            cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), firstUpdate, received)
+                            { Frames = frames > 0 ? frames : null });
+                    }
+                    void ReportActivity(long elapsed)
+                    {
+                        activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
+                        if (frames + received > 1 && elapsed - lastReport < 2000) return;
+                        lastReport = elapsed;
+                        Trace("Streaming");
                     }
                     Trace("Waiting");
+                    counter.OnFrame = () =>
+                    {
+                        frames++;
+                        ReportActivity(Elapsed());
+                    };
                     agentSeen = reasoningSeen = false;
                     try
                     {
@@ -475,16 +491,10 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             foreach (var report in update.Contents.OfType<UsageContent>())
                                 ObserveUsage(usage ??= new UsageDetails(), report.Details);
                             cancellationToken.ThrowIfCancellationRequested();
-                            activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
                             var elapsed = Elapsed();
                             firstUpdate ??= elapsed;
-                            // Upsert the same attempt, and only on a real update. A quiet
-                            // connection must not look busy because of a timer.
-                            if (++received == 1 || elapsed - lastReport >= 2000)
-                            {
-                                lastReport = elapsed;
-                                Trace("Streaming");
-                            }
+                            received++;
+                            ReportActivity(elapsed);
                             updates.Add(update);
                             foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
                             {
@@ -715,7 +725,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 ctx.AppendImages(messages);
                 if (await ctx.RemindPlanAsync())
                     messages.Add(new ChatMessage(ChatRole.User,
-                        "[Plan Check] The board has not changed for ten steps. Update only supported progress; batch updates are fine."));
+                        "[Plan Check] Only update a task if its state has changed. Otherwise continue work without acknowledging the board."));
                 if (ctx.DeliverableVersion != lastVersion)
                 {
                     lastVersion = ctx.DeliverableVersion;

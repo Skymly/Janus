@@ -91,6 +91,21 @@ public sealed class ChatStreamIntegrityTests : IDisposable
             Assert.Equal($"value{i}", File.ReadAllText(Path.Combine(_workspace.FullName, $"file{i}")));
     }
 
+    [Fact]
+    public async Task StreamCountsWireFramesWithoutPublishingPrivateContentOrKeepalives()
+    {
+        _http.Add(": ping\n\n" + Frame(new { role = "assistant" }) +
+            Frame(new { reasoning_content = "private-marker" }) + Text());
+        await RunAsync("high");
+        var first = _events.OfType<ModelAttemptEvent>().First(e => e.Name == "Streaming");
+        Assert.Equal(1, first.Frames);
+        Assert.Equal(0, first.Updates);
+        var last = _events.OfType<ModelAttemptEvent>().Last();
+        Assert.Contains("3 帧", last.Summary);
+        Assert.DoesNotContain("private-marker", string.Join("\n", _events));
+        Assert.Null(last.Output);
+    }
+
     [Theory]
     [InlineData(null, "eof")]
     [InlineData("high", "eof")]

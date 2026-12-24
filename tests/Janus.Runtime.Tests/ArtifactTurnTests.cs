@@ -13,6 +13,27 @@ public sealed class ArtifactTurnTests : IDisposable
     public void Dispose() => _workspace.Delete(true);
 
     [Theory]
+    [InlineData(0, "纯色")]
+    [InlineData(73, "底部可能裁切")]
+    [InlineData(15, "未发现明显单边裁切")]
+    public async Task OfflineImageInspectionDetectsBlankAndOffsetPreviewsWithoutClaimingVision(int top, string expected)
+    {
+        var height = top == 73 ? 540 : 540 - 2 * top;
+        File.WriteAllText(FileName("offset.svg"), $"""
+            <svg width="540" height="540" xmlns="http://www.w3.org/2000/svg">
+              <rect x="{(top == 0 ? 0 : 5)}" y="{top}" width="{(top == 0 ? 540 : 530)}" height="{height}" fill="red"/>
+            </svg>
+            """);
+        var events = new List<RuntimeEvent>();
+        using var tools = new WorkspaceTools(Request, new ApprovalGate(), e => { events.Add(e); return Task.CompletedTask; }, default);
+        var result = await tools.ViewImageAsync("offset.svg", "layout", "board", "check clipping");
+        Assert.Contains(expected, result);
+        Assert.Contains("尚未核实", VerificationReply.Evidence(tools));
+        Assert.DoesNotContain(events, e => e is ApprovalRequestedEvent or ToolCallEvent { Name: "Verification" });
+        Assert.Equal(0, tools.Checks.CurrentPasses);
+    }
+
+    [Theory]
     [InlineData(null, null, false, "图像输入")]
     [InlineData("board", "window", false, "modelRoutes.vision")]
     [InlineData("check the board", "window", true, "visualCheck")]

@@ -119,6 +119,37 @@ public sealed class PelicanTests : IDisposable
     }
 
     [Fact]
+    public async Task RepeatedBoardReplacementAndCreationPreserveRealChangesOnly()
+    {
+        using var tools = Tools();
+        await tools.UpdatePlanAsync("desktop", "a | verify | pending");
+        await tools.UpdatePlanAsync("desktop", "a | verify | pending");
+        await tools.UpdatePlanAsync("window", "a | verify | pending");
+        await tools.TaskCreateAsync("launch", id:"b", blockedBy:["a"]);
+        await tools.TaskCreateAsync("launch", id:"b", blockedBy:["A"]);
+        await tools.TaskUpdateAsync("b", owner:"tester");
+        var plans = _events.OfType<PlanUpdatedEvent>().ToArray();
+        Assert.Equal(["desktop","window","window","window"],plans.Select(p=>p.Title));
+        Assert.Equal("tester", plans[^1].Steps[1].Owner);
+    }
+
+    [Fact]
+    public async Task UnchangedTaskDoesNotPublishOrRefreshThePlanClock()
+    {
+        using var tools = Tools();
+        await tools.TaskCreateAsync("verify", id:"t", blockedBy:["a","b"]);
+        await tools.TaskUpdateAsync("t", "in_progress", note:"ready");
+        tools.CurrentStep = 10;
+        var response = await tools.TaskUpdateAsync("t", "in_progress", note:" ready ", blockedBy:["B","a"]);
+        Assert.Contains("unchanged", response);
+        Assert.Equal(2, _events.OfType<PlanUpdatedEvent>().Count());
+        Assert.True(await tools.RemindPlanAsync());
+        await tools.TaskUpdateAsync("t", note:"waiting on SDK");
+        Assert.Equal(3, _events.OfType<PlanUpdatedEvent>().Count());
+        Assert.Equal("waiting on SDK", Assert.Single(tools.TaskBoardSnapshot).Note);
+    }
+
+    [Fact]
     public async Task VirtualPlanClockKeepsSixEntriesThroughStalenessAndBatchUpdate()
     {
         var clock = new ManualClock();
@@ -533,7 +564,7 @@ public sealed class PelicanTests : IDisposable
         }
         else
         {
-            Assert.Contains("metadata only",result);
+            Assert.Contains(mode == "off" ? "local geometry only" : "metadata only",result);
             Assert.True(tools.Checks.Open);
             Assert.False(tools.Checks.NeedsReview);
             Assert.DoesNotContain(_events.OfType<ToolCallEvent>(), e => e.Name == "Verification");

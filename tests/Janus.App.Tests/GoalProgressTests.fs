@@ -26,6 +26,13 @@ let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
     Assert.DoesNotContain("tok", label)
     Assert.Contains("距上次更新 8 秒", TurnActivity.currentAt 11000L active.Turns.Head)
     Assert.DoesNotContain("距上次更新", TurnActivity.currentAt 5000L active.Turns.Head)
+    let quiet = TurnActivity.currentAt 146000L active.Turns.Head
+    Assert.Contains("等待模型继续输出", quiet)
+    Assert.Contains("145.0 s", quiet)
+    Assert.Contains("距上次更新 143 秒", quiet)
+    Assert.DoesNotContain("正在接收", quiet)
+    let resumed = stream 2 "Streaming" """{"Step":2,"ElapsedMs":146000,"Updates":35,"Frames":600,"LastActivityUtcMs":147000}""" CommandStatus.Running
+    Assert.Contains("600 帧", TurnActivity.currentAt 147000L (replay [busy;resumed]).Turns.Head)
     let doneStep = stream 2 "Completed" """{"Step":2,"ElapsedMs":3000,"Output":321}""" CommandStatus.Completed
     let thread = replay [first;waiting;busy;doneStep;finish]
     let details = TaskBoard.telemetryDetails thread

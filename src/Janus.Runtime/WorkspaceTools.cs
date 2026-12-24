@@ -134,6 +134,9 @@ public sealed partial class WorkspaceTools
         var resolvedTitle = string.IsNullOrWhiteSpace(title) ? "Plan" : title.Trim();
         lock (_taskBoardLock)
         {
+            if (_taskBoardTitle == resolvedTitle && _taskBoard.Count == parsed.Count &&
+                _taskBoard.Zip(parsed).All(pair => SameTask(pair.First, pair.Second)))
+                return "Plan unchanged.";
             RememberOpenScope();
             _taskBoardTitle = resolvedTitle;
             _lastUpdatedTask = null;
@@ -275,6 +278,16 @@ public sealed partial class WorkspaceTools
         var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths);
         if (string.IsNullOrWhiteSpace(executable) || arguments is null || arguments.Any(arg => arg is null))
             return RejectCommandAsync(display, "Invalid executable or arguments.", declaration);
+        // With UseShellExecute=false, WorkingDirectory is not the executable lookup directory.
+        // Keep bare commands on PATH, never prefer a workspace copy of e.g. dotnet.
+        if (!Path.IsPathFullyQualified(executable) && Path.GetFileName(executable) != executable)
+        {
+            try { executable = WorkspacePath.Resolve(_request.Workspace, executable); }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException)
+            {
+                return RejectCommandAsync(display, e.Message, declaration);
+            }
+        }
         var start = ProcessStart(executable);
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
         return ExecuteAsync(display, timeoutMs, start, true, declaration);
@@ -300,9 +313,27 @@ public sealed partial class WorkspaceTools
         return ExecuteAsync(display, timeoutMs, start, true, declaration);
     }
 
+    private (string Id, CheckResult Run, string Basis)? _pendingCorrection;
+
+    internal async Task<string> ConfirmCheckBaselineAsync(string runId, string baseline)
+    {
+        if (_pendingCorrection is not { } candidate || candidate.Id != runId || candidate.Basis != baseline ||
+            Checks.CorrectionBasis(candidate.Run) != baseline ||
+            await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync(candidate.Run.Inputs) != candidate.Run.Stamp)
+        {
+            _toolOutcome = ToolOutcome.Unverified;
+            return "No matching current evidence. Retest with the original command or explicitly corrected baseline.";
+        }
+        var corrected = candidate.Run with { Basis = baseline };
+        var detail = $" · 修正检查基准，复用 {runId}，未重新执行";
+        await RecordCheckAsync(OperationId, corrected, detail);
+        return corrected.Summary + Checks.BlockedPasses(corrected) + detail;
+    }
+
     private async Task RecordCheckAsync(string id, CheckResult? check, string detail = "")
     {
         if (check is null) return;
+        _pendingCorrection = null;
         // A rejected sensitive dependency cannot be rechecked. Do not copy its
         // name into the ledger or rollout, including on a declined invocation.
         if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
@@ -445,12 +476,13 @@ public sealed partial class WorkspaceTools
 
         async Task PumpStreamAsync(StreamReader reader)
         {
+            var pipe = new CommandOutput(reader);
             var chunk = new char[1024];
             try
             {
                 while (true)
                 {
-                    var read = await reader.ReadAsync(chunk, 0, chunk.Length).ConfigureAwait(false);
+                    var read = await pipe.ReadAsync(chunk).ConfigureAwait(false);
                     if (read == 0) break;
                     string? toEmit = null;
                     lock (bufferLock)
@@ -490,7 +522,9 @@ public sealed partial class WorkspaceTools
         bool? assertionPassed = null;
         bool captureComplete = false;
         CheckResult? check = null;
-        string? Verdict() => check == null ? null : check.Summary + Checks.BlockedPasses(check);
+        string? Verdict() => check == null ? null : check.Summary + Checks.BlockedPasses(check) +
+            (_pendingCorrection is { } c && c.Id == operation
+                ? $" · 仅当原点击坐标有误且本次已修正，可用 ConfirmCheckBaseline(runId={c.Id}, baseline={c.Basis})，无需再次执行。" : "");
         string Report(int? exitCode, bool timedOut)
         {
             lock (bufferLock)
@@ -555,6 +589,8 @@ public sealed partial class WorkspaceTools
             output += assertionPassed.Value ? "\n[stdout assertion passed]" : "\n[expected text not found in captured stdout]";
         }
         await RecordCheckAsync(operation, check);
+        if (check != null && Checks.CorrectionBasis(check) is { } basis)
+            _pendingCorrection = (operation, check, basis);
         var status = process.ExitCode == 0 && assertionPassed != false ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
         if (status == CommandExecutionStatus.Failed) _toolOutcome = ToolOutcome.Failed;
         await _emit(new CommandExecutionEvent(
