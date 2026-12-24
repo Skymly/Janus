@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Janus.Ahp;
 using Janus.Runtime;
 using Xunit;
@@ -7,6 +8,31 @@ namespace Janus.Host.Tests;
 
 public class StreamRecoveryTests
 {
+    [Fact]
+    public async Task AttemptLayersRoundTripAsOneTerminalItemWithoutReplayingTheRequest()
+    {
+        using var files = new KnowledgeFixture();
+        using var store = new RolloutStore(Path.Combine(files.Data,"rollout.jsonl"));
+        var attempt = new ModelAttemptEvent("t","u",1,1,"Waiting",1000);
+        store.Append(Janus.Ahp.Action.NewThreadCreated("t","name",files.Workspace,"coding"));
+        store.Append(ActionMapper.StartTurn("t","u","task"));
+        store.Append(ActionMapper.FromEvent(attempt)!);
+        store.Append(ActionMapper.FromEvent(attempt with
+        {
+            Name="Completed", Body=new(180,910,98551,97641),Sse=new(2,910,98551,97641),
+            Sdk=new(1,98551,98551,0),Text=new(0,null,null,0), Frames=2,Updates=1,ElapsedMs=112611
+        })!);
+        store.Append(Janus.Ahp.Action.NewTurnCompleted("t","u"));
+        await using var host = new JanusHost(files.Data,new ScriptedTurnEngine());
+        var item = Assert.Single(host.FindThread("t")!.Turns.Single().Items.OfType<Item.ModelAttempt>());
+        var data = JsonSerializer.Deserialize<JsonElement>(item.metadata);
+        Assert.Equal("Completed",item.phase);
+        Assert.Equal(97641,data.GetProperty("Sse").GetProperty("MaxGapMs").GetInt64());
+        Assert.Equal(180,data.GetProperty("Body").GetProperty("Count").GetInt64());
+        Assert.Equal(0,data.GetProperty("Text").GetProperty("Count").GetInt64());
+        Assert.Equal(JsonValueKind.Null,data.GetProperty("Output").ValueKind);
+    }
+
     [Fact]
     public async Task OfflineExportPreservesLegacyHistoryAndRejectsTornInput()
     {

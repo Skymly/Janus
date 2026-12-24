@@ -13,6 +13,13 @@ public sealed class ChatStreamIntegrityTests : IDisposable
     private readonly List<RuntimeEvent> _events = [];
     private readonly Replies _http = new();
     private readonly TaskCompletionSource _visible = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private sealed class ManualClock : TimeProvider
+    {
+        internal long Now;
+        public override long GetTimestamp() => Now;
+        public override long TimestampFrequency => 1000;
+    }
+    private readonly ManualClock _clock = new();
     private const string Done = "data: [DONE]\n\n";
     private static string Frame(object delta, string? reason = null) => "data: " + JsonSerializer.Serialize(new
     {
@@ -44,7 +51,7 @@ public sealed class ChatStreamIntegrityTests : IDisposable
     }
 
     private async Task RunAsync(string? thinking, string provider = "opencode-go", bool cancelRetry = false, int budget = 0,
-        IMcpClient? mcp = null, bool bareSdk = false)
+        IMcpClient? mcp = null, bool bareSdk = false, TimeProvider? clock = null, int resultBytes = 1)
     {
         var pilot = ProviderPilots.All.SingleOrDefault(p => p.Id == provider);
         var model = pilot != null ? new ModelSettings("fixture", pilot.Model, pilot.BaseUrl, provider) { IsPilot = true }
@@ -63,9 +70,10 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         // A one-byte result limit makes every invocation (including errors) emit a result trace.
         await using var engine = new CodingLiteTurnEngine(client,
             harness: new HarnessRuntimeSettings(5, null, null, MaxTurnOutputTokens: budget),
-            tools: WorkspaceToolLimits.Default with { ResultBytes = 1 });
+            tools: WorkspaceToolLimits.Default with { ResultBytes = resultBytes });
         var request = new TurnRequest("t", "u", _workspace.FullName, "edit", new CodingLiteMode(),
-            Model: model, ModelOptions: options, ModelCapabilities: caps, ExtraMcp: mcp == null ? null : [mcp]);
+            Model: model, ModelOptions: options, ModelCapabilities: caps, ExtraMcp: mcp == null ? null : [mcp])
+            { Clock = clock ?? TimeProvider.System };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var gate = new ApprovalGate();
         await foreach (var ev in engine.RunAsync(request, gate, new SteerMailbox(), timeout.Token))
@@ -104,6 +112,70 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         Assert.Contains("3 帧", last.Summary);
         Assert.DoesNotContain("private-marker", string.Join("\n", _events));
         Assert.Null(last.Output);
+    }
+
+    [Fact]
+    public async Task TransportClockSeparatesKeepaliveSplitFramesAndSdkTextWithNoRealWait()
+    {
+        var head = Frame(new { role="assistant" });
+        var content = Frame(new { content="hello" });
+        var tail = Frame(new {}, "stop") + Usage + Done;
+        var parts = new[] { head, ": ping\n\n", content[..17], content[17..], tail };
+        var times = new long[] { 910,23000,50000,98551,112611 };
+        var wire = _http.Add(string.Concat(parts));
+        wire.ReadSize = index =>
+        {
+            if (index >= parts.Length) return 1;
+            _clock.Now = times[index];
+            return Encoding.UTF8.GetByteCount(parts[index]);
+        };
+        await RunAsync(null,clock:_clock);
+        var events = _events.OfType<ModelAttemptEvent>().ToArray();
+        Assert.Single(events.Select(e=>e.ItemId).Distinct());
+        var end = JsonSerializer.SerializeToElement(events[^1]);
+        Assert.True(end.TryGetProperty("Body",out var body),end.ToString());
+        Assert.Equal(Encoding.UTF8.GetByteCount(string.Concat(parts)),body.GetProperty("Count").GetInt64());
+        Assert.Equal(910,body.GetProperty("FirstMs").GetInt64());
+        Assert.Equal(48551,body.GetProperty("MaxGapMs").GetInt64());
+        Assert.Equal(112611,body.GetProperty("LastMs").GetInt64());
+        Assert.Equal(4,end.GetProperty("Sse").GetProperty("Count").GetInt64());
+        Assert.Equal(97641,end.GetProperty("Sse").GetProperty("MaxGapMs").GetInt64());
+        Assert.Equal(events[^1].Updates,end.GetProperty("Sdk").GetProperty("Count").GetInt32());
+        Assert.Equal(events[^1].Updates,end.GetProperty("Consumed").GetProperty("Count").GetInt32());
+        Assert.Equal(910,end.GetProperty("Consumed").GetProperty("FirstMs").GetInt64());
+        Assert.Equal(1,end.GetProperty("Text").GetProperty("Count").GetInt64());
+        Assert.Equal(98551,end.GetProperty("Text").GetProperty("FirstMs").GetInt64());
+        Assert.Equal(7,events[^1].Output);
+        Assert.Equal(7,Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
+        foreach (long tick in new long[] { 23000,50000 })
+        {
+            var partial = events.Last(e=>e.ElapsedMs==tick);
+            Assert.Equal(1,partial.Frames);
+            Assert.Equal(0,JsonSerializer.SerializeToElement(partial).GetProperty("Text").GetProperty("Count").GetInt64());
+            Assert.Null(partial.Output);
+        }
+        Assert.Single(_http.Requests);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Fact]
+    public async Task EmptyAndKeepaliveOnlyAttemptsStaySeparateAcrossRetryAndConcurrentTurns()
+    {
+        using var other = new ChatStreamIntegrityTests();
+        _http.Add("");
+        _http.Add(": ping\n\n"+Done);
+        _http.Add(Text("recovered"));
+        other._http.Add(Text("different length"));
+        await Task.WhenAll(RunAsync(null),other.RunAsync(null));
+        var snapshots = _events.OfType<ModelAttemptEvent>().GroupBy(t=>t.Attempt)
+            .Select(g=>JsonSerializer.SerializeToElement(g.Last())).ToArray();
+        Assert.Equal(3,snapshots.Length);
+        Assert.Equal(new long[]{0,8+Done.Length,Text("recovered").Length},
+            snapshots.Select(s=>s.GetProperty("Body").GetProperty("Count").GetInt64()));
+        Assert.Equal(new long[]{0,0,1},snapshots.Select(s=>s.GetProperty("Sse").GetProperty("Count").GetInt64()));
+        Assert.Equal(Text("different length").Length,JsonSerializer.SerializeToElement(other._events.OfType<ModelAttemptEvent>().Last())
+            .GetProperty("Body").GetProperty("Count").GetInt64());
+        AssertDispatches(0);
     }
 
     [Theory]
@@ -726,6 +798,54 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         Assert.Contains("未完整", Assert.IsType<TurnFailedEvent>(_events.Last()).Error);
     }
 
+    private static string Declaration(object payload, int index = 0) =>
+        Frame(new { tool_calls = new[] { new { index, id="map", type="function",
+            function=new { name="DeclareBehavior", arguments=JsonSerializer.Serialize(payload) } } } }) +
+        Frame(new {}, "tool_calls") + Done;
+
+    [Fact]
+    public async Task DeclareBehaviorWireSchemaAndRepairUseTheSameContract()
+    {
+        _http.Add(Declaration(new { id="again", kind=42, behavior="PRIVATE-BAD", reason="unavailable" }));
+        _http.Add(Declaration(new { id="again",kind="interaction",behavior="应答后再次输入生效",checkId="ui",scope="pointer",caseName="second" }));
+        _http.Add(Text("done"));
+        await RunAsync(null,resultBytes:512);
+        var tool = _http.Requests[0]["tools"]!.AsArray().Select(t=>t!["function"]!)
+            .Single(t=>t["name"]!.ToString()=="DeclareBehavior");
+        var schema = tool["parameters"]!;
+        var properties = schema["properties"]!;
+        Assert.Equal(["behavior","id","kind"],schema["required"]!.AsArray().Select(x=>x!.ToString()).Order());
+        Assert.False(schema["additionalProperties"]!.GetValue<bool>());
+        Assert.Equal(["build","startup","interaction","visual","other"],properties["kind"]!["enum"]!.AsArray().Select(x=>x!.ToString()));
+        Assert.Equal(200,properties["behavior"]!["maxLength"]!.GetValue<int>());
+        Assert.Equal(64,properties["caseName"]!["maxLength"]!.GetValue<int>());
+        Assert.Contains("literal",tool["description"]!.ToString());
+        Assert.Contains("reason",tool["description"]!.ToString());
+        Assert.Equal(3,_http.Requests.Count);
+        var error = _http.Requests[1]["messages"]!.AsArray().Last(m=>m!["role"]!.ToString()=="tool")!["content"]!.ToString();
+        Assert.StartsWith("kind:",error);
+        Assert.Contains("interaction",error);
+        Assert.Contains("Example",error);
+        Assert.DoesNotContain("PRIVATE-BAD",error);
+        Assert.DoesNotContain("PRIVATE-BAD",string.Join("\n",_events));
+        var registration = Assert.Single(_events.OfType<ToolCallEvent>(),e=>e.Name=="Behavior");
+        Assert.Equal("second",Acceptance.Read(registration.Arguments)!.CaseName);
+        Assert.DoesNotContain(_events,e=>e is ToolCallEvent { Name:"Verification" });
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+    }
+
+    [Fact]
+    public async Task InvalidBehaviorDoesNotDispatchAnAdjacentWrite()
+    {
+        _http.Add(Call(0)+Declaration(new {id="a",kind="wrong",behavior="check",reason="missing"},1));
+        _http.Add(Text("stopped"));
+        await RunAsync(null,resultBytes:128);
+        AssertDispatches(0);
+        Assert.DoesNotContain(_events,e=>e is ToolCallEvent { Name:"Behavior" });
+        Assert.Contains("kind:",_http.Requests[1].ToJsonString());
+        Assert.Equal(2,_http.Requests[1]["messages"]!.AsArray().Count(m=>m!["role"]!.ToString()=="tool"));
+    }
+
     private sealed class Replies : HttpMessageHandler
     {
         private readonly Queue<SegmentedStream> _responses = [];
@@ -761,6 +881,7 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         internal int Reads { get; private set; }
         internal bool FaultInjected { get; private set; }
         internal bool AbortRead { get; set; }
+        internal Func<int,int>? ReadSize { get; set; }
         internal (int Offset, Task Resume)? BlockAfter { get; set; }
         public override int Read(Span<byte> buffer)
         {
@@ -772,7 +893,7 @@ public sealed class ChatStreamIntegrityTests : IDisposable
                 if (AbortRead) throw new OperationCanceledException("transport cancelled");
                 throw new IOException("injected read failure");
             }
-            var size = Math.Min(31, Math.Min(buffer.Length, body.Length - _offset));
+            var size = Math.Min(ReadSize?.Invoke(Reads-1) ?? 31, Math.Min(buffer.Length, body.Length - _offset));
             if (BlockAfter is { } block && _offset < block.Offset) size = Math.Min(size, block.Offset - _offset);
             body.AsSpan(_offset, size).CopyTo(buffer);
             _offset += size;

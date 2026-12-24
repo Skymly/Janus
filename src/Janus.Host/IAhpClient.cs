@@ -52,6 +52,7 @@ public interface IAhpClient
     bool TryStartTurn(string threadId, string text, out string? error);
 
     WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false) => WorkspaceReview.Unavailable;
+    byte[]? ReadFrame(string threadId,string turnId,string artifactId) => null;
 
     bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
     {

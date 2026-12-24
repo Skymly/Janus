@@ -101,12 +101,12 @@ public sealed partial class WorkspaceTools
         try
         {
             var preview = call.Name is "ViewImage" or "GetImageInfo" or "ValidateSvg" or "RenderSvg"
-                or "PreviewArtifact" or "BrowserScreenshot";
+                or "PreviewArtifact" or "BrowserScreenshot" or "CaptureAvalonia";
             var path = HasHook(HookStage.PreToolUse) || HasHook(HookStage.PostToolUse) ? HookPath(call) : null;
             if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
             {
                 // The tool did not run. Preserve the reason without inventing a process or an exit code.
-                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck" or "StartBackgroundCommand")
+                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck" or "CaptureAvalonia" or "StartBackgroundCommand")
                     Reports.BlockedByHook++;
                 if (preview) PreviewUnavailable = true;
                 return new("Tool call blocked by a PreToolUse Hook.", invocation.Settled, CommandExecutionStatus.Declined);

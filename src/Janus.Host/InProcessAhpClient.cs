@@ -41,6 +41,7 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
         _host.ResolvePromptApproval(threadId, approvalId, decision, source);
 
     public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false) => _host.ReviewWorkspace(threadId, existingOnly);
+    public byte[]? ReadFrame(string threadId,string turnId,string artifactId) => _host.ReadFrame(threadId,turnId,artifactId);
 
     public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error) =>
         _host.TryRecoverTurn(threadId, expectedTurnId, retry, out error);

@@ -272,6 +272,8 @@
 
 #### B. 轨迹视图（`Views/TraceView.fs`）
 
+`ModelAttempt` 的分层统计由 `TurnActivity` 投影，接收字节、解析帧、SDK 更新和正文不是同一状态；等待时间只在客户端递增。`janus.checks/Evidence` 的首行用于对话摘要，完整证据仍在轨迹和可复制回复里。`Frame` 有合法留存引用时显示「查看验收原图」，由 `WorkbenchActions` 异步请求 Host，并在响应后复核选中的对话及原 Turn。只在查看窗口存活期间持有位图，不扫描路径、不持久化第二份图片或消息。
+
 取代旧版底部只读控制台，成为同一 `Thread` 的**全量过程可观测视图**：
 - 顶部轻量筛选胶囊：`全部`、`推理`、`命令`、`文件变更`、`工具 / MCP`、`审批`、`Customizations`。
 - 按 `Turn` → 原始 `Item` 顺序展示结构化时间轴，完整呈现命令原文、JSON 工具参数、截断输出、内联 `DiffView`、审批决策与来源（`AutoApproved` / `AssistApproved` / `Accepted` / `AcceptedForTurn` / `AcceptedForSession` / `TurnGrant` / `ThreadGrant` / `ModeGrant` / `FullAccess` / `Declined`）、Hook/Skill/Memory 操作记录与一键复制按钮。

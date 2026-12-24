@@ -13,6 +13,7 @@ internal static class AhpMethods
     public const string ResyncRequired = "session/resync-required";
     public const string ThreadCreate = "thread/create";
     public const string WorkspaceReview = "thread/workspace-review";
+    public const string FrameRead = "turn/read-frame";
     public const string TurnRecover = "turn/recover";
     public const string TurnStart = "turn/start";
     public const string TurnPrompt = "turn/prompt";
@@ -69,6 +70,7 @@ internal static class AhpMethods
     [
         ThreadCreate,
         WorkspaceReview,
+        FrameRead,
         TurnRecover,
         TurnStart,
         TurnPrompt,
@@ -146,6 +148,8 @@ internal static class AhpMethods
         method switch
         {
             ThreadCreate => Create(host, @params),
+            FrameRead => new { ok = true, png = host.ReadFrame(ReadString(@params,"threadId"),
+                ReadString(@params,"turnId"),ReadString(@params,"artifactId")) },
 
             WorkspaceReview => new { ok = true, review = host.ReviewWorkspace(ReadString(@params, "threadId"),
                 TryReadBoolean(@params, "existingOnly", out var countsOnly) && countsOnly) },

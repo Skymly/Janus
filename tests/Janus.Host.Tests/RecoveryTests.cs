@@ -39,6 +39,46 @@ public sealed class RecoveryTests
         }
     }
 
+    [Fact]
+    public async Task ContinueAfterRestartKeepsTheOtherFailedVisualTarget()
+    {
+        using var files = new KnowledgeFixture();
+        var engine = new Capture();
+        var stamp = new InputStamp(new('A',64),new('B',64),new('C',64),new('D',64));
+        CheckResult Inspect(string target,bool pass) => new("vision-view","light",0,
+            pass ? ["view"] : [],pass ? [] : ["view"],true,Inputs:["src"],
+            Stamp:pass ? stamp with { Content=new('E',64) } : stamp,
+            Probe:CheckResult.ProbeId(target,"Visible?"))
+            { Visual=new("avalonia",new string(pass ? 'F' : 'A',64),"Visible?","Avalonia:"+target) };
+        string id,turn;
+        await using (var host = new JanusHost(files.Data,engine))
+        {
+            id = host.CreateThread("test",files.Workspace);
+            Assert.True(host.TryStartTurn(id,Goal,out _));
+            turn = (await engine.Next()).TurnId;
+            foreach (var check in new[] { Inspect("Header",false),Inspect("Footer",false),Inspect("Header",true) })
+                engine.Events.Writer.TryWrite(new ToolCallEvent(id,turn,WorkspaceTools.NewOperation()+":check",
+                    CheckResult.Server,"Verification",JsonSerializer.Serialize(check),
+                    check.Failed.Length>0 ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,check.Summary));
+            engine.Events.Writer.TryWrite(new ToolCallEvent(id,turn,turn+":review",CheckResult.Server,
+                "ReviewNeeded","",CommandExecutionStatus.Failed,"存在失败或待复测项"));
+            await engine.Finish(host,new TurnCompletedEvent(id,turn));
+        }
+        await using var restarted = new JanusHost(files.Data,engine);
+        var thread = restarted.FindThread(id)!;
+        Assert.True(JanusHost.CanContinue(thread));
+        Assert.False(engine.Received.Reader.TryRead(out _));
+        Assert.True(restarted.TryRecoverTurn(id,turn,false,out var error),error);
+        var continuation = await engine.Next();
+        var ledger = Assert.IsType<VerificationLedger>(continuation.InitialChecks);
+        Assert.True(ledger.NeedsReview,ledger.FinalSummary);
+        Assert.Contains("Avalonia:Footer",ledger.FinalSummary);
+        Assert.DoesNotContain("Avalonia:Header",ledger.FinalSummary);
+        ledger.Record(Inspect("Footer",true));
+        Assert.False(ledger.NeedsReview,ledger.FinalSummary);
+        await engine.Finish(restarted,new TurnCompletedEvent(id,continuation.TurnId));
+    }
+
     [Theory]
     [InlineData("same", true)]
     [InlineData("changed", false)]

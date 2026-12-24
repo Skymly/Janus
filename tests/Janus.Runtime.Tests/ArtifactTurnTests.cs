@@ -1,6 +1,9 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
+using SkiaSharp;
 
 namespace Janus.Runtime.Tests;
 
@@ -11,6 +14,199 @@ public sealed class ArtifactTurnTests : IDisposable
         ApprovalPolicy: ApprovalPolicyKind.Bypass);
     private string FileName(string name) => Path.Combine(_workspace.FullName, name);
     public void Dispose() => _workspace.Delete(true);
+
+    private sealed class Eyes(string verdict = "FAIL") : IChatClient
+    {
+        public byte[]? Pixels;
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            Pixels = Assert.Single(Assert.Single(messages).Contents.OfType<DataContent>()).Data.ToArray();
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant,verdict)));
+        }
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task FullBackgroundHidesClippingButTheActualInspectedTargetAndDigestAgree()
+    {
+        const string project = """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+            <ItemGroup><PackageReference Include="Avalonia" Version="12.1.6"/></ItemGroup></Project>
+            """;
+        File.WriteAllText(FileName("Demo.csproj"),project);
+        File.WriteAllText(FileName("Demo.cs"),"""
+            using Avalonia;
+            using Avalonia.Media;
+            using Avalonia.Controls;
+            public class App : Application {}
+            public class Demo : Window {
+                public Demo() {
+                    Width=1500; Height=700;
+                    var panel=new Canvas { Background=Brushes.Blue };
+                    var view=new Canvas { Name="Clip", Width=1300, Height=400, Background=Brushes.White };
+                    var ink=new Border { Width=1260,Height=320,Background=Brushes.Red };
+                    Canvas.SetLeft(ink,20); Canvas.SetTop(ink,80); view.Children.Add(ink);
+                    Canvas.SetLeft(view,100); Canvas.SetTop(view,150); panel.Children.Add(view);
+                    Content=panel;
+                }
+            }
+            """);
+        var events = new List<RuntimeEvent>();
+        var gate = new ApprovalGate();
+        var eyes = new Eyes();
+        using var tools = new WorkspaceTools(Request with { Vision = new("test/eyes",()=>eyes) },gate,e =>
+        {
+            events.Add(e);
+            if (e is ApprovalRequestedEvent a)
+            {
+                Assert.Equal(ApprovalKind.SendImage,a.Kind);
+                Assert.True(gate.TryResolve(a.ApprovalId,true));
+            }
+            return Task.CompletedTask;
+        },default);
+        Task<string> Grab(string target,bool inspect) => tools.CaptureAvaloniaAsync("Demo.csproj","net11.0","12.1.6",
+            "App","Demo",target,"paint","light","Is the content complete?",["Demo.cs"],inspect:inspect);
+        var full = await Grab("$window",false);
+        Assert.True(full.Contains("未发现明显单边裁切"),full);
+        Assert.Null(eyes.Pixels);
+        Assert.False(tools.Checks.HasCases);
+        var crop = await Grab("Clip",true);
+        Assert.True(crop.Contains("底部可能裁切"),crop);
+        Assert.Contains("FAIL",crop);
+        Assert.Single(events.OfType<ApprovalRequestedEvent>());
+        Assert.NotNull(eyes.Pixels);
+        using var image = SKBitmap.Decode(eyes.Pixels);
+        Assert.Equal(1300,image.Width);
+        Assert.Equal(400,image.Height);
+        Assert.Equal(SKColors.White,image.GetPixel(0,0));
+        Assert.Equal(SKColors.Red,image.GetPixel(30,399));
+        var hash = Convert.ToHexString(SHA256.HashData(eyes.Pixels));
+        var recorded = events.OfType<ToolCallEvent>().Last(t=>t.Name=="Frame");
+        Assert.Equal(hash,JsonSerializer.Deserialize<FrameEvidence>(recorded.Arguments)!.Digest);
+        var check = Assert.Single(events.OfType<ToolCallEvent>(),t=>t.Name=="Verification");
+        Assert.Equal(hash,CheckResult.Read(check.Arguments)!.Visual!.Digest);
+        Assert.True(tools.Checks.NeedsReview);
+    }
+
+    [Theory]
+    [InlineData("header.svg","footer.svg")]
+    [InlineData("footer.svg","header.svg")]
+    public async Task SameCaseRetestResolvesOnlyTheInspectedImageEvenOnReplay(string first,string remaining)
+    {
+        const string svg = """<svg width="32" height="16" xmlns="http://www.w3.org/2000/svg"><rect width="32" height="16"/></svg>""";
+        File.WriteAllText(FileName("header.svg"),svg);
+        File.WriteAllText(FileName("footer.svg"),svg);
+        var gate = new ApprovalGate();
+        var checks = new List<CheckResult>();
+        var verdict = "FAIL";
+        using var tools = new WorkspaceTools(Request with { Vision=new("fake/eyes",()=>new Eyes(verdict)) },gate,e =>
+        {
+            if (e is ApprovalRequestedEvent ask) Assert.True(gate.TryResolve(ask.ApprovalId,true));
+            if (e is ToolCallEvent { Name:"Verification" } result)
+                checks.Add(Assert.IsType<CheckResult>(CheckResult.Read(result.Arguments)));
+            return Task.CompletedTask;
+        },default);
+        Task<string> Inspect(string path) => tools.ViewImageAsync(path,"bounds","desktop","Full view?",[path]);
+        Assert.Contains("FAIL",await Inspect("header.svg"));
+        Assert.Contains("FAIL",await Inspect("footer.svg"));
+        Assert.Contains("未解决 2 项",tools.Checks.FinalSummary);
+        verdict = "PASS";
+        File.WriteAllText(FileName(first),svg.Replace("32","24"));
+        Assert.Contains("PASS",await Inspect(first));
+        Assert.Equal(3,checks.Count);
+        var recovered = new VerificationLedger();
+        foreach (var check in checks) recovered.Record(check,replay:true);
+        foreach (var ledger in new[] { tools.Checks, recovered })
+        {
+            Assert.True(ledger.NeedsReview,ledger.FinalSummary);
+            Assert.Contains("未解决 1 项",ledger.FinalSummary);
+            Assert.Contains("vision-bounds/desktop/bounds · 失败",ledger.FinalSummary);
+            Assert.Contains(remaining,ledger.FinalSummary);
+        }
+        File.WriteAllText(FileName(remaining),svg.Replace("32","28"));
+        Assert.Contains("PASS",await Inspect(remaining));
+        Assert.Equal(4,checks.Count);
+        recovered.Record(checks[^1],replay:true);
+        Assert.False(tools.Checks.NeedsReview,tools.Checks.FinalSummary);
+        Assert.Equal(tools.Checks.FinalSummary,recovered.FinalSummary);
+    }
+
+    [Fact]
+    public async Task RetainingAFrameAndApprovingVisionAreIndependentEvenWithFullAccess()
+    {
+        File.WriteAllText(FileName("App.csproj"),"""
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+            <ItemGroup><PackageReference Include="Avalonia" Version="12.1.6"/></ItemGroup></Project>
+            """);
+        File.WriteAllText(FileName("App.cs"),"""
+            using Avalonia;
+            using Avalonia.Media;
+            using Avalonia.Controls;
+            public class App : Application {}
+            public class View : Window {
+                public View() {
+                    Width=400; Height=200;
+                    Content=new Border { Name="Panel", Width=160, Height=80, Background=Brushes.Green,
+                        Child=new Border { Margin=new Thickness(10), Background=Brushes.Red }};
+                }
+            }
+            """);
+        var eyes = new Eyes("PASS");
+        byte[]? saved = null;
+        var gate = new ApprovalGate();
+        var events = new List<RuntimeEvent>();
+        bool retain = true;
+        using var tools = new WorkspaceTools(Request with { Vision=new("fake/eyes",()=>eyes),
+            SaveFrame=png=>{ saved=png; return Guid.NewGuid().ToString("N"); } },gate,e=>
+        {
+            events.Add(e);
+            if (e is ApprovalRequestedEvent ask)
+            {
+                Assert.False(gate.TryResolve(ask.ApprovalId,ApprovalDecision.AcceptForTurn));
+                Assert.True(gate.TryResolve(ask.ApprovalId,ask.Kind==ApprovalKind.WriteFile ? retain : !retain));
+            }
+            return Task.CompletedTask;
+        },default);
+        Task<string> Grab() => tools.CaptureAvaloniaAsync("App.csproj","net11.0","12.1.6",
+            "App","View","Panel","panel","light","Is the red center visible?",["App.cs"],retain:true,inspect:true);
+        Assert.Contains("未获同意",await Grab());
+        Assert.NotNull(saved);
+        Assert.Null(eyes.Pixels);
+        Assert.Equal(0,tools.Checks.CurrentPasses);
+        var first = events.OfType<ToolCallEvent>().Last(e=>e.Name=="Frame");
+        Assert.NotNull(JsonSerializer.Deserialize<FrameEvidence>(first.Arguments)!.ArtifactId);
+        retain = false;
+        var original = saved;
+        saved = null;
+        Assert.Contains("独立检查：PASS",await Grab());
+        Assert.Null(saved);
+        Assert.Equal(original,eyes.Pixels);
+        Assert.Equal(4,events.OfType<ApprovalRequestedEvent>().Count());
+        Assert.Null(JsonSerializer.Deserialize<FrameEvidence>(events.OfType<ToolCallEvent>().Last(e=>e.Name=="Frame").Arguments)!.ArtifactId);
+        Assert.True(tools.Checks.Declare(new("look","visual","center","vision-panel","light","panel",null)));
+        Assert.Contains("独立视觉通过",tools.Checks.Coverage);
+        await tools.WriteFileAsync("App.cs","// replacement");
+        Assert.Contains("旧版通过，待复测",tools.Checks.Coverage);
+        var stale = VerificationReply.Evidence(tools);
+        Assert.Contains("目标外观未核实",stale);
+        Assert.DoesNotContain("独立检查：PASS",stale);
+    }
+
+    [Fact]
+    public async Task TransparentPreviewNeverVerifiesAControl()
+    {
+        using var blank = new SKBitmap(64,64);
+        blank.Erase(SKColors.Transparent);
+        using var png = blank.Encode(SKEncodedImageFormat.Png,100);
+        File.WriteAllBytes(FileName("control.png"),png.ToArray());
+        using var tools = new WorkspaceTools(Request,new ApprovalGate(),_=>Task.CompletedTask,default);
+        Assert.Contains("透明",await tools.ViewImageAsync("control.png"));
+        Assert.Equal(0,tools.Checks.CurrentPasses);
+    }
 
     [Theory]
     [InlineData(0, "纯色")]

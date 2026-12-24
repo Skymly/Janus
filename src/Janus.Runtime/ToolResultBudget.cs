@@ -56,6 +56,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
                 call.Name == "ReadFile" ? "\n(truncated; use a smaller line range or advance startChar)" : "\n(truncated; narrow the request)";
             if (hint.Length > allowance) hint = "(truncated)";
             if (hint.Length > allowance) hint = "";
+            if (call.Name == "DeclareBehavior") hint = ""; // preserve field and reason first
             var length = 0;
             sent = hint.Length;
             foreach (var rune in text.EnumerateRunes())

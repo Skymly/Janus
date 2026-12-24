@@ -176,6 +176,8 @@ type Msg =
     | OpenArtifact of threadId: string * workspace: string * path: string
     | RefreshWorkspaceReview of string
     | WorkspaceReviewed of string * int * WorkspaceReview
+    | OpenFrame of threadId:string * turnId:string * artifactId:string
+    | FrameLoaded of threadId:string * turnId:string * png:byte[] option
     | TogglePatch of string
     | DismissChangesetStrip of threadId: string * fingerprint: string
     | OpenRenameMenu

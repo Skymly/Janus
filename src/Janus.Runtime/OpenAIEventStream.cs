@@ -12,6 +12,7 @@ namespace Janus.Runtime;
 /// </summary>
 internal sealed class OpenAIEventStream(Stream inner) : Stream
 {
+    private readonly AttemptCounter? _attempt = AttemptCounter.Current;
     private IAsyncEnumerator<SseItem<byte[]>>? _frames;
     private ReadOnlyMemory<byte> _pending;
     private string? _completionId;
@@ -59,7 +60,7 @@ internal sealed class OpenAIEventStream(Stream inner) : Stream
         {
             // Some providers stream deltas that the SDK buffers or drops.
             // Signal transport activity without passing any frame contents.
-            AttemptCounter.FrameReceived();
+            _attempt?.OnFrame?.Invoke();
             if (data.Contains((byte)'\n'))
                 data = JsonSerializer.SerializeToUtf8Bytes(root);
         }
@@ -167,7 +168,12 @@ internal sealed class OpenAIEventStream(Stream inner) : Stream
     {
         if (buffer.IsEmpty) return 0;
         token.ThrowIfCancellationRequested();
-        _frames ??= SseParser.Create<byte[]>(inner, Frame).EnumerateAsync(token).GetAsyncEnumerator();
+        if (_frames == null)
+        {
+            _attempt?.OnRead?.Invoke(0); // body observable; no bytes received yet
+            Stream body = _attempt == null ? inner : new BodyReader(inner,_attempt);
+            _frames = SseParser.Create<byte[]>(body, Frame).EnumerateAsync(token).GetAsyncEnumerator();
+        }
         while (_pending.IsEmpty)
         {
             try
@@ -221,5 +227,30 @@ internal sealed class OpenAIEventStream(Stream inner) : Stream
     public override void Flush() { }
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
+
+    // Meter the parser's existing reads, not the reserialized frames sent to
+    // the SDK. No prefetch, second read, buffering or retained payload.
+    private sealed class BodyReader(Stream source,AttemptCounter attempt) : Stream
+    {
+        private int Observed(int count)
+        {
+            if (count > 0) attempt.OnRead?.Invoke(count);
+            return count;
+        }
+        public override int Read(byte[] buffer,int offset,int count) => Observed(source.Read(buffer,offset,count));
+        public override Task<int> ReadAsync(byte[] buffer,int offset,int count,CancellationToken token) =>
+            ReadAsync(buffer.AsMemory(offset,count),token).AsTask();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken token=default) =>
+            Observed(await source.ReadAsync(buffer,token).ConfigureAwait(false));
+        public override bool CanRead => source.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset,SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer,int offset,int count) => throw new NotSupportedException();
+    }
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

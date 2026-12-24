@@ -1,6 +1,7 @@
 module Janus.App.WorkbenchActions
 
 open Elmish
+open Avalonia.Controls
 open Janus.App.ShellModel
 
 
@@ -93,3 +94,32 @@ let reviewed id revision review model =
             Workbench.Review =
                 if model.SelectedThreadId = Some id then Some(id, revision, review)
                 else None }, Cmd.none
+
+let openFrame id turn artifact model =
+    if model.SelectedThreadId <> Some id then model, Cmd.none
+    else
+        model, Cmd.ofEffect (fun dispatch ->
+            task {
+                let! png = System.Threading.Tasks.Task.Run(fun () ->
+                    try model.Client.ReadFrame(id, turn, artifact) |> Option.ofObj
+                    with _ -> None)
+                dispatch (FrameLoaded(id, turn, png))
+            } |> ignore)
+
+let frameLoaded id turn png model =
+    let present = model.Client.Snapshot.TryThread id |> Option.exists (fun t -> t.Turns |> List.exists (fun v -> v.Id = turn))
+    if model.SelectedThreadId <> Some id || not present then model, Cmd.none
+    else
+        match png, ShellServices.activeMainWindow () with
+        | Some bytes, Some owner ->
+            model, Cmd.ofEffect (fun _ ->
+                use input = new System.IO.MemoryStream(bytes, false)
+                let bitmap = new Avalonia.Media.Imaging.Bitmap(input)
+                let image = Image(Source = bitmap, Stretch = Avalonia.Media.Stretch.Uniform)
+                let dialog = Window(Title = "验收原图 · 历史采集", Content = image,
+                                    Width = min 960. owner.Width, Height = min 720. owner.Height,
+                                    WindowStartupLocation = WindowStartupLocation.CenterOwner)
+                Design.Controls.bindBrush dialog Window.BackgroundProperty "CanvasBg" |> ignore
+                dialog.Closed.Add(fun _ -> bitmap.Dispose())
+                dialog.ShowDialog<unit>(owner) |> ignore)
+        | _ -> ShellQueries.notifyFailure "无法打开验收原图。请在原对话中查看；图片可能已过期、缺失或校验失败。" model, Cmd.none

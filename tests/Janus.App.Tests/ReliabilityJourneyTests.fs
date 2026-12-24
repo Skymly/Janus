@@ -160,6 +160,309 @@ w.Close();
         finally root.Delete(true)
     }
 
+let private fixture work guarded =
+    File.WriteAllText(Path.Combine(work,"Pad.csproj"),"""<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+  <ItemGroup><PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" /></ItemGroup>
+</Project>""")
+    let source = """
+using System;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Themes.Fluent;
+
+public class PadApp : Application {
+    public override void Initialize() => Styles.Add(new FluentTheme());
+}
+public class Dots : Control {
+    public int Selected, Changes;
+    public override void Render(DrawingContext c) {
+        c.FillRectangle(Brushes.White, new Rect(Bounds.Size));
+        for (int i=-1;i<=1;i++)
+            for (int j=-1;j<=1;j++)
+                c.DrawEllipse(Brushes.Red,null,new Point(260+i*40.6,275.9+j*40.6),18.7,18.7);
+    }
+    public Dots() {
+        Name="Surface"; Width=520; Height=430;
+        PointerPressed += (_,e) => {
+            var p=e.GetPosition(this);
+            double x=p.X-260, y=p.Y-275.9;
+            int Index(double d) => (int)(Pad.Guarded ? Math.Round(d/40.6) : Math.Floor(d/40.6));
+            int i=Index(x), j=Index(y);
+            if (Math.Abs(i)>1 || Math.Abs(j)>1) return;
+            if (Pad.Guarded && Math.Pow(x-i*40.6,2)+Math.Pow(y-j*40.6,2)>18.7*18.7) return;
+            Selected=5+i+3*j; Changes++;
+        };
+    }
+}
+public class Pad : Window {
+    public static bool Guarded = GUARDED;
+    public Dots Surface = new();
+    public Button Mode=new(), Level=new(), Start=new(), Reset=new(), Cancel=new();
+    public int Current, Difficulty, Requests, Value, Settled;
+    public bool Busy;
+    public TaskCompletionSource<int>[] Gates = {new(),new(),new()};
+    int generation;
+    public Pad() {
+        Width=600; Height=560;
+        var panel=new Canvas { Background=Brushes.Blue, Children={ Surface } };
+        Content=panel; Canvas.SetLeft(Surface,30); Canvas.SetTop(Surface,60);
+        int offset=0;
+        foreach(var b in new[]{Mode,Level,Start,Reset,Cancel}) {
+            b.Width=90; b.Height=40; panel.Children.Add(b); Canvas.SetLeft(b,offset); offset+=100;
+        }
+        void Clear(){ generation++; Busy=false; Value=0; }
+        Reset.Click += (_,_)=>Clear(); Cancel.Click += (_,_)=>Clear();
+        Mode.Click += (_,_)=>{ Current++; Clear(); };
+        Level.Click += (_,_)=>Difficulty++;
+        Start.Click += async (_,_)=>{
+            if (Busy) return;
+            Busy=true;
+            var id=++generation;
+            var result=await Gates[Requests++].Task;
+            if (!Guarded || generation==id) { Value=result; Busy=false; }
+            Settled++;
+        };
+    }
+}
+"""
+    File.WriteAllText(Path.Combine(work,"Pad.cs"),source.Replace("GUARDED",if guarded then "true" else "false"))
+
+let private padCheck body count =
+    call "pad" "RunAvaloniaCheck"
+        ["project",box "Pad.csproj"; "framework",box "net11.0"; "avaloniaVersion",box "12.1.6"
+         "body",box body;"checkId",box "pad";"scope",box "inputs"
+         "expectedChecks",box count;"checkPaths",box [|"Pad.cs"|]]
+
+let private points = """
+Boot<PadApp>(); var w=new Pad(); w.Show();
+var s=w.Surface;
+ClickControl(s,260,275.9);
+Check("legacy-center",s.Selected==5 && s.Changes==1);
+PointCases(s,()=>(s.Selected,s.Changes),
+    ("left",259,275.9,(5,2)),("up",260,274.9,(5,3)),
+    ("right",261,275.9,(5,4)),("down",260,276.9,(5,5)),
+    ("inside",278,275.9,(5,6)),("outside",279,275.9,(5,6)),
+    ("neighbor",300.6,275.9,(6,7)),("blank",12,12,(6,7)));
+Dispatcher.UIThread.Post(()=>Canvas.SetTop(s,122));
+PointCases(s,()=>(s.Selected,s.Changes),("moved",260,275.9,(5,8)));
+PointCases(w.Mode,()=>w.Current,("mode",null,null,1));
+PointCases(w.Level,()=>w.Difficulty,("difficulty",null,null,1));
+w.Close();
+"""
+
+let private padRun guarded body count =
+    task {
+        let root = Directory.CreateTempSubdirectory("janus-pad-")
+        let work = root.CreateSubdirectory("work").FullName
+        try
+            fixture work guarded
+            use owner = host (root.CreateSubdirectory("state").FullName) (function 1 -> [padCheck body count] | _ -> claim())
+            use client = owner.Subscribe()
+            let id = start client work
+            do! WalkthroughHarness.waitFor (TimeSpan.FromSeconds 90.) (fun () -> not (client.IsTurnActive id))
+            let! _,turn,text = observe client id (not guarded)
+            let output = turn.Items |> List.choose (function CommandExecution(_,_,_,s) -> Some s | _ -> None) |> String.concat "\n"
+            Assert.DoesNotContain("全部通过",text)
+            return output,text
+        finally root.Delete(true)
+    }
+
+[<Theory>]
+[<InlineData(true)>]
+[<InlineData(false)>]
+let pointerMatrixDetectsWrongTargetAndRecordsExactState guarded =
+    task {
+        let! output,text = padRun guarded points 12
+        Assert.True(output.Contains("PASS legacy-center"),output)
+        Assert.Contains("PASS mode",output)
+        Assert.Contains("PASS difficulty",output)
+        if guarded then
+            Assert.Contains("当前版本通过 12 项，未解决 0 项",text)
+            Assert.Contains("PASS moved",output)
+        else
+            Assert.Contains("FAIL left",output)
+            Assert.Contains("FAIL up",output)
+            Assert.Contains("left local=(259,275.9) expected=(5, 2) actual=(4, 2)",output)
+            Assert.Contains("pad/inputs/up · 失败",text)
+    }
+
+let private races = """
+foreach (var branch in new[]{"reset","cancel","switch","reverse"}) {
+    var r=new Pad(); r.Show();
+    (int,int,int,bool) Read() => (r.Value,r.Requests,r.Current,r.Busy);
+    PointCases(r.Start,Read,(branch+"-busy",null,null,(0,1,0,true)));
+    int mode=branch=="switch"?1:0;
+    var change=branch=="switch"?r.Mode:branch=="cancel"?r.Cancel:r.Reset;
+    PointCases(change,Read,(branch+"-immediate",null,null,(0,1,mode,false)));
+    bool reverse=branch=="reverse";
+    if (reverse) {
+        PointCases(r.Start,Read,("new-busy",null,null,(0,2,0,true)));
+        r.Gates[1].SetResult(22);
+        After("new-first",()=>r.Settled==1,Read,(22,2,0,false));
+    }
+    int n=reverse?2:1;
+    r.Gates[0].SetResult(11);
+    After(branch+"-old",()=>r.Settled==n,Read,(reverse?22:0,n,mode,false));
+    ClickControl(r.Start);
+    Check(branch+"-next",r.Requests==n+1 && r.Busy && r.Current==mode);
+    r.Gates[n].SetResult(33);
+    After(branch+"-done",()=>r.Settled==n+1,Read,(33,n+1,mode,false));
+    r.Close();
+}
+"""
+
+[<Theory>]
+[<InlineData(false)>]
+[<InlineData(true)>]
+let gatedCallbacksMustSettleBeforeAssertingAndRepeating guarded =
+    task {
+        let! output,text = padRun guarded ("Boot<PadApp>();\n"+races) 22
+        for name in ["reset";"cancel";"switch";"reverse"] do
+            for step in ["busy";"immediate";"next";"done"] do
+                Assert.True(output.Contains($"PASS {name}-{step}"),output)
+            if guarded then Assert.Contains($"PASS {name}-old",output)
+            else Assert.Contains($"pad/inputs/{name}-old · 失败",text)
+        if guarded then Assert.Contains("当前版本通过 22 项，未解决 0 项",text)
+        else
+            Assert.Contains("actual=(11, 2, 0, False) assertion failed",output)
+            Assert.Contains("当前版本通过 18 项，未解决 4 项",text)
+    }
+
+[<Fact>]
+let missingSignalAndTimeoutNeverPassAnInstantaneouslyTrueState () =
+    task {
+        let body = """
+Boot<PadApp>();
+After("invisible",null,()=>1,1);
+After("late",()=>false,()=>1,1,10);
+After("wrong",()=>true,()=>2,1);
+"""
+        let! output,text = padRun false body 3
+        Assert.True(output.Contains("invisible: no completion signal"),output)
+        Assert.Contains("late: timeout",output)
+        Assert.Contains("wrong settled expected=1 actual=2 assertion failed",output)
+        Assert.Contains("pad/inputs/invisible · 未核实",text)
+        Assert.Contains("pad/inputs/late · 未核实",text)
+        Assert.Contains("pad/inputs/wrong · 失败",text)
+    }
+
+let private frame target retain inspect =
+    call "frame" "CaptureAvalonia"
+        ["project",box "Pad.csproj";"framework",box "net11.0";"avaloniaVersion",box "12.1.6"
+         "appType",box "PadApp";"windowType",box "Pad";"target",box target
+         "visualCheck",box "content"; "scope",box "surface"; "purpose",box "Is all content visible?"
+         "checkPaths",box [|"Pad.cs"|];"retain",box retain;"inspect",box inspect]
+
+[<Theory>]
+[<InlineData("Surface")>]
+[<InlineData("Absent")>]
+let fixedRendererCapturesOnlySelectedSurfaceOrReportsFailure (target:string) =
+    task {
+        let root = Directory.CreateTempSubdirectory("janus-render-")
+        let work = root.CreateSubdirectory("work").FullName
+        try
+            fixture work true
+            use owner = host (root.CreateSubdirectory("state").FullName) (function 1 -> [frame target false true] | _ -> claim())
+            use client = owner.Subscribe()
+            let id = start client work
+            do! WalkthroughHarness.waitFor (TimeSpan.FromSeconds 90.) (fun () -> not (client.IsTurnActive id))
+            let! _,turn,text = observe client id false
+            let output = turn.Items |> List.map (Item.surface >> _.Detail) |> String.concat "\n"
+            Assert.True(text.Contains("外观未核实"),output)
+            if target="Surface" then
+                Assert.Contains("Surface · 520×430",text)
+                Assert.Contains("本地检查",text)
+                Assert.Contains("modelRoutes.vision",text)
+                Assert.Contains("遮挡",text)
+            else
+                Assert.Contains("采集失败",text)
+                Assert.DoesNotContain("本地检查",text)
+            Assert.DoesNotContain("全部通过",text)
+            Assert.Empty(Directory.GetDirectories work)
+            Assert.Equal(2, (Directory.GetFiles work).Length)
+        finally root.Delete(true)
+    }
+
+[<Fact>]
+let completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair () =
+    task {
+        let root = Directory.CreateTempSubdirectory("janus-journey-")
+        let work = root.CreateSubdirectory("work").FullName
+        let data = root.CreateSubdirectory("state").FullName
+        let script = points.Replace("w.Close();","Check(\"rendered\",s.Bounds.Width>200 && s.Bounds.Height>200); w.Close();") + races
+        let run = padCheck script 35
+        let saved (thread:Janus.Ahp.Thread) =
+            TraceView.entries thread ShellModel.ToolTrace
+            |> Array.choose (fun row ->
+                match row.Frame with
+                | Some(ShellModel.OpenFrame(t,u,key)) ->
+                    Assert.Equal(thread.Id,t)
+                    Some(u,key)
+                | _ -> None)
+        let drain (client: InProcessAhpClient) id =
+            WalkthroughHarness.waitForDraining (TimeSpan.FromSeconds 90.) id client (fun () -> not (client.IsTurnActive id))
+        try
+            fixture work false
+            let! id,first,key,bytes = task {
+                use owner = host data (function
+                    | 1 -> [call "task" "TaskCreate" ["id",box "test";"label",box "Verify"];run]
+                    | 2 -> [frame "Surface" true true;call "done" "TaskUpdate" ["id",box "test";"status",box "completed"]]
+                    | _ -> claim())
+                use client = owner.Subscribe()
+                let id = start client work
+                do! drain client id
+                let! thread,turn,text = observe client id true
+                Assert.Contains("pad/inputs/left · 失败",text)
+                Assert.Contains("pad/inputs/reset-old · 失败",text)
+                Assert.Contains("外观未核实",text)
+                Assert.Contains("`demo`",text)
+                Assert.Contains("[文件](src/input.txt)",text)
+                Assert.DoesNotContain("全部通过",text)
+                Assert.Equal(1,(Inspector.latestPlan thread |> Option.get).CompletedCount)
+                Assert.True(turn.Items |> List.exists (function CommandExecution(_,_,_,s) -> s.Contains("PASS rendered") | _ -> false))
+                let u,key = saved thread |> Array.exactlyOne
+                Assert.Equal(turn.Id,u)
+                let bytes = client.ReadFrame(id,u,key) |> nonNull
+                use image = SkiaSharp.SKBitmap.Decode(bytes)
+                Assert.Equal(520,image.Width)
+                Assert.Equal(SkiaSharp.SKColors.Red,image.GetPixel(260,275))
+                return id,u,key,bytes
+            }
+            File.WriteAllText(Path.Combine(work,"frame.png"),"unrelated")
+            let repaired = File.ReadAllText(Path.Combine(work,"Pad.cs")).Replace("Guarded = false","Guarded = true")
+            do! task {
+                use owner = host data (function
+                    | 1 -> [call "fix" "WriteFile" ["path",box "Pad.cs";"contents",box repaired]]
+                    | 2 -> [run;frame "Surface" true false]
+                    | _ -> claim())
+                use client = owner.Subscribe()
+                let! before,_,prior = observe client id true
+                Assert.Contains("reset-old · 失败",prior)
+                Assert.Contains("外观未核实",prior)
+                Assert.Equal((first,key),saved before |> Array.exactlyOne)
+                Assert.Equal<byte>(bytes,client.ReadFrame(id,first,key) |> nonNull)
+                let mutable error = null
+                Assert.True(client.TryRecoverTurn(id,first,false,&error),error)
+                do! drain client id
+                let! thread,turn,text = observe client id false
+                Assert.Contains("当前版本通过 35 项，未解决 0 项",text)
+                Assert.Contains("外观未核实",text)
+                Assert.Equal(2,(saved thread).Length)
+                Assert.NotEqual(key,saved thread |> Array.last |> snd)
+                Assert.Null(client.ReadFrame(id,turn.Id,key))
+            }
+            use again = host data (fun _ -> failwith "reading history must not run the model")
+            use reader = again.Subscribe()
+            let! thread,_,_ = observe reader id false
+            Assert.Equal(2,(saved thread).Length)
+            Assert.Equal<byte>(bytes,reader.ReadFrame(id,first,key) |> nonNull)
+            Assert.DoesNotContain(Convert.ToBase64String bytes,File.ReadAllText(Path.Combine(data,"rollout.jsonl")))
+        finally root.Delete(true)
+    }
+
 [<Fact>]
 let retryChecksDiskBeforeFirstModelCallAfterRestart () =
     task {

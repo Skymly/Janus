@@ -161,7 +161,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             if (workMode is null || workMode.AllowRunCommand)
             {
-                tools.Add(AIFunctionFactory.Create(ctx.DeclareBehaviorAsync, "DeclareBehavior", Acceptance.Help));
+                tools.Add(new BehaviorFunction(ctx));
                 tools.Add(AIFunctionFactory.Create(ctx.EnvironmentInfo.Probe, "ProbeEnvironment", "Check 1-12 executable names on PATH, without execution, paths or versions."));
                 tools.Add(AIFunctionFactory.Create(ctx.RunCommandToolAsync, "RunCommand", CommandEnvironment.ShellHelp + CheckResult.Help));
                 tools.Add(AIFunctionFactory.Create(ctx.ReadCommandOutput, "ReadCommandOutput", "Read captured stdout/stderr by outputId and 0-based startChar. Last 8 large results in this Turn only."));
@@ -171,6 +171,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     tools.Add(AIFunctionFactory.Create(ctx.ReadTurnFileAsync, "ReadTurnFile", "Read unchanged Turn script."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunTurnFileAsync, "RunTurnFile", "Run Turn script as RunScript."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunAvaloniaCheckAsync, "RunAvaloniaCheck", WorkspaceTools.AvaloniaHelp));
+                    tools.Add(AIFunctionFactory.Create(ctx.CaptureAvaloniaAsync, "CaptureAvalonia", WorkspaceTools.FrameHelp));
                     tools.Add(AIFunctionFactory.Create(ctx.ConfirmCheckBaselineAsync, "ConfirmCheckBaseline",
                         "Only for a corrected Avalonia click position. Use the exact runId and baseline offered by the last check. Revalidates inputs without rerunning the command."));
                 }
@@ -449,16 +450,18 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 var streamAttempt = 0;
                 ChatResponse response;
                 int callCount;
+                Dictionary<string,string> corrections;
                 while (true)
                 {
                     updates.Clear();
                     using var counter = new AttemptCounter();
                     var started = request.Clock.GetTimestamp();
                     long Elapsed() => (long)request.Clock.GetElapsedTime(started).TotalMilliseconds;
-                    long? firstUpdate = null, stopped = null;
-                    var received = 0;
-                    var frames = 0;
-                    long lastReport = 0;
+                    long? stopped = null;
+                    LayerMeter? body = null, frames = null;
+                    var sdk = new LayerMeter();
+                    var consumed = new LayerMeter();
+                    var text = new LayerMeter();
                     var activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
                     UsageDetails? usage = null;
                     void Trace(string phase, string? reason = null, int? delay = null)
@@ -466,22 +469,28 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         var cached = ExtractCachedInputTokens(usage);
                         writer.TryWrite(new ModelAttemptEvent(request.ThreadId, request.TurnId, iteration, streamAttempt + 1,
                             phase, activity, counter.Count, reason, delay, usage?.InputTokenCount, usage?.OutputTokenCount,
-                            cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), firstUpdate, received)
-                            { Frames = frames > 0 ? frames : null });
+                            cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), consumed.Value.FirstMs, (int)consumed.Value.Count)
+                        {
+                            Frames = (int?)frames?.Value.Count, Body = body?.Value, Sse = frames?.Value,
+                            Sdk = _openAI == null ? null : sdk.Value, Consumed = consumed.Value, Text = text.Value, TextBuffered = guarded,
+                            SnapshotUtcMs = request.Clock.GetUtcNow().ToUnixTimeMilliseconds()
+                        });
                     }
-                    void ReportActivity(long elapsed)
+                    void ReportActivity(bool publish)
                     {
                         activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
-                        if (frames + received > 1 && elapsed - lastReport < 2000) return;
-                        lastReport = elapsed;
-                        Trace("Streaming");
+                        if (publish) Trace(frames?.Value.Count is > 0 || sdk.Value.Count > 0 || consumed.Value.Count > 0 ? "Streaming" : "Waiting");
                     }
                     Trace("Waiting");
-                    counter.OnFrame = () =>
+                    counter.OnRead = count =>
                     {
-                        frames++;
-                        ReportActivity(Elapsed());
+                        body ??= new();
+                        frames ??= new();
+                        if (count == 0) Trace("Waiting");
+                        else ReportActivity(body.Add(Elapsed(),count));
                     };
+                    counter.OnFrame = () => ReportActivity((frames ??= new()).Add(Elapsed()));
+                    counter.OnSdk = () => ReportActivity(sdk.Add(Elapsed()));
                     agentSeen = reasoningSeen = false;
                     try
                     {
@@ -492,9 +501,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                                 ObserveUsage(usage ??= new UsageDetails(), report.Details);
                             cancellationToken.ThrowIfCancellationRequested();
                             var elapsed = Elapsed();
-                            firstUpdate ??= elapsed;
-                            received++;
-                            ReportActivity(elapsed);
+                            var publish = consumed.Add(elapsed);
+                            if (!string.IsNullOrEmpty(update.Text)) publish |= text.Add(elapsed);
+                            ReportActivity(publish);
                             updates.Add(update);
                             foreach (var reasoning in update.Contents.OfType<TextReasoningContent>())
                             {
@@ -518,7 +527,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         response = updates.ToChatResponse();
                         if (_openAI != null && usage != null) response.Usage = usage;
                         usage = response.Usage ?? usage;
-                        callCount = ModelResponseGuard.CheckDispatch(response, functions);
+                        callCount = ModelResponseGuard.CheckDispatch(response, functions, ctx.Checks, out corrections);
                         Trace(streamAttempt == 0 ? "Completed" : "Recovered");
                         anyAgentEmitted |= agentSeen && !guarded;
                         break;
@@ -635,10 +644,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     await ctx.FinishJobsAsync();
                     await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     if (ctx.HasBackgroundLaunch || ctx.HasHook(HookStage.AfterTurnComplete)) await ctx.RecheckAsync();
-                    if (ctx.Checks.NeedsReview)
+                    if (ctx.Checks.NeedsReview || ctx.Checks.VisualGap)
                     {
                         await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":review",
-                            CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed, "存在失败或待复测项"), cancellationToken);
+                            CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed,
+                            ctx.Checks.VisualGap ? "仍有目标外观未核实，请核对验证状态" : "存在失败或待复测项"), cancellationToken);
                     }
                     if (guarded)
                     {
@@ -692,6 +702,19 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     if (dialogue is not null && message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(message.Text)) dialogue.Add(message);
                     var calls = message.Contents.OfType<FunctionCallContent>().ToArray();
                     if (calls.Length == 0) continue;
+                    if (corrections.Count > 0)
+                    {
+                        foreach (var call in calls)
+                        {
+                            var invalid = corrections.TryGetValue(call.CallId,out var error);
+                            var result = error ?? "Not executed: correct DeclareBehavior and resubmit the batch.";
+                            await writer.WriteAsync(new ToolCallEvent(request.ThreadId,request.TurnId,WorkspaceTools.NewOperation()+":tool",
+                                invalid ? ToolResultBudget.Server : "janus.batch",call.Name,"",
+                                invalid ? CommandExecutionStatus.Failed : CommandExecutionStatus.Declined,result),cancellationToken);
+                            messages.Add(new ChatMessage(ChatRole.Tool,[new FunctionResultContent(call.CallId,budget.Take(call,result).Value)]));
+                        }
+                        continue;
+                    }
                     if (callCount == 1 && stallDetector.Paused(calls,request.Clock))
                     {
                         const string paused = "Not executed: consecutive identical attempts made no progress. Inspect the earlier result, narrow the scope or address the blocker.";

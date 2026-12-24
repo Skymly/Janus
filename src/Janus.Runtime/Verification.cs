@@ -2,6 +2,14 @@ using System.Text.Json;
 
 namespace Janus.Runtime;
 
+internal sealed record VisualEvidence(string Source,string Digest,string Purpose,string? Target)
+{
+    internal bool Valid => Digest is { Length:64 } && Digest.All(char.IsAsciiHexDigit) &&
+        !string.IsNullOrWhiteSpace(Purpose) && Purpose.Length<=240 && !Purpose.Any(char.IsControl) &&
+        (Source=="preview" && Target==null || Source=="avalonia" && Target is { Length:>0 and <=80 } &&
+            Target.StartsWith("Avalonia:",StringComparison.Ordinal) && !Target.Any(char.IsControl));
+}
+
 // Only declared, complete check manifests carry a verdict. Never parse arbitrary logs.
 internal sealed record CheckResult(string Id, string Scope, int Version, string[] Passed, string[] Failed,
     bool Complete, string? Basis = null, string[]? Excluded = null, string[]? Inputs = null,
@@ -10,6 +18,10 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
 {
     // Only the current Turn can offer a correction. Replay uses the recorded decision.
     internal string? PointerProbe { get; init; }
+    public string[]? Points { get; init; }
+    public string[]? Settled { get; init; }
+    public string[]? Unobserved { get; init; }
+    public VisualEvidence? Visual { get; init; }
     public const string Server = "janus.checks";
     internal const string Unmeasured = "输入无法安全核对，请缩小 checkPaths";
     private const string Inconsistent = "执行前后采样状态不一致";
@@ -44,7 +56,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
     }
 
     public static CheckResult? Parse(string? id, string? scope, int? count, string? basis, int version,
-        bool? assertion, string output, bool complete)
+        bool? assertion, string output, bool complete, bool desktop = false)
     {
         if (id is null && count is null && assertion is null && scope is null && basis is null) return null;
         if (id != null && !Valid(id) || scope != null && !Valid(scope) || basis != null && !Valid(basis)) return null;
@@ -56,21 +68,32 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         var lines = output.Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var names = new HashSet<string>(StringComparer.Ordinal);
         List<string> passed = [], failed = [], excluded = [];
+        List<string> points = [], settled = [], unknown = [];
         foreach (var line in lines.Take(count.Value))
         {
             var pair = line.Split(' ');
             if (pair.Length != 2 || !Valid(pair[1]) || !names.Add(pair[1])) return result;
-            switch (pair[0])
+            var status = pair[0];
+            if (desktop && status is "POINT:PASS" or "POINT:FAIL" or "STATE:PASS" or "STATE:FAIL")
+            {
+                (status[0]=='P' ? points : settled).Add(pair[1]);
+                status = status[6..];
+            }
+            switch (status)
             {
                 case "PASS": passed.Add(pair[1]); break;
                 case "FAIL": failed.Add(pair[1]); break;
                 case "NA" when Valid(basis): excluded.Add(pair[1]); break;
+                case "UNKNOWN" when desktop: unknown.Add(pair[1]); break;
                 default: return result;
             }
         }
         complete &= count == lines.Length;
         return result with { Complete = complete, Passed = complete ? [.. passed] : [],
-            Failed = [.. failed], Excluded = complete ? [.. excluded] : [] };
+            Failed = [.. failed], Excluded = complete ? [.. excluded] : [],
+            Points = complete && points.Count > 0 ? [..points] : null,
+            Settled = complete && settled.Count > 0 ? [..settled] : null,
+            Unobserved = complete && unknown.Count > 0 ? [..unknown] : null };
     }
 
     internal static string ProbeId(string command, string? expected) => Convert.ToHexString(
@@ -91,7 +114,9 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
             problem = InputProblem.Private;
         else if (after.Problem is InputProblem.Access or InputProblem.Unsafe)
             problem = after.Problem.Value;
-        return this with { Passed = [], Complete = false,
+        // Retract provenance tags together with the positive manifest. Otherwise
+        // replay sees dangling case references and discards real failures too.
+        return this with { Passed = [], Complete = false, Points = null, Settled = null,
             WorkspaceId = before?.Workspace == after.Workspace ? after.Workspace : null,
             Problem = problem,
             InputIssue = before?.Problem != after.Problem ? Inconsistent :
@@ -127,6 +152,9 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         (Complete || Failed.Length > 0 ? $" · 失败 {Failed.Length}" : "") +
         InputDetail +
         (Failed.Length == 0 ? "" : " · " + string.Join(", ", Failed.Take(8))) +
+        (Points == null ? "" : $" · 指针 {Points.Length} 项") +
+        (Settled == null ? "" : $" · 回调后状态 {Settled.Length} 项") +
+        (Unobserved == null ? "" : " · 未核实（信号缺失或超时）" + string.Join(", ",Unobserved.Take(8))) +
         (Basis is null ? "" : $" · 基准 {Basis}") +
         (Excluded is { Length: > 0 } ? $" · 声明不适用 {string.Join(", ", Excluded.Take(8))}（待核实）" : "");
 
@@ -136,6 +164,8 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         {
             var c = JsonSerializer.Deserialize<CheckResult>(json);
             if (c is not { Passed.Length: <= 128, Failed.Length: <= 128, Version: >= 0 } || !Valid(c.Id) || !Valid(c.Scope)
+                || c.Visual is { Valid:false } || c.Visual != null && (c.Probe == null || c.Basis != null ||
+                    c.Complete && (c.Stamp == null || c.Passed.Length+c.Failed.Length != 1))
                 || c.Basis != null && !Valid(c.Basis) || c.Excluded is { Length: > 128 } || !ValidInputs(c.Inputs)
                 || c.Stamp is { Valid:false } || c.Excluded is { Length: > 0 } && c.Basis == null
                 || c.Problem is { } problem && (!Enum.IsDefined(problem) || c.Complete || c.Stamp != null)
@@ -143,7 +173,9 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
                 || new[]{ c.Probe,c.WorkspaceId }.Any(s=>s != null && (s.Length != 64 || !s.All(char.IsAsciiHexDigit)))
                 || c.Inputs?.Any(VerificationInputs.PrivatePath) == true
                 || c.InputIssue is not (null or Unmeasured or Inconsistent or "检查期间输入变化")) return null;
-            var names = c.Passed.Concat(c.Failed).Concat(c.Excluded ?? []).ToArray();
+            var names = c.Passed.Concat(c.Failed).Concat(c.Excluded ?? []).Concat(c.Unobserved ?? []).ToArray();
+            var steps = (c.Points ?? []).Concat(c.Settled ?? []).ToArray();
+            if (steps.Distinct().Count()!=steps.Length || steps.Except(c.Passed.Concat(c.Failed)).Any()) return null;
             return names.Length <= 128 && names.All(Valid) && names.Distinct().Count()==names.Length
                 && (!c.Complete || names.Length>0 && c.InputIssue==null) ? c : null;
         }
@@ -152,7 +184,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
 }
 
 internal readonly record struct CheckDeclaration(string? Expected, string? Id, string? Scope, int? Count, string? Baseline,
-    string[]? Inputs = null, string? PointerProbe = null)
+    string[]? Inputs = null, string? PointerProbe = null, bool Desktop = false)
 {
     internal string? Error
     {
@@ -176,7 +208,7 @@ internal readonly record struct CheckDeclaration(string? Expected, string? Id, s
     internal CheckResult? Evaluate(string command, int version, string output = "", bool complete = false)
     {
         bool? assertion = string.IsNullOrEmpty(Expected) ? null : output.Contains(Expected, StringComparison.Ordinal);
-        var check = CheckResult.Parse(ResolveId(command), Scope, Count, Baseline, version, assertion, output, complete);
+        var check = CheckResult.Parse(ResolveId(command), Scope, Count, Baseline, version, assertion, output, complete, Desktop);
         return check == null ? null : check with
             { Inputs = Inputs, Probe = CheckResult.ProbeId(command, Expected), PointerProbe = PointerProbe };
     }
@@ -186,7 +218,42 @@ internal sealed partial class VerificationLedger
 {
     private readonly record struct Evidence(CheckResult Result, string State, int ValidThrough, string? Drift = null,
         string? Blocked = null, string? CurrentContent = null, CheckResult? Candidate = null, InputProblem? DriftProblem = null);
-    private readonly Dictionary<(string Id, string Scope, string Case), Evidence> _cases = [];
+    private readonly record struct CaseKey(string Id, string Scope, string Case, int Slot = 0)
+    {
+        internal CaseKey Next() => this with { Slot = Slot + 1 };
+    }
+    private readonly Dictionary<CaseKey, Evidence> _cases = [];
+
+    // One public case can have several independent failing images/questions.
+    // Slot zero stays unresolved for behavior mappings until the last repair.
+    private CaseKey FindCase(CheckResult result, string name, bool addingFailure = false)
+    {
+        var first = new CaseKey(result.Id,result.Scope,name);
+        var key = first;
+        while (_cases.TryGetValue(key,out var prior))
+        {
+            if (prior.State != "失败" || !DifferentVisual(prior.Result,result)) return key;
+            key = key.Next();
+        }
+        // An unrelated PASS must still go through the original correction guard.
+        return addingFailure ? key : first;
+    }
+
+    private void RecordPass(CaseKey key, CheckResult result, bool replay)
+    {
+        if (key.Slot == 0 && !_cases.ContainsKey(key.Next()))
+        {
+            _cases[key] = new(result, "通过", result.Version, replay && result.Stamp == null ? "旧记录无输入快照" : null);
+            return;
+        }
+        // Remove just the matched failure, keeping the other slots contiguous.
+        while (_cases.TryGetValue(key.Next(),out var remaining))
+        {
+            _cases[key] = remaining;
+            key = key.Next();
+        }
+        _cases.Remove(key);
+    }
     // A missing prerequisite is useful feedback for this Turn, never a persisted verdict.
     private readonly Dictionary<(string Id, string Scope), string> _deferred = [];
     internal int Version { get; private set; }
@@ -246,8 +313,8 @@ internal sealed partial class VerificationLedger
     {
         if (result.Version != Version)
             result = result with { Complete = false, Passed = [], Version = Version };
-        _deferred.Remove((result.Id, result.Scope));
-        var incomplete = (result.Id, result.Scope, "?");
+        if (result.Visual != null) _deferred.Remove((result.Id, result.Scope));
+        var incomplete = new CaseKey(result.Id, result.Scope, "?");
         // The placeholder represents an unknown case, not an extra failure
         // next to named ones from an incomplete manifest.
         if (result.Complete || result.Failed.Length > 0) _cases.Remove(incomplete);
@@ -261,7 +328,7 @@ internal sealed partial class VerificationLedger
         if (result.Failed.Length > 0 && result.Stamp != null) AnchorLegacyFailures(result);
         foreach (var name in result.Failed)
         {
-            var key = (result.Id, result.Scope, name);
+            var key = FindCase(result,name,addingFailure:true);
             // An unrelated failing command cannot take ownership of a known
             // failure and then clear it by passing its own, different check.
             if (_cases.TryGetValue(key,out var old) && old.State == "失败" &&
@@ -269,16 +336,22 @@ internal sealed partial class VerificationLedger
             _cases[key] = new(result, "失败", result.Version);
         }
         if (!result.Complete) return;
+        foreach (var name in result.Unobserved ?? [])
+        {
+            var key = new CaseKey(result.Id,result.Scope,name);
+            if (!_cases.TryGetValue(key,out var prior) || prior.State != "失败")
+                _cases[key] = new(result, "未核实（信号缺失或超时）", result.Version);
+        }
         foreach (var name in result.Excluded ?? [])
         {
-            var key = (result.Id,result.Scope,name);
+            var key = new CaseKey(result.Id,result.Scope,name);
             if (!_cases.TryGetValue(key,out var prior) || prior.State != "失败")
                 _cases[key] = new(result, "不适用声明待核实", result.Version);
         }
         foreach (var name in result.Passed)
         {
-            var key = (result.Id, result.Scope, name);
-            if (_cases.TryGetValue(key, out var old) && old.State != "通过")
+            var key = FindCase(result,name);
+            if (_cases.TryGetValue(key, out var old) && old.State != "通过" && old.Result.Unobserved?.Contains(name) != true)
             {
                 if (CorrectionBlocker(old, result) is { } reason)
                 {
@@ -288,7 +361,7 @@ internal sealed partial class VerificationLedger
                 }
                 if (old.Candidate != null) ReconciledLegacy = true;
             }
-            _cases[key] = new(result, "通过", result.Version, replay && result.Stamp == null ? "旧记录无输入快照" : null);
+            RecordPass(key,result,replay);
         }
     }
 
@@ -300,7 +373,24 @@ internal sealed partial class VerificationLedger
                 .GroupBy(entry => (entry.Key.Id, entry.Key.Scope))
                 .Take(6).Select(group => $"{group.Key.Id}/{group.Key.Scope}（{group.Count()} 项）：" +
                     string.Join("、", group.Take(4).Select(entry => entry.Key.Case)) + (group.Count() > 4 ? "…" : "")).ToArray();
-            return Summary + (scopes.Length == 0 ? "" : "\n当前版本已通过的范围（最多列 6 组）：" + string.Join("、", scopes));
+            var current = _cases.Where(p=>!Pending(p.Value) && !Earlier(p.Value)).ToArray();
+            var target = current.Count(p=>p.Value.Result.Visual?.Source=="avalonia");
+            var preview = current.Count(p=>p.Value.Result.Visual?.Source=="preview");
+            var points = current.Count(p=>p.Value.Result.Points?.Contains(p.Key.Case)==true);
+            var settled = current.Count(p=>p.Value.Result.Settled?.Contains(p.Key.Case)==true);
+            var failed = _cases.Values.Count(e=>e.State=="失败" && e.Result.Visual!=null);
+            var label = $"声明断言 {current.Length-target-preview} 项（含指针 {points}、回调后状态 {settled}）" +
+                $" · 独立视觉：目标 {target}、普通预览 {preview} 项通过，失败 {failed} 项" +
+                (target==0 ? " · 目标外观未核实" : " · 仅限受检目标和问题");
+            var summary = Summary;
+            if (_cases.Count > 0) summary = summary.Insert(summary.IndexOf('。')+1," " + label);
+            var inspected = current.Where(p=>p.Value.Result.Visual!=null).Take(6).Select(p=>
+            {
+                var v = p.Value.Result.Visual!;
+                return $"\n独立视觉 · {v.Target ?? "普通预览（控件来源未知）"} · {p.Key.Scope}/{p.Key.Case} · {v.Purpose} · {v.Digest[..12]}";
+            });
+            return summary + (scopes.Length == 0 ? "" : "\n当前版本已通过的范围（最多列 6 组）：" + string.Join("、", scopes)) +
+                string.Concat(inspected);
         }
     }
 
@@ -319,6 +409,8 @@ internal sealed partial class VerificationLedger
             var lines = pending.Take(12).Select(x =>
                 $"{x.Key.Id}/{x.Key.Scope}/{x.Key.Case} · {(x.Value.State == "通过" ? "旧版通过" : x.Value.State)}" +
                 (x.Value.State == "失败" ? $" v{x.Value.Result.Version}" : "") +
+                (x.Value.Result.Visual is { } visual
+                    ? $" · {visual.Target ?? x.Value.Result.Paths} · {visual.Purpose} · {visual.Digest[..12]}" : "") +
                 (x.Value.ValidThrough < Version ? "，修改后待复测" : "") +
                 (x.Value.Drift is { } drift ? $" · {drift}" : "") +
                 Once(x.Value.DriftProblem != null ? x.Value.Result.SamplingDetail(x.Value.DriftProblem) : x.Value.Result.InputDetail) +

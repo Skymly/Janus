@@ -13,7 +13,7 @@ public sealed partial class WorkspaceTools
     private readonly Dictionary<string, string> _localPreviews = new(StringComparer.Ordinal);
     private readonly HashSet<string> _sharedPreviews = new(StringComparer.Ordinal);
     internal bool PreviewUnavailable { get; private set; }
-    internal bool HasLocalPreviews => _localPreviews.Count > 0;
+    internal bool HasLocalPreviews => _localPreviews.Count > 0 || _frames.Count > 0;
     internal string? LocalPreviewNotice => _localPreviews.Count == 0 ? null :
         $"有 {_localPreviews.Count} 张图片仅提供本地预览或元数据，视觉效果尚未核实。" +
         string.Join(" ", _localPreviews.Values.Where(s => s.Length > 0).Distinct().Take(4));
@@ -103,7 +103,8 @@ public sealed partial class WorkspaceTools
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(check)))[..12];
 
     private async Task<string> ObserveImage(PreviewImage image, string source, bool attach,
-        string? check = null, string? scope = null, string? purpose = null, string[]? checkPaths = null, InputSample? before = null)
+        string? check = null, string? scope = null, string? purpose = null, string[]? checkPaths = null, InputSample? before = null,
+        string? renderer = null, Action<string>? inspection = null)
     {
         var summary = image.Description + " · generated and locally renderable";
         var local = summary + " · metadata only. Use local preview and geometry checks; appearance unverified.";
@@ -147,7 +148,8 @@ public sealed partial class WorkspaceTools
         }
         async Task<string> LocalOnly(string reason, string message)
         {
-            if (reason is "NoImageInput" or "NoRoute" or "Unavailable")
+            inspection?.Invoke(message + " 外观未核实。");
+            if (renderer == null && reason is "NoImageInput" or "NoRoute" or "Unavailable")
             {
                 message += ArtifactPreview.InspectEdges(image);
                 local = summary + " · local geometry only; appearance unverified.";
@@ -204,8 +206,10 @@ public sealed partial class WorkspaceTools
         _sharedPreviews.Add(key);
         var result = CheckResult.Parse(visualId, scope, 1, null, Checks.Version, null, verdict + " " + check, true)!;
         result = result.Bind(before,await SampleAsync(checkPaths,visualId,scope)) with
-            { Inputs = checkPaths, Probe = CheckResult.ProbeId("ViewImage:" + source,purpose) };
+            { Inputs = checkPaths, Probe = CheckResult.ProbeId(renderer ?? "ViewImage:" + source,purpose),
+                Visual = new(renderer == null ? "preview" : "avalonia",key,purpose!,renderer == null ? null : source) };
         await RecordCheckAsync(OperationId, result, " · " + verdict);
+        inspection?.Invoke("独立检查：" + (result.Complete ? verdict + Checks.BlockedPasses(result) : result.Summary + "，外观未核实。"));
         return summary + $" · visual check {check}/{scope}: " +
             (result.Complete ? verdict + Checks.BlockedPasses(result) : result.Summary);
     }

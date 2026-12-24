@@ -52,7 +52,7 @@ public static class ArtifactPreview
 
     // Inspect the bounded, locally rendered preview, never arbitrary input bytes.
     // Edge imbalance is a diagnostic, not proof that the intended scene fits.
-    internal static string InspectEdges(PreviewImage preview)
+    internal static string InspectEdges(PreviewImage preview, bool original = false)
     {
         using var bitmap = SKBitmap.Decode(preview.Png);
         if (bitmap == null) return "本地预览无法解码。";
@@ -82,7 +82,7 @@ public static class ArtifactPreview
         Inspect(bottom, top, h, "顶部");
         Inspect(left, right, w, "右侧");
         Inspect(right, left, w, "左侧");
-        return $"本地检查：预览 {w}×{h}，纯色边带（上/右/下/左）{top}/{right}/{bottom}/{left} px，" +
+        return $"本地检查：{(original ? "目标原图" : "预览")} {w}×{h}，纯色边带（上/右/下/左）{top}/{right}/{bottom}/{left} px，" +
             (warnings.Count == 0 ? "未发现明显单边裁切" : string.Join("、", warnings)) + "。";
     }
 

@@ -32,6 +32,7 @@ public sealed record TurnRequest(
     internal string? ImageInputVariant { get; init; }
     internal ImagePrompt? ImagePrompt { get; init; }
     internal VisionRoute? Vision { get; init; }
+    internal Func<byte[],string?>? SaveFrame { get; init; }
     internal bool VisionRouteConfigured { get; init; }
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     internal VerificationLedger? InitialChecks { get; init; }

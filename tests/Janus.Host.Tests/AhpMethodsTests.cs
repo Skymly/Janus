@@ -77,6 +77,7 @@ public class AhpMethodsTests
             [
                 AhpMethods.ThreadCreate,
                 AhpMethods.WorkspaceReview,
+                AhpMethods.FrameRead,
                 AhpMethods.TurnRecover,
                 AhpMethods.TurnStart,
                 AhpMethods.TurnPrompt,

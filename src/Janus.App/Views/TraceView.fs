@@ -1,6 +1,7 @@
 module Janus.App.TraceView
 
 open System
+open System.Text.Json
 open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
@@ -186,7 +187,7 @@ let private monoBlock (p: Theme.Palette) (label: string option) (text: string) (
     ]
     |> iview
 
-let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
+let private renderTraceItem (p: Theme.Palette) dispatch frame (item: Item) =
     let surface = Item.surface item
     let payload = copyPayload item
     let status = TurnActivity.displayStatus surface
@@ -286,6 +287,16 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
                                   Design.Controls.automationName<Button> ("复制轨迹输出 · " + surface.Id)
                                   Button.onClick ((fun _ -> dispatch (CopyText payload)), SubPatchOptions.OnChangeOf payload)
                               ]
+                              match frame with
+                              | Some (OpenFrame(_,_,id) as action) ->
+                                  Button.create [
+                                      DockPanel.dock Dock.Right
+                                      Button.classes [ "btn-ghost" ]
+                                      Button.content "查看验收原图"
+                                      Design.Controls.automationName<Button> ("查看验收原图 · " + id)
+                                      Button.onClick ((fun _ -> dispatch action), SubPatchOptions.OnChangeOf action)
+                                  ]
+                              | _ -> ()
                               if statusLabel <> "" then
                                   TextBlock.create [
                                       DockPanel.dock Dock.Right
@@ -340,7 +351,7 @@ let private renderTraceItem (p: Theme.Palette) dispatch (item: Item) =
     |> View.withKey ("trace:" + surface.Id)
     |> iview
 
-let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn) (items: Item list) =
+let private renderTurnGroup (p: Theme.Palette) dispatch frame (index: int) (turn: Turn) (items: Item list) =
     let promptPreview =
         Conversation.firstUserText turn
         |> Option.map (fun s ->
@@ -406,7 +417,7 @@ let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn
                   ]
               ]
               |> iview ]
-            @ (items |> List.map (renderTraceItem p dispatch)))
+            @ (items |> List.map (renderTraceItem p dispatch frame)))
     ]
     |> View.withKey ("trace-turn:" + turn.Id)
     |> iview
@@ -414,7 +425,21 @@ let private renderTurnGroup (p: Theme.Palette) dispatch (index: int) (turn: Turn
 type Entry =
     { Key: string
       Header: (int * Turn) option
+      Frame: Msg option
       Item: Item }
+
+let private frameAction thread turn = function
+    | ToolCall(id,"janus.checks","Frame",data,CommandStatus.Completed,_) when id.EndsWith(":frame",StringComparison.Ordinal) ->
+        try
+            use json = JsonDocument.Parse data
+            match json.RootElement.TryGetProperty("ArtifactId") with
+            | true, value when value.ValueKind = JsonValueKind.String ->
+                let key = nonNull (value.GetString())
+                if fst (Guid.TryParseExact(key,"N")) then Some(OpenFrame(thread,turn,key)) else None
+            | _ -> None
+        with
+        | :? InvalidOperationException | :? JsonException -> None
+    | _ -> None
 
 let entries (thread: Thread) activeFilter =
     [| for index,turn in List.indexed thread.Turns do
@@ -423,6 +448,7 @@ let entries (thread: Thread) activeFilter =
                if matchesFilter activeFilter item then
                    yield { Key = turn.Id + ":" + Item.id item
                            Header = if first then Some(index,turn) else None
+                           Frame = frameAction thread.Id turn.Id item
                            Item = item }
                    first <- false |]
 
@@ -432,8 +458,8 @@ let private template p dispatch =
         if isNull (box entry) then null
         else
             match entry.Header with
-            | Some(index,turn) -> renderTurnGroup p dispatch index turn [entry.Item] |> VirtualDom.create
-            | None -> renderTraceItem p dispatch entry.Item |> VirtualDom.create)
+            | Some(index,turn) -> renderTurnGroup p dispatch entry.Frame index turn [entry.Item] |> VirtualDom.create
+            | None -> renderTraceItem p dispatch entry.Frame entry.Item |> VirtualDom.create)
 
 type Projection =
     { Palette: Theme.Palette

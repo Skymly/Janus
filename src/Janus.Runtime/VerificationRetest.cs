@@ -13,7 +13,14 @@ internal sealed partial class VerificationLedger
 
     internal bool ReconciledLegacy { get; private set; }
 
+    private static bool DifferentVisual(CheckResult prior, CheckResult next) =>
+        prior.Visual is { } v
+            ? next.Visual is not { } candidate || v.Source != candidate.Source ||
+                v.Target != candidate.Target || v.Purpose != candidate.Purpose || prior.Probe != next.Probe
+            : next.Visual != null && prior.Probe != next.Probe; // old previews only recorded the probe
+
     private static bool DifferentCheck(CheckResult prior, CheckResult next) =>
+        DifferentVisual(prior,next) ||
         (prior.Stamp?.Workspace ?? prior.WorkspaceId) is { } workspace &&
             workspace != (next.Stamp?.Workspace ?? next.WorkspaceId) ||
         prior.Probe != null && prior.Probe != next.Probe && (next.Basis == null || prior.Basis == next.Basis);
@@ -41,6 +48,7 @@ internal sealed partial class VerificationLedger
     {
         var prior = old.Result;
         string Block(string why) => $"本次通过未消除旧失败：{why}；原 v{prior.Version} checkPaths: {prior.Paths}，本次: {next.Paths}。";
+        if (DifferentVisual(prior,next)) return Block("请沿用原图路径和检查目的复测，独立视觉不能由命令断言替代");
         var corrected = next.Basis != null && prior.Basis != next.Basis;
         if (next.Stamp is not { } stamp)
             return prior.Stamp == null && prior.InputIssue == null &&
@@ -103,8 +111,11 @@ internal sealed partial class VerificationLedger
     internal string BlockedPasses(CheckResult result)
     {
         foreach (var name in result.Passed)
-            if (_cases.TryGetValue((result.Id,result.Scope,name),out var e) && e.Blocked != null)
-                return $" · {name}：{e.Blocked}";
+            if (_cases.TryGetValue(FindCase(result,name),out var e) && e.State != "通过")
+            {
+                if (e.Blocked != null) return $" · {name}：{e.Blocked}";
+                if (e.State == "失败") return $" · {name}：同名检查仍有其他失败，见验证记录。";
+            }
         return "";
     }
 
@@ -112,18 +123,18 @@ internal sealed partial class VerificationLedger
     internal string? CorrectionBasis(CheckResult run)
     {
         if (run is not { Complete:true, Basis:null, Stamp:not null, PointerProbe:not null, Probe:not null, Failed.Length:0 }
-            || run.Excluded is { Length: > 0 } || run.Version != Version ||
+            || run.Excluded is { Length: > 0 } || run.Unobserved != null || run.Version != Version ||
             run.Id.StartsWith("vision-",StringComparison.Ordinal)) return null;
         CheckResult? original = null;
         foreach (var name in run.Passed)
         {
-            if (!_cases.TryGetValue((run.Id,run.Scope,name),out var old) || old.Drift != null) return null;
+            if (!_cases.TryGetValue(new(run.Id,run.Scope,name),out var old) || old.Drift != null) return null;
             if (old.State == "通过" && old.Result == run) continue;
             var prior = old.Result;
             if (old.State != "失败" || old.Blocked == null || prior is not { Complete:true, Stamp:not null, Probe:not null }
                 || prior.Stamp.Workspace != run.Stamp.Workspace || prior.Stamp.Scope != run.Stamp.Scope ||
                 prior.PointerProbe != run.PointerProbe || prior.Probe == run.Probe ||
-                prior.Basis != null || prior.Excluded is { Length: > 0 } ||
+                prior.Basis != null || prior.Excluded is { Length: > 0 } || prior.Unobserved != null ||
                 original != null && original != prior) return null;
             original = prior;
         }

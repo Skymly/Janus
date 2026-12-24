@@ -61,6 +61,20 @@ public sealed class VerificationRetestTests : IDisposable
     }
 
     [Fact]
+    public void DriftDiscardsPositivePointerClaimsButKeepsTheCallbackFailureOnReplay()
+    {
+        var run = CheckResult.Parse("flow","window",3,null,0,null,
+            "POINT:PASS target\nSTATE:PASS busy\nSTATE:FAIL previous",true,desktop:true)!;
+        var after = Source with { Content=new string('F',64) };
+        var lost = run.Bind(new(Source,Source.Workspace,null),new(after,after.Workspace,null));
+        var ledger = new VerificationLedger();
+        ledger.Record(RoundTrip(lost),replay:true);
+        Assert.Equal(0,ledger.CurrentPasses);
+        Assert.Contains("flow/window/previous · 失败",ledger.FinalSummary);
+        Assert.Contains("输入变化",ledger.FinalSummary);
+    }
+
+    [Fact]
     public void OneSidedSamplingTimeoutExplainsTheLimitButCannotAuthorizeMigration()
     {
         var ledger = new VerificationLedger();
@@ -333,6 +347,21 @@ public sealed class VerificationRetestTests : IDisposable
         const string finding = "导入失败：不重建、不重启窗口，仅用现有产物复跑导入自测，确认导入用例的最新状态。";
         Assert.Equal(finding,progress.Filter(finding,1));
         Assert.Equal(again,progress.Filter(again,2));
+    }
+
+    [Fact]
+    public void MixedProgressOnlyDropsKnownIntentAndNeverConsumesPathsOrResults()
+    {
+        var progress = new ProgressMessages();
+        Assert.Equal("I will verify input.",progress.Filter("I will verify input.",0));
+        Assert.Null(progress.Filter("Checking input now.",0));
+        Assert.Equal("Build succeeded.",progress.Filter("Build succeeded, now recheck input.",0));
+        Assert.Equal("Now verify focus.",progress.Filter("Now verify focus.",0));
+        foreach (var fact in new[] { "Checking input --mode fast", "Verify input /tmp/new.csv:42", "Build failed, blocked on 2 files.",
+            "复测失败，需授权。", "改用键盘检查交互。", "检查缩放 1.25x。", "重新验证后发现状态未更新。" })
+            Assert.Equal(fact,progress.Filter(fact,0));
+        progress.Reset();
+        Assert.NotNull(progress.Filter("Checking input now.",0));
     }
 
     [Fact]

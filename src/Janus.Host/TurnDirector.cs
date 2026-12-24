@@ -291,6 +291,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
             ImagePrompt = images,
+            SaveFrame = bytes => new FrameStore(_dataDirectory).Save(threadId,turnId,bytes),
             ImageInputVariant = imageVariant,
             VisionRouteConfigured = !string.IsNullOrWhiteSpace(resolution?.Catalog.ModelRoutes.Vision),
             Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&

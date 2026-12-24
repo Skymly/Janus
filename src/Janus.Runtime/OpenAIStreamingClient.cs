@@ -76,6 +76,7 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
             .GetAsyncEnumerator(cancellationToken);
         while (await MoveNextAsync(source).ConfigureAwait(false))
         {
+            AttemptCounter.Current?.OnSdk?.Invoke();
             var update = source.Current;
             // MEAI emits a final aggregate after parsing the SSE stream. A fragment
             // without a name can disappear entirely; compare against the SDK deltas.
@@ -176,17 +177,28 @@ internal sealed class IncompleteResponseException(string detail) : Exception($"�
 internal static class ModelResponseGuard
 {
     // Preflight the entire response before even a PreToolUse hook or approval can run.
-    internal static int CheckDispatch(ChatResponse response, IReadOnlyDictionary<string, AIFunction> functions)
+    internal static int CheckDispatch(ChatResponse response, IReadOnlyDictionary<string, AIFunction> functions,
+        VerificationLedger checks, out Dictionary<string,string> corrections)
     {
         var contents = response.Messages.SelectMany(m => m.Contents);
         var calls = contents.OfType<FunctionCallContent>().ToArray();
         Validate(response.FinishReason, calls);
+        corrections = new(StringComparer.Ordinal);
+        HashSet<string>? ids = null;
         if (contents.Any(c => c is ErrorContent))
             throw new IncompleteResponseException("模型拒绝了请求");
 
         foreach (var call in calls)
         {
             functions.TryGetValue(call.Name, out var function);
+            // A complete but invalid declaration can be corrected in-band.
+            // Still preflight every other call; never dispatch part of a batch.
+            if (function is BehaviorFunction && call.Exception == null)
+            {
+                if (Acceptance.Bind(call.Arguments,ids ??= checks.BehaviorIds(),out _) is { } error)
+                    corrections.Add(call.CallId,error);
+                continue;
+            }
             // Unframed clients report unknown names and single MCP parse errors
             // as tool results without invoking a tool. Never split a parse failure.
             if (response.FinishReason is null && (calls.Length == 1 || function == null))

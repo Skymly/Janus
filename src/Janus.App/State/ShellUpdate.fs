@@ -119,6 +119,8 @@ let rec update (msg: Msg) (model: Model) =
         | _ -> model, Cmd.none
     | RefreshWorkspaceReview id -> WorkbenchActions.refreshReview id model
     | WorkspaceReviewed(id, revision, review) -> WorkbenchActions.reviewed id revision review model
+    | OpenFrame(id, turn, artifact) -> WorkbenchActions.openFrame id turn artifact model
+    | FrameLoaded(id, turn, png) -> WorkbenchActions.frameLoaded id turn png model
     | TogglePatch key -> WorkbenchActions.togglePatch key model
     | DismissChangesetStrip(threadId, fingerprint) -> WorkbenchActions.dismissChangesetStrip threadId fingerprint model
     | ExpandAllPatches keys -> WorkbenchActions.expandAllPatches keys model

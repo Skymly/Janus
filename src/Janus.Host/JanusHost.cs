@@ -190,6 +190,25 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         finally { _gate.Release(); }
     }
 
+    public byte[]? ReadFrame(string threadId,string turnId,string artifactId)
+    {
+        if (!Guid.TryParseExact(artifactId,"N",out _)) return null;
+        var turn = FindThread(threadId)?.Turns.FirstOrDefault(t=>t.Id==turnId);
+        if (turn == null) return null;
+        foreach (var item in turn.Items.OfType<Item.ToolCall>())
+        {
+            if (item.server != CheckResult.Server || item.name != "Frame" || !item.status.IsCompleted ||
+                !item.id.EndsWith(":frame",StringComparison.Ordinal)) continue;
+            try
+            {
+                if (JsonSerializer.Deserialize<FrameEvidence>(item.arguments) is { } frame && frame.ArtifactId==artifactId)
+                    return new FrameStore(_dataDirectory).Read(threadId,turnId,frame);
+            }
+            catch (JsonException) { }
+        }
+        return null;
+    }
+
     public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false)
     {
         var snapshot = Snapshot;

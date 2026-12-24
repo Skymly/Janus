@@ -153,6 +153,9 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
     }
 
+    public byte[]? ReadFrame(string threadId,string turnId,string artifactId) =>
+        SendRequest(AhpMethods.FrameRead,new { threadId,turnId,artifactId })?["png"]?.Deserialize<byte[]>(AhpJson.Options);
+
     public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false)
     {
         var result = SendRequest(AhpMethods.WorkspaceReview, new { threadId, existingOnly });
@@ -702,4 +705,3 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         _cts.Dispose();
     }
 }
-

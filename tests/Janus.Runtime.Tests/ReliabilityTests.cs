@@ -179,6 +179,31 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     [Fact]
+    public async Task FragmentedPlansAcrossBatchesKeepNewFactsAndTheNextRevision()
+    {
+        var model=new Model(i=>i switch
+        {
+            1=>[Call("p","TaskCreate",new {id="test",label="exercise"}),Call("w","WriteFile",new {path="view.cs",contents="before"})],
+            2=>[new TextContent("准备复跑自测"),new TextContent("并检查交互。"),Call("a","RunCommand",new {command="echo built"})],
+            3=>[new TextContent("构建成功，现在复跑"),new TextContent("自测并检查交互。"),Call("b","TaskUpdate",new {id="test",note="build"})],
+            4=>[new TextContent("正在准备交互验证。"),Call("c","TaskUpdate",new {id="test",note="input"})],
+            5=>[new TextContent("开始检查交互。"),Call("d","RunCommand",new {command="echo error"})],
+            6=>[new TextContent("发现 view.cs:42 点击失败。"),Call("e","WriteFile",new {path="view.cs",contents="after"})],
+            7=>[new TextContent("开始检查交互。"),Call("f","RunCommand",new {command="echo retried"})],
+            8=>[new TextContent("复测结果：3 次输入，0 次失败。"),Call("g","TaskUpdate",new {id="test",status="completed"})],
+            _=>[new TextContent("交付 [说明](view.cs)。")]
+        });
+        var events=await Run(model);
+        var replies=events.OfType<AgentMessageEvent>().Select(e=>e.Text).ToArray();
+        Assert.Equal(["准备复跑自测并检查交互。","构建成功。","发现 view.cs:42 点击失败。","开始检查交互。","复测结果：3 次输入，0 次失败。"],replies[..^1]);
+        Assert.Contains("[说明](view.cs)",replies[^1]);
+        Assert.Equal(3,events.OfType<CommandExecutionEvent>().Count(c=>c.Status==CommandExecutionStatus.Completed));
+        Assert.Equal(9,model.Calls.Count);
+        Assert.Contains(model.Calls.Last().Messages,m=>m.Text.Contains("正在准备交互验证"));
+        Assert.Contains(events.OfType<PlanUpdatedEvent>(),p=>p.Steps.Any(s=>s.Note=="input"));
+    }
+
+    [Fact]
     public async Task RepeatedVerificationProgressKeepsFindingsAndTheFinalReply()
     {
         var model = new Model(i => i switch
@@ -936,6 +961,119 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.Contains("视觉：未关联行为",reply);
         Assert.DoesNotContain("功能全部通过",reply);
         Assert.Equal(2,model.Calls.Count);
+    }
+
+    [Fact]
+    public async Task BehaviorFieldErrorsIdentifyTheFaultWithoutEchoOrRegistration()
+    {
+        var invalid = new (object Fields,string Field)[] {
+            (new {kind="visual",behavior="x",reason="x"},"id"),
+            (new {id="a/b",kind="other",behavior="x",reason="x"},"id"),
+            (new {id="a",behavior="x",reason="x"},"kind"),
+            (new {id="a",kind="bad",behavior="x",reason="x"},"kind"),
+            (new {id="a",kind="other",reason="x"},"behavior"),
+            (new {id="a",kind="other",behavior=" \t",reason="x"},"behavior"),
+            (new {id="a",kind="other",behavior="x\nbad",reason="x"},"behavior"),
+            (new {id="a",kind="other",behavior=new string('x',201),reason="x"},"behavior"),
+            (new {id="a",kind="other",behavior="x",reason=27},"reason"),
+            (new {id="a",kind="other",behavior="x",reason=" ",checkId="c"},"reason"),
+            (new {id="a",kind="other",behavior="x",reason="x",scope="full"},"reason"),
+            (new {id="a",kind="other",behavior="x",scope="app"},"checkId"),
+            (new {id="a",kind="other",behavior="x",checkId="c",caseName="case"},"scope"),
+            (new {id="a",kind="other",behavior="x",checkId="c",scope="full"},"caseName"),
+            (new {id="a",kind="other",behavior="x",reason="x",path="PRIVATE-BAD"},"fields")
+        };
+        var model = new Model(n=> n==1 ? invalid.Select((row,i)=>(AIContent)Call("b"+i,"DeclareBehavior",row.Fields)).ToArray()
+            : n==2 ? [Call("fix","DeclareBehavior",new {id="appearance",kind="visual",behavior="目标内容完整可见",reason="独立视觉路由不可用"})]
+            : [new TextContent("done")]);
+        var events = await Run(model);
+        Assert.Equal(3,model.Calls.Count);
+        var errors = model.Calls[1].Messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>().ToArray();
+        Assert.Equal(invalid.Length,errors.Length);
+        for (int i=0;i<errors.Length;i++)
+        {
+            var error = errors[i].Result!.ToString();
+            Assert.StartsWith(invalid[i].Field+":",error);
+            Assert.Contains("Example",error);
+        }
+        Assert.DoesNotContain("PRIVATE-BAD",string.Join("\n",events));
+        var valid = Assert.Single(events.OfType<ToolCallEvent>(),t=>t.Name=="Behavior");
+        Assert.Equal("appearance",Acceptance.Read(valid.Arguments)!.Id);
+        Assert.Contains("独立视觉路由不可用 · 未核实",events.OfType<AgentMessageEvent>().Last().Text);
+    }
+
+    [Fact]
+    public async Task BehaviorCapacityStillAllowsAnExistingIdAndPreservesTheErrorInSmallBudgets()
+    {
+        FunctionCallContent Row(int i,string text) => Call(text+i,"DeclareBehavior",new {id="row"+i,kind="startup",
+            behavior=text,checkId="boot",scope="app",caseName="literal"});
+        var model = new Model(n=>n switch {
+            1=>Enumerable.Range(0,32).Select(i=>(AIContent)Row(i,"initial")).ToArray(),
+            2=>[Row(32,"overflow")], 3=>[Row(0,"updated")], _=>[new TextContent("done")] });
+        var events = await Run(model,WorkspaceToolLimits.Default with { ResultBytes=16 });
+        Assert.StartsWith("id: max 32",model.Results[32]);
+        Assert.Equal(33,events.OfType<ToolCallEvent>().Count(e=>e.Name=="Behavior"));
+        var final=events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("updated → boot/app/literal · 未核实",final);
+        Assert.DoesNotContain("overflow",final);
+    }
+
+    [Fact]
+    public async Task SeventeenPassingAssertionsAndACompletedBoardCannotVerifyAppearance()
+    {
+        File.WriteAllLines(FileAt("cases"),["PASS rendered",.. Enumerable.Range(1,16).Select(n=>"PASS case"+n)]);
+        var model = new Model(i=>i switch
+        {
+            1=>[Call("task","TaskCreate",new { id="ui",label="layout" }),
+                Call("map","DeclareBehavior",new { id="look",kind="visual",behavior="完整可见",checkId="vision-rendered",scope="visual",caseName="rendered" })],
+            2=>[Call("check","RunCommand",new {command=Windows?"type cases":"cat cases", checkId="vision-rendered",scope="visual",expectedChecks=17}),
+                Call("image","ViewImage",new { path="not-created.png" }),
+                Call("done","TaskUpdate",new {id="ui",status="completed"})],
+            _=>[new TextContent("生成[入口](app.cs)，全部成功。运行：`demo`。外观已验证。")]
+        });
+        var events = await Run(model);
+        var final = events.OfType<AgentMessageEvent>().Last().Text;
+        var evidence = Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="Evidence").Output;
+        Assert.Contains(evidence,final);
+        Assert.Contains("当前版本通过 17 项，未解决 0 项",evidence);
+        Assert.Contains("声明断言 17 项",evidence.Split('\n')[0]);
+        Assert.Contains("外观未核实",evidence.Split('\n')[0]);
+        Assert.Contains("完整可见 → vision-rendered/visual/rendered · 未核实",final);
+        Assert.Contains("生成[入口](app.cs)。",final);
+        Assert.Contains("`demo`",final);
+        Assert.DoesNotContain("外观已验证",final);
+        Assert.DoesNotContain("全部成功",final);
+        Assert.Contains(events,e=>e is ToolCallEvent { Name:"ReviewNeeded" });
+        Assert.Equal(3,model.Calls.Count);
+    }
+
+    [Fact]
+    public async Task CommandBaselineCannotClearIndependentFailureOrPromoteAnUnrelatedPass()
+    {
+        File.WriteAllText(FileAt("src"),"bad");
+        var stamp = await new VerificationInputs(_root.FullName,default).CaptureAsync(["src"]);
+        var failed = new CheckResult("vision-content","light",0,[],["content"],true,Inputs:["src"],Stamp:stamp,
+            Probe:CheckResult.ProbeId("window:panel","visible?"))
+            { Visual = new("avalonia",new string('A',64),"visible?","Avalonia:panel") };
+        var ledger = new VerificationLedger();
+        ledger.Record(CheckResult.Read(JsonSerializer.Serialize(failed))!,replay:true);
+        ledger.Edited("src");
+        File.WriteAllText(FileAt("src"),"fixed");
+        var changed = await new VerificationInputs(_root.FullName,default).CaptureAsync(["src"]);
+        var good = failed with { Version=1, Stamp=changed, Failed=[],Passed=["content"],
+            Visual=failed.Visual! with { Digest=new string('B',64) } };
+        foreach (var invalid in new[] {
+            good with { Visual=null, Basis="v0", Probe=CheckResult.ProbeId("echo PASS content",null) },
+            good with { Visual=good.Visual! with { Purpose="different?" } },
+            good with { Visual=good.Visual! with { Target="Avalonia:other" } },
+            good with { Id="other" }, good with { Stamp=stamp } })
+        {
+            ledger.Record(invalid);
+            Assert.Contains("vision-content/light/content · 失败",ledger.FinalSummary);
+        }
+        ledger.Record(good);
+        Assert.False(ledger.NeedsReview);
+        Assert.Contains("独立视觉",ledger.FinalSummary);
     }
 
     [Fact]

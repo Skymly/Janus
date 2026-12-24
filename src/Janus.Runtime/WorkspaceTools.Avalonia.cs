@@ -17,14 +17,24 @@ public sealed partial class WorkspaceTools
         "Match framework (net8.0 etc.) and avaloniaVersion; optional headlessVersion. Body example: " +
         "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); ClickControl(w.Board,50,30); Check(\"first\",WaitUntil(()=>w.Title==\"Ready\")); w.Close(); " +
         "Use ClickControl(control[,localX,localY]) after layout (default center); don't cache window offsets. Click(window,x,y) takes window coordinates. " +
-        "CaptureControl(control).Save(path) crops the rendered window, unlike Render(control). Fully qualify app types. " +
+        "PointCases(w.Pad,()=>(w.Id,w.Count),(\"center\",50,30,(3,1)),(\"left\",49,30,(3,2))) clicks local points and asserts observed state, one case per tuple. " +
+        "Use null,null for control center. Test valid offsets, edges, neighbors, blank and moved layout against independent expectations. Fully qualify app types. " +
         "WaitUntil(Func<bool>, timeoutMs=5000) pumps UI callbacks. Check(name,bool) emits one manifest case. " +
+        "After(\"stale\",()=>w.Settled,()=>(w.Count,w.Busy),(0,false),5000) waits for completion/discard then compares state (one case; null signal = unverified). " +
+        "Gate work; click reset/cancel/mode while busy, release stale or reversed results, verify state and next input. " +
         "Include source/test files in checkPaths. Same checks as RunCommand. Interaction alone cannot verify appearance.";
 
-    internal async Task<string> RunAvaloniaCheckAsync(string project, string framework, string avaloniaVersion,
+    internal Task<string> RunAvaloniaCheckAsync(string project, string framework, string avaloniaVersion,
         string body, string checkId, string scope, int expectedChecks, string[] checkPaths,
-        string? headlessVersion = null, int? timeoutMs = null, string? baseline = null)
+        string? headlessVersion = null, int? timeoutMs = null, string? baseline = null) =>
+        RunDesktopAsync(project, framework, avaloniaVersion, body, checkId, scope, expectedChecks, checkPaths,
+            headlessVersion, timeoutMs, baseline, null);
+
+    private async Task<string> RunDesktopAsync(string project, string framework, string avaloniaVersion,
+        string body, string checkId, string scope, int expectedChecks, string[] checkPaths,
+        string? headlessVersion, int? timeoutMs, string? baseline, FrameRequest? frame)
     {
+        var tool = frame == null ? "RunAvaloniaCheck" : "CaptureAvalonia";
         if (_request.WorkMode is { AllowWriteFile: false } or { AllowRunCommand: false } ||
             _request.AllowedWritePaths is { Count: > 0 })
         {
@@ -41,16 +51,17 @@ public sealed partial class WorkspaceTools
             !Release(avaloniaVersion) || !Release(headlessVersion) ||
             string.IsNullOrWhiteSpace(body) || Encoding.UTF8.GetByteCount(body) > 65536 ||
             checkPaths == null || !CheckResult.ValidInputs(checkPaths))
-            return await RejectCommandAsync("RunAvaloniaCheck", AvaloniaHelp);
+            return await RejectCommandAsync(tool, frame == null ? AvaloniaHelp : FrameHelp);
 
         var file = WorkspacePath.Resolve(_request.Workspace, project);
         // A project reference is an MSBuild expression as well as an XML attribute.
         if (!File.Exists(file) || file.IndexOfAny(['$', '@', '%', ';', '*', '?']) >= 0 ||
             file != Path.GetFullPath(project, WorkspacePath.CanonicalDirectory(_request.Workspace)))
-            return await RejectCommandAsync("RunAvaloniaCheck", "Use a plain, existing workspace project path.");
+            return await RejectCommandAsync(tool, "Use a plain, existing workspace project path.");
         if (!CheckResult.Covers(checkPaths, project)) checkPaths = [.. checkPaths,project];
-        var declaration = new CheckDeclaration(null, checkId, scope, expectedChecks, baseline, checkPaths);
-        if (declaration.Error is { } error) return await RejectCommandAsync("RunAvaloniaCheck",error);
+        var declaration = frame == null ? new CheckDeclaration(null, checkId, scope, expectedChecks, baseline, checkPaths, Desktop:true) : default;
+        if (!CheckResult.ValidInputs(checkPaths)) return await RejectCommandAsync(tool,CheckResult.InputsHelp);
+        if (declaration.Error is { } error) return await RejectCommandAsync(tool,error);
         var rules = await ApplyPathRulesAsync(project);
         if (rules.Added)
         {
@@ -60,7 +71,7 @@ public sealed partial class WorkspaceTools
 
         // Separate from the user's project, the Janus process and other Turn scripts.
         using var temp = new TurnDirectory();
-        var display = $"RunAvaloniaCheck · dotnet build + run · {project} · {framework} · Skia {avaloniaVersion} · Headless {headlessVersion}\n{body}";
+        var display = $"{tool} · dotnet build + run · {project} · {framework} · Skia {avaloniaVersion} · Headless {headlessVersion}\n{body}";
         var normalized = PointerCoordinates.Replace(display, "$1<coordinates>$2");
         if (normalized != display)
             declaration = declaration with { PointerProbe = CheckResult.ProbeId(normalized, null) };
@@ -107,7 +118,11 @@ public sealed partial class WorkspaceTools
                 dotnet build "$JANUS_CHECK/JanusCheck.csproj" -v:q --nologo --disable-build-servers --artifacts-path "$JANUS_CHECK/build" -o "$JANUS_CHECK/run" "-p:RestoreSources=$JANUS_CHECK" -p:NuGetAudit=false -p:UsedAvaloniaProducts= >&2 && exec dotnet "$JANUS_CHECK/run/JanusCheck.dll"
                 """);
         }
-        return await ExecuteAsync(display, timeoutMs, start, true, declaration);
+        if (frame == null) return await ExecuteAsync(display, timeoutMs, start, true, declaration);
+        var before = await SampleAsync(checkPaths,VisualId(checkId),scope);
+        string? receipt = null;
+        var report = await ExecuteAsync(display,timeoutMs,start,true,completedOutput: output => receipt = output);
+        return await InspectFrameAsync(frame, temp, display, checkPaths, before, receipt, report);
     }
 
     private const string AvaloniaHarness = """
@@ -157,18 +172,57 @@ public sealed partial class WorkspaceTools
             var point = control.TranslatePoint(local,window) ?? throw new InvalidOperationException("No window coordinates.");
             SendClick(window,point);
         }
+        void Compare<T>(string name,string step,T expected,T actual)
+        {
+            var equal = EqualityComparer<T>.Default.Equals(expected,actual);
+            Console.Error.WriteLine($"{name} {step} expected={expected} actual={actual}" + (equal ? "" : " assertion failed"));
+            manifest.Write(step=="settled" ? "STATE:" : "POINT:");
+            Check(name,equal);
+        }
+        void PointCases<T>(Control control, Func<T> read, params (string Name,double? X,double? Y,T Expected)[] cases)
+        {
+            foreach (var c in cases)
+            {
+                var step = FormattableString.Invariant($"local=({c.X},{c.Y})").Replace("(,)","(center)");
+                try
+                {
+                    ClickControl(control,c.X,c.Y);
+                    PumpLayout();
+                    Compare(c.Name,step,c.Expected,read());
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine($"{c.Name} {step} input/read failed: {e.Message}");
+                    Check(c.Name,false);
+                }
+            }
+        }
         Avalonia.Media.Imaging.RenderTargetBitmap CaptureControl(Control control)
         {
             var window = ReadyWindow(control);
+            if (control.Opacity<=0 || control.Clip!=null)
+                throw new InvalidOperationException("Cannot establish visible, unclipped target.");
             using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("No rendered frame.");
             var transform = control.TransformToVisual(window) ?? throw new InvalidOperationException("No window transform.");
+            if (transform.M12!=0 || transform.M21!=0)
+                throw new InvalidOperationException("Cannot isolate a rotated or skewed target.");
             var rect = new Rect(control.Bounds.Size).TransformToAABB(transform);
-            if (!new Rect(window.ClientSize).Contains(rect))
+            if (rect.Width<=0 || rect.Height<=0 || !new Rect(window.ClientSize).Contains(rect))
                 throw new InvalidOperationException("Control extends outside the window.");
+            foreach (var ancestor in control.GetVisualAncestors())
+            {
+                if (ancestor.Clip!=null || ancestor.Opacity<=0 ||
+                    ancestor.ClipToBounds && (ancestor.TransformToVisual(window) is not { } toWindow ||
+                    !new Rect(ancestor.Bounds.Size).TransformToAABB(toWindow).Contains(rect)))
+                    throw new InvalidOperationException("Cannot establish unclipped target bounds.");
+            }
             var sx = frame.Size.Width / window.ClientSize.Width;
             var sy = frame.Size.Height / window.ClientSize.Height;
             var source = new Rect(rect.X*sx,rect.Y*sy,rect.Width*sx,rect.Height*sy);
-            var crop = new Avalonia.Media.Imaging.RenderTargetBitmap(PixelSize.FromSize(rect.Size,window.RenderScaling));
+            var size = PixelSize.FromSize(rect.Size,window.RenderScaling);
+            if ((long)size.Width*size.Height>16000000 || size.Width>16384 || size.Height>16384)
+                throw new InvalidOperationException("Target too large.");
+            var crop = new Avalonia.Media.Imaging.RenderTargetBitmap(size);
             using var drawing = crop.CreateDrawingContext();
             drawing.DrawImage(frame,source,new Rect(crop.Size));
             return crop;
@@ -186,6 +240,17 @@ public sealed partial class WorkspaceTools
             finally { timer.Stop(); }
             PumpLayout();
             return condition();
+        }
+        void After<T>(string name,Func<bool> settled,Func<T> read,T expected,int timeoutMs=5000)
+        {
+            if (settled==null || !WaitUntil(settled,timeoutMs))
+            {
+                var reason=settled==null ? "no completion signal" : $"timeout: condition not reached in {Math.Clamp(timeoutMs,1,30000)} ms";
+                Console.Error.WriteLine($"{name}: {reason}; state unverified");
+                manifest.WriteLine("UNKNOWN "+name);
+                return;
+            }
+            Compare(name,"settled",expected,read());
         }
         """;
 }

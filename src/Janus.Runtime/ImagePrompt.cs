@@ -43,7 +43,7 @@ public sealed class ImagePrompt
         Images = images;
     }
 
-    private static PreviewImage Validate(byte[] png)
+    internal static PreviewImage Validate(byte[] png)
     {
         // SKBitmap.Decode can accept an incomplete input. Require the PNG end
         // chunk and a full decode, with dimensions checked before allocating.

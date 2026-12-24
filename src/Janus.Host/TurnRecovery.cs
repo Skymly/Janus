@@ -101,7 +101,8 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         }
         // Also account for legacy reminders after an unrelated documentation edit.
         // Preserve an unexplained review marker when the history is incomplete.
-        obsoleteReview = !unreadable && !ledger.NeedsReview && (skipped || ledger.HasEarlierPasses || ledger.ReconciledLegacy);
+        obsoleteReview = !unreadable && !ledger.NeedsReview && !ledger.VisualGap &&
+            (skipped || ledger.HasEarlierPasses || ledger.ReconciledLegacy);
         return ledger;
     }
 

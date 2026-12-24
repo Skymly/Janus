@@ -11,7 +11,7 @@ internal static class VerificationReply
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly Regex Verdict = new(
         @"(?:测试|验收|验证|检查|全部|全都|均|都|已|\d+\s*项).{0,8}(?:通过|成功)|通过\s*\d+\s*项|通过[。！\s]*$|确认无误|无异常|没有问题|一切正常|" +
-        @"看图|(?:看过|已看|看了|查过|检查|核对|观察|已查看|查看了|审阅).{0,6}(?:截图|图片|画面)|(?:视觉|界面|布局|画面|截图).{0,12}(?:正常|正确|无误|符合|完美|已验证|已确认)|" +
+        @"看图|(?:看过|已看|看了|查过|检查|核对|观察|已查看|查看了|审阅).{0,6}(?:截图|图片|画面)|(?:外观|视觉|界面|布局|画面|截图).{0,12}(?:正常|正确|无误|符合|完美|已验证|已确认)|" +
         @"(?:^|[^\w./\\-])(?:pass(?:ed|es|ing)?|verified|confirmed|all green|no (?:issues|failures)|looks? (?:good|correct)|(?:saw|seen|viewed|inspected|reviewed|checked).{0,24}(?:image|screenshot|preview))\b|✅", Options);
     private static readonly Regex Limitation = new(
         @"(?:未能?|无法|没有)(?:通过|看图|验证|查看|看到)|\b(?:not|never|haven't|hasn't|couldn't) (?:verified|confirmed|seen|viewed|checked|passed)\b", Options);
@@ -45,6 +45,7 @@ internal static class VerificationReply
                 kept.Append(part);
             else
             {
+                if (kept.Length > 0 && kept[^1] == '，') kept[^1] = '。';
                 foreach (Match m in Handoff.Matches(part.ToString()))
                 {
                     // A run command and a verdict can share a line without
@@ -68,12 +69,14 @@ internal static class VerificationReply
         if (checks.HasCases)
             lines.Add(checks.FinalSummary);
         else
-            lines.Add((tools.HasProcess ? "仅有命令输出或执行记录，" : "") + "未声明检查，功能未核实。");
+            lines.Add((tools.HasProcess ? "仅有命令输出或执行记录，" : "") + "未声明检查，功能未核实。" +
+                (tools.HasLocalPreviews || tools.PreviewUnavailable || checks.VisualGap ? " 目标外观未核实。" : ""));
         if (tools.Reports.ExecutionSummary is { } execution) lines.Add(execution);
         if (tools.HasBackgroundLaunch) lines.Add("后台进程已启动；存活、自然退出或主动停止均不能证明交互成功。");
         if (tools.HasShell) lines.Add("命令或脚本仅记录外层退出码，管道上游未核实。");
         if (!checks.HasCases && checks.Open) lines.Add(checks.FinalSummary);
         if (tools.LocalPreviewNotice is { } preview) lines.Add(preview);
+        lines.AddRange(tools.FrameSummaries);
         if (tools.PreviewUnavailable) lines.Add("有预览或截图请求未完成，对应的视觉效果尚未核实。");
         if (checks.HasCases || checks.HasBehaviors || checks.HasDelivery || tools.HasBackgroundLaunch)
             lines.Add(checks.Coverage);

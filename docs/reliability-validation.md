@@ -1,5 +1,35 @@
 # 验收、执行与请求开销的离线对照
 
+## JanusSpace7 可靠性回归（基线 `3d5c933`）
+
+Windows、.NET 11、隔离数据根和临时工程。以下是可重复的缺陷对照，不是两轮线上任务的性能比较。未启动原工程、截取用户屏幕或连接真实提供商。旧参数被脱敏，不能断言历史 `Invalid behavior` 究竟是哪一字段。
+
+| 项 | 修复前信号 | 当前回归及判别条件 |
+| --- | --- | --- |
+| A | 只点中心时两种实现都选中 `5`。 | `pointerMatrixDetectsWrongTargetAndRecordsExactState`：错误实现左偏 1 px 实得 `4`，上偏也失败；正确实现 12 项通过，含边界、相邻、空白、移动 62 px、模式和难度。另测回调后再次点击。 |
+| B | 整窗边带正常，但内部目标底部缺失；原工具没有固定的目标采集入口。 | `FullBackgroundHidesClippingButTheActualInspectedTargetAndDigestAgree`：1500×700 背景无警告，1300×400 原图提示底部裁切，白色边角和红色底行与受检 PNG 一致。缺目标不回退，纯色、透明与偏移只给诊断。 |
+| C | 同一组受控输入原本只看到 4 帧、4 次更新，不能知道中间是否读到字节。 | `TransportClockSeparatesKeepaliveSplitFramesAndSdkTextWithNoRealWait`：模拟 910 ms 首帧、23 s 保活、50 s 半帧、98.551 s 首正文、112.611 s 末尾用量。有效帧最大间隔 97.641 s，读取最大间隔 48.551 s，正文 1 次，用量 7 输出 Token。`TextIsVisibleBeforeTheNextNetworkFrame` 扣住后续块，首段已被消费；不证明线上延迟来自哪一层。 |
+| D | 重置、取消、换模式和逆序完成时，旧结果返回前的瞬时断言均通过。 | `gatedCallbacksMustSettleBeforeAssertingAndRepeating`：释放旧结果后四种错误都被检出，代际隔离对照 22 项通过。`missingSignalAndTimeoutNeverPassAnInstantaneouslyTrueState` 区分无信号、超时和错误状态。 |
+| E | 命令清单 17 项全过，外观映射曾显示关联通过；更换命令并指定基准能掩盖独立失败。 | `SeventeenPassingAssertionsAndACompletedBoardCannotVerifyAppearance`、`CommandBaselineCannotClearIndependentFailureOrPromoteAnUnrelatedPass`：声明 17、未解决 0、目标外观未核实同时成立；换目标、问题、输入未变的 PASS 都不能清除原失败。`DriftDiscardsPositivePointerClaimsButKeepsTheCallbackFailureOnReplay` 验证混合清单漂移后正例撤销、反例可恢复。 |
+| F | 工作区或临时文件删除后无法回看。 | `FrameStoreTests`：12 次并发同名采集最多留 8 张，验摘要、解码、配额、断写、目录链接、过期清理、认证 WebSocket、重启、Fork 和回退。`RetainingAFrameAndApprovingVisionAreIndependentEvenWithFullAccess` 分别拒绝留存或传图，核对同图独立 PASS，修改后不再在交付中重复旧 PASS。`PelicanIsolatedVisualConsent` 覆盖拒绝、超限、无路由、超时、不可用和明确判定。 |
+| G | 重复意图夹在“构建成功”之后，后续再单独显示。 | `FragmentedPlansAcrossBatchesKeepNewFactsAndTheNextRevision`：四条计划只留首次和构建事实；保留失败、修复后的首个计划、复测结果以及两次不同备注。英文、路径、参数和数字另测。 |
+| H | 无效字段可能直接中止 Turn；16 B 预算只剩 `Inval(truncated)`；非法 kind 同批写操作仍进入审批。 | `DeclareBehaviorWireSchemaAndRepairUseTheSameContract` 读取实际 HTTP 请求和纠错结果，`BehaviorFieldErrorsIdentifyTheFaultWithoutEchoOrRegistration` 覆盖 15 组错误、两种合法映射另有对照。第 33 个不同 ID 返回 `id: max 32`，已有 ID 仍能更新。错误批次不进入相邻写操作审批。 |
+
+**同名视觉失败**：`SameCaseRetestResolvesOnlyTheInspectedImageEvenOnReplay` 给页眉和页脚两张同内容的 SVG 使用同一检查编号。修复前两次 FAIL 只记一条，单独修复页眉会误报全部解决。修复后按两种顺序分别修改并复测，未解决数均为 2 → 1 → 0。`ContinueAfterRestartKeepsTheOtherFailedVisualTarget` 用两个控件的结构化判定核对 Host 重启后交给继续轮次的剩余目标。
+
+**联合路径**：`completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair` 由固定 `IChatClient` 驱动真实 `CodingLiteTurnEngine` 和工具，编译临时 Avalonia 工程、注入指针、采集 Skia 帧，经 Host、AHP 快照编解码、对话/轨迹投影和两次重启。即使尺寸 PASS、任务完成、模型自称通过，仍能看到错点、旧回调和未核实的外观。继续后修改源码，按原身份复测 35 项通过、未解决 0 项；新图另有 ID，原 Turn 的 PNG 逐字节不变。不等于已验收原生输入或实际显示器画面。
+
+```powershell
+dotnet test tests/Janus.App.Tests --nologo --filter "FullyQualifiedName~ReliabilityJourneyTests|FullyQualifiedName~GoalProgressTests"
+dotnet test tests/Janus.Host.Tests --nologo --filter "FullyQualifiedName~FrameStoreTests|FullyQualifiedName~RecoveryTests|FullyQualifiedName~PelicanJourneyTests"
+dotnet test tests/Janus.Runtime.Tests --nologo --filter "FullyQualifiedName~ChatStreamIntegrityTests|FullyQualifiedName~ArtifactTurnTests|FullyQualifiedName~VerificationRetestTests|FullyQualifiedName~ReliabilityTests|FullyQualifiedName~PelicanTests"
+dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+```
+
+下一轮保留任务规模、模型和权限作为对照条件。分别看各层的首次等待、最大间隔和尾部等待、超过 60 秒的尝试数、首次桌面检查耗时、真实输入/回调覆盖、目标图采集与独立判定数、未核实原因、复测收敛率、重复叙述及声明纠错次数。计划更新时间、进程退出、消息条数、帧数均不是需求通过率。
+
+## 早期对照
+
 环境：Windows、.NET 11、Debug。起点为 `f34779f` 加现场已有的未提交修复。以下对照使用独立工作区、固定 `IChatClient`、真实本机子进程，以及连接到内存 HTTP 处理器的 SDK。没有调用线上模型或原游戏。基线数字取自改动前的相同输入；再次运行下面的命令得到当前版本的结果。
 
 ## 验收清单

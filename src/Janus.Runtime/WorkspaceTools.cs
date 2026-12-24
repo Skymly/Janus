@@ -337,10 +337,11 @@ public sealed partial class WorkspaceTools
         // A rejected sensitive dependency cannot be rechecked. Do not copy its
         // name into the ledger or rollout, including on a declined invocation.
         if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
-            check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [], Problem = InputProblem.Private };
+            check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [], Points = null,
+                Settled = null, Problem = InputProblem.Private };
         Checks.Record(check);
         var blocked = Checks.BlockedPasses(check);
-        var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 };
+        var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 } || check.Unobserved != null;
         await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
             failed || blocked.Length > 0 ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
@@ -400,7 +401,8 @@ public sealed partial class WorkspaceTools
 
     internal Func<System.Diagnostics.ProcessStartInfo, System.Diagnostics.Process?> StartProcess { get; init; } = System.Diagnostics.Process.Start;
 
-    private async Task<string> ExecuteAsync(string command, int? timeoutMs, System.Diagnostics.ProcessStartInfo? direct, bool structured, CheckDeclaration declaration = default)
+    private async Task<string> ExecuteAsync(string command, int? timeoutMs, System.Diagnostics.ProcessStartInfo? direct, bool structured,
+        CheckDeclaration declaration = default, Action<string>? completedOutput = null)
     {
         if (declaration.Error is { } invalid) return await RejectCommandAsync(command, invalid);
         if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowRunCommand: false })
@@ -597,6 +599,7 @@ public sealed partial class WorkspaceTools
             _request.ThreadId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " +
             (outerOnly ? "仅外层退出码，管道上游未核实 · " : "") + (!captureComplete ? "采集不完整 · " : "") +
             (Verdict() ?? "未声明验证") + "\n" + output));
+        if (process.ExitCode == 0 && captureComplete) completedOutput?.Invoke(captured);
         return structured ? Report(process.ExitCode, false) : output.Length == 0 ? status.ToString() : output;
     }
 

@@ -45,6 +45,25 @@ let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
     Assert.Equal("正在接收模型输出", TurnActivity.current old.Turns.Head)
 
 [<Fact>]
+let bodyOnlyActivityCannotHideAStalledFrameOrTextStream () =
+    let show phase body frames sdk text =
+        let json = sprintf """{"ElapsedMs":14000,"LastActivityUtcMs":15000,"Body":%s,"Sse":{"Count":%d},"Sdk":{"Count":%d},"Text":{"Count":%d,"LastMs":2000}}""" body frames sdk text
+        let item = ItemUpserted("t","1",ModelAttempt("one",phase,json,CommandStatus.Running,""))
+        let turn = (replay [item]).Turns.Head
+        TurnActivity.currentAt 16000L turn
+    Assert.Contains("尚未读到响应体",show "Waiting" """{"Count":0}""" 0 0 0)
+    Assert.Contains("等待完整数据帧",show "Waiting" """{"Count":74}""" 0 0 0)
+    Assert.Contains("等待 SDK 更新",show "Streaming" """{"Count":144}""" 2 0 0)
+    Assert.Contains("等待正文",show "Streaming" """{"Count":175}""" 2 1 0)
+    let quiet = show "Streaming" """{"Count":213}""" 3 2 1
+    Assert.Contains("距上次正文 13 秒",quiet)
+    Assert.DoesNotContain("正在接收",quiet)
+    Assert.DoesNotContain("tok",quiet)
+    let guarded = """{"TextBuffered": true,"Text":{"Count":1,"LastMs":120},"ElapsedMs":120}"""
+    let item = ItemUpserted("t","1",ModelAttempt("one","Streaming",guarded,CommandStatus.Running,""))
+    Assert.Contains("等待核验",TurnActivity.current (replay [item]).Turns.Head)
+
+[<Fact>]
 let recoveredEvidenceExplainsTheDecisionAndRetainsTheOriginalReply () =
     let add item = ItemUpserted("t","1",item)
     let manifest version (content: string) =
