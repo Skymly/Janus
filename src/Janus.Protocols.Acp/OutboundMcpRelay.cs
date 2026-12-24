@@ -42,7 +42,7 @@ internal sealed class OutboundMcpRelay : IAsyncDisposable
             options.Limits.MaxRequestBodySize = 1024 * 1024;
         });
         builder.Services.AddRouting();
-        builder.Services.AddMcpServer(options => options.ServerInfo = new Implementation { Name = "janus", Version = "0.31.0" })
+        builder.Services.AddMcpServer(options => options.ServerInfo = new Implementation { Name = "janus", Version = JanusProduct.Version })
             .WithHttpTransport(options =>
             {
                 options.SessionMode = HttpServerSessionMode.StatefulForInitializeClients;

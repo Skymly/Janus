@@ -39,6 +39,8 @@ public interface IAhpClient
 {
     Session Snapshot { get; }
 
+    JanusBuild? HostBuild => null;
+
     event EventHandler? SnapshotChanged;
 
     event EventHandler<AhpAction>? ActionApplied;

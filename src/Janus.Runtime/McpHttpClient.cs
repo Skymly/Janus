@@ -138,7 +138,7 @@ internal sealed class McpHttpClient : IMcpClient
             await using var transport = new HttpClientTransport(_transport, _http);
             var client = await McpClient.CreateAsync(transport, new McpClientOptions
             {
-                ClientInfo = new Implementation { Name = "janus", Version = "0.31.0" }
+                ClientInfo = new Implementation { Name = "janus", Version = JanusProduct.Version }
             }, cancellationToken: deadline.Token).ConfigureAwait(false);
             return _connection = new Connection(client);
         }

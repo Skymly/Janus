@@ -65,6 +65,7 @@ public class RemoteMcpTests
             }
 
             Assert.Single(server.Requests, item => item.Rpc == "initialize");
+            Assert.Equal(JanusProduct.Version, server.ClientVersion);
             Assert.All(server.Requests, item => Assert.Equal("Bearer " + secret, item.Authorization));
             var calls = server.Requests.Where(item => item.Rpc == "tools/call").ToArray();
             Assert.Equal(4, calls.Length);

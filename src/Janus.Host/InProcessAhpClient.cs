@@ -17,6 +17,7 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
     }
 
     public Session Snapshot => _snapshot;
+    public JanusBuild HostBuild => _host.HostBuild;
 
     public event EventHandler? SnapshotChanged;
 

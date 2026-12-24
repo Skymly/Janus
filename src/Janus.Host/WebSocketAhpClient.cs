@@ -71,6 +71,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
             }
 
             client.SupportsImagePrompts = initialized?["imagePrompts"]?.GetValue<bool>() == true;
+            client.HostBuild = initialized?["hostBuild"]?.Deserialize<JanusBuild>(AhpJson.Options);
             await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
             return client;
         }
@@ -122,6 +123,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         ReadOk(SendRequest(AhpMethods.TurnStart, new { threadId, text }), out error);
 
     public bool SupportsImagePrompts { get; private set; }
+    public JanusBuild? HostBuild { get; private set; }
     public CancellationToken Disconnected => _cts.Token;
 
     public bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)

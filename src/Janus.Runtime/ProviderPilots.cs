@@ -245,7 +245,7 @@ public static class ProviderPilots
             timeout.CancelAfter(ProbeTimeout);
             using var request = new HttpRequestMessage(HttpMethod.Get, pilot.ProbeUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-            request.Headers.UserAgent.ParseAdd("Janus/1.0");
+            request.Headers.UserAgent.ParseAdd(JanusProduct.UserAgent);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
 
             if ((int)response.StatusCode == 401)

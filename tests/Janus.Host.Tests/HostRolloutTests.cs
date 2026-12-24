@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
@@ -33,8 +34,38 @@ public class HostRolloutTests
         Assert.True(thread.UpdatedAtUtcOrNull >= thread.CreatedAtUtcOrNull);
         Assert.True(thread.Turns.Length >= 1);
         Assert.Equal(TurnStatus.Completed, thread.Turns[0].Status);
+        var build = thread.Turns[0].JanusBuild?.Value;
+        Assert.NotNull(build);
+        Assert.Equal(JanusBuildInfo.Current, build);
+        Assert.Equal(JanusProduct.Version, build.Version.Split('+')[0]);
+        Assert.False(string.IsNullOrWhiteSpace(build.TargetFramework));
         Assert.True(thread.Turns[0].Items.Length >= 3);
         Assert.True(thread.Turns[0].Items[0].IsUserMessage);
+    }
+
+    [Fact]
+    public void ForkAndWireSnapshotPreserveEachTurnsOriginalHostBuild()
+    {
+        using var log = new StringReader("""
+            {"type":"ThreadCreated","threadId":"t","title":"Demo","workspace":"ws","mode":"coding"}
+            {"type":"TurnStarted","threadId":"t","turnId":"a","text":"legacy"}
+            {"type":"TurnCompleted","threadId":"t","turnId":"a"}
+            {"type":"TurnStarted","threadId":"t","turnId":"b","text":"again","intent":"continue","janusBuild":{"version":"0.9.0","configuration":"Release","commit":"1234567890abcdef","branch":"stable"}}
+            {"type":"TurnCompleted","threadId":"t","turnId":"b"}
+            {"type":"ThreadForked","threadId":"fork","sourceThreadId":"t","turnId":"b"}
+            {"type":"TurnStarted","threadId":"fork","turnId":"c","text":"more","janusBuild":{"version":"1.1.0","configuration":"Debug","commit":"abcdef1234","branch":"main"}}
+            {"type":"TurnAborted","threadId":"fork","turnId":"c"}
+            """);
+        var replayed = HostResume.ReplayStamped(RolloutStore.Decode(log, strict: true));
+        var json = JsonSerializer.Serialize(AhpSnapshot.Write(replayed), AhpJson.Options);
+        var restored = AhpSnapshot.Read(JsonSerializer.Deserialize<Codec.SessionDto>(json, AhpJson.Options)!);
+        var turns = restored.TryThreadOrNull("fork")!.Turns;
+
+        Assert.Null(turns[0].JanusBuild);
+        Assert.Equal("continue", GoalProgress.intent(turns[1]));
+        Assert.Equal(new JanusBuild("0.9.0", "Release", "1234567890abcdef", "stable", null), turns[1].JanusBuild?.Value);
+        Assert.Equal("abcdef1234", turns[2].JanusBuild?.Value.Commit);
+        Assert.True(turns[2].Status.IsAborted);
     }
 
     [Fact]

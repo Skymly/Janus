@@ -286,7 +286,7 @@ public class ProviderModelDiscoveryTests
         using var http = new HttpClient(new ProbeHandler((request, _) =>
         {
             Assert.Equal(expectedEndpoint, request.RequestUri!.AbsoluteUri);
-            Assert.Contains("Janus/1.0", request.Headers.UserAgent.ToString());
+            Assert.Equal($"Janus/{JanusProduct.Version}", request.Headers.UserAgent.ToString());
             return Task.FromResult(Json("""
                 { "data": [
                   { "id": "glm-5.3", "name": "GLM-5.3", "type": "chat", "limit": { "context": 1000000, "output": 131072 }, "capabilities": { "reasoning": { "effort": ["low", "high", "max"] } } },
@@ -330,7 +330,7 @@ public class ProviderModelDiscoveryTests
         {
             var uri = request.RequestUri!.AbsoluteUri;
             attempted.Add(uri);
-            Assert.Contains("Janus/1.0", request.Headers.UserAgent.ToString());
+            Assert.Equal($"Janus/{JanusProduct.Version}", request.Headers.UserAgent.ToString());
             if (uri == "https://dashscope.aliyuncs.com/apps/anthropic/compatible-mode/v1/models"
                 || uri == "https://dashscope.aliyuncs.com/compatible-mode/v1/models"
                 || uri == "https://api.siliconflow.cn/v1/models")

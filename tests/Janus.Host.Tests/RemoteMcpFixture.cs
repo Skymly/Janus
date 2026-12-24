@@ -24,6 +24,7 @@ internal sealed class RemoteMcpFixture : IAsyncDisposable
 
     internal record Request(string Method, string Rpc, string Authorization, string Session, string Version, JsonNode? Arguments);
     internal ConcurrentQueue<Request> Requests { get; } = new();
+    internal string? ClientVersion { get; private set; }
     internal TaskCompletionSource HeldCallCanceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Uri Url(string path = "/mcp") => new(_app.Urls.Single() + path);
     internal void ExpireNextCall() => _expire = true;
@@ -95,6 +96,7 @@ internal sealed class RemoteMcpFixture : IAsyncDisposable
         switch (method)
         {
             case "initialize":
+                ClientVersion = message["params"]?["clientInfo"]?["version"]?.GetValue<string>();
                 if (!legacy) context.Response.Headers["Mcp-Session-Id"] = "mcp-" + Interlocked.Increment(ref _session);
                 response["result"] = JsonSerializer.SerializeToNode(new
                 {

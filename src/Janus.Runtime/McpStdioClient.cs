@@ -235,7 +235,7 @@ public sealed class McpStdioClient : IMcpClient
                 {
                     ["protocolVersion"] = "2024-11-05",
                     ["capabilities"] = new JsonObject(),
-                    ["clientInfo"] = new JsonObject { ["name"] = "janus", ["version"] = "0.31.0" }
+                    ["clientInfo"] = new JsonObject { ["name"] = "janus", ["version"] = JanusProduct.Version }
                 },
                 cancellationToken).ConfigureAwait(false);
             await WriteAsync(

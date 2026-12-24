@@ -80,7 +80,7 @@ let recoveredEvidenceExplainsTheDecisionAndRetainsTheOriginalReply () =
 let continueIsUnavailableForDelegatedAndImageInputTurns () =
     let unfinished = replay [plan [a];finish]
     let delegated = { unfinished with Parent = Some { ParentThreadId="parent"; ParentTurnId="p"; Role="worker"; TaskId=None } }
-    let image = { unfinished.Turns.Head with Origin = Some { Intent="images"; FirstPlan=[a]; PreviousWorkspace=None } }
+    let image = { unfinished.Turns.Head with Origin = Some { TurnOrigin.empty with Intent="images"; FirstPlan=[a] } }
     let check expected (thread: Thread) =
         Assert.Equal<bool>(expected, Janus.Host.JanusHost.CanContinue thread)
         Assert.Equal<bool>(expected, (Conversation.section thread thread.Turns.Head).CanContinue)

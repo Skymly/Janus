@@ -213,7 +213,7 @@ internal sealed class OpenCodeGoHeadersPolicy(string sessionId) : PipelinePolicy
     private void Apply(PipelineMessage message)
     {
         message.Request.Headers.Set("x-opencode-session", sessionId);
-        message.Request.Headers.Set("User-Agent", "Janus/1.0");
+        message.Request.Headers.Set("User-Agent", JanusProduct.UserAgent);
     }
 }
 

@@ -14,6 +14,16 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task ConnectionCanBeReleasedByBothReceiveLoopAndServerShutdown()
+    {
+        var connection = new AhpWebSocketServer.Connection(new TcpClient(), new System.Net.WebSockets.ClientWebSocket());
+        var disconnected = connection.Source.Closed;
+        await connection.DisposeAsync();
+        await connection.DisposeAsync();
+        Assert.True(disconnected.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task PluginManagementRoundTripsOverAhpAndRefreshesOtherClients()
     {
         using var files = new KnowledgeFixture();
@@ -251,11 +261,15 @@ public class LocalAhpWebSocketTests
         var (data, workspace, port) = NewEndpoint("ws-attach");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         Assert.True(hostSide.OwnsHost);
+        using var local = hostSide.Host!.Subscribe();
+        Assert.Equal(JanusBuildInfo.Current, hostSide.Client.HostBuild);
+        Assert.Equal(hostSide.Client.HostBuild, local.HostBuild);
         var threadId = hostSide.Client.CreateThread("Demo", workspace);
 
         await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         Assert.False(clientSide.OwnsHost);
         Assert.Null(clientSide.Host);
+        Assert.Equal(hostSide.Client.HostBuild, clientSide.Client.HostBuild);
 
         var seen = await WaitFor(() => clientSide.Client.FindThread(threadId));
         Assert.Equal("Demo", seen.Title);
@@ -783,9 +797,11 @@ public class LocalAhpWebSocketTests
         Assert.Contains("AHP token rejected.", missing, StringComparison.Ordinal);
         Assert.DoesNotContain(token, missing, StringComparison.Ordinal);
         Assert.DoesNotContain("sessionId", missing, StringComparison.Ordinal);
+        Assert.DoesNotContain("hostBuild", missing, StringComparison.Ordinal);
 
         var wrong = await SendTextAsync(socket, AhpJson.Request(2, AhpMethods.Initialize, new { token = "nope" }));
         Assert.Contains("AHP token rejected.", wrong, StringComparison.Ordinal);
+        Assert.DoesNotContain("hostBuild", wrong, StringComparison.Ordinal);
         Assert.DoesNotContain(token, wrong, StringComparison.Ordinal);
 
         var created = await SendTextAsync(
@@ -802,6 +818,7 @@ public class LocalAhpWebSocketTests
             socket,
             AhpJson.Request(5, AhpMethods.Initialize, new { protocolVersion = AhpJson.ProtocolVersion, token }));
         Assert.Contains("sessionId", accepted, StringComparison.Ordinal);
+        Assert.Contains("\"hostBuild\":", accepted, StringComparison.Ordinal);
         Assert.DoesNotContain(token, accepted, StringComparison.Ordinal);
         Assert.Equal(System.Net.WebSockets.WebSocketState.Open, socket.State);
     }

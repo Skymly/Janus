@@ -212,7 +212,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                   ForgottenKinds = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
-    | TurnStartedWithIntent(threadId, turnId, userText, _)
+    | TurnStartedWithIntent(threadId, turnId, userText, _, _)
     | TurnStarted(threadId, turnId, userText) ->
         requireThread session threadId
         |> Result.bind (fun (thread: Thread) ->
@@ -228,7 +228,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                       Usage = None
                       Origin =
                         match action with
-                        | TurnStartedWithIntent(_, _, _, intent) -> Some { Intent = intent; PreviousWorkspace = None; FirstPlan = [] }
+                        | TurnStartedWithIntent(_, _, _, intent, build) -> Some { TurnOrigin.empty with Intent = intent; Build = build }
                         | _ -> None }
                 let titled =
                     if System.String.IsNullOrWhiteSpace thread.Title || thread.Title = "Thread" then
@@ -252,7 +252,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                 let origin =
                     match item with
                     | Plan(_, _, steps) when not steps.IsEmpty ->
-                        let initial = defaultArg turn.Origin { Intent = ""; PreviousWorkspace = None; FirstPlan = [] }
+                        let initial = defaultArg turn.Origin TurnOrigin.empty
                         let next = List.map PlanStep.normalize steps
                         let labels = next |> List.map _.Label |> Set.ofList
                         // TaskCreate appends incrementally. Freeze scope when an open deliverable disappears.
@@ -564,7 +564,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                     if cleaned = thread.Workspace then thread.Turns
                     else
                         thread.Turns |> List.map (fun turn ->
-                            let origin = defaultArg turn.Origin { Intent=""; PreviousWorkspace=None; FirstPlan=[] }
+                            let origin = defaultArg turn.Origin TurnOrigin.empty
                             let root = origin.PreviousWorkspace |> Option.defaultValue thread.Workspace
                             { turn with Origin = Some { origin with PreviousWorkspace = Some root } })
                 Ok(replaceThread session (touch timestampUtc { thread with Workspace = cleaned; McpBindings = bindings; Turns=turns })))

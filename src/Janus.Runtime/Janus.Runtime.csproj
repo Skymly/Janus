@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="AssemblyMeta.Project" Version="$(AssemblyMetaVersion)" PrivateAssets="all" />
+    <ProjectProperty Include="Product;Version" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Janus.Runtime.Tests" />
     <InternalsVisibleTo Include="Janus.Host.Tests" />
     <InternalsVisibleTo Include="Janus.App" />

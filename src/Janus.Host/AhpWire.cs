@@ -84,6 +84,7 @@ internal sealed class InitializeResult
     public string ProtocolVersion { get; set; } = AhpJson.ProtocolVersion;
     public string SessionId { get; set; } = "";
     public bool ImagePrompts { get; set; }
+    public JanusBuild? HostBuild { get; init; }
 }
 
 internal sealed class SubscribeResult

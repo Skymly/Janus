@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Janus.Ahp;
 using Microsoft.FSharp.Collections;
+using Microsoft.FSharp.Core;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
 using AhpDecision = Janus.Ahp.ApprovalDecision;
@@ -14,9 +15,14 @@ namespace Janus.Host;
 
 internal static class ActionMapper
 {
+    private static readonly FSharpOption<JanusBuild> HostBuild = FSharpOption<JanusBuild>.Some(JanusBuildInfo.Current);
+
+    public static AhpAction StartTurn(string threadId, string turnId, string text, string intent = "new") =>
+        AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent, HostBuild);
+
     public static AhpAction? FromEvent(RuntimeEvent ev) => ev switch
     {
-        TurnStartedEvent started => AhpAction.NewTurnStarted(started.ThreadId, started.TurnId, started.UserText),
+        TurnStartedEvent started => StartTurn(started.ThreadId, started.TurnId, started.UserText),
         AgentMessageEvent message => AhpAction.NewItemUpserted(
             message.ThreadId,
             message.TurnId,

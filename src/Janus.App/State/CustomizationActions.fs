@@ -109,6 +109,7 @@ let customizationAction action model =
             else finish false ""
         | SettingsContract.SelectSection _
         | SettingsContract.Close
+        | SettingsContract.CopyBuildText _
         | SettingsContract.SetTheme _
         | SettingsContract.SetDefaultMode _
         | SettingsContract.SetEnterToSend _

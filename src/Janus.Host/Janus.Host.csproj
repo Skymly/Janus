@@ -8,6 +8,11 @@
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="AssemblyMeta.Git" Version="$(AssemblyMetaVersion)" PrivateAssets="all" />
+    <PackageReference Include="AssemblyMeta.Project" Version="$(AssemblyMetaVersion)" PrivateAssets="all" />
+    <ProjectProperty Include="Version;Configuration;TargetFramework" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Janus.Host.Tests" />
   </ItemGroup>
 </Project>

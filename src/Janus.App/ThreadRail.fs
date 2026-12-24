@@ -40,6 +40,7 @@ type Row =
       Workspace: string
       WorkspaceName: string
       TurnCount: int
+      LastBuild: JanusBuild option
       HasPendingApproval: bool
       LastTurnFailed: bool
       Stopped: bool
@@ -173,16 +174,9 @@ let private hasPendingApproval (thread: Thread) =
             | Approval(_, _, _, _, ApprovalStatus.Pending) -> true
             | _ -> false)
 
-let private isLastTurnFailed (thread: Thread) =
-    if thread.ActiveTurn.IsSome then
-        false
-    else
-        match List.tryLast thread.Turns with
-        | Some turn -> turn.Status = TurnStatus.Failed
-        | None -> false
-
 let rowWithIndex (orderIndex: int) (session: Session) selectedId (thread: Thread) : Row =
     let source = ThreadLabel.forkSource session thread
+    let lastTurn = List.tryLast thread.Turns
     { Id = thread.Id
       Title = thread.Title
       Mode = thread.Mode
@@ -190,11 +184,12 @@ let rowWithIndex (orderIndex: int) (session: Session) selectedId (thread: Thread
       Workspace = thread.Workspace
       WorkspaceName = workspaceName thread.Workspace thread.Mode
       TurnCount = thread.Turns.Length
+      LastBuild = lastTurn |> Option.bind _.JanusBuild
       HasPendingApproval = hasPendingApproval thread
-      LastTurnFailed = isLastTurnFailed thread
-      Stopped = thread.Turns |> List.tryLast |> Option.exists (fun turn -> turn.Status = Aborted)
+      LastTurnFailed = thread.ActiveTurn.IsNone && (lastTurn |> Option.exists (fun turn -> turn.Status = Failed))
+      Stopped = lastTurn |> Option.exists (fun turn -> turn.Status = Aborted)
       NeedsReview =
-        match List.tryLast thread.Turns with
+        match lastTurn with
         | Some last when last.Status = Completed -> (GoalProgress.current thread).NeedsReview
         | _ -> false
       ForkSource = source

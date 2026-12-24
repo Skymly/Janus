@@ -88,10 +88,22 @@ module PlanStep =
         else
             step
 
+/// A Janus build, independent of the Thread's workspace revision.
+type JanusBuild =
+    { Version: string
+      Configuration: string
+      Commit: string
+      Branch: string
+      TargetFramework: string | null }
+
 type TurnOrigin =
     { Intent: string
+      Build: JanusBuild option
       PreviousWorkspace: string option
       FirstPlan: PlanStep list }
+
+module TurnOrigin =
+    let empty = { Intent = ""; Build = None; PreviousWorkspace = None; FirstPlan = [] }
 
 type ThreadInputKind =
     | Steer
@@ -250,6 +262,8 @@ type Turn =
       Origin: TurnOrigin option }
 
     member this.PreviousWorkspaceOrNull = this.Origin |> Option.bind _.PreviousWorkspace |> Option.toObj
+
+    member this.JanusBuild = this.Origin |> Option.bind _.Build
 
     member this.ErrorOrNull =
         this.Error |> Option.toObj
@@ -432,7 +446,7 @@ module Session =
 type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
     | SubagentThreadCreated of threadId: string * title: string * workspace: string * mode: string * parent: SubagentRef
-    | TurnStartedWithIntent of threadId: string * turnId: string * userText: string * intent: string
+    | TurnStartedWithIntent of threadId: string * turnId: string * userText: string * intent: string * build: JanusBuild option
     | TurnStarted of threadId: string * turnId: string * userText: string
     | ItemUpserted of threadId: string * turnId: string * item: Item
     | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision

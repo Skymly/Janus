@@ -15,6 +15,7 @@ open Janus.App.SettingsContract
 
 type State =
     { Section: Section
+      HostBuild: Janus.Ahp.JanusBuild option
       Theme: Theme.Mode
       DefaultMode: string
       EnterToSend: bool
@@ -158,6 +159,46 @@ let private group (p: Theme.Palette) heading detail rows =
         )
     ] |> iview
 
+let private about hostBuild (p: Theme.Palette) dispatch =
+    let client = JanusBuildInfo.Current
+    let diagnostics =
+        "当前客户端：" + BuildDisplay.details client + "\n已连接 Host："
+        + (hostBuild |> Option.map BuildDisplay.details |> Option.defaultValue "未知")
+    let buildRow label action (build: Janus.Ahp.JanusBuild) =
+        settingRow p label (BuildDisplay.summary build) (
+            if System.String.IsNullOrWhiteSpace build.Commit then
+                TextBlock.create [ TextBlock.text "无提交号"; TextBlock.foreground p.Muted ] |> iview
+            else
+                subtleButton action [
+                    Button.content build.Commit[..8]
+                    Button.fontFamily Theme.mono
+                    Button.fontSize Theme.typeScaleCaption.Size
+                    Control.tip (build.Commit + "\n" + action)
+                    Button.onClick ((fun _ -> dispatch (CopyBuildText build.Commit)), SubPatchOptions.OnChangeOf build.Commit)
+                ] |> iview)
+    group p "关于 Janus" "Host 负责执行任务。点击短提交号可复制完整提交号。" [
+        buildRow "当前客户端" "复制客户端完整提交号" client
+        match hostBuild with
+        | Some host ->
+            buildRow "已连接 Host" "复制 Host 完整提交号" host
+            if BuildDisplay.differs client host then
+                TextBlock.create [
+                    TextBlock.text "客户端与 Host 的构建不同。新一轮对话将使用上方的 Host 构建。"
+                    TextBlock.foreground p.Warning
+                    TextBlock.fontSize Theme.typeScaleCaption.Size
+                    TextBlock.textWrapping TextWrapping.Wrap
+                ] |> iview
+        | None ->
+            settingRow p "已连接 Host" "此 Host 未提供构建信息。" (
+                TextBlock.create [ TextBlock.text "未知"; TextBlock.foreground p.Muted ] |> iview)
+        subtleButton "复制诊断信息" [
+            Button.content "复制诊断信息"
+            Button.horizontalAlignment HorizontalAlignment.Right
+            Button.margin (Thickness(0., 4., 0., 9.))
+            Button.onClick ((fun _ -> dispatch (CopyBuildText diagnostics)), SubPatchOptions.OnChangeOf diagnostics)
+        ] |> iview
+    ]
+
 let private general (state: State) p dispatch =
     [ group p "外观" "选择整个桌面界面的配色。" [
           settingRow p "主题" "立即切换 Janus 的颜色。" (
@@ -176,7 +217,8 @@ let private general (state: State) p dispatch =
               (if state.EnterToSend then "Shift+Enter 换行；对话运行时 Ctrl+Enter 排队下一条。"
                else "Enter 换行，Ctrl+Enter 发送或追加；运行时 Ctrl+Shift+Enter 排队。")
               (switch "按 Enter 发送" state.EnterToSend true (fun () -> dispatch (SetEnterToSend (not state.EnterToSend))))
-      ] ]
+      ]
+      about state.HostBuild p dispatch ]
 
 let private sidebar (state: State) p dispatch =
     let rail = state.Rail

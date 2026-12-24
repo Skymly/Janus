@@ -4,6 +4,7 @@ open Janus.App.ShellModel
 
 let state (model: Model) : SettingsPage.State =
     { Section = model.Overlay.SettingsSection
+      HostBuild = Option.ofObj model.Client.HostBuild
       Theme = model.Preferences.ThemeMode
       DefaultMode = model.Preferences.Mode
       EnterToSend = model.Preferences.EnterToSend
@@ -25,6 +26,7 @@ let dispatchAction (dispatch: Msg -> unit) (action: SettingsContract.Action) =
     match action with
     | SettingsContract.SelectSection section -> dispatch (OpenSettings section)
     | SettingsContract.Close -> dispatch CloseSettings
+    | SettingsContract.CopyBuildText text -> dispatch (CopyText text)
     | SettingsContract.SetTheme theme -> dispatch (SetTheme theme)
     | SettingsContract.SetDefaultMode mode -> dispatch (ModeChanged mode)
     | SettingsContract.SetEnterToSend value -> dispatch (SetEnterToSend value)

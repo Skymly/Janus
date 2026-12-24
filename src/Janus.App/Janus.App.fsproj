@@ -17,6 +17,7 @@
     <Compile Include="ConversationViewport.fs" />
     <Compile Include="MarkdownView.fs" />
     <Compile Include="DiffView.fs" />
+    <Compile Include="BuildDisplay.fs" />
     <Compile Include="TurnActivity.fs" />
     <Compile Include="ItemView.fs" />
     <Compile Include="Conversation.fs" />

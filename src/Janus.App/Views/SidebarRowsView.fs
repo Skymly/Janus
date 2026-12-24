@@ -140,7 +140,13 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
         let details = ThreadRail.rowDetails model.RailUi.NowUtcMs compact properties row
         let meta = details |> List.map (fun detail -> detail.Value) |> String.concat " · "
         let displayTitle = Strings.displayThreadTitle row.Title
-        let tipText = [ displayTitle; row.Workspace; meta ] |> List.filter (String.IsNullOrWhiteSpace >> not) |> String.concat "\n"
+        let tipText =
+            [ displayTitle; row.Workspace; meta
+              match row.LastBuild with
+              | Some build -> "最近一轮 · " + BuildDisplay.details build
+              | None -> () ]
+            |> List.filter (String.IsNullOrWhiteSpace >> not)
+            |> String.concat "\n"
         let liveStatus : (string * IBrush) option =
             if row.HasPendingApproval then Some ("待审批", p.Warning :> IBrush)
             elif row.Running then Some ("运行中", p.RunningDot :> IBrush)
@@ -383,4 +389,3 @@ let railRows (model: Model) (p: Theme.Palette) dispatch session =
                     @ (layout.RecentRows |> List.map (renderRailRow model p dispatch "recent:"))
 
             pinnedSection @ renderGroups layout.Workspaces @ recentSection
-

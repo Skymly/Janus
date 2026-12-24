@@ -97,9 +97,14 @@ Also accepts `OPENAI_API_KEY`.
 ## Run host / ACP
 
 ```powershell
+dotnet run --project src/Janus.Cli -- --version
 dotnet run --project src/Janus.Cli -- host
 dotnet run --project src/Janus.Cli -- acp
 ```
+
+`janus --version` reports the local build without starting or attaching to a Host. In **设置 → 常规 → 关于 Janus**, compare the client with the connected Host, copy either full Git commit, or copy both sets of build details. The Host reports `hostBuild` only after AHP authentication. Older Hosts show as unknown; a mismatch does not block a connection. Each Turn keeps its original Host build.
+
+`Directory.Build.props` sets the default `VersionPrefix` to `1.0.0`. Override it for a release with e.g. `dotnet build Janus.slnx -c Release -p:Version=1.2.3-rc.1`. AssemblyMeta captures the version and Git information at build time. ACP and MCP implementation identifiers and Janus HTTP User-Agent headers use the product version without `+` build metadata. Protocol versions are independent.
 
 Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the running Host when the port is taken; otherwise it starts Host in-process. An attaching client reads `%AppData%\Janus\ahp-token` immediately before `initialize`. It does not write `%AppData%\Janus\acp\`.
 

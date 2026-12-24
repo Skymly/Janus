@@ -302,6 +302,7 @@ public class ProviderPilotTests
 
         Assert.Equal(3, handler.Requests.Count);
         Assert.All(handler.Requests, request => Assert.Equal(HttpMethod.Get, request.Method));
+        Assert.All(handler.Requests, request => Assert.Equal($"Janus/{JanusProduct.Version}", request.Headers.UserAgent.ToString()));
         Assert.Equal("openai-probe", handler.Requests[0].Headers.Authorization!.Parameter);
         Assert.Equal("deepseek-probe", handler.Requests[1].Headers.Authorization!.Parameter);
         Assert.Equal("go-probe", handler.Requests[2].Headers.Authorization!.Parameter);
@@ -471,7 +472,7 @@ public class ProviderPilotTests
         var session1 = goRequests[0].Headers.GetValues("x-opencode-session").Single();
         Assert.Equal(session1, goRequests[1].Headers.GetValues("x-opencode-session").Single());
         Assert.NotEqual(session1, goRequests[2].Headers.GetValues("x-opencode-session").Single());
-        Assert.All(goRequests, request => Assert.Contains("Janus/1.0", request.Headers.GetValues("User-Agent").Single()));
+        Assert.All(goRequests, request => Assert.Equal($"Janus/{JanusProduct.Version}", request.Headers.GetValues("User-Agent").Single()));
         Assert.False(handler.Requests[3].Headers.Contains("x-opencode-session"));
     }
 
@@ -571,7 +572,7 @@ public class ProviderPilotTests
         Assert.Equal("/inference/go/openai/v1/chat/completions", request.Uri.AbsolutePath);
         var body = JsonNode.Parse(request.Body!)!.AsObject();
         Assert.Equal("deepseek-v4.1-flash", body["model"]!.GetValue<string>());
-        Assert.Contains("Janus/1.0", request.Headers.GetValues("User-Agent").Single());
+        Assert.Equal($"Janus/{JanusProduct.Version}", request.Headers.GetValues("User-Agent").Single());
         Assert.True(request.Headers.Contains("x-opencode-session"));
 
         var failed = events.OfType<TurnFailedEvent>().ToArray();
@@ -1083,7 +1084,7 @@ public class ProviderPilotTests
 
         var zenReq = handler.Requests[2];
         Assert.True(zenReq.Headers.Contains("x-opencode-session"));
-        Assert.Contains("Janus/1.0", zenReq.Headers.GetValues("User-Agent").Single());
+        Assert.Equal($"Janus/{JanusProduct.Version}", zenReq.Headers.GetValues("User-Agent").Single());
         Assert.Equal(ProviderUsageKind.OpenCodeGoUsage, ProviderUsageQuery.Suggest("https://opencode.ai/zen/go/v1")?.Kind);
     }
 

@@ -577,7 +577,11 @@ public sealed class AcpMediaTests : IDisposable
                 commands.Add(method);
                 Task Reply(object result) => Send(new { jsonrpc = "2.0", id, result });
                 if (method == "initialize" && args["token"]!.GetValue<string>() == token)
-                    await Reply(scenario == "legacy" ? new { sessionId = "host" } : new { sessionId = "host", imagePrompts = true });
+                    await Reply(scenario == "legacy" ? new { sessionId = "host" } : new
+                    {
+                        sessionId = "host", imagePrompts = true,
+                        hostBuild = new { version = "0.8.1", configuration = "Release", commit = "abcdef123456", branch = "test" }
+                    });
                 else if (method == "session/subscribe") await Reply(new { seq = 0, snapshot });
                 else if (method == "turn/start" && args["text"]?.GetValue<string>() == "plain")
                 {
@@ -602,7 +606,10 @@ public sealed class AcpMediaTests : IDisposable
         });
         await server.StartAsync();
         await using var pipe = await AcpPipeFixture.AttachAsync(_root.FullName, workspace, new Uri(server.Urls.Single()).Port);
+        if (scenario == "legacy") Assert.Null(pipe.Client.HostBuild);
+        else Assert.Equal("abcdef123456", pipe.Client.HostBuild?.Commit);
         var info = await pipe.RequestAsync("initialize", new { protocolVersion = 1 });
+        Assert.Equal(JanusProduct.Version, info["agentInfo"]!["version"]!.GetValue<string>());
         var capability = info["agentCapabilities"]!["promptCapabilities"]!["image"];
         if (scenario == "legacy")
         {

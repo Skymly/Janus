@@ -40,6 +40,8 @@ type ActionDto =
     { Type: string
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       Intent: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      JanusBuild: JanusBuild | null
       ThreadId: string
       Title: string
       Workspace: string
@@ -130,6 +132,7 @@ let emptyDto : ActionDto =
       Steps = ""
       StepsJson = null
       Intent = null
+      JanusBuild = null
       CompactedThroughTurnId = ""
       Usage = null
       Parent = null
@@ -444,8 +447,9 @@ let toDto action =
                   ParentTurnId = parent.ParentTurnId
                   TaskId = Option.toObj parent.TaskId
                   Role = parent.Role } }
-    | TurnStartedWithIntent(threadId, turnId, userText, intent) ->
-        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText; Intent = intent }
+    | TurnStartedWithIntent(threadId, turnId, userText, intent, build) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText
+                        Intent = intent; JanusBuild = Option.toObj build }
     | TurnStarted(threadId, turnId, userText) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
     | ItemUpserted(threadId, turnId, item) ->
@@ -602,9 +606,9 @@ let ofDto dto =
                   Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
         SubagentThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode, parent)
     | "TurnStarted" ->
-        match dto.Intent with
-        | null | "" -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
-        | intent -> TurnStartedWithIntent(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text, intent)
+        match dto.Intent, dto.JanusBuild with
+        | (null | ""), null -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
+        | intent, build -> TurnStartedWithIntent(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text, textOrEmpty intent, Option.ofObj build)
     | "ItemUpserted" -> ItemUpserted(dto.ThreadId, dto.TurnId, itemFromDto (actionDtoFromItem dto))
     | "ApprovalResolved" ->
         ApprovalResolved(dto.ThreadId, dto.TurnId, dto.ApprovalId, parseDecision dto.Accepted dto.Decision)
@@ -684,6 +688,8 @@ type TurnDto =
       Usage: TurnUsageDto | null
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       Intent: string | null
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      JanusBuild: JanusBuild | null
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
       FirstPlan: ItemDto | null
       [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
@@ -786,6 +792,7 @@ let private turnToDto (turn: Turn) : TurnDto =
       Error = Option.toObj turn.Error
       PreviousWorkspace = turn.PreviousWorkspaceOrNull
       Intent = turn.Origin |> Option.map _.Intent |> Option.toObj
+      JanusBuild = Option.toObj turn.JanusBuild
       FirstPlan =
         match turn.Origin with
         | Some origin when not origin.FirstPlan.IsEmpty -> itemToDto (Plan("", "", origin.FirstPlan))
@@ -807,11 +814,12 @@ let private turnFromDto (dto: TurnDto) : Turn =
     { Id = dto.Id
       Status = parseTurnStatus dto.Status
       Origin =
-        match dto.Intent, dto.FirstPlan, dto.PreviousWorkspace with
-        | null, null, null -> None
-        | intent, plan, _ ->
+        match dto.Intent, dto.FirstPlan, dto.PreviousWorkspace, dto.JanusBuild with
+        | null, null, null, null -> None
+        | intent, plan, workspace, build ->
             let steps = match plan with null -> [] | p -> decodeSteps p.Steps p.StepsJson
-            Some { Intent = textOrEmpty intent; PreviousWorkspace = Option.ofObj dto.PreviousWorkspace; FirstPlan = steps }
+            Some { Intent = textOrEmpty intent; Build = Option.ofObj build
+                   PreviousWorkspace = Option.ofObj workspace; FirstPlan = steps }
       Items = arr dto.Items |> Array.map itemFromDto |> Array.toList
       Error =
         match dto.Error with

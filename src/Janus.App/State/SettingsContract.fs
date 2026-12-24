@@ -15,6 +15,7 @@ type CustomizationReview =
 type Action =
     | SelectSection of Section
     | Close
+    | CopyBuildText of string
     | SetTheme of Theme.Mode
     | SetDefaultMode of string
     | SetEnterToSend of bool

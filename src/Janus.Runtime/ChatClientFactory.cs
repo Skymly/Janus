@@ -150,7 +150,7 @@ public static class ChatClientFactory
             }
             else
             {
-                options.AddPolicy(new DefaultUserAgentPolicy("Janus/1.0"), PipelinePosition.BeforeTransport);
+                options.AddPolicy(new DefaultUserAgentPolicy(JanusProduct.UserAgent), PipelinePosition.BeforeTransport);
             }
 
             if (settings.Headers is { } headers)

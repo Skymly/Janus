@@ -1070,8 +1070,8 @@ public sealed class AcpAgent : IDisposable
         ["agentInfo"] = new JsonObject
         {
             ["name"] = "janus",
-            ["title"] = "Janus",
-            ["version"] = "0.2.0"
+            ["title"] = JanusProduct.Name,
+            ["version"] = JanusProduct.Version
         }
     };
 

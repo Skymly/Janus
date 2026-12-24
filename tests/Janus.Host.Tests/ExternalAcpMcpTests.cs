@@ -260,6 +260,7 @@ public class ExternalAcpMcpTests
                     AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = authorization }
                 }, http);
                 await using var mcp = await McpClient.CreateAsync(clientTransport, cancellationToken: stop.Token);
+                Assert.Equal(JanusProduct.Version, mcp.ServerInfo?.Version);
                 Tools.TrySetResult(await mcp.ListToolsAsync(cancellationToken: stop.Token));
                 var early = await mcp.CallToolAsync("mcp_desk_echo", cancellationToken: stop.Token);
                 Assert.True(early.IsError);

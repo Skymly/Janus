@@ -144,6 +144,93 @@ let unifiedModelSelectorCombinesModelThinkingFastAndRemovesStaticContextBox () =
     }
 
 [<Fact>]
+let aboutShowsTheConnectedHostAndCopiesItsBuildWithoutGuessingForLegacyHosts () =
+    task {
+        use harness = new Harness("janus-about-", ScriptedTurnEngine())
+        let model, _ = init harness.Host harness.Workspace
+        let state = SettingsViewAdapter.state model
+        let client = Janus.Host.JanusBuildInfo.Current
+        Assert.Equal<JanusBuild option>(Some client, state.HostBuild)
+        let other =
+            { client with Version = "0.8.1-preview.2"; Branch = "other"
+                          Commit = "abc1234567890abcdef1234567890abcdef12345" }
+        onUiThread (fun () ->
+            let messages = ResizeArray<Msg>()
+            let render hostBuild =
+                SettingsPage.view { state with HostBuild = hostBuild } (Theme.palette Theme.Dark)
+                    (SettingsViewAdapter.dispatchAction messages.Add) (fun _ -> true)
+                |> VirtualDom.create
+            let texts root = descendantsOfType<TextBlock> root |> List.choose (fun tb -> Option.ofObj tb.Text) |> String.concat "\n"
+            let click name root =
+                let button = descendantsOfType<Button> root |> List.find (fun b -> AutomationProperties.GetName b = name)
+                button.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            let mismatch = "客户端与 Host 的构建不同"
+            Assert.DoesNotContain(mismatch, render (Some { client with Branch = "" }) |> texts)
+            if not (String.IsNullOrWhiteSpace client.Commit) then
+                let differentCommit = { client with Commit = client.Commit[..8] + String('0', 31) }
+                Assert.Contains(mismatch, render (Some differentCommit) |> texts)
+            let remote = render (Some other)
+            Assert.Contains("关于 Janus", texts remote)
+            Assert.Contains(mismatch, texts remote)
+            Assert.Contains(other.Version, texts remote)
+            click "复制 Host 完整提交号" remote
+            click "复制诊断信息" remote
+            Assert.Equal<Msg>(CopyText other.Commit, messages[0])
+            match messages[1] with
+            | CopyText details ->
+                Assert.Contains("当前客户端：Janus " + client.Version, details)
+                Assert.Contains("已连接 Host：Janus " + other.Version, details)
+                Assert.Contains(other.Commit, details)
+                Assert.DoesNotContain(harness.Workspace, details)
+            | _ -> failwith "Expected build diagnostics."
+            let legacy = render None
+            Assert.DoesNotContain(mismatch, texts legacy)
+            click "复制诊断信息" legacy
+            match messages[2] with
+            | CopyText details -> Assert.EndsWith("已连接 Host：未知", details)
+            | _ -> failwith "Expected build diagnostics.")
+    }
+
+[<Fact>]
+let historyCopiesTheSelectedTurnsCommitAndShowsTheLatestBuildInTheRail () =
+    task {
+        use harness = new Harness("janus-build-history-", ScriptedTurnEngine())
+        let model, _ = init harness.Host harness.Workspace
+        let first =
+            { Version = "1.0.0"; Configuration = "Release"; Branch = "stable"; TargetFramework = "net11.0"
+              Commit = "1234567890abcdef1234567890abcdef12345678" }
+        let latest = { first with Version = "1.1.0"; Branch = ""; Commit = "" }
+        let snapshot =
+            Reducer.replay [
+                ThreadCreated("t", "Demo", harness.Workspace, "coding")
+                TurnStarted("t", "legacy", "old")
+                TurnCompleted("t", "legacy")
+                TurnStartedWithIntent("t", "a", "first", "new", Some first)
+                TurnCompleted("t", "a")
+                TurnStartedWithIntent("t", "b", "second", "new", Some latest)
+                TurnCompleted("t", "b") ]
+        let thread = snapshot.Threads.Head
+        let palette = Theme.palette Theme.Dark
+        onUiThread (fun () ->
+            let messages = ResizeArray<Msg>()
+            let row = ThreadRail.row snapshot None thread
+            let rail = SidebarRowsView.renderRailRow model palette messages.Add "" row |> VirtualDom.create
+            let tip = string (ToolTip.GetTip rail)
+            Assert.Contains("Janus 1.1.0", tip)
+            Assert.DoesNotContain(first.Commit, tip)
+            let buttons =
+                Conversation.sections thread
+                |> List.collect (ConversationView.renderTurnSection model palette messages.Add thread
+                                 >> VirtualDom.create >> descendantsOfType<Button>)
+            let commit = Assert.Single(buttons |> List.filter (fun b -> AutomationProperties.GetName b = "复制 Janus 完整提交号"))
+            Assert.Equal("Janus 123456789", string commit.Content)
+            Assert.Contains(first.Branch, string (ToolTip.GetTip commit))
+            commit.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            Assert.Equal<Msg>(CopyText first.Commit, Assert.Single messages)
+            Assert.Contains(buttons, fun b -> string b.Content = "Janus 1.1.0"))
+    }
+
+[<Fact>]
 let latestArtifactRendersClickableCardAndRespectsPreviousWorkspace () =
     task {
         use harness = new Harness("janus-result-card-", ScriptedTurnEngine())
@@ -165,7 +252,7 @@ let latestArtifactRendersClickableCardAndRespectsPreviousWorkspace () =
             openButton.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             Assert.Contains(OpenArtifact("art",harness.Workspace,"bird.svg"),messages)
             Assert.Single(descendantsOfType<WorkspaceFiles.Thumbnail> root) |> ignore
-            let beforeMove = render { turn with Origin = Some { Intent = "move"; FirstPlan = []; PreviousWorkspace = Some "other" } }
+            let beforeMove = render { turn with Origin = Some { TurnOrigin.empty with Intent = "move"; PreviousWorkspace = Some "other" } }
             Assert.Empty(descendantsOfType<WorkspaceFiles.Thumbnail> beforeMove))
     }
 

@@ -58,6 +58,11 @@ public class AcpAgentPipeTests
         });
 
         Assert.Equal(1, result["protocolVersion"]!.GetValue<int>());
+        var agent = result["agentInfo"]!.AsObject();
+        Assert.Equal("janus", agent["name"]!.GetValue<string>());
+        Assert.Equal("Janus", agent["title"]!.GetValue<string>());
+        Assert.Equal(JanusProduct.Version, agent["version"]!.GetValue<string>());
+        Assert.DoesNotContain('+', JanusProduct.Version);
         var capabilities = result["agentCapabilities"]!.AsObject();
         Assert.True(capabilities["loadSession"]!.GetValue<bool>());
 

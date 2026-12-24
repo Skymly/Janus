@@ -381,7 +381,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
     let actionClass = if (List.last thread.Turns).Id=turn.Id then "reply-last" else "reply-action"
     let footerActions =
         let replyText = Conversation.lastAgentText turn
-        if not section.CanFork && not section.CanRetry && not section.CanContinue && replyText.IsNone then
+        let build = turn.JanusBuild |> Option.filter (fun _ -> turn.Status <> InProgress)
+        if not section.CanFork && not section.CanRetry && not section.CanContinue && replyText.IsNone && build.IsNone then
             []
         else
             [ StackPanel.create [
@@ -432,6 +433,26 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.onClick ((fun _ -> dispatch (RetryTurn(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
                           ]
                           |> iview
+                      match build with
+                      | Some info ->
+                          let details = BuildDisplay.details info
+                          let label, action, payload =
+                              if String.IsNullOrWhiteSpace info.Commit then
+                                  info.Version, "复制 Janus 构建信息", details
+                              else
+                                  info.Commit[..8], "复制 Janus 完整提交号", info.Commit
+                          Button.create [
+                              Button.content ("Janus " + label)
+                              Button.classes [ "btn-ghost"; actionClass ]
+                              Button.fontFamily Theme.mono
+                              Button.fontSize Theme.typeScaleMicro.Size
+                              Button.padding (Thickness(6., 3.))
+                              automationName<Button> action
+                              Control.tip (details + "\n" + action)
+                              Button.onClick ((fun _ -> dispatch (CopyText payload)), SubPatchOptions.OnChangeOf payload)
+                          ]
+                          |> iview
+                      | None -> ()
                   ]
               ]
               |> iview ]
@@ -569,4 +590,3 @@ let pendingOverlay (model: Model) (p: Theme.Palette) dispatch (selected: Thread 
           ]
           |> iview ]
     | _ -> []
-

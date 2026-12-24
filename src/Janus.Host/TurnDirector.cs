@@ -225,10 +225,8 @@ internal sealed class TurnDirector : IAsyncDisposable
 
         var turnId = Guid.NewGuid().ToString("N");
         var intent = images != null ? ImagePrompt.Intent :
-            recovery?.Intent ?? (forceCompact ? "compact" : text == GoalProgress.LegacyContinue ? "new" : null);
-        var started = intent is null
-            ? AhpAction.NewTurnStarted(threadId, turnId, text)
-            : AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent);
+            recovery?.Intent ?? (forceCompact ? "compact" : "new");
+        var started = ActionMapper.StartTurn(threadId, turnId, text, intent);
         var reduced = Reducer.reduce(_session(), started);
         if (reduced.IsError)
         {
@@ -1039,7 +1037,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             entry.Watch.Stop();
             entry.Finished = true;
             var failTurnId = Guid.NewGuid().ToString("N");
-            var started = AhpAction.NewTurnStarted(entry.ChildThreadId, failTurnId, entry.ChildPrompt);
+            var started = ActionMapper.StartTurn(entry.ChildThreadId, failTurnId, entry.ChildPrompt);
             if (!Reducer.reduce(_session(), started).IsError)
             {
                 _apply(started);
@@ -1074,7 +1072,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         entry.CancelledBeforeStart = true;
         entry.Finished = true;
         var turnId = Guid.NewGuid().ToString("N");
-        var started = AhpAction.NewTurnStarted(entry.ChildThreadId, turnId, entry.ChildPrompt);
+        var started = ActionMapper.StartTurn(entry.ChildThreadId, turnId, entry.ChildPrompt);
         if (!Reducer.reduce(_session(), started).IsError)
         {
             _apply(started);
@@ -1357,8 +1355,7 @@ internal sealed class TurnDirector : IAsyncDisposable
 
             _apply(AhpAction.NewThreadInputDelivered(threadId, durable.Id));
             var turnId = Guid.NewGuid().ToString("N");
-            _apply(images == null ? AhpAction.NewTurnStarted(threadId, turnId, queued)
-                : AhpAction.NewTurnStartedWithIntent(threadId, turnId, queued, ImagePrompt.Intent));
+            _apply(ActionMapper.StartTurn(threadId, turnId, queued, images == null ? "new" : ImagePrompt.Intent));
             input?.Source.Bind(input.Request, turnId);
             _apply(AhpAction.NewTurnFailed(threadId, turnId, error ?? "Could not start queued turn."));
         }

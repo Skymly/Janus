@@ -205,7 +205,12 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
 
             connection.Authenticated = true;
-            return new InitializeResult { SessionId = _host.Snapshot.Id, ImagePrompts = _host.SupportsImagePrompts };
+            return new InitializeResult
+            {
+                SessionId = _host.Snapshot.Id,
+                ImagePrompts = _host.SupportsImagePrompts,
+                HostBuild = _host.HostBuild
+            };
         }
 
         if (!connection.Authenticated)
@@ -383,6 +388,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         private readonly CancellationTokenSource _sendCts = new();
         private readonly object _outboundSync = new();
         private readonly Task _sendLoop;
+        private readonly Lazy<Task> _shutdown;
         private bool _resyncRequired;
 
         private sealed record Outbound(string Payload, TaskCompletionSource<bool>? Completion);
@@ -399,6 +405,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                     _ = SendNoticeAsync(this, AhpJson.Notification(AhpMethods.PromptReceipt, new { request, turnId }));
             });
             _sendLoop = SendLoopAsync(_sendCts.Token);
+            _shutdown = new(ShutdownAsync);
         }
 
         public PromptSource Source { get; }
@@ -498,7 +505,10 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
         }
 
-        public async ValueTask DisposeAsync()
+        // ServeAsync's finally and server shutdown may both own a reference to this connection.
+        public ValueTask DisposeAsync() => new(_shutdown.Value);
+
+        private async Task ShutdownAsync()
         {
             Source.Dispose();
             _outbound.Writer.TryComplete();

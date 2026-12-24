@@ -90,6 +90,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     }
 
     public Session Snapshot => _session;
+    public JanusBuild HostBuild => JanusBuildInfo.Current;
 
     public event EventHandler? SnapshotChanged;
 

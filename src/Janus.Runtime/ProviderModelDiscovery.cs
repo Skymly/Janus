@@ -124,7 +124,7 @@ public static class ProviderModelDiscovery
                 timeout.Token.ThrowIfCancellationRequested();
                 using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
                 request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-                request.Headers.UserAgent.ParseAdd("Janus/1.0");
+                request.Headers.UserAgent.ParseAdd(JanusProduct.UserAgent);
                 if (!string.IsNullOrEmpty(key))
                 {
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);

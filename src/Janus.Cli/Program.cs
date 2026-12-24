@@ -1,5 +1,7 @@
 using System.Text;
+using Janus.Host;
 using Janus.Protocols.Acp;
+using Janus.Runtime;
 
 namespace Janus.Cli;
 
@@ -8,6 +10,17 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         var command = args.Length > 0 ? args[0] : "";
+        if (args is ["--version"])
+        {
+            var build = JanusBuildInfo.Current;
+            Console.WriteLine($"{JanusProduct.Name} {build.Version}");
+            Console.WriteLine($"Commit:        {(build.Commit.Length == 0 ? "unknown" : build.Commit)}");
+            Console.WriteLine($"Branch:        {(build.Branch.Length == 0 ? "unknown" : build.Branch)}");
+            Console.WriteLine($"Configuration: {build.Configuration}");
+            Console.WriteLine($"Framework:     {build.TargetFramework}");
+            return 0;
+        }
+
         if (command == "compact-rollout" && args.Length == 3)
         {
             try
@@ -55,7 +68,8 @@ public static class Program
 
         if (!string.Equals(command, "acp", StringComparison.OrdinalIgnoreCase))
         {
-            await Console.Error.WriteLineAsync("Usage: janus host [--fake]");
+            await Console.Error.WriteLineAsync("Usage: janus --version");
+            await Console.Error.WriteLineAsync("       janus host [--fake]");
             await Console.Error.WriteLineAsync("       janus acp [--fake]");
             await Console.Error.WriteLineAsync("       janus compact-rollout <source.jsonl> <new-copy.jsonl>");
             return 1;
