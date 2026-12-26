@@ -86,6 +86,9 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
         var root = doc.RootElement;
         var stdout = root.GetProperty("stdout").GetString() ?? "";
         var stderr = root.GetProperty("stderr").GetString() ?? "";
+        var manifest = root.TryGetProperty("manifest",out var issue) && issue.ValueKind==JsonValueKind.Object
+            ? (JsonElement?)issue : null;
+        var executionHint = root.TryGetProperty("executionHint",out var hint) ? hint.GetString() : null;
         static string Cut(string value, int length)
         {
             if (length >= value.Length) return value;
@@ -134,6 +137,12 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
                 outputId, repeated
             });
             if (metadata.Length <= allowance) best = metadata;
+            if (manifest.HasValue)
+            {
+                var reason=metadata[..^1]+",\"manifest\":"+manifest.Value.GetRawText()+"}";
+                if (Encoding.UTF8.GetByteCount(reason)<=allowance)
+                    best=metadata=reason;
+            }
             // Escaped non-ASCII text or a long verification summary can eat
             // the entire excerpt budget. Keep a usable diagnostic in that case.
             while (diagnostic is { Length: > 0 })
@@ -151,7 +160,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
                 exitCode = root.GetProperty("exitCode"), timedOut = root.GetProperty("timedOut"),
                 assertionPassed = root.GetProperty("assertionPassed"), truncated = true,
                 captureComplete = root.GetProperty("captureComplete"), outerOnly = root.GetProperty("outerOnly"),
-                outputId, repeated, diagnostic,
+                outputId, repeated, diagnostic, manifest, executionHint,
                 verification = root.TryGetProperty("verification", out var verification) ? verification.GetString() : null,
                 stdout = Cut(stdout, n), stderr = Cut(stderr, n)
             });

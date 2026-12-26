@@ -228,7 +228,7 @@ public class AcpEditorMcpTests
                 var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
                 Assert.Equal(McpTrust.Pending, binding.Trust);
                 Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
-                child = Process.GetProcessById(await McpHangCommand.WaitForPidAsync(pidFile));
+                child = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(pidFile));
                 Assert.False(child.WaitForExit(0), "The structured MCP fixture exited before the prompt.");
                 var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "structured call" }]);
                 Assert.True(prompt.Permissions > 0);

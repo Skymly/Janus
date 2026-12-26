@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Janus.Host;
 using Janus.Runtime;
 using Janus.Tests.Shared;
@@ -22,11 +23,11 @@ public class HostMcpProcessLeakTests
                 Assert.True(host.AttachThreadMcp(thread, "desk", command, args, out var error), error);
                 Assert.False(File.Exists(pidFile));
                 Confirm(host, thread);
-                var pid = await McpHangCommand.WaitForPidAsync(pidFile);
-                Assert.True(McpHangCommand.IsAlive(pid));
+                using var child = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(pidFile));
+                Assert.False(child.HasExited);
                 var binding = Assert.Single(host.FindThread(thread)!.McpBindings);
                 Assert.True(host.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, false, out error), error);
-                Assert.False(McpHangCommand.IsAlive(pid));
+                Assert.True(child.HasExited, "The MCP child survived revocation.");
                 var pending = Assert.Single(host.FindThread(thread)!.McpBindings);
                 Assert.Equal(binding.DefinitionId, pending.DefinitionId);
                 Assert.Equal(Janus.Ahp.McpTrust.Pending, pending.Trust);
@@ -35,8 +36,28 @@ public class HostMcpProcessLeakTests
         finally
         {
             if (File.Exists(pidFile)) File.Delete(pidFile);
-            Directory.Delete(data, true);
+            await McpTestDirectory.DeleteAsync(data);
         }
+    }
+
+    [Fact]
+    public void ObserverRetainsTheOriginalWindowsProcessAfterTheOwnerCloses()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        // Block on stdin until the observer attaches. Once the owner closes,
+        // the exit code is available only through an already held handle.
+        using var owner = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c set /p signal= & exit /b 7")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
+        })!;
+        using var observed = McpHangCommand.Observe(owner.Id);
+        Assert.False(observed.HasExited);
+        owner.StandardInput.Close();
+        Assert.True(owner.WaitForExit(TimeSpan.FromSeconds(2)));
+        owner.Dispose();
+        Assert.True(observed.WaitForExit(0));
+        Assert.Equal(7, observed.ExitCode);
     }
 
     [Fact]

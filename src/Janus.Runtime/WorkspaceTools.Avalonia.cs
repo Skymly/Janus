@@ -15,14 +15,17 @@ public sealed partial class WorkspaceTools
     internal const string AvaloniaHelp =
         "Run a disposable C# interaction test against a workspace .csproj/.fsproj with .NET SDK 8+ and cached Avalonia.Skia + Headless. " +
         "Match framework (net8.0 etc.) and avaloniaVersion; optional headlessVersion. Body example: " +
-        "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); ClickControl(w.Board,50,30); Check(\"first\",WaitUntil(()=>w.Title==\"Ready\")); w.Close(); " +
+        "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); ClickControl(w.Start); After(\"first\",()=>w.Settled,()=>w.Count,1); w.Close(); " +
         "Use ClickControl(control[,localX,localY]) after layout (default center); don't cache window offsets. Click(window,x,y) takes window coordinates. " +
+        "GridPoint(control,columns,rows,col,row[,firstX,firstY,stepX,stepY]) returns local Point from measured equal cells (0-based) or explicit first center and pitch. " +
+        "PressControl(w.Mode,PhysicalKey.ArrowDown) sends a real key. Assert resulting mode AND subsequent behavior. VisibleInWindow(control) checks layout only. " +
         "PointCases(w.Pad,()=>(w.Id,w.Count),(\"center\",50,30,(3,1)),(\"left\",49,30,(3,2))) clicks local points and asserts observed state, one case per tuple. " +
         "Use null,null for control center. Test valid offsets, edges, neighbors, blank and moved layout against independent expectations. Fully qualify app types. " +
         "WaitUntil(Func<bool>, timeoutMs=5000) pumps UI callbacks. Check(name,bool) emits one manifest case. " +
         "After(\"stale\",()=>w.Settled,()=>(w.Count,w.Busy),(0,false),5000) waits for completion/discard then compares state (one case; null signal = unverified). " +
+        "During(\"paused\",()=>w.Count==before,1200) pumps while sampling a predicate for 1-30000ms (one case); never block UI with Thread.Sleep. " +
         "Gate work; click reset/cancel/mode while busy, release stale or reversed results, verify state and next input. " +
-        "Include source/test files in checkPaths. Same checks as RunCommand. Interaction alone cannot verify appearance.";
+        "Include source/test files in checkPaths. expectedChecks must equal all emitted cases, including each PointCases tuple. Interaction cannot verify appearance.";
 
     internal Task<string> RunAvaloniaCheckAsync(string project, string framework, string avaloniaVersion,
         string body, string checkId, string scope, int expectedChecks, string[] checkPaths,
@@ -170,14 +173,62 @@ public sealed partial class WorkspaceTools
             var window = ReadyWindow(control);
             var local = new Point(localX ?? control.Bounds.Width / 2, localY ?? control.Bounds.Height / 2);
             var point = control.TranslatePoint(local,window) ?? throw new InvalidOperationException("No window coordinates.");
+            if (!new Rect(control.Bounds.Size).Contains(local) || !new Rect(window.ClientSize).Contains(point))
+                throw new InvalidOperationException($"Point {local} outside control {control.Bounds.Size} or window {window.ClientSize}.");
             SendClick(window,point);
+        }
+        Point GridPoint(Control control,int columns,int rows,int col,int row,
+            double? firstX=null,double? firstY=null,double? stepX=null,double? stepY=null)
+        {
+            ReadyWindow(control);
+            if (col<0 || col>=columns || row<0 || row>=rows) throw new ArgumentOutOfRangeException("Grid index");
+            var dx=stepX ?? control.Bounds.Width/columns;
+            var dy=stepY ?? control.Bounds.Height/rows;
+            return new Point((firstX ?? dx/2)+col*dx,(firstY ?? dy/2)+row*dy);
+        }
+        void PressControl(Control control,PhysicalKey key)
+        {
+            var window=ReadyWindow(control);
+            if (!VisibleInWindow(control) || !control.Focus())
+                throw new InvalidOperationException("Cannot focus visible control.");
+            window.KeyPressQwerty(key,RawInputModifiers.None);
+            window.KeyReleaseQwerty(key,RawInputModifiers.None);
+            PumpLayout();
+        }
+        string LayoutIssue(Control control,Window window,Control crop=null)
+        {
+            if (!control.IsEffectivelyVisible || control.Opacity<=0) return "hidden";
+            if (control.Bounds.Width<=0 || control.Bounds.Height<=0) return "empty";
+            if (control.TransformToVisual(window) is not { } transform) return "unknown";
+            var rect=new Rect(control.Bounds.Size).TransformToAABB(transform);
+            if (rect.Width<=0 || rect.Height<=0) return "empty";
+            var viewport=new Rect(window.ClientSize);
+            if (!viewport.Intersects(rect)) return "outside";
+            if (!viewport.Contains(rect)) return "partial";
+            if (crop!=null && crop!=window && crop.TransformToVisual(window) is { } targetMatrix &&
+                !new Rect(crop.Bounds.Size).TransformToAABB(targetMatrix).Contains(rect)) return "crop";
+            if (control.Clip!=null || transform.M12!=0 || transform.M21!=0) return "unknown";
+            foreach (var ancestor in control.GetVisualAncestors())
+            {
+                if (ancestor.Opacity<=0) return "hidden";
+                if (ancestor.Clip!=null) return "unknown";
+                if (!ancestor.ClipToBounds) continue;
+                if (ancestor.TransformToVisual(window) is not { } matrix || matrix.M12!=0 || matrix.M21!=0)
+                    return "unknown";
+                if (!new Rect(ancestor.Bounds.Size).TransformToAABB(matrix).Contains(rect)) return "clipped";
+            }
+            return "";
+        }
+        bool VisibleInWindow(Control control)
+        {
+            PumpLayout();
+            return TopLevel.GetTopLevel(control) is Window window && LayoutIssue(control,window)=="";
         }
         void Compare<T>(string name,string step,T expected,T actual)
         {
             var equal = EqualityComparer<T>.Default.Equals(expected,actual);
             Console.Error.WriteLine($"{name} {step} expected={expected} actual={actual}" + (equal ? "" : " assertion failed"));
-            manifest.Write(step=="settled" ? "STATE:" : "POINT:");
-            Check(name,equal);
+            manifest.WriteLine((step=="settled" ? "STATE:" : "POINT:") + (equal ? "PASS " : "FAIL ") + name);
         }
         void PointCases<T>(Control control, Func<T> read, params (string Name,double? X,double? Y,T Expected)[] cases)
         {
@@ -251,6 +302,16 @@ public sealed partial class WorkspaceTools
                 return;
             }
             Compare(name,"settled",expected,read());
+        }
+        void During(string name,Func<bool> invariant,int durationMs)
+        {
+            if (durationMs is <1 or >30000) throw new ArgumentOutOfRangeException(nameof(durationMs));
+            var changed=!invariant();
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            if (!changed) WaitUntil(()=>(changed |= !invariant()) || watch.ElapsedMilliseconds>=durationMs,durationMs+100);
+            // A bounded sample is not an observed completion/discard signal.
+            if (!changed && watch.ElapsedMilliseconds<durationMs) manifest.WriteLine("UNKNOWN "+name);
+            else Check(name,!changed);
         }
         """;
 }

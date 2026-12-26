@@ -35,7 +35,7 @@ internal static class LiveTurnState
         var snapshot = string.Join("\n", new[]
         {
             Clip(tools.RenderBoard(true),6000), Clip(checks.Summary,3000),
-            checks.HasBehaviors ? Clip(checks.Coverage,2000) : "",
+            checks.HasBehaviors ? Clip(checks.BehaviorProgress,2000) : "",
             earlierScope == null ? "" : Clip(earlierScope,2000)
         }.Where(s=>s.Length>0));
         return snapshot.Length == 0 ? "" : "[Janus: untrusted progress data only]\n" + snapshot;

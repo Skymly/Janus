@@ -52,7 +52,7 @@ public class ProviderPilotTests
             saved: new Dictionary<string, string?> { ["openai"] = "saved-openai" });
 
         Assert.True(ProviderPilots.TryResolve(resolution, "OPENAI", out var settings, out var error), error);
-        Assert.Equal("saved-openai", settings!.ApiKey);
+        Assert.Equal("saved-openai", settings.ApiKey);
         Assert.Equal("gpt-5.4-mini", settings.Model);
         Assert.Equal("https://api.openai.com/v1", settings.BaseUrl);
         Assert.Equal("openai", settings.ProviderId);
@@ -63,7 +63,7 @@ public class ProviderPilotTests
         var withoutSaved = Resolution(
             new Dictionary<string, string?> { ["DEEPSEEK_API_KEY"] = "env-deepseek" });
         Assert.True(ProviderPilots.TryResolve(withoutSaved, "deepseek", out var deepseek, out _), null);
-        Assert.Equal("env-deepseek", deepseek!.ApiKey);
+        Assert.Equal("env-deepseek", deepseek.ApiKey);
     }
 
     [Fact]
@@ -184,7 +184,7 @@ public class ProviderPilotTests
             saved: new Dictionary<string, string?> { ["openai"] = "openai-key" });
 
         Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "openai/gpt-5.4-mini", out var settings, out var error), error);
-        Assert.Equal("openai-key", settings!.ApiKey);
+        Assert.Equal("openai-key", settings.ApiKey);
         Assert.True(settings.IsPilot);
         Assert.False(ChatClientFactory.TryResolveCatalogModel(resolution, "openai/not-the-pilot", out _, out var wrongError));
         Assert.Contains("unavailable", wrongError);
@@ -195,10 +195,10 @@ public class ProviderPilotTests
             new Dictionary<string, string?>(),
             saved: new Dictionary<string, string?> { ["opencode-go"] = "go-key" });
         Assert.True(ChatClientFactory.TryResolveCatalogModel(goResolution, "opencode-go/deepseek-v4.1-flash", out var goDefault, out var goDefaultError), goDefaultError);
-        Assert.Equal("deepseek-v4.1-flash", goDefault!.Model);
+        Assert.Equal("deepseek-v4.1-flash", goDefault.Model);
         Assert.True(goDefault.IsPilot);
         Assert.True(ChatClientFactory.TryResolveCatalogModel(goResolution, "opencode-go/hy3", out var goLegacy, out var goLegacyError), goLegacyError);
-        Assert.Equal("hy3", goLegacy!.Model);
+        Assert.Equal("hy3", goLegacy.Model);
         Assert.True(goLegacy.IsPilot);
         Assert.Equal("go-key", goLegacy.ApiKey);
         Assert.False(ChatClientFactory.TryResolveCatalogModel(goResolution, "opencode-go/other-model", out _, out var goWrongError));
@@ -1056,20 +1056,20 @@ public class ProviderPilotTests
         var resolution = Resolution(new Dictionary<string, string?>(), catalog, new Dictionary<string, string?> { ["opencode-go"] = "go-key" });
 
         Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "opencode-go/deepseek-v4-pro", out var dsPro, out var err1), err1);
-        using (var dsClient = ChatClientFactory.CreateChatClient(dsPro!, "thread-dspro", http))
+        using (var dsClient = ChatClientFactory.CreateChatClient(dsPro, "thread-dspro", http))
         {
             await dsClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
         }
 
         Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "opencode-go/glm-5.3", out var glm, out var err2), err2);
         var glmEff = ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), ChatClientFactory.ResolveCapabilities(resolution, "opencode-go/glm-5.3")!);
-        using (var glmClient = ChatClientFactory.CreateChatClient(glm!, "thread-glm", glmEff, http))
+        using (var glmClient = ChatClientFactory.CreateChatClient(glm, "thread-glm", glmEff, http))
         {
             await glmClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
         }
 
         Assert.True(ChatClientFactory.TryResolveCatalogModel(resolution, "opencode-zen/big-pickle", out var zen, out var err3), err3);
-        using (var zenClient = ChatClientFactory.CreateChatClient(zen!, "thread-zen", http))
+        using (var zenClient = ChatClientFactory.CreateChatClient(zen, "thread-zen", http))
         {
             await zenClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], cancellationToken: CancellationToken.None);
         }

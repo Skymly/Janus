@@ -12,6 +12,18 @@ let private finish = TurnCompleted("t","1")
 let private replay events = (Reducer.replay (seed @ events)).Threads.Head
 
 [<Fact>]
+let timingBreakdownIsSeparateAndNotInventedForOldTurns () =
+    let details timing =
+        let usage =
+            { InputTokens = 1L; OutputTokens = 0L; CachedInputTokens = 0L; ContextTokens = 1L
+              Iterations = 1; ElapsedMs = 232138L
+              Metrics = Some { Provider = ""; Model = ""; Thinking = ""; Window = 0; GrowthStep = 0; Growth = 0L; Timing = timing } }
+        TaskBoard.telemetryDetails (replay [TurnUsageUpdated("t","1",usage);finish])
+    Assert.DoesNotContain("审批等待",details null)
+    Assert.Contains("审批等待 3 分 48 秒 · 模型等待 2 秒 · 工具执行 750 ms",
+                    details { ApprovalMs = 228788L; ModelMs = 2600L; ToolMs = 750L })
+
+[<Fact>]
 let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
     let stream step phase data status =
         ItemUpserted("t","1",ModelAttempt(sprintf "1:stream:%d:1" step,phase,data,status,""))

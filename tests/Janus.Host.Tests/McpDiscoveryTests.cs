@@ -157,7 +157,7 @@ public class McpDiscoveryTests
                 var binding = Assert.Single(real.FindThread(thread)!.McpBindings);
                 Assert.True(real.TryDiscoverThreadMcp(thread, out _, out error), error);
                 Assert.True(real.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
-                controlProcess = Process.GetProcessById(await McpHangCommand.WaitForPidAsync(control.PidFile));
+                controlProcess = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(control.PidFile));
                 Assert.False(controlProcess.HasExited, "The control MCP fixture exited during discovery.");
                 Assert.True(real.TryDiscoverThreadMcp(thread, out _, out error), error);
                 Assert.False(File.Exists(global.PidFile));

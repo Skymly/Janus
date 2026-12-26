@@ -10,14 +10,18 @@ internal static class VerificationReply
     // Test each sentence after streaming has finished, including claims split across chunks.
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly Regex Verdict = new(
-        @"(?:测试|验收|验证|检查|全部|全都|均|都|已|\d+\s*项).{0,8}(?:通过|成功)|通过\s*\d+\s*项|通过[。！\s]*$|确认无误|无异常|没有问题|一切正常|" +
+        @"\d+\s*/\s*\d+[*`\s]*(?:项|个)?\s*(?:均|全部|已)?通过|全绿|零失败|(?:测试|自测|验收|验证|检查|全部|全都|均|都|已|\d+\s*项).{0,8}(?:通过|成功)|通过\s*\d+\s*项|通过[。！\s]*$|确认无误|无异常|没有问题|一切正常|" +
         @"看图|(?:看过|已看|看了|查过|检查|核对|观察|已查看|查看了|审阅).{0,6}(?:截图|图片|画面)|(?:外观|视觉|界面|布局|画面|截图).{0,12}(?:正常|正确|无误|符合|完美|已验证|已确认)|" +
         @"(?:^|[^\w./\\-])(?:pass(?:ed|es|ing)?|verified|confirmed|all green|no (?:issues|failures)|looks? (?:good|correct)|(?:saw|seen|viewed|inspected|reviewed|checked).{0,24}(?:image|screenshot|preview))\b|✅", Options);
     private static readonly Regex Limitation = new(
         @"(?:未能?|无法|没有)(?:通过|看图|验证|查看|看到)|\b(?:not|never|haven't|hasn't|couldn't) (?:verified|confirmed|seen|viewed|checked|passed)\b", Options);
-    private static readonly Regex Handoff = new(@"!?\[[^\]\r\n]*\]\([^\r\n)]+\)|`[^`\r\n]+`|(?:运行|启动|run|start)\s*[:：]\s*[^。\r\n]+", Options);
+    private static readonly Regex Caveat = new(@"未|限制|无法|不支持|尚需|待复测|\b(?:limitations?|unsupported|unverified|not tested)\b", Options);
+    private static readonly Regex ClaimContinuation = new(@"^\s*(?:覆盖|涵盖|共计?\s*\d+\s*项|包括以下用例)", Options);
+    private static readonly Regex VerificationHeading = new(
+        @"^\*\*(?:(?:验证|验收|测试|自测|检查)(?:结果|情况)?|verification|test results)[:：]?\*\*[:：]?$", Options);
+    private static readonly Regex Handoff = new(@"!?\[[^\]\r\n]*\]\([^\r\n)]+\)|(?:运行|启动|run|start)\s*[:：]\s*[^。\r\n]+", Options);
     private static readonly Regex Launch = new(
-        @"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:运行|启动|run|start)(?:方式|命令|方法)?(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*(?:(`[^`\r\n]+`|[^。；\r\n]+)[。；]?)?", Options);
+        @"^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+)?(?:\*\*)?(?:运行|启动|run|start)(?:方式|命令|方法)?(?:\*\*)?[ \t]*(?:[:：]|$)(?:\*\*)?[ \t]*(?:(`[^`\r\n]+`|[^。；\r\n]+)[。；]?)?", Options);
     private static readonly Regex CommandOption = new(@"(?:^|\s)--?\w[\w.-]*(?:[ \t]+|=)[a-z0-9_./-]+", Options);
     private static bool Fence(ReadOnlySpan<char> line) => line.TrimStart().StartsWith("```",StringComparison.Ordinal);
 
@@ -30,18 +34,29 @@ internal static class VerificationReply
         return Verdict.IsMatch(Limitation.Replace(prose,""));
     }
 
-    internal static string Delivery(string text)
+    private static string FilterClaims(string text)
     {
         var kept = new StringBuilder();
         var start = 0;
         var fenced = false;
+        var removedClause = false;
+        var depth = 0;
         for (var i = 0; i < text.Length; i++)
         {
+            if (text[i] is '(' or '（') depth++;
+            if (text[i] is ')' or '）' && depth>0) depth--;
+            if (depth>0 && text[i]=='，' && i+1<text.Length) continue;
             if (i + 1 < text.Length && text[i] is not ('\n' or '。' or '！' or '？' or '；' or '，') &&
                 !(text[i] is '.' or '!' or '?' or ';' && char.IsWhiteSpace(text[i + 1]))) continue;
+            depth=0;
             var part = text.AsSpan(start, i + 1 - start);
             if ((start == 0 || text[start-1] == '\n') && Fence(part)) fenced = !fenced;
-            if (!ContainsClaim(part,fenced))
+            // Only discard an explicit continuation of the claim. The next
+            // clause can be an independent change, limitation or instruction.
+            var remove = ContainsClaim(part,fenced) ||
+                removedClause && ClaimContinuation.IsMatch(part) && !Caveat.IsMatch(part) && !Handoff.IsMatch(part);
+            removedClause = remove && text[i]=='，';
+            if (!remove)
                 kept.Append(part);
             else
             {
@@ -51,7 +66,7 @@ internal static class VerificationReply
                     // A run command and a verdict can share a line without
                     // punctuation. Don't put the verdict back with the command.
                     var value = m.Value;
-                    if (value[0] is not ('[' or '!' or '`') && Verdict.Match(value) is { Success:true } claim)
+                    if (value[0] is not ('[' or '!') && Verdict.Match(value) is { Success:true } claim)
                         value = value[..claim.Index].TrimEnd();
                     if (value.Length > 0) kept.AppendLine(value);
                 }
@@ -60,6 +75,42 @@ internal static class VerificationReply
             start = i + 1;
         }
         return kept.ToString().Trim();
+    }
+
+    private static int HeadingLevel(string line)
+    {
+        var level = 0;
+        while (level < line.Length && line[level] == '#') level++;
+        if (level is >= 1 and <= 6 && level < line.Length && char.IsWhiteSpace(line[level])) return level;
+        // Bold prose, links and restrictions are content, even at the end.
+        return VerificationHeading.IsMatch(line) ? 6 : 0;
+    }
+
+    internal static string Delivery(string text)
+    {
+        var filtered = FilterClaims(text);
+        if (filtered == text.Trim()) return filtered;
+        return RemoveEmptyHeadings(filtered);
+    }
+
+    private static string RemoveEmptyHeadings(string text)
+    {
+        var lines = text.ReplaceLineEndings("\n").Split('\n');
+        // A nonempty subsection also supplies content for its parent.
+        var fenced = false;
+        var nextLevel = 0;
+        for (var i=lines.Length-1; i>=0; i--)
+        {
+            var line=lines[i].Trim();
+            if (line.Length==0) continue;
+            if (Fence(line)) { fenced=!fenced; nextLevel=7; continue; }
+            if (fenced) continue;
+            var level = HeadingLevel(line);
+            if (level == 0) nextLevel = 7;
+            else if (nextLevel > level) nextLevel = level;
+            else lines[i] = "";
+        }
+        return string.Join("\n",lines).Trim();
     }
 
     internal static string Evidence(WorkspaceTools tools)
@@ -74,6 +125,7 @@ internal static class VerificationReply
         if (tools.Reports.ExecutionSummary is { } execution) lines.Add(execution);
         if (tools.HasBackgroundLaunch) lines.Add("后台进程已启动；存活、自然退出或主动停止均不能证明交互成功。");
         if (tools.HasShell) lines.Add("命令或脚本仅记录外层退出码，管道上游未核实。");
+        if (checks.MissingLinks) lines.Add("部分行为未找到对应断言，不计作已核实的行为。");
         if (!checks.HasCases && checks.Open) lines.Add(checks.FinalSummary);
         if (tools.LocalPreviewNotice is { } preview) lines.Add(preview);
         lines.AddRange(tools.FrameSummaries);
@@ -86,7 +138,7 @@ internal static class VerificationReply
 
     internal static string Compose(string text, string evidence, string fallbackDelivery, bool canKeepDocumentReply = false)
     {
-        var delivery = KeepHandoff(Delivery(text),fallbackDelivery);
+        var delivery = KeepHandoff(Delivery(text),Delivery(fallbackDelivery));
         // Keep the command facts in the trace even when an ordinary document
         // update needs no extra verdict or correction in the copyable reply.
         if (canKeepDocumentReply && delivery.Length > 0 && delivery == text.Trim()) return text;
@@ -117,17 +169,31 @@ internal static class VerificationReply
         if (latest.Contains(previous, StringComparison.Ordinal)) return latest;
         if (previous.Contains(latest, StringComparison.Ordinal)) return previous;
 
-        // Keep whole lines (including headings and fenced commands) from the
-        // filtered draft. A repeated link alone is not a replacement for a handoff.
+        // A newer launch instruction supersedes the old one. A heading and
+        // link alone cannot supersede facts unique to the previous draft.
+        latest=latest.ReplaceLineEndings("\n");
+        previous=previous.ReplaceLineEndings("\n");
         var kept = new StringBuilder();
         var updatedLaunch = HasLaunch(latest);
+        var headings = latest.Split('\n').Select(s=>s.Trim())
+            .Where(s=>HeadingLevel(s)>0 || s.StartsWith("**") && s.EndsWith("**"))
+            .Select(s=>s.TrimStart('#').Trim().Trim('*').Split(['（','('],2)[0].Trim())
+            .ToHashSet(StringComparer.Ordinal);
         var lines = previous.Split('\n');
-        var fenced = false;
         for (var i=0; i<lines.Length; i++)
         {
             var line = lines[i];
-            if (Fence(line)) fenced = !fenced;
-            else if (!fenced && !string.IsNullOrWhiteSpace(line))
+            if (Fence(line))
+            {
+                var end=Array.FindIndex(lines,i+1,l=>Fence(l));
+                if (end<0) break;
+                var code=string.Join("\n",lines[(i+1)..end]).Trim();
+                if (code.Length>0 && !latest.Contains(code,StringComparison.Ordinal))
+                    kept.AppendLine(string.Join("\n",lines[i..(end+1)]));
+                i=end;
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(line))
             {
                 if (updatedLaunch && Launch.Match(line) is { Success:true } launch)
                 {
@@ -141,11 +207,12 @@ internal static class VerificationReply
                     line = line[launch.Length..].TrimStart();
                     if (string.IsNullOrWhiteSpace(line)) continue;
                 }
-                if (latest.Contains(line.TrimEnd('\r'), StringComparison.Ordinal)) continue;
+                if (latest.Contains(line.Trim(),StringComparison.Ordinal)) continue;
+                if (HeadingLevel(line.Trim()) > 0 && headings.Contains(line.Trim().TrimStart('#').Trim().Trim('*'))) continue;
             }
             kept.Append(line).Append('\n');
         }
-        var missing = kept.ToString().Trim();
+        var missing = RemoveEmptyHeadings(kept.ToString());
         return missing.Length == 0 ? latest : missing + "\n\n" + latest;
     }
 }

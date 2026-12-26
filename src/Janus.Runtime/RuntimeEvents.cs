@@ -169,4 +169,7 @@ public sealed record TurnUsageEvent(
     public int Window { get; init; }
     public int GrowthStep { get; init; }
     public long Growth { get; init; }
+    public long? ApprovalMs { get; init; }
+    public long? ModelMs { get; init; }
+    public long? ToolMs { get; init; }
 }

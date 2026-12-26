@@ -311,6 +311,7 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
             var report=JsonSerializer.Deserialize<JsonElement>(model.Results[i]);
             Assert.Equal(i<2?0:1,report.GetProperty("exitCode").GetInt32());
             Assert.Equal(i<2,report.GetProperty("outerOnly").GetBoolean());
+            if (i<2) Assert.Contains("RunProcess",report.GetProperty("executionHint").GetString());
             Assert.Equal(i<2,commands[i].Output.Contains("上游未核实"));
             Assert.Equal(i<2?CommandExecutionStatus.Completed:CommandExecutionStatus.Failed,commands[i].Status);
         }
@@ -653,6 +654,101 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     [Fact]
+    public async Task TurnTimingSeparatesHumanWaitFromToolAndModelTime()
+    {
+        var clock = new Clock();
+        var model = new Model(i=>i==1 ? [Call("run","RunCommand",new {command="echo test"})] :
+            [new TextContent("done")], _=>clock.Tick+=1300);
+        await using var engine = new CodingLiteTurnEngine(model)
+        {
+            StartProcess=start=> { clock.Tick+=750; return System.Diagnostics.Process.Start(start); }
+        };
+        var request = new TurnRequest("t","u",_root.FullName,"work",new CodingLiteMode()) { Clock=clock };
+        var approvals=new ApprovalGate();
+        var events=new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request,approvals,new SteerMailbox(),default))
+        {
+            events.Add(ev);
+            if (ev is ApprovalRequestedEvent ask)
+            {
+                clock.Tick+=228788;
+                Assert.True(approvals.TryResolve(ask.ApprovalId,true));
+            }
+        }
+        Assert.IsType<TurnCompletedEvent>(events.Last());
+        var last=JsonSerializer.SerializeToElement(events.OfType<TurnUsageEvent>().Last());
+        Assert.Equal(228788,last.GetProperty("ApprovalMs").GetInt64());
+        Assert.Equal(750,last.GetProperty("ToolMs").GetInt64());
+        Assert.Equal(2600,last.GetProperty("ModelMs").GetInt64());
+        Assert.Equal(232138,last.GetProperty("ElapsedMs").GetInt64());
+    }
+
+    [Fact]
+    public async Task TurnTimingIncludesUnpromptedCompletionWorkWithoutDuplicatingUsage()
+    {
+        var clock = new Clock();
+        var model = new Model(_ => [new TextContent("done"),
+            new UsageContent(new UsageDetails { InputTokenCount=70, OutputTokenCount=12 })],
+            i => { if (i==0) clock.Tick += 1300; });
+        // Visiting the final Hook's trust check advances the clock without a
+        // process, a user decision, another tool batch or another model call.
+        var hook = new TurnHook(new string('a',64),"finish",HookStage.AfterTurnComplete,null,null,null,
+            () => { clock.Tick+=2400; return false; }, _ => throw new InvalidOperationException(), _ => false);
+        var request = new TurnRequest("t","u",_root.FullName,"work",new CodingLiteMode())
+            { Clock=clock, Customizations=CustomizationSnapshot.Empty with { Hooks=[hook] } };
+        await using var engine = new CodingLiteTurnEngine(model);
+        var events = new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request,new ApprovalGate(),new SteerMailbox(),default)) events.Add(ev);
+        Assert.IsType<TurnCompletedEvent>(events.Last());
+        Assert.Contains(events,ev=>ev is HookRunEvent { Outcome:HookOutcome.Revoked });
+        var last = Assert.Single(events.OfType<TurnUsageEvent>());
+        Assert.Equal(3700,last.ElapsedMs);
+        Assert.Equal(1300,last.ModelMs);
+        Assert.Equal(0,last.ApprovalMs);
+        Assert.Equal(0,last.ToolMs);
+        Assert.Equal(1,last.Iterations);
+        Assert.Equal(12,last.OutputTokens);
+    }
+
+    [Theory]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(true,true)]
+    public async Task TurnTimingIncludesFailedOrCancelledAttemptsWithoutUsage(bool reminder, bool cancel)
+    {
+        var clock = new Clock();
+        using var stop = new CancellationTokenSource();
+        var checks = new VerificationLedger();
+        if (reminder) checks.Record(new("check","example",0,[],["unresolved"],true));
+        var model = new Model(i =>
+        {
+            if (reminder && i==1)
+            {
+                clock.Tick += 1300;
+                return [new TextContent("done"),new UsageContent(new UsageDetails { InputTokenCount=70, OutputTokenCount=12 })];
+            }
+            clock.Tick += 76000;
+            if (cancel) stop.Cancel();
+            stop.Token.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("No usage frame");
+        });
+        await using var engine = new CodingLiteTurnEngine(model,harness:new(4,null,null));
+        var request = new TurnRequest("t","u",_root.FullName,"work",new CodingLiteMode())
+            { Clock=clock, InitialChecks=checks };
+        var events = new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request,new ApprovalGate(),new SteerMailbox(),stop.Token)) events.Add(ev);
+        if (cancel) Assert.IsType<TurnAbortedEvent>(events.Last());
+        else Assert.IsType<TurnFailedEvent>(events.Last());
+        Assert.Equal(76000,events.OfType<ModelAttemptEvent>().Last().ElapsedMs);
+        var last = Assert.IsType<TurnUsageEvent>(events[^2]);
+        Assert.Equal(reminder ? 77300 : 76000,last.ModelMs);
+        Assert.Equal(last.ModelMs,last.ElapsedMs);
+        Assert.Equal(reminder ? 1 : 0,last.Iterations);
+        Assert.Equal(reminder ? 70 : 0,last.InputTokens);
+        Assert.Equal(reminder ? 12 : 0,last.OutputTokens);
+    }
+
+    [Fact]
     public async Task StreamingAttemptsReportRealActivityWithoutCountingFramesAsTokens()
     {
         var clock = new Clock();
@@ -964,6 +1060,107 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     [Fact]
+    public async Task SummaryAndOffByOneAreRepairableEvenWithClippedCommandResults()
+    {
+        string[] Lines(int count) => Enumerable.Range(1,count).Select(n=>$"PASS check-{n}").ToArray();
+        File.WriteAllLines(FileAt("engine"),[..Lines(31),"SELFTEST total=31 failures=0"]);
+        File.WriteAllLines(FileAt("pointer"),Lines(11));
+        FunctionCallContent Check(string name,int count) => Call(name+count,"RunCommand",new
+        {
+            command=(Windows?"type ":"cat ")+name,checkId=name,scope="flow",expectedChecks=count,checkPaths=new[]{name}
+        });
+        var model=new Model(i=>
+        {
+            if (i==3) File.WriteAllLines(FileAt("engine"),Lines(31));
+            return i switch
+            {
+                1=>[Check("engine",31)],
+                2=>[Check("pointer",10)],
+                3=>[Check("engine",31)],
+                4=>[Check("pointer",11)],
+                _=>[new TextContent("自测 31/31 通过，覆盖初始状态。\n运行：`demo`")]
+            };
+        });
+        var events=await Run(model,WorkspaceToolLimits.Default with {ResultBytes=512});
+        for (var i=0;i<2;i++)
+        {
+            var report=JsonSerializer.Deserialize<JsonElement>(model.Results[i]);
+            Assert.True(report.GetProperty("outerOnly").GetBoolean());
+            Assert.True(report.GetProperty("truncated").GetBoolean());
+            Assert.True(report.GetProperty("outputId").GetString()!.Length>0);
+            var problem=report.GetProperty("manifest");
+            Assert.Equal(i==0?32:11,problem.GetProperty("actual").GetInt32());
+            Assert.Equal(i==0?"extra-output":"count",problem.GetProperty("issue").GetString());
+        }
+        var checks=events.OfType<ToolCallEvent>().Where(e=>e.Name=="Verification")
+            .Select(e=>CheckResult.Read(e.Arguments)!).ToArray();
+        Assert.All(checks.Take(2),e=>Assert.Empty(e.Passed));
+        Assert.DoesNotContain(events,e=>e is ToolCallEvent {Name:"ReviewNeeded"});
+        var final=events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("当前版本通过 42 项，未解决 0 项",final);
+        Assert.DoesNotContain("覆盖初始状态",final);
+        Assert.Contains("运行：`demo`",final);
+    }
+
+    [Fact]
+    public async Task MissingBehaviorLinkRemainsActionableWithoutTurningARealPassIntoFailure()
+    {
+        var model=new Model(i=>i switch
+        {
+            1=>[Call("check","RunCommand",new {command="echo PASS first",checkId="ui",scope="controls",expectedChecks=1})],
+            2=>[Call("map","DeclareBehavior",new {id="again",kind="interaction",behavior="连续操作",
+                checkId="ui",scope="controls",caseNames=new[]{"first","second"}})],
+            _=>[new TextContent("完成。")]
+        });
+        var events=await Run(model);
+        var mapping=model.Calls.Last().Messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>()
+            .Single(r=>r.CallId=="map");
+        Assert.Contains("未找到断言 second",mapping.Result!.ToString());
+        Assert.Contains("缺少对应断言",Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="ReviewNeeded").Output);
+        var reply=events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("当前版本通过 1 项，未解决 0 项",reply);
+        Assert.DoesNotContain("关联断言通过",reply);
+    }
+
+    [Fact]
+    public async Task OneBehaviorRequiresEveryExactCaseAndSuggestsCorrectionInBand()
+    {
+        File.WriteAllLines(FileAt("flow"),["PASS open","PASS second"]);
+        FunctionCallContent Map(string key,string last) => Call(key,"DeclareBehavior",new
+        {
+            id="edit",kind="interaction",behavior="打开后再次编辑",checkId="flow",scope="view",caseNames=new[]{"open",last}
+        });
+        var model = new Model(i=>i switch
+        {
+            1=>[Map("map","edit-again")],
+            2=>[Call("run","RunCommand",new {command=Windows?"type flow":"cat flow",checkId="flow",scope="view",expectedChecks=2})],
+            3=>[Map("correct","second")],
+            _=>[new TextContent("交付。")]
+        });
+        var events=await Run(model);
+        var feedback=model.Calls[2].Messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>().Last().Result!.ToString()!;
+        var hint=JsonSerializer.Deserialize<JsonElement>(feedback).GetProperty("verification").GetString();
+        Assert.Contains("未找到断言 edit-again",hint);
+        Assert.Contains("open, second",hint);
+        var replay=new VerificationLedger();
+        foreach (var ev in events.OfType<ToolCallEvent>().Where(t=>t.Server==CheckResult.Server))
+        {
+            if (ev.Name=="Behavior") Assert.True(replay.Declare(Acceptance.Read(ev.Arguments)!));
+            if (ev.Name=="Verification")
+            {
+                replay.Record(CheckResult.Read(ev.Arguments)!,replay:true);
+                Assert.Contains("未找到断言",replay.Coverage);
+                Assert.DoesNotContain("关联断言通过",replay.Coverage);
+            }
+        }
+        Assert.Contains("open, second · 关联断言通过",replay.Coverage);
+        Assert.Contains(replay.Coverage,events.OfType<AgentMessageEvent>().Last().Text);
+        replay.Record(new("flow","view",0,[],["second"],true));
+        Assert.DoesNotContain("关联断言通过",replay.Coverage);
+        Assert.Contains("失败",replay.Coverage);
+    }
+
+    [Fact]
     public async Task BehaviorFieldErrorsIdentifyTheFaultWithoutEchoOrRegistration()
     {
         var invalid = new (object Fields,string Field)[] {
@@ -981,6 +1178,9 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
             (new {id="a",kind="other",behavior="x",scope="app"},"checkId"),
             (new {id="a",kind="other",behavior="x",checkId="c",caseName="case"},"scope"),
             (new {id="a",kind="other",behavior="x",checkId="c",scope="full"},"caseName"),
+            (new {id="a",kind="other",behavior="x",checkId="c",scope="full",caseNames=new[]{"a","a"}},"caseNames"),
+            (new {id="a",kind="other",behavior="x",checkId="c",scope="full",caseName="c",caseNames=new[]{"a"}},"caseNames"),
+            (new {id="a",kind="other",behavior="x",checkId="c",scope="full",caseNames=new[]{42}},"caseNames"),
             (new {id="a",kind="other",behavior="x",reason="x",path="PRIVATE-BAD"},"fields")
         };
         var model = new Model(n=> n==1 ? invalid.Select((row,i)=>(AIContent)Call("b"+i,"DeclareBehavior",row.Fields)).ToArray()

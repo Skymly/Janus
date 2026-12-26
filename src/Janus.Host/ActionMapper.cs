@@ -131,7 +131,9 @@ internal static class ActionMapper
                 usage.ElapsedMs,
                 usage.Iterations,
                 Microsoft.FSharp.Core.FSharpOption<TurnMetrics>.Some(new TurnMetrics(
-                    usage.Provider, usage.Model, usage.Thinking, usage.Window, usage.GrowthStep, usage.Growth)))),
+                    usage.Provider, usage.Model, usage.Thinking, usage.Window, usage.GrowthStep, usage.Growth,
+                    usage is { ApprovalMs:long approval, ModelMs:long model, ToolMs:long tools }
+                        ? new TurnTiming(approval,model,tools) : null)))),
         _ => null
     };
 

@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Channels;
 using Janus.Runtime;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
@@ -37,6 +38,62 @@ public sealed class RecoveryTests
                    last.Id != end.TurnId || last.Status.IsInProgress)
                 await Task.Delay(10, timeout.Token);
         }
+    }
+
+    [Fact]
+    public async Task ContinueAfterRestartCanCorrectMissingBehaviorByItsOriginalId()
+    {
+        using var files = new KnowledgeFixture();
+        const string key = "input-47";
+        static FunctionCallContent Call(string name, object args) => new(Guid.NewGuid().ToString("N"),name,
+            JsonSerializer.Deserialize<Dictionary<string,object?>>(JsonSerializer.Serialize(args))!);
+        static FunctionCallContent Link(string id, string scope) => Call("DeclareBehavior",new
+            { id, kind="interaction", behavior="第二次点击", checkId="flow", scope, caseNames=new[]{"second"} });
+        // Earlier declarations exceed the request's coverage budget.
+        var model = new HookTurnTests.HookModel((round,_) => round switch
+        {
+            0 => [.. Enumerable.Range(1,4).Select(n => Call("DeclareBehavior", new
+                { id="other"+n, kind="build", behavior="other", reason=new string('待',180) })), Link(key,"typo")],
+            1 => [Call("RunCommand",new {command="echo PASS second",checkId="flow",scope="desktop",expectedChecks=1})],
+            _ => [new TextContent("交付。")]
+        });
+        string id, turn;
+        await using (var engine = new CodingLiteTurnEngine(model))
+        await using (var host = new JanusHost(files.Data,engine))
+        {
+            id = host.CreateThread("recovery",files.Workspace);
+            Assert.True(host.SetThreadApprovalPolicy(id,"bypass",out var error),error);
+            Assert.True(host.TryStartTurn(id,Goal,out error),error);
+            await HostTurns.WaitFor(() => !host.IsTurnActive(id));
+            var thread = host.FindThread(id)!;
+            turn = Assert.Single(thread.Turns).Id;
+            Assert.True(JanusHost.CanContinue(thread));
+            Assert.Equal(1,TurnRecovery.Checks(thread).CurrentPasses);
+        }
+
+        string? state = null;
+        var repair = new HookTurnTests.HookModel((round,messages) =>
+        {
+            if (round != 0) return [new TextContent("已复核。")];
+            state = messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>().Last().Result?.ToString();
+            var match = System.Text.RegularExpressions.Regex.Match(state ?? "",@"id=([\w.-]+)[^\n]*flow/typo/second");
+            return match.Success ? [Link(match.Groups[1].Value,"desktop")] : [new TextContent("缺少行为标识。")];
+        });
+        await using var resumedEngine = new CodingLiteTurnEngine(repair);
+        await using var restarted = new JanusHost(files.Data,resumedEngine);
+        Assert.True(restarted.TryRecoverTurn(id,turn,false,out var problem),problem);
+        await HostTurns.WaitFor(() => !restarted.IsTurnActive(id));
+        Assert.Contains("id="+key,state);
+        Assert.Contains("flow/typo/second · 未核实",state);
+        Assert.Contains("flow/desktop",state);
+        var updated = restarted.FindThread(id)!;
+        Assert.True(updated.Turns.Last().Status.IsCompleted);
+        Assert.DoesNotContain(updated.Turns.Last().Items,i=>i.IsCommandExecution);
+        var checks = TurnRecovery.Checks(updated);
+        Assert.Contains("第二次点击 → flow/desktop/second · 关联断言通过",checks.Coverage);
+        Assert.DoesNotContain("typo",checks.Coverage);
+        Assert.Equal(1,checks.CurrentPasses);
+        Assert.False(JanusHost.CanContinue(updated));
     }
 
     [Fact]

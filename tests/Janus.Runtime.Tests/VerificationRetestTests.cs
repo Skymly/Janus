@@ -15,6 +15,160 @@ public sealed class VerificationRetestTests : IDisposable
         Inputs:["src"], Stamp:Source, Probe:CheckResult.ProbeId("run-test",null));
 
     [Theory]
+    [InlineData("PASS one\nPASS two\nTOTAL 2", "extra-output", 3, 2, 3)]
+    [InlineData("PASS one\nPASS two\nPASS three", "count", 3, 3, 3)]
+    [InlineData("PASS one", "count", 1, 1, 0)]
+    [InlineData("PASS one\nPASS one", "duplicate", 2, 1, 2)]
+    [InlineData("BAD private-value\nPASS two", "invalid", 2, 1, 1)]
+    public async Task ManifestReportsActionableCountsWithoutAcceptingPartialEvidence(
+        string stdout, string issue, int actual, int valid, int line)
+    {
+        File.WriteAllText(Path.Combine(_root.FullName,"cases"),stdout);
+        var events = new List<RuntimeEvent>();
+        using var tools = new WorkspaceTools(new("t","u",_root.FullName,"check",new CodingLiteMode(),
+            ApprovalPolicy:ApprovalPolicyKind.Bypass),new ApprovalGate(),e=> { events.Add(e); return Task.CompletedTask; },default);
+        var json = await tools.RunCommandToolAsync(OperatingSystem.IsWindows() ? "type cases" : "cat cases",
+            checkId:"suite",scope:"desktop",expectedChecks:2);
+        var report = JsonSerializer.Deserialize<JsonElement>(json).GetProperty("manifest");
+        Assert.Equal(2,report.GetProperty("expected").GetInt32());
+        Assert.Equal(actual,report.GetProperty("actual").GetInt32());
+        Assert.Equal(valid,report.GetProperty("valid").GetInt32());
+        Assert.Equal(line,report.GetProperty("line").GetInt32());
+        Assert.Equal(issue,report.GetProperty("issue").GetString());
+        Assert.Contains(issue=="extra-output" ? "stderr" : "expectedChecks",report.GetProperty("fix").GetString());
+        var recorded=Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="Verification");
+        Assert.DoesNotContain("private-value",recorded.Arguments);
+        var recovered=new VerificationLedger();
+        recovered.Record(CheckResult.Read(recorded.Arguments)!,replay:true);
+        Assert.Contains("预期 2",recovered.FinalSummary);
+        Assert.Equal(0,recovered.CurrentPasses);
+        Assert.True(recovered.NeedsReview);
+        File.WriteAllText(Path.Combine(_root.FullName,"cases"),"PASS one\nPASS two");
+        await tools.RunCommandToolAsync(OperatingSystem.IsWindows() ? "type cases" : "cat cases",
+            checkId:"suite",scope:"desktop",expectedChecks:2);
+        Assert.False(tools.Checks.Open);
+        Assert.DoesNotContain("预期 2",tools.Checks.FinalSummary);
+    }
+
+    [Fact]
+    public void AnExtraFailureSurvivesADeclarationMistakeAndNeedsARealRepair()
+    {
+        var malformed=CheckResult.Parse("suite","desktop",1,null,1,null,"PASS first\nFAIL callback",true)!;
+        Assert.Equal(["callback"],malformed.Failed);
+        Assert.Empty(malformed.Passed);
+        var ledger=new VerificationLedger();
+        ledger.Edited("src");
+        ledger.Record(RoundTrip(malformed with { Stamp=Source, Probe=Pass.Probe, Inputs=Pass.Inputs }));
+        ledger.Record(Pass with { Basis="v1" });
+        Assert.Contains("输入内容未改变",ledger.Summary);
+        ledger.Edited("src");
+        ledger.Record(Pass with { Version=2, Stamp=Source with { Content=new('F',64) } });
+        Assert.False(ledger.Open);
+    }
+
+    [Theory]
+    [InlineData(512)]
+    [InlineData(WorkspaceToolLimits.DefaultCommandOutputChars)]
+    public async Task TruncatedManifestKeepsWholeFailuresOnlyAndConvergesOnRetest(int limit)
+    {
+        var file = Path.Combine(_root.FullName,"cases");
+        // A diagnostic precedes two failures. Only "FAIL sec" fits from the last line.
+        File.WriteAllText(file, "diagnostic".PadRight(limit-20,'!')+"\nFAIL first\nFAIL secondCase\n");
+        var events = new List<RuntimeEvent>();
+        using var tools = new WorkspaceTools(new("t","u",_root.FullName,"check",new CodingLiteMode(),
+            ApprovalPolicy:ApprovalPolicyKind.Bypass),new ApprovalGate(),e => { events.Add(e); return Task.CompletedTask; },
+            default,limits:WorkspaceToolLimits.Default with { CommandOutputChars=limit });
+        Task<string> Run() => tools.RunProcessAsync(OperatingSystem.IsWindows() ? "powershell.exe" : "cat",
+            OperatingSystem.IsWindows() ? ["-NoProfile","-NonInteractive","-Command",
+                "$b=[IO.File]::ReadAllBytes((Join-Path $PWD 'cases')); [Console]::OpenStandardOutput().Write($b,0,$b.Length)"]
+                : ["cases"], checkId:"suite",scope:"desktop",expectedChecks:2,checkPaths:["cases"]);
+        var report = JsonSerializer.Deserialize<JsonElement>(await Run());
+        Assert.False(report.GetProperty("captureComplete").GetBoolean());
+        var ev = Assert.Single(events.OfType<ToolCallEvent>(), e=>e.Name=="Verification");
+        Assert.Equal(ev.Output, report.GetProperty("verification").GetString());
+        var check = CheckResult.Read(ev.Arguments)!;
+        Assert.Equal(["first"],check.Failed);
+        Assert.Empty(check.Passed);
+        Assert.False(check.Complete);
+        File.WriteAllText(file,"PASS first\nPASS secondCase");
+        await Run();
+        Assert.False(tools.Checks.Open,tools.Checks.Summary);
+        Assert.Equal(2,tools.Checks.CurrentPasses);
+        var replay = new VerificationLedger();
+        foreach (var result in events.OfType<ToolCallEvent>().Where(e=>e.Name=="Verification"))
+            replay.Record(CheckResult.Read(result.Arguments)!,replay:true);
+        Assert.Equal(tools.Checks.FinalSummary,replay.FinalSummary);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompleteStdoutWithoutNewlineStillIdentifiesFailure(bool nonzeroExit)
+    {
+        using var tools = new WorkspaceTools(new("t","u",_root.FullName,"check",new CodingLiteMode(),
+            ApprovalPolicy:ApprovalPolicyKind.Bypass),new ApprovalGate(),_ => Task.CompletedTask,
+            default,limits:WorkspaceToolLimits.Default with { CommandOutputChars=48 });
+        var result = await tools.RunScriptAsync(OperatingSystem.IsWindows() ? "powershell" : "sh",
+            OperatingSystem.IsWindows()
+                ? "[Console]::Write('FAIL secondCase'); " + (nonzeroExit ? "exit 1" : "[Console]::Error.Write('z'*100)")
+                : "printf 'FAIL secondCase'; " + (nonzeroExit ? "exit 1" : "printf '%100s' z >&2"),
+            checkId:"suite",scope:"desktop",expectedChecks:1);
+        var report = JsonSerializer.Deserialize<JsonElement>(result);
+        Assert.Equal(nonzeroExit,report.GetProperty("captureComplete").GetBoolean());
+        Assert.Equal(nonzeroExit ? 1 : 0,report.GetProperty("exitCode").GetInt32());
+        Assert.Contains("suite/desktop/secondCase · 失败",tools.Checks.Summary);
+    }
+
+    [Fact]
+    public void ReusedVersionNeedsTheExactFailedProbeReferenceForAnotherCorrection()
+    {
+        var ledger=new VerificationLedger();
+        ledger.Edited("src");
+        var failed=Pass with { Passed=[],Failed=["callback"],Basis="v1" };
+        var changed=Pass with { Probe=CheckResult.ProbeId("corrected-script",null),Basis="v1" };
+        ledger.Record(RoundTrip(failed));
+        ledger.Record(RoundTrip(changed));
+        var hint=ledger.BlockedPasses(changed);
+        Assert.Contains("基准已使用",hint);
+        var match=System.Text.RegularExpressions.Regex.Match(hint,@"baseline=(v1-[A-F0-9]+)");
+        Assert.True(match.Success,hint);
+        ledger.Record(changed with { Basis="v1-0000" });
+        Assert.True(ledger.Open);
+        ledger.Record(changed with { Basis=match.Groups[1].Value, Stamp=Source with { Scope=new('E',64) } });
+        Assert.True(ledger.Open);
+        ledger.Record(RoundTrip(changed with { Basis=match.Groups[1].Value }),replay:true);
+        Assert.False(ledger.Open,ledger.Summary);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(true, "unrelated")]
+    public void RepeatingAFailedCorrectionCannotResetItsBaseline(bool replay, string? retryBasis)
+    {
+        var ledger = new VerificationLedger();
+        ledger.Edited("src");
+        void Record(CheckResult run) => ledger.Record(replay ? RoundTrip(run) : run, replay);
+        var original = Pass with { Passed = [], Failed = ["callback"] };
+        var corrected = original with { Probe = CheckResult.ProbeId("test-b",null), Basis = "v1" };
+        var next = Pass with { Probe = CheckResult.ProbeId("test-c",null), Basis = "v1" };
+        Record(original);
+        Record(corrected);
+        var hint = ledger.RetestHint(corrected);
+        var reference = System.Text.RegularExpressions.Regex.Match(hint, @"baseline=(v1-[A-F0-9]+)");
+        Assert.True(reference.Success, hint);
+        var retry = corrected with { Basis = retryBasis };
+        Record(retry);
+        Assert.Equal(hint, ledger.RetestHint(retry));
+        Record(next);
+        Assert.True(ledger.NeedsReview, ledger.Summary);
+        Assert.Contains(reference.Value, ledger.BlockedPasses(next));
+        Record(next with { Basis = reference.Groups[1].Value });
+        Assert.False(ledger.Open, ledger.Summary);
+        Assert.Equal(1, ledger.CurrentPasses);
+    }
+
+    [Theory]
     [InlineData("src/view.cs", "source", false)]
     [InlineData("unrelated.cs", "source", true)]
     [InlineData("README.md", "source", true)]
@@ -282,6 +436,50 @@ public sealed class VerificationRetestTests : IDisposable
         Assert.True(tools.Checks.NeedsReview);
         Assert.False(tools.HasProcess);
         Assert.Single(_root.GetFileSystemInfos());
+    }
+
+    [Fact]
+    public void ReplacementHandoffDoesNotDuplicateCommandsOrLeaveOrphanedVerdicts()
+    {
+        const string launch="### 运行方式\n```sh\ndotnet run --project Demo\n```";
+        const string draft="### 交付物\n[程序](app.cs)\n未验证缩放。\n";
+        var text=VerificationReply.Compose("**交付物（不变）**\n[程序](app.cs)\n"+launch+
+            "\n### 验证\n`round-trip` 测试通过（示例，未重置前的坐标）。\n自测 31 项已全绿。", "未解决 2 项",
+            draft+launch+"\n引擎自测 31/31 通过。");
+        Assert.Equal(2,text.Split("dotnet run").Length);
+        Assert.Equal(2,text.Split("交付物").Length);
+        Assert.Contains("未验证缩放",text);
+        Assert.Contains("未解决 2 项",text);
+        Assert.DoesNotContain("### 验证",text);
+        Assert.DoesNotContain("31/31",text);
+        Assert.DoesNotContain("全绿",text);
+        Assert.DoesNotContain("round-trip",text);
+        Assert.DoesNotContain("坐标）",text);
+    }
+
+    [Theory]
+    [InlineData("测试通过，执行 `dotnet run` 启动程序。","执行 `dotnet run` 启动程序。")]
+    [InlineData("测试通过，修正了序列化丢字段的问题。","修正了序列化丢字段的问题。")]
+    [InlineData("测试通过。\n**限制：暂不支持 macOS**","**限制：暂不支持 macOS**")]
+    [InlineData("测试通过。\n**[运行说明](README.md)**","**[运行说明](README.md)**")]
+    [InlineData("验证通过。\n# 交付\n## 文件\n[代码](App.cs)","# 交付\n## 文件\n[代码](App.cs)")]
+    [InlineData("自测 31/31 通过，覆盖初始状态，启动程序需 .NET 11。","启动程序需 .NET 11。")]
+    [InlineData("文件已保存。\n**验证结果**\n全部通过。","文件已保存。")]
+    public void FilteringVerdictsKeepsIndependentDeliveryFacts(string text,string expected) =>
+        Assert.Equal(expected,VerificationReply.Delivery(text));
+
+    [Fact]
+    public void ReplacementKeepsUniqueFactsAndRestrictionsFromDraft()
+    {
+        const string draft = "### 交付物\n支持自动保存。\n只支持 Windows。\n[程序](app.cs)\n运行：`old`";
+        const string latest = "**交付物（不变）**\n[程序](app.cs)\n运行：`new`";
+        var reply = VerificationReply.Compose(latest,"未核实",draft);
+        Assert.Contains("支持自动保存。",reply);
+        Assert.Contains("只支持 Windows。",reply);
+        Assert.DoesNotContain("`old`",reply);
+        Assert.Contains(latest,reply);
+        Assert.Equal(2,reply.Split("交付物").Length);
+        Assert.Equal(2,reply.Split("[程序]").Length);
     }
 
     [Fact]

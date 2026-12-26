@@ -27,8 +27,9 @@ internal sealed class CommandEnvironment
 
     internal string Available => _paths.Count > 0 ? string.Join(", ", _paths.Keys) : "none";
     internal string? Interpreter(string? name) => name == null ? null : _paths.GetValueOrDefault(name);
-    internal string ScriptHelp => $"Multiline. Available: {Available}. For node use RunProcess with argv. Checks as RunCommand.";
-    internal static string ShellHelp => OperatingSystem.IsWindows() ? "Single-line cmd.exe. No PowerShell pipelines." : "Run via /bin/sh.";
+    internal string ScriptHelp => $"Multiline. Available: {Available}. For node use RunProcess with argv. Checks as RunProcess.";
+    internal const string OuterHint = "Outer exit only. Prefer RunProcess with executable + arguments[]; inspect logs via ReadCommandOutput, not a pipeline.";
+    internal static string ShellHelp => (OperatingSystem.IsWindows() ? "Single-line cmd.exe. No PowerShell pipelines. " : "Run via /bin/sh. ") + OuterHint;
 
     internal static bool IsShell(string executable) =>
         Path.GetFileNameWithoutExtension(executable).ToLowerInvariant() is

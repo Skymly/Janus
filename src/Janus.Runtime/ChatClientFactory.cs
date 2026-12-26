@@ -1,6 +1,7 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.AI;
 using OpenAI;
 
@@ -202,7 +203,7 @@ public static class ChatClientFactory
     }
 
     public static bool TryResolveCatalogModel(
-        ProviderResolution resolution, string modelId, out ModelSettings? settings, out string? error)
+        ProviderResolution resolution, string modelId, [NotNullWhen(true)] out ModelSettings? settings, out string? error)
     {
         var (providerId, model) = SplitModel(modelId);
         settings = null;
@@ -220,7 +221,7 @@ public static class ChatClientFactory
 
             if (ProviderPilots.TryResolve(resolution, pilot.Id, out settings, out var credentialError))
             {
-                settings = settings! with { Model = configuredModel.Id };
+                settings = settings with { Model = configuredModel.Id };
                 error = null;
                 return true;
             }
@@ -294,7 +295,7 @@ public static class ChatClientFactory
             }
             var capabilities = ResolveCapabilities(resolution, modelId);
             var effective = capabilities is null ? null : ModelCapabilityRegistry.ResolveEffective(null, capabilities);
-            return CreateChatClient(model!, threadId, effective);
+            return CreateChatClient(model, threadId, effective);
         };
     }
 

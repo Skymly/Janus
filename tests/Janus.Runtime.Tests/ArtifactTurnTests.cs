@@ -51,6 +51,14 @@ public sealed class ArtifactTurnTests : IDisposable
                     var ink=new Border { Width=1260,Height=320,Background=Brushes.Red };
                     Canvas.SetLeft(ink,20); Canvas.SetTop(ink,80); view.Children.Add(ink);
                     Canvas.SetLeft(view,100); Canvas.SetTop(view,150); panel.Children.Add(view);
+                    var below=new Border { Name="Below", Width=20, Height=20 };
+                    Canvas.SetTop(below,707); panel.Children.Add(below);
+                    var clipped=new Canvas { Width=40, Height=40, ClipToBounds=true };
+                    var child=new Border { Name="Partial", Width=50, Height=12 };
+                    clipped.Children.Add(child); panel.Children.Add(clipped);
+                    panel.Children.Add(new Border { Name="Invisible", Width=10, Height=10, Opacity=0 });
+                    panel.Children.Add(new Border { Name="Hidden", IsVisible=false });
+                    panel.Children.Add(new Border { Name="InBounds", Width=10, Height=10 });
                     Content=panel;
                 }
             }
@@ -72,9 +80,16 @@ public sealed class ArtifactTurnTests : IDisposable
             "App","Demo",target,"paint","light","Is the content complete?",["Demo.cs"],inspect:inspect);
         var full = await Grab("$window",false);
         Assert.True(full.Contains("未发现明显单边裁切"),full);
+        Assert.Contains("Below:窗口外",full);
+        Assert.Contains("Partial:祖先裁切",full);
+        Assert.Contains("Invisible:不可见",full);
+        Assert.Contains("Hidden:不可见",full);
+        Assert.DoesNotContain("InBounds:",full);
+        Assert.Contains("Below:窗口外",VerificationReply.Evidence(tools));
         Assert.Null(eyes.Pixels);
         Assert.False(tools.Checks.HasCases);
         var crop = await Grab("Clip",true);
+        Assert.DoesNotContain("Below:",crop);
         Assert.True(crop.Contains("底部可能裁切"),crop);
         Assert.Contains("FAIL",crop);
         Assert.Single(events.OfType<ApprovalRequestedEvent>());

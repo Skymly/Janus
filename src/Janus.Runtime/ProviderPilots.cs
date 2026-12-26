@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -129,7 +130,7 @@ public static class ProviderPilots
     public static bool TryResolve(
         ProviderResolution resolution,
         string id,
-        out ModelSettings? settings,
+        [NotNullWhen(true)] out ModelSettings? settings,
         out string? error)
     {
         settings = null;

@@ -416,7 +416,16 @@ let private renderTurnGroup (p: Theme.Palette) dispatch frame (index: int) (turn
                       ]
                   ]
               ]
-              |> iview ]
+              |> iview
+              match turn.Usage |> Option.bind TaskBoard.timingDetail with
+              | Some detail ->
+                  TextBlock.create [
+                      TextBlock.text detail
+                      TextBlock.textWrapping TextWrapping.Wrap
+                      TextBlock.foreground p.Muted
+                      TextBlock.fontSize Theme.typeScaleMicro.Size
+                  ] |> iview
+              | None -> () ]
             @ (items |> List.map (renderTraceItem p dispatch frame)))
     ]
     |> View.withKey ("trace-turn:" + turn.Id)

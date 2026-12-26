@@ -2,6 +2,29 @@ using System.Text.Json;
 
 namespace Janus.Runtime;
 
+// Persist counts and locations, never a copy of arbitrary diagnostic output.
+internal sealed record ManifestDiagnostic(int Expected, int Actual, int Valid, string Issue, int Line)
+{
+    internal bool IsValid => Expected is >= 1 and <= 128 && Valid >= 0 && Actual >= Valid &&
+        Line >= 0 && Line <= Actual && Issue is "count" or "invalid" or "duplicate" or "extra-output";
+    internal string Fix => Issue switch
+    {
+        "extra-output" => "Send summaries and build logs to stderr; stdout must contain only assertions.",
+        "duplicate" => "Use unique case IDs; expectedChecks counts distinct assertions.",
+        "invalid" => "Use PASS id or FAIL id, one per line; send logs to stderr. Check expectedChecks.",
+        _ => "Check for missing or extra assertions before correcting expectedChecks; do not drop cases."
+    };
+    internal object Report => new { expected=Expected, actual=Actual, valid=Valid, issue=Issue, line=Line, fix=Fix };
+    internal string Detail => $"清单预期 {Expected} 项，stdout 实际 {Actual} 行，有效 {Valid} 项" +
+        (Line == 0 ? "" : $"，第 {Line} 个非空行") + (Issue switch
+        {
+            "extra-output" => "为额外输出；摘要和构建日志请写入 stderr",
+            "duplicate" => "名称重复；每项须使用唯一名称",
+            "invalid" => "格式无效；仅允许 PASS/FAIL + 用例名，诊断写入 stderr",
+            _ => "；核对缺失或新增的断言和 expectedChecks"
+        });
+}
+
 internal sealed record VisualEvidence(string Source,string Digest,string Purpose,string? Target)
 {
     internal bool Valid => Digest is { Length:64 } && Digest.All(char.IsAsciiHexDigit) &&
@@ -22,6 +45,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
     public string[]? Settled { get; init; }
     public string[]? Unobserved { get; init; }
     public VisualEvidence? Visual { get; init; }
+    public ManifestDiagnostic? Manifest { get; init; }
     public const string Server = "janus.checks";
     internal const string Unmeasured = "输入无法安全核对，请缩小 checkPaths";
     private const string Inconsistent = "执行前后采样状态不一致";
@@ -69,27 +93,41 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         var names = new HashSet<string>(StringComparer.Ordinal);
         List<string> passed = [], failed = [], excluded = [];
         List<string> points = [], settled = [], unknown = [];
-        foreach (var line in lines.Take(count.Value))
+        ManifestDiagnostic? diagnostic = null;
+        for (var i=0; i<lines.Length; i++)
         {
-            var pair = line.Split(' ');
-            if (pair.Length != 2 || !Valid(pair[1]) || !names.Add(pair[1])) return result;
+            var pair = lines[i].Split(' ',3);
             var status = pair[0];
-            if (desktop && status is "POINT:PASS" or "POINT:FAIL" or "STATE:PASS" or "STATE:FAIL")
+            var tagged = desktop && status is "POINT:PASS" or "POINT:FAIL" or "STATE:PASS" or "STATE:FAIL";
+            if (pair.Length != 2 || !Valid(pair[1]) ||
+                !(tagged || status is "PASS" or "FAIL" || status=="NA" && Valid(basis) || desktop && status=="UNKNOWN"))
+            {
+                diagnostic ??= new(count.Value,lines.Length,0,i >= count.Value ? "extra-output" : "invalid",i+1);
+                continue;
+            }
+            var duplicate = !names.Add(pair[1]);
+            if (duplicate) diagnostic ??= new(count.Value,lines.Length,0,"duplicate",i+1);
+            if (tagged)
             {
                 (status[0]=='P' ? points : settled).Add(pair[1]);
                 status = status[6..];
             }
+            // Never grant partial success. Preserve explicit failures even after
+            // a bad line or a too-small declaration, within the ledger limit.
+            if (status=="FAIL" && failed.Count<128 && !failed.Contains(pair[1])) failed.Add(pair[1]);
+            if (duplicate || i>=count.Value) continue;
             switch (status)
             {
                 case "PASS": passed.Add(pair[1]); break;
-                case "FAIL": failed.Add(pair[1]); break;
-                case "NA" when Valid(basis): excluded.Add(pair[1]); break;
-                case "UNKNOWN" when desktop: unknown.Add(pair[1]); break;
-                default: return result;
+                case "NA": excluded.Add(pair[1]); break;
+                case "UNKNOWN": unknown.Add(pair[1]); break;
             }
         }
-        complete &= count == lines.Length;
-        return result with { Complete = complete, Passed = complete ? [.. passed] : [],
+        if (diagnostic != null) diagnostic = diagnostic with { Valid=names.Count };
+        else if (count != lines.Length && (complete || lines.Length>0))
+            diagnostic = new(count.Value,lines.Length,names.Count,"count",lines.Length>count ? count.Value+1 : 0);
+        complete &= diagnostic == null;
+        return result with { Manifest=diagnostic, Complete = complete, Passed = complete ? [.. passed] : [],
             Failed = [.. failed], Excluded = complete ? [.. excluded] : [],
             Points = complete && points.Count > 0 ? [..points] : null,
             Settled = complete && settled.Count > 0 ? [..settled] : null,
@@ -149,6 +187,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
 
     internal string Summary => $"{Id}/{Scope} v{Version} · " +
         (Complete ? $"通过 {Passed.Length}" : "证据不完整") +
+        (Manifest == null ? "" : " · " + Manifest.Detail) +
         (Complete || Failed.Length > 0 ? $" · 失败 {Failed.Length}" : "") +
         InputDetail +
         (Failed.Length == 0 ? "" : " · " + string.Join(", ", Failed.Take(8))) +
@@ -164,6 +203,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         {
             var c = JsonSerializer.Deserialize<CheckResult>(json);
             if (c is not { Passed.Length: <= 128, Failed.Length: <= 128, Version: >= 0 } || !Valid(c.Id) || !Valid(c.Scope)
+                || c.Manifest is { } diagnostic && (!diagnostic.IsValid || c.Complete || c.Passed.Length>0)
                 || c.Visual is { Valid:false } || c.Visual != null && (c.Probe == null || c.Basis != null ||
                     c.Complete && (c.Stamp == null || c.Passed.Length+c.Failed.Length != 1))
                 || c.Basis != null && !Valid(c.Basis) || c.Excluded is { Length: > 128 } || !ValidInputs(c.Inputs)
@@ -223,6 +263,7 @@ internal sealed partial class VerificationLedger
         internal CaseKey Next() => this with { Slot = Slot + 1 };
     }
     private readonly Dictionary<CaseKey, Evidence> _cases = [];
+    private readonly Dictionary<(string Id,string Scope),ManifestDiagnostic> _manifestIssues = [];
 
     // One public case can have several independent failing images/questions.
     // Slot zero stays unresolved for behavior mappings until the last repair.
@@ -309,11 +350,13 @@ internal sealed partial class VerificationLedger
         return changed;
     }
 
-    internal void Record(CheckResult result, bool replay = false)
+    internal string Record(CheckResult result, bool replay = false)
     {
         if (result.Version != Version)
             result = result with { Complete = false, Passed = [], Version = Version };
         if (result.Visual != null) _deferred.Remove((result.Id, result.Scope));
+        if (result.Manifest != null) _manifestIssues[(result.Id,result.Scope)] = result.Manifest;
+        else if (result.Complete) _manifestIssues.Remove((result.Id,result.Scope));
         var incomplete = new CaseKey(result.Id, result.Scope, "?");
         // The placeholder represents an unknown case, not an extra failure
         // next to named ones from an incomplete manifest.
@@ -329,13 +372,21 @@ internal sealed partial class VerificationLedger
         foreach (var name in result.Failed)
         {
             var key = FindCase(result,name,addingFailure:true);
-            // An unrelated failing command cannot take ownership of a known
-            // failure and then clear it by passing its own, different check.
-            if (_cases.TryGetValue(key,out var old) && old.State == "失败" &&
-                DifferentCheck(old.Result,result)) continue;
-            _cases[key] = new(result, "失败", result.Version);
+            var failure = result;
+            if (_cases.TryGetValue(key,out var old) && old.State == "失败")
+            {
+                // An unrelated command cannot take ownership of a known failure.
+                var prior = old.Result;
+                if (DifferentCheck(prior,result)) continue;
+                // A retry refreshes the sample, not the correction chain. Keep
+                // this per case and leave the recorded invocation unchanged.
+                if (prior.Version == result.Version && prior.Probe == result.Probe && prior.Basis != null)
+                    failure = result with { Basis = prior.Basis };
+            }
+            _cases[key] = new(failure, "失败", result.Version);
         }
-        if (!result.Complete) return;
+        if (!result.Complete) return "";
+        int corrected=0, repaired=0;
         foreach (var name in result.Unobserved ?? [])
         {
             var key = new CaseKey(result.Id,result.Scope,name);
@@ -360,9 +411,16 @@ internal sealed partial class VerificationLedger
                     continue;
                 }
                 if (old.Candidate != null) ReconciledLegacy = true;
+                if (old.State=="失败")
+                {
+                    if (old.Result.Probe!=result.Probe && Corrects(old.Result,result)) corrected++;
+                    else repaired++;
+                }
             }
             RecordPass(key,result,replay);
         }
+        return (repaired>0 ? $" · 原检查复测消除 {repaired} 项失败" : "") +
+            (corrected>0 ? $" · 修正测试基准后消除 {corrected} 项失败（非产品修复证明）" : "");
     }
 
     internal string FinalSummary
@@ -417,6 +475,7 @@ internal sealed partial class VerificationLedger
                 Once(x.Value.Blocked == null ? "" : $" · {x.Value.Blocked}") +
                 (x.Value.Result.Basis is { } b ? $" · 基准 {b}" : ""));
             return $"验证记录 · 当前版本通过 {_cases.Count - pending.Length - earlier.Length} 项，未解决 {pending.Length} 项。" +
+                string.Concat(_manifestIssues.Take(6).Select(x=>$"\n{x.Key.Id}/{x.Key.Scope} · {x.Value.Detail}")) +
                 (earlier.Length == 0 ? "" : $"\n另有 {earlier.Length} 项此前通过，未复测：" +
                     string.Join("、", earlier.Select(x => x.Key.Id + "/" + x.Key.Scope +
                         (x.Value.Drift is { } reason ? $"（{reason}）" : "")).Distinct().Take(6))) +

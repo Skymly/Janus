@@ -159,7 +159,7 @@ internal static class CompletionGate
 {
     internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit) =>
         attempts < limit && checks.TakeVerificationReminder() is { } cases
-            ? $"[Verification Check] {cases}. Recheck changed inputs only or report limits. Do not repeat side effects. Preserve deliverables, links and launch instructions."
+            ? $"[Verification Check] {cases}. Fix manifest diagnostics first (counts, stdout vs stderr); rerun safe checks after input or test corrections only. Preserve the original probe for product fixes. For a faulty test use the offered baseline, not a reused version. Otherwise report limits. Do not repeat side effects. Preserve deliverables, links and launch instructions."
             : null;
 
     internal static string? CheckOpenTasks(

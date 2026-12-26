@@ -67,6 +67,23 @@ public static class McpHangCommand
         throw new TimeoutException("PID file not written: " + pidFile);
     }
 
+    // On Windows GetProcessById can open a fresh handle on every query.
+    // Pin the original process before teardown, while its owner still holds it.
+    public static Process Observe(int pid)
+    {
+        var child = Process.GetProcessById(pid);
+        try
+        {
+            if (OperatingSystem.IsWindows()) _ = child.SafeHandle;
+            return child;
+        }
+        catch
+        {
+            child.Dispose();
+            throw;
+        }
+    }
+
     public static bool IsAlive(int pid)
     {
         try

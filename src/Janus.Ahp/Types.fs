@@ -236,13 +236,20 @@ type TurnStatus =
     | Aborted
 
 [<CLIMutable>]
+type TurnTiming =
+    { ApprovalMs: int64
+      ModelMs: int64
+      ToolMs: int64 }
+
+[<CLIMutable>]
 type TurnMetrics =
     { Provider: string
       Model: string
       Thinking: string
       Window: int
       GrowthStep: int
-      Growth: int64 }
+      Growth: int64
+      Timing: TurnTiming | null }
 
 type TurnUsage =
     { InputTokens: int64

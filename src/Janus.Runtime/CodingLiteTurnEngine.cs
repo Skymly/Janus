@@ -110,6 +110,18 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         ChannelWriter<RuntimeEvent> writer,
         CancellationToken cancellationToken)
     {
+        // Publish before continuing work, but settle the final response only
+        // after cleanup. Timing can advance without another billable frame.
+        TurnUsageEvent? latestUsage = null;
+        void PublishUsage()
+        {
+            if (latestUsage == null) return;
+            var snapshot = ctx.Timer.Snapshot(latestUsage);
+            if (snapshot == latestUsage) return;
+            writer.TryWrite(snapshot);
+            latestUsage = snapshot;
+        }
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -163,7 +175,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 tools.Add(new BehaviorFunction(ctx));
                 tools.Add(AIFunctionFactory.Create(ctx.EnvironmentInfo.Probe, "ProbeEnvironment", "Check 1-12 executable names on PATH, without execution, paths or versions."));
-                tools.Add(AIFunctionFactory.Create(ctx.RunCommandToolAsync, "RunCommand", CommandEnvironment.ShellHelp + CheckResult.Help));
+                tools.Add(AIFunctionFactory.Create(ctx.RunCommandToolAsync, "RunCommand", CommandEnvironment.ShellHelp + " Checks as RunProcess."));
                 tools.Add(AIFunctionFactory.Create(ctx.ReadCommandOutput, "ReadCommandOutput", "Read captured stdout/stderr by outputId and 0-based startChar. Last 8 large results in this Turn only."));
                 if (workMode is not { AllowWriteFile: false } && request.AllowedWritePaths is not { Count: > 0 })
                 {
@@ -176,7 +188,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         "Only for a corrected Avalonia click position. Use the exact runId and baseline offered by the last check. Revalidates inputs without rerunning the command."));
                 }
                 tools.Add(AIFunctionFactory.Create(ctx.RunScriptAsync, "RunScript", ctx.EnvironmentInfo.ScriptHelp));
-                tools.Add(AIFunctionFactory.Create(ctx.RunProcessAsync, "RunProcess", "Launch with argv, no shell. Checks as RunCommand."));
+                tools.Add(AIFunctionFactory.Create(ctx.RunProcessAsync, "RunProcess",
+                    "First choice for build, test and direct programs. No shell. Example: executable=dotnet arguments=[\"build\",\"App.csproj\"]." + CheckResult.Help));
                 tools.Add(AIFunctionFactory.Create(ctx.BrowserScreenshotAsync, "BrowserScreenshot", "Loopback page, no credentials/query/fragment. Optional new PNG saveAs."));
                 tools.Add(AIFunctionFactory.Create(ctx.StartBackgroundCommandAsync, "StartBackgroundCommand", "Start background command. Returns jobId."));
                 tools.Add(AIFunctionFactory.Create(ctx.ReadBackgroundCommandAsync, "ReadBackgroundCommand", "Read job output and status."));
@@ -300,7 +313,6 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var inputBudget = contextWindow is > 0 && maxOutput is > 0 && contextWindow > maxOutput ? contextWindow.Value - maxOutput.Value : 0;
             var turnPrompt = messages[^1];
             var dialogue = priorDialogue is null ? null : new HashSet<ChatMessage>(priorDialogue, ReferenceEqualityComparer.Instance);
-            var stopwatch = Stopwatch.StartNew();
             var stallDetector = new StallDetector(_harness.StallThreshold, _harness.NoProgressIterations);
             int lastVersion = 0, verificationPasses = 0;
             bool growthWarned = false;
@@ -311,6 +323,17 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             long lastContextTokens = 0;
             long peakGrowth = 0;
             int growthStep = 0;
+            TurnUsageEvent Usage(int steps) => new(request.ThreadId, request.TurnId, totalInputTokens, totalOutputTokens,
+                totalCachedInputTokens, lastContextTokens, 0, steps)
+            {
+                Provider = TurnInstructions.Label(request.Model?.ProviderId, request.Model?.ApiKey) ?? "",
+                Model = TurnInstructions.Label(effectiveOptions?.FastModelId ?? request.Model?.Model, request.Model?.ApiKey) ?? "",
+                Thinking = TurnInstructions.Label(effectiveOptions?.ThinkingLevel, request.Model?.ApiKey) ?? "",
+                Window = contextWindow ?? 0,
+                GrowthStep = growthStep,
+                Growth = peakGrowth
+            };
+
             long RecordUsage(UsageDetails? usage)
             {
                 var stepInput = usage?.InputTokenCount ?? 0;
@@ -320,16 +343,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 totalOutputTokens += usage?.OutputTokenCount ?? 0;
                 totalCachedInputTokens += ExtractCachedInputTokens(usage);
                 if (stepInput > 0) lastContextTokens = stepInput;
-                writer.TryWrite(new TurnUsageEvent(request.ThreadId, request.TurnId, totalInputTokens, totalOutputTokens,
-                    totalCachedInputTokens, lastContextTokens, stopwatch.ElapsedMilliseconds, iteration)
-                {
-                    Provider = TurnInstructions.Label(request.Model?.ProviderId, request.Model?.ApiKey) ?? "",
-                    Model = TurnInstructions.Label(effectiveOptions?.FastModelId ?? request.Model?.Model, request.Model?.ApiKey) ?? "",
-                    Thinking = TurnInstructions.Label(effectiveOptions?.ThinkingLevel, request.Model?.ApiKey) ?? "",
-                    Window = contextWindow ?? 0,
-                    GrowthStep = growthStep,
-                    Growth = peakGrowth
-                });
+                latestUsage = Usage(iteration);
                 return growth;
             }
 
@@ -481,6 +495,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         activity = request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
                         if (publish) Trace(frames?.Value.Count is > 0 || sdk.Value.Count > 0 || consumed.Value.Count > 0 ? "Streaming" : "Waiting");
                     }
+                    // A first attempt may fail before reporting any usage.
+                    latestUsage ??= Usage(0);
                     Trace("Waiting");
                     counter.OnRead = count =>
                     {
@@ -494,6 +510,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     agentSeen = reasoningSeen = false;
                     try
                     {
+                        using var modelTime = ctx.Timer.Model();
                         using var stream = new StreamText(writer, request.ThreadId, request.TurnId, agentItemId, reasoningItemId);
                         await foreach (var update in _client.GetStreamingResponseAsync(outgoing, chatOptions, cancellationToken).ConfigureAwait(false))
                         {
@@ -585,6 +602,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             return;
                         }
                         var delay = streamAttempt == 0 ? 600 : 1500;
+                        if (usage != null) PublishUsage();
                         Trace("Retry", reason, delay);
                         try { await Task.Delay(delay, cancellationToken).ConfigureAwait(false); }
                         catch (OperationCanceledException) { Trace("Cancelled", reason, delay); throw; }
@@ -627,6 +645,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     if (completionNudge is not null && iteration < maxIterations &&
                         (verification != null || completionReminders.Add(completionNudge)))
                     {
+                        PublishUsage();
                         completionNudges++;
                         // Rechecks often return only a verdict. Keep the filtered handoff
                         // through tool batches; a new user steer starts a fresh one.
@@ -644,11 +663,14 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     await ctx.FinishJobsAsync();
                     await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     if (ctx.HasBackgroundLaunch || ctx.HasHook(HookStage.AfterTurnComplete)) await ctx.RecheckAsync();
-                    if (ctx.Checks.NeedsReview || ctx.Checks.VisualGap)
+                    if (ctx.Checks.NeedsReview || ctx.Checks.VisualGap || ctx.Checks.MissingLinks)
                     {
+                        var reasons = new List<string>();
+                        if (ctx.Checks.NeedsReview) reasons.Add("存在失败或待复测项");
+                        if (ctx.Checks.MissingLinks) reasons.Add("声明的行为缺少对应断言");
+                        if (ctx.Checks.VisualGap) reasons.Add("仍有目标外观未核实，请核对验证状态");
                         await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":review",
-                            CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed,
-                            ctx.Checks.VisualGap ? "仍有目标外观未核实，请核对验证状态" : "存在失败或待复测项"), cancellationToken);
+                            CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed,string.Join("；",reasons)), cancellationToken);
                     }
                     if (guarded)
                     {
@@ -676,6 +698,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     break;
                 }
 
+                PublishUsage();
                 if (guarded && agentSeen &&
                     progressMessages.Filter(VerificationReply.Delivery(response.Text), ctx.DeliverableVersion) is { Length: > 0 } progress)
                 {
@@ -811,6 +834,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             finally
             {
                 ctx.Dispose();
+                PublishUsage();
                 writer.TryComplete();
             }
         }
@@ -862,6 +886,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         ChannelWriter<RuntimeEvent> writer,
         CancellationToken cancellationToken)
     {
+        using var batchTime = ctx.Timer.ToolBatch();
         var results = new object?[calls.Length];
         var visible = new object?[calls.Length];
         var timings = new long[calls.Length];

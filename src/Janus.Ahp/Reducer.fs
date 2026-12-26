@@ -338,7 +338,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                 | Some previous, None when usage.Iterations > previous.Iterations ->
                     // Older rollouts have cumulative usage but no route metadata.
                     let prior = previous.Metrics |> Option.defaultValue
-                                    { Provider = ""; Model = ""; Thinking = ""; Window = 0; GrowthStep = 0; Growth = 0L }
+                                    { Provider = ""; Model = ""; Thinking = ""; Window = 0; GrowthStep = 0; Growth = 0L; Timing = null }
                     let growth = usage.ContextTokens - previous.ContextTokens
                     let metrics =
                         if growth > prior.Growth then Some { prior with Growth = growth; GrowthStep = usage.Iterations }

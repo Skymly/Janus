@@ -19,11 +19,28 @@ internal sealed partial class VerificationLedger
                 v.Target != candidate.Target || v.Purpose != candidate.Purpose || prior.Probe != next.Probe
             : next.Visual != null && prior.Probe != next.Probe; // old previews only recorded the probe
 
+    // Several faulty test revisions can run without a workspace edit. A bare
+    // vN no longer identifies which test is being corrected after the first.
+    private static string CorrectionReference(CheckResult prior) => prior.Basis == null
+        ? $"v{prior.Version}"
+        : $"v{prior.Version}-{CheckResult.ProbeId(prior.Probe ?? "",prior.Basis)[..12]}";
+
+    private static bool Corrects(CheckResult prior, CheckResult next)
+    {
+        if (next.Basis==null || next.Basis==prior.Basis || prior.Visual!=null || next.Visual!=null) return false;
+        if (prior.Probe!=null && (prior.Probe==next.Probe || next.Probe==null || prior.Stamp==null ||
+            next.Stamp?.Workspace!=prior.Stamp.Workspace || next.Stamp.Scope!=prior.Stamp.Scope)) return false;
+        // Legacy clients also use named baselines. A version reference must
+        // match exactly and a second correction needs the offered probe ID.
+        return next.Basis==CorrectionReference(prior) ||
+            (!next.Basis.StartsWith('v') && (prior.Basis==null || prior.Probe==null));
+    }
+
     private static bool DifferentCheck(CheckResult prior, CheckResult next) =>
         DifferentVisual(prior,next) ||
         (prior.Stamp?.Workspace ?? prior.WorkspaceId) is { } workspace &&
             workspace != (next.Stamp?.Workspace ?? next.WorkspaceId) ||
-        prior.Probe != null && prior.Probe != next.Probe && (next.Basis == null || prior.Basis == next.Basis);
+        prior.Probe != null && prior.Probe != next.Probe && !Corrects(prior,next);
 
     // Older logs did not distinguish an oversized tree from a denied read.
     // One run can only establish a comparison point. Require the same linked
@@ -49,7 +66,7 @@ internal sealed partial class VerificationLedger
         var prior = old.Result;
         string Block(string why) => $"本次通过未消除旧失败：{why}；原 v{prior.Version} checkPaths: {prior.Paths}，本次: {next.Paths}。";
         if (DifferentVisual(prior,next)) return Block("请沿用原图路径和检查目的复测，独立视觉不能由命令断言替代");
-        var corrected = next.Basis != null && prior.Basis != next.Basis;
+        var corrected = Corrects(prior,next);
         if (next.Stamp is not { } stamp)
             return prior.Stamp == null && prior.InputIssue == null &&
                    (corrected || old.ValidThrough < next.Version && old.Drift == null)
@@ -59,15 +76,19 @@ internal sealed partial class VerificationLedger
             return Block("工作区身份不同");
         if (prior.Problem is InputProblem.Access or InputProblem.Private or InputProblem.Unsafe)
             return Block("原输入不可安全读取，需核查原依赖");
-        if (corrected) return null;
+        if (prior.Probe!=null && prior.Probe!=next.Probe && next.Basis!=null &&
+            (prior.Stamp==null || prior.Stamp.Scope!=stamp.Scope))
+            return Block("修正测试需要可核对的原输入和相同依赖范围");
         if (prior.Probe != null && prior.Probe != next.Probe)
-            return Block(prior.Id.StartsWith("vision-",StringComparison.Ordinal)
+            return corrected ? null : Block(prior.Id.StartsWith("vision-",StringComparison.Ordinal)
                 ? "请沿用原图路径和检查目的复测"
-                : "请使用原检查命令和断言复测；仅在修正错误基准时指定新 baseline");
+                : (next.Basis != null && next.Basis == prior.Basis ? "基准已使用；" :
+                   next.Basis != null ? "基准不匹配；" : "") +
+                  $"产品修复请使用原检查命令和断言复测；仅修正测试时使用 baseline={CorrectionReference(prior)}");
         if (prior.Stamp is { } previous)
         {
             if (previous.Scope == stamp.Scope)
-                return previous.Content != stamp.Content ? null : Block("输入内容未改变，请勿重复运行");
+                return previous.Content != stamp.Content ? null : Block("输入内容未改变，基准不能替代修复，请勿重复运行");
             if (prior.Probe == null) return Block("依赖范围变化且缺少原检查命令标识");
             // Do not infer a fix from hashes of different scopes. Compare the
             // original inputs, sampled on both sides of the new invocation.
@@ -119,6 +140,20 @@ internal sealed partial class VerificationLedger
         return "";
     }
 
+    internal string RetestHint(CheckResult result)
+    {
+        if (result.Visual != null || result.Id.StartsWith("vision-",StringComparison.Ordinal)) return "";
+        foreach (var name in result.Failed.Concat(result.Passed))
+            if (_cases.TryGetValue(new(result.Id,result.Scope,name),out var old) && old.State=="失败" &&
+                old.Result is { Probe:not null, Stamp:not null, Visual:null } prior &&
+                prior.Stamp.Workspace == result.Stamp?.Workspace)
+            {
+                if (prior.Probe == result.Probe && old.Blocked != null) return "";
+                return $" · 产品修复：保留原命令和断言；仅修正错误测试：baseline={CorrectionReference(prior)}";
+            }
+        return "";
+    }
+
     // A pointer-only correction is narrower than a fresh run with baseline.
     internal string? CorrectionBasis(CheckResult run)
     {
@@ -132,7 +167,7 @@ internal sealed partial class VerificationLedger
             if (old.State == "通过" && old.Result == run) continue;
             var prior = old.Result;
             if (old.State != "失败" || old.Blocked == null || prior is not { Complete:true, Stamp:not null, Probe:not null }
-                || prior.Stamp.Workspace != run.Stamp.Workspace || prior.Stamp.Scope != run.Stamp.Scope ||
+                || prior.Stamp != run.Stamp ||
                 prior.PointerProbe != run.PointerProbe || prior.Probe == run.Probe ||
                 prior.Basis != null || prior.Excluded is { Length: > 0 } || prior.Unobserved != null ||
                 original != null && original != prior) return null;

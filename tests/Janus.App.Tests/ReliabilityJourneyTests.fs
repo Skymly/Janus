@@ -140,7 +140,11 @@ w.Close();
             use client = owner.Subscribe()
             let id = start client work
             do! WalkthroughHarness.waitFor (TimeSpan.FromSeconds 90.) (fun () -> not (client.IsTurnActive id))
-            let! _,turn,text = observe client id true
+            let! thread,turn,text = observe client id true
+            let detail=TaskBoard.telemetryDetails thread
+            Assert.Contains("审批等待 0 ms",detail)
+            Assert.Contains("工具执行",detail)
+            Assert.Contains("模型等待",detail)
             let output = turn.Items |> List.map (Item.surface >> _.Detail) |> String.concat "\n"
             Assert.True(output.Contains("PASS first") && output.Contains("PASS second") && output.Contains("FAIL outside"),output)
             Assert.Contains("PASS first-layout",output)
@@ -287,6 +291,40 @@ let pointerMatrixDetectsWrongTargetAndRecordsExactState guarded =
             Assert.Contains("FAIL up",output)
             Assert.Contains("left local=(259,275.9) expected=(5, 2) actual=(4, 2)",output)
             Assert.Contains("pad/inputs/up · 失败",text)
+    }
+
+[<Fact>]
+let measuredPointsAndKeyboardExerciseControlsAndPumpPendingChanges () =
+    task {
+        let script = """
+Boot<PadApp>(); var w=new Pad(); w.Show();
+var p=GridPoint(w.Surface,3,3,1,1,219.4,235.3,40.6,40.6);
+PointCases(w.Surface,()=>w.Surface.Selected,("hit",p.X-1,p.Y,5));
+PressControl(w.Level,PhysicalKey.Space);
+Check("level",w.Difficulty==1);
+ClickControl(w.Start);
+w.Gates[0].SetResult(7);
+After("first",()=>w.Settled==1,()=>w.Value,7);
+ClickControl(w.Start);
+w.Gates[1].SetResult(9);
+After("second",()=>w.Settled==2,()=>w.Value,9);
+Check("visible",VisibleInWindow(w.Level));
+During("idle",()=>w.Value==9,80);
+var timer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(25) };
+timer.Tick+=(_,_)=>{ timer.Stop(); w.Value=12; };
+timer.Start();
+During("unexpected-change",()=>w.Value==9,150);
+w.Close();
+"""
+        let! output,text = padRun false script 7
+        Assert.True(output.Contains("PASS level"),output)
+        Assert.Contains("STATE:PASS second",output)
+        Assert.Contains("PASS visible",output)
+        Assert.Contains("PASS idle",output)
+        Assert.Contains("FAIL unexpected-change",output)
+        Assert.Contains("回调后状态 2",text)
+        Assert.Contains("FAIL hit",output)
+        Assert.Contains("当前版本通过 5 项，未解决 2 项",text)
     }
 
 let private races = """

@@ -258,7 +258,8 @@ let turnUsageRoundtripsActionSnapshotAndLegacyNull () =
           ContextTokens = 10_200L
           ElapsedMs = 4_320L
           Iterations = 4
-          Metrics = Some { Model = "demo"; Provider = "local"; Thinking = "max"; Window = 1000000; GrowthStep = 3; Growth = 55555L } }
+          Metrics = Some { Model = "demo"; Provider = "local"; Thinking = "max"; Window = 1000000; GrowthStep = 3; Growth = 55555L
+                           Timing = { ApprovalMs = 2300L; ModelMs = 1100L; ToolMs = 520L } } }
     match Codec.ofDto (Codec.toDto (TurnUsageUpdated("t1", "turn1", usage))) with
     | TurnUsageUpdated("t1", "turn1", decoded) -> Assert.Equal(usage, decoded)
     | other -> failwithf "expected TurnUsageUpdated, got %A" other
@@ -310,5 +311,4 @@ let subagentThreadRefRoundtripsKeepsParentFocusAndDeletesWithParent () =
         | Ok next -> next
         | Error err -> failwithf "delete failed: %A" err
     Assert.Empty(afterDelete.Threads)
-
 

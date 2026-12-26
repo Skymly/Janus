@@ -14,6 +14,7 @@ public sealed partial class WorkspaceTools
     private readonly IApprovalJudge? _judge;
     private readonly object _fileBaselineLock = new();
     internal VerificationLedger Checks { get; }
+    internal TurnTimer Timer { get; }
     internal int DeliverableVersion { get; private set; }
     internal bool HasBackgroundLaunch { get; private set; }
     internal bool HasProcess { get; private set; }
@@ -46,6 +47,7 @@ public sealed partial class WorkspaceTools
         IApprovalJudge? judge = null)
     {
         _request = request;
+        Timer = new(request.Clock);
         Checks = request.InitialChecks ?? new();
         _approvals = approvals;
         _emit = emit;
@@ -326,28 +328,29 @@ public sealed partial class WorkspaceTools
         }
         var corrected = candidate.Run with { Basis = baseline };
         var detail = $" · 修正检查基准，复用 {runId}，未重新执行";
-        await RecordCheckAsync(OperationId, corrected, detail);
-        return corrected.Summary + Checks.BlockedPasses(corrected) + detail;
+        return await RecordCheckAsync(OperationId, corrected, detail);
     }
 
-    private async Task RecordCheckAsync(string id, CheckResult? check, string detail = "")
+    private async Task<string> RecordCheckAsync(string id, CheckResult? check, string detail = "")
     {
-        if (check is null) return;
+        if (check is null) return "";
         _pendingCorrection = null;
         // A rejected sensitive dependency cannot be rechecked. Do not copy its
         // name into the ledger or rollout, including on a declined invocation.
         if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
             check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [], Points = null,
                 Settled = null, Problem = InputProblem.Private };
-        Checks.Record(check);
+        var resolution = Checks.Record(check) + Checks.MappingHints(check);
         var blocked = Checks.BlockedPasses(check);
+        var feedback = check.Summary + (blocked.Length > 0 ? blocked : Checks.RetestHint(check)) + resolution + detail;
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 } || check.Unobserved != null;
         await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
             failed || blocked.Length > 0 ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
-            check.Summary + blocked + detail), settles: false);
+            feedback), settles: false);
         if ((failed || blocked.Length > 0) && _toolOutcome == ToolOutcome.Completed)
             _toolOutcome = check.Failed.Length > 0 ? ToolOutcome.Failed : ToolOutcome.Unverified;
+        return feedback;
     }
 
     private async Task<InputSample> SampleAsync(string[]? paths, string? id, string? scope)
@@ -474,9 +477,7 @@ public sealed partial class WorkspaceTools
         var stdout = new System.Text.StringBuilder();
         var stderr = new System.Text.StringBuilder();
         var lastEmittedLen = 0;
-        var readFailed = false;
-
-        async Task PumpStreamAsync(StreamReader reader)
+        async Task<bool> PumpStreamAsync(StreamReader reader, System.Text.StringBuilder stream)
         {
             var pipe = new CommandOutput(reader);
             var chunk = new char[1024];
@@ -485,13 +486,15 @@ public sealed partial class WorkspaceTools
                 while (true)
                 {
                     var read = await pipe.ReadAsync(chunk).ConfigureAwait(false);
-                    if (read == 0) break;
+                    if (read == 0) return stream.Length <= _limits.CommandOutputChars;
                     string? toEmit = null;
                     lock (bufferLock)
                     {
                         if (buffer.Length < _limits.CommandOutputChars + 256) buffer.Append(chunk, 0, read);
-                        var stream = reader == process.StandardOutput ? stdout : stderr;
-                        if (stream.Length < _limits.CommandOutputChars) stream.Append(chunk, 0, read);
+                        // Keep one character past the limit to distinguish EOF at
+                        // the boundary from additional data in a later read.
+                        var remaining = _limits.CommandOutputChars - stream.Length;
+                        if (remaining >= 0) stream.Append(chunk, 0, read > remaining ? remaining + 1 : read);
 
                         var now = _request.Clock.GetTimestamp();
                         if (buffer.Length > lastEmittedLen && _request.Clock.GetElapsedTime(lastEmitTick,now).TotalMilliseconds >= 250)
@@ -517,29 +520,31 @@ public sealed partial class WorkspaceTools
             }
             catch
             {
-                readFailed = true;
+                return false;
             }
         }
 
         bool? assertionPassed = null;
         bool captureComplete = false;
         CheckResult? check = null;
-        string? Verdict() => check == null ? null : check.Summary + Checks.BlockedPasses(check) +
-            (_pendingCorrection is { } c && c.Id == operation
-                ? $" · 仅当原点击坐标有误且本次已修正，可用 ConfirmCheckBaseline(runId={c.Id}, baseline={c.Basis})，无需再次执行。" : "");
+        string? verification = null;
         string Report(int? exitCode, bool timedOut)
         {
             lock (bufferLock)
                 return JsonSerializer.Serialize(new
                 {
-                    exitCode, timedOut, assertionPassed, verification = Verdict(), captureComplete, outerOnly,
+                    exitCode, timedOut, assertionPassed, verification, captureComplete, outerOnly,
+                    manifest = check?.Manifest?.Report,
+                    executionHint = outerOnly && !declaration.Desktop && completedOutput==null &&
+                        (command.Contains('|') || declaration!=default || command.TrimStart().StartsWith("dotnet ",StringComparison.OrdinalIgnoreCase))
+                        ? CommandEnvironment.OuterHint : null,
                     truncated = buffer.Length > _limits.CommandOutputChars,
                     stdout = Truncate(stdout.ToString(), _limits.CommandOutputChars),
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
                 });
         }
-        var stdoutTask = PumpStreamAsync(process.StandardOutput);
-        var stderrTask = PumpStreamAsync(process.StandardError);
+        var stdoutTask = PumpStreamAsync(process.StandardOutput, stdout);
+        var stderrTask = PumpStreamAsync(process.StandardError, stderr);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
         timeoutCts.CancelAfter(effectiveTimeoutMs);
         try
@@ -573,16 +578,21 @@ public sealed partial class WorkspaceTools
         }
 
         await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
+        var stdoutComplete = stdoutTask.IsCompletedSuccessfully && stdoutTask.Result;
         string finalRaw, captured;
         lock (bufferLock)
         {
             finalRaw = buffer.ToString();
-            captured = stdout.ToString();
+            captured = stdout.ToString(0, Math.Min(stdout.Length, _limits.CommandOutputChars));
         }
+        // Only EOF or a line terminator proves the last ID is whole. A nonzero
+        // exit or stderr overflow alone does not invalidate a complete FAIL line.
+        if (!stdoutComplete && declaration.Count != null)
+            captured = captured[..(captured.AsSpan().LastIndexOfAny('\r','\n') + 1)];
         Reports.Exited(process.ExitCode);
         var output = Truncate(finalRaw, _limits.CommandOutputChars);
-        captureComplete = finalRaw.Length <= _limits.CommandOutputChars &&
-            stdoutTask.IsCompletedSuccessfully && stderrTask.IsCompletedSuccessfully && !readFailed;
+        captureComplete = finalRaw.Length <= _limits.CommandOutputChars && stdoutComplete &&
+            stderrTask.IsCompletedSuccessfully && stderrTask.Result;
         check = declaration.Evaluate(command, Checks.Version, captured, process.ExitCode == 0 && captureComplete);
         if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs,check.Id,check.Scope));
         if (!string.IsNullOrEmpty(declaration.Expected) && check is { Complete: true })
@@ -590,15 +600,21 @@ public sealed partial class WorkspaceTools
             assertionPassed = check.Passed.Length == 1;
             output += assertionPassed.Value ? "\n[stdout assertion passed]" : "\n[expected text not found in captured stdout]";
         }
-        await RecordCheckAsync(operation, check);
-        if (check != null && Checks.CorrectionBasis(check) is { } basis)
-            _pendingCorrection = (operation, check, basis);
+        if (check != null)
+        {
+            verification = await RecordCheckAsync(operation, check);
+            if (Checks.CorrectionBasis(check) is { } basis)
+            {
+                _pendingCorrection = (operation, check, basis);
+                verification += $" · 仅当原点击坐标有误且本次已修正，可用 ConfirmCheckBaseline(runId={operation}, baseline={basis})，无需再次执行。";
+            }
+        }
         var status = process.ExitCode == 0 && assertionPassed != false ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
         if (status == CommandExecutionStatus.Failed) _toolOutcome = ToolOutcome.Failed;
         await _emit(new CommandExecutionEvent(
             _request.ThreadId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " +
             (outerOnly ? "仅外层退出码，管道上游未核实 · " : "") + (!captureComplete ? "采集不完整 · " : "") +
-            (Verdict() ?? "未声明验证") + "\n" + output));
+            (verification ?? "未声明验证") + "\n" + output));
         if (process.ExitCode == 0 && captureComplete) completedOutput?.Invoke(captured);
         return structured ? Report(process.ExitCode, false) : output.Length == 0 ? status.ToString() : output;
     }
@@ -689,16 +705,14 @@ public sealed partial class WorkspaceTools
             }
         }
 
-        var wait = _approvals.WaitAsync(_request.ThreadId, ctx.Kind, approvalId, _cancellationToken, risk, requirePrompt: true);
-        await _emit(new ApprovalRequestedEvent(
-            _request.ThreadId,
-            _request.TurnId,
-            approvalId,
-            approvalId,
-            ctx.Kind,
-            promptSummary, risk));
-
-        var decision = await wait;
+        ApprovalDecision decision;
+        using (Timer.Approval())
+        {
+            var wait = _approvals.WaitAsync(_request.ThreadId, ctx.Kind, approvalId, _cancellationToken, risk, requirePrompt: true);
+            await _emit(new ApprovalRequestedEvent(
+                _request.ThreadId, _request.TurnId, approvalId, approvalId, ctx.Kind, promptSummary, risk));
+            decision = await wait;
+        }
         await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, decision));
         return (decision != ApprovalDecision.Decline, null);
     }

@@ -1,5 +1,30 @@
 # 验收、执行与请求开销的离线对照
 
+## JanusSpace8 可靠性回归（基线 `25b7bf9`）
+
+使用临时项目和固定模型输入复现错误，不改写真实对话，也不把新测试结果归入历史账本。
+
+| 范围 | 离线判别条件 |
+| --- | --- |
+| 清单 | `SummaryAndOffByOneAreRepairableEvenWithClippedCommandResults`：512 B 结果预算下，31 条加摘要、11 条声明 10 都能定位但不记通过；修正后共 42 项。`ManifestReportsActionableCountsWithoutAcceptingPartialEvidence` 另测重复、非法、缺行与恢复。 |
+| 复测 | `AnExtraFailureSurvivesADeclarationMistakeAndNeedsARealRepair` 保留超出声明数量的失败；`ReusedVersionNeedsTheExactFailedProbeReferenceForAnotherCorrection` 拒绝已用基准、错误引用和不同输入范围。 |
+| 行为 | `OneBehaviorRequiresEveryExactCaseAndSuggestsCorrectionInBand` 复核先登记、同 ID 纠错和历史回放。`MissingBehaviorLinkRemainsActionableWithoutTurningARealPassIntoFailure` 复核后登记和缺失关联。 |
+| 桌面 | `measuredPointsAndKeyboardExerciseControlsAndPumpPendingChanges` 通过控件输入、两次回调和定时变更区分真实稳定与假暂停；负例必须检出。 |
+| 回复 | `ReplacementHandoffDoesNotDuplicateCommandsOrLeaveOrphanedVerdicts` 检查重复运行命令、空标题、孤立断言、夸大的通过数和已说明的限制。 |
+| 布局 | `FullBackgroundHidesClippingButTheActualInspectedTargetAndDigestAgree` 在 700 高窗口中放入起始高度 707 的控件、局部裁切和不可见控件。窗口边缘正常不能覆盖控件风险，局部检查不能混入目标外的兄弟节点。 |
+| 耗时 | `TurnTimingSeparatesHumanWaitFromToolAndModelTime` 用受控时钟分离 228788 ms 审批、750 ms 工具和 2600 ms 模型耗时；AHP 和桌面测试覆盖新旧快照。 |
+| 工具 | `PipelineOnlyProvesOuterExitWhileDirectProcessPreservesFailure` 比较两条退出 0 的管道与直启失败，检查管道提示和退出状态相互独立。 |
+
+### 审查补充回归
+
+| 边界 | 离线判别条件 |
+| --- | --- |
+| 基准复用 | `RepeatingAFailedCorrectionCannotResetItsBaseline` 在同一版本重复执行已失败的修正，省略或乱填引用都不能让旧基准重新生效。回放后仍须使用完整引用。 |
+| 失败行截断 | `TruncatedManifestKeepsWholeFailuresOnlyAndConvergesOnRetest` 在 512 字符和默认上限处保留 `FAIL first`，丢弃残行 `FAIL sec`，复测和回放均无遗留失败。`CompleteStdoutWithoutNewlineStillIdentifiesFailure` 覆盖非零退出和仅 stderr 超限。 |
+| 交付说明 | `FilteringVerdictsKeepsIndependentDeliveryFacts`、`ReplacementKeepsUniqueFactsAndRestrictionsFromDraft` 检查过滤结论后仍保留独立说明、粗体链接、限制和更新后的启动命令。 |
+| 重启继续 | `ContinueAfterRestartCanCorrectMissingBehaviorByItsOriginalId` 在已有行为超出摘要预算时重启 Host，按原 ID 修正错误范围，复用已有断言，关闭继续入口。 |
+| 轮次收尾 | `TurnTimingIncludesFailedOrCancelledAttemptsWithoutUsage`、`TurnTimingIncludesUnpromptedCompletionWorkWithoutDuplicatingUsage` 检查无用量的失败或取消、收尾钩子耗时以及已报告用量不重复累计。 |
+
 ## JanusSpace7 可靠性回归（基线 `3d5c933`）
 
 Windows、.NET 11、隔离数据根和临时工程。以下是可重复的缺陷对照，不是两轮线上任务的性能比较。未启动原工程、截取用户屏幕或连接真实提供商。旧参数被脱敏，不能断言历史 `Invalid behavior` 究竟是哪一字段。

@@ -249,6 +249,16 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
             if parts.IsEmpty then None
             else Some (String.concat " · " parts)
 
+let timingDetail (usage: TurnUsage) =
+    let duration ms = if ms < 1000L then sprintf "%d ms" ms else formatElapsed ms
+    match usage.Metrics |> Option.bind (fun m -> Option.ofObj m.Timing) with
+    | Some t when t.ApprovalMs >= 0L && t.ModelMs >= 0L && t.ToolMs >= 0L &&
+                  t.ApprovalMs <= usage.ElapsedMs && t.ModelMs <= usage.ElapsedMs - t.ApprovalMs &&
+                  t.ToolMs <= usage.ElapsedMs - t.ApprovalMs - t.ModelMs ->
+        Some (sprintf "审批等待 %s · 模型等待 %s · 工具执行 %s"
+                  (duration t.ApprovalMs) (duration t.ModelMs) (duration t.ToolMs))
+    | _ -> None
+
 let telemetryDetails (thread: Thread) =
     let number (n:int64) = n.ToString("N0", Globalization.CultureInfo.InvariantCulture)
     match thread.ActiveTurn |> Option.orElseWith (fun () -> List.tryLast thread.Turns) with
@@ -273,6 +283,7 @@ let telemetryDetails (thread: Thread) =
           match turn.Usage with
           | None -> ()
           | Some u ->
+              yield! timingDetail u |> Option.toList
               let input,output,cache = TurnActivity.usageCoverage turn
               let shown present n = if present then number n elif n > 0L then number n + "（部分）" else "未知"
               yield sprintf "累计输入 %s · 缓存命中 %s · 未命中 %s · 输出 %s"

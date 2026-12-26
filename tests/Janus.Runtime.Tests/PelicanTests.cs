@@ -1,8 +1,10 @@
+using System.Text.Json;
+using Janus.Tests.Shared;
 using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime.Tests;
 
-public sealed class PelicanTests : IDisposable
+public sealed class PelicanTests : IAsyncLifetime
 {
     private readonly string _root = Directory.CreateTempSubdirectory("janus-lab-").FullName;
     private readonly ApprovalGate _gate = new();
@@ -13,7 +15,8 @@ public sealed class PelicanTests : IDisposable
             _gate, e => { _events.Add(e); return Task.CompletedTask; }, CancellationToken.None)
         { StartProcess = _ => { _starts++; return null; } };
 
-    public void Dispose() => Directory.Delete(_root, true);
+    public Task InitializeAsync() => Task.CompletedTask;
+    public Task DisposeAsync() => McpTestDirectory.DeleteAsync(_root);
 
     [Theory]
     [InlineData(ApprovalPolicyKind.Auto)]
@@ -263,10 +266,15 @@ public sealed class PelicanTests : IDisposable
     {
         using var tools = new WorkspaceTools(new("t","u",_root,"check",new CodingLiteMode(),ApprovalPolicy:ApprovalPolicyKind.Bypass),
             _gate, e => { _events.Add(e); return Task.CompletedTask; }, default);
-        using var job = System.Text.Json.JsonDocument.Parse(await tools.StartBackgroundCommandAsync("exit 7"));
+        using var job = JsonDocument.Parse(await tools.StartBackgroundCommandAsync("exit 7"));
         var id = job.RootElement.GetProperty("jobId").GetString()!;
-        await tools.ReadBackgroundCommandAsync(id, 4000);
-        Assert.Contains("failed", await tools.StopBackgroundCommandAsync(id));
+        using var read = JsonDocument.Parse(await tools.ReadBackgroundCommandAsync(id, 4000));
+        Assert.Equal("failed", read.RootElement.GetProperty("status").GetString());
+        Assert.Equal(7, read.RootElement.GetProperty("exitCode").GetInt32());
+        using var stopped = JsonDocument.Parse(await tools.StopBackgroundCommandAsync(id));
+        Assert.Equal("failed", stopped.RootElement.GetProperty("status").GetString());
+        Assert.Equal(7, stopped.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Equal(JsonValueKind.Null, stopped.RootElement.GetProperty("stoppedBy").ValueKind);
         Assert.Contains("自然退出 7", _events.OfType<CommandExecutionEvent>().Last().Output);
         Assert.Equal("本轮命令：退出码 7 × 1。", tools.Reports.ExecutionSummary);
     }
