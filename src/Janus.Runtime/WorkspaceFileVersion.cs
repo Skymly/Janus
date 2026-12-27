@@ -159,7 +159,7 @@ internal sealed class WorkspaceFileVersion : IDisposable
         return MatchesAsync(target, output.AsMemory(0, (int)length), CancellationToken.None);
     }
 
-    private static async Task<bool> MatchesAsync(FileStream file, ReadOnlyMemory<byte> expected, CancellationToken token,
+    internal static async Task<bool> MatchesAsync(FileStream file, ReadOnlyMemory<byte> expected, CancellationToken token,
         ReadOnlyMemory<byte> possiblePrefix = default)
     {
         if (file.Length != expected.Length) return false;

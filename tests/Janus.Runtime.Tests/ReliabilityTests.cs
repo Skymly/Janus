@@ -249,6 +249,37 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.Contains("退出码 1 × 1",events.OfType<AgentMessageEvent>().Last().Text);
     }
 
+    [Fact]
+    public async Task TurnFileConflictCanBeCorrectedAndExecutedInTheSameTurn()
+    {
+        const string name = "buildprobe.py";
+        var revised = Windows ? "Write-Output 'PASS build'" : "echo 'PASS build'";
+        var model = new Model(i => i switch
+        {
+            1 => [Call("first", "WriteTurnFile", new { name, contents = "exit 7" })],
+            2 => [Call("retry", "WriteTurnFile", new { name, contents = "exit 7" })],
+            3 => [Call("conflict", "WriteTurnFile", new { name, contents = revised })],
+            4 => [Call("read", "ReadTurnFile", new { name })],
+            5 => [Call("update", "WriteTurnFile", new { name, contents = revised, overwrite = true })],
+            6 => [Call("run", "RunTurnFile", new { name, shell = Shell, checkId = "xiangqi", scope = "build", expectedChecks = 1 })],
+            _ => [new TextContent("done")]
+        });
+
+        var events = await Run(model);
+        var writes = events.OfType<ToolCallEvent>().Where(e => e.Name == "WriteTurnFile").ToArray();
+        Assert.Equal(new[] { CommandExecutionStatus.Completed, CommandExecutionStatus.Completed,
+            CommandExecutionStatus.Failed, CommandExecutionStatus.Completed }, writes.Select(e => e.Status));
+        var results = model.Calls.Last().Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>()
+            .ToDictionary(r => r.CallId, r => r.Result?.ToString());
+        Assert.Contains("overwrite=true", results["conflict"]);
+        Assert.DoesNotContain(Path.GetTempPath(), results["conflict"]);
+        Assert.Equal("exit 7", results["read"]);
+        Assert.StartsWith("Updated", results["update"]);
+        Assert.Contains("PASS build", results["run"]);
+        Assert.Contains(events.OfType<ToolCallEvent>(), e => e.Name == "Verification" && e.Status == CommandExecutionStatus.Completed);
+        Assert.Empty(events.OfType<FileChangeEvent>());
+    }
+
     [Theory]
     [InlineData(24576,49152,8)]
     [InlineData(24576,49152,26000)]

@@ -27,7 +27,7 @@ internal sealed class CommandEnvironment
 
     internal string Available => _paths.Count > 0 ? string.Join(", ", _paths.Keys) : "none";
     internal string? Interpreter(string? name) => name == null ? null : _paths.GetValueOrDefault(name);
-    internal string ScriptHelp => $"Multiline. Available: {Available}. For node use RunProcess with argv. Checks as RunProcess.";
+    internal string ScriptHelp => $"Multiline. Available: {Available}. Python uses UTF-8 mode. For node use RunProcess with argv. Checks as RunProcess.";
     internal const string OuterHint = "Outer exit only. Prefer RunProcess with executable + arguments[]; inspect logs via ReadCommandOutput, not a pipeline.";
     internal static string ShellHelp => (OperatingSystem.IsWindows() ? "Single-line cmd.exe. No PowerShell pipelines. " : "Run via /bin/sh. ") + OuterHint;
 

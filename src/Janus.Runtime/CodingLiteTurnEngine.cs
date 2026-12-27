@@ -179,7 +179,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 tools.Add(AIFunctionFactory.Create(ctx.ReadCommandOutput, "ReadCommandOutput", "Read captured stdout/stderr by outputId and 0-based startChar. Last 8 large results in this Turn only."));
                 if (workMode is not { AllowWriteFile: false } && request.AllowedWritePaths is not { Count: > 0 })
                 {
-                    tools.Add(AIFunctionFactory.Create(ctx.WriteTurnFileAsync, "WriteTurnFile", "Disposable check in JANUS_TURN_TEMP. Unique name, <=64 KiB."));
+                    tools.Add(AIFunctionFactory.Create(ctx.WriteTurnFileAsync, "WriteTurnFile",
+                        "Create a Turn script in JANUS_TURN_TEMP (64 files, 64 KiB each). Identical retries are safe. " +
+                        "To revise your own unchanged script, reuse its name with overwrite=true."));
                     tools.Add(AIFunctionFactory.Create(ctx.ReadTurnFileAsync, "ReadTurnFile", "Read unchanged Turn script."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunTurnFileAsync, "RunTurnFile", "Run Turn script as RunScript."));
                     tools.Add(AIFunctionFactory.Create(ctx.RunAvaloniaCheckAsync, "RunAvaloniaCheck", WorkspaceTools.AvaloniaHelp));

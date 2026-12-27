@@ -304,7 +304,8 @@ public sealed partial class WorkspaceTools
         {
             "powershell" or "pwsh" => ["-NoProfile", "-NonInteractive", "-EncodedCommand",
                 Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes("$ErrorActionPreference='Stop'\n" + script))],
-            "python" => ["-c", script],
+            // text=True in subprocess.run uses the interpreter's default encoding, even for redirected SDK output.
+            "python" => ["-X", "utf8", "-c", script],
             "sh" or "bash" => ["-e", "-c", script],
             _ => null
         };
