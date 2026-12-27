@@ -205,6 +205,7 @@ public class AcpEditorMcpTests
         var chat = new EditorStructuredChatClient(withCredentials);
         var engine = new CodingLiteTurnEngine(chat);
         var pidFile = Path.Combine(data, "mcp.pid");
+        var started = new List<int>();
         Process? child = null;
         try
         {
@@ -212,7 +213,7 @@ public class AcpEditorMcpTests
             var expected = withCredentials
                 ? """{"payload":{"items":[2,5],"credentials":{"AccessToken":"[redacted]"}},"flag":true,"note":null}"""
                 : """{"payload":{"items":[2,5],"extra":{"kind":"ordinary"}},"flag":true,"note":null}""";
-            await using (var fixture = await AcpPipeFixture.StartAsync(data, engine))
+            await using (var fixture = AcpPipeFixture.Start(data, engine, onStdioStart: started.Add))
             {
                 await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
                 var powershell = OperatingSystem.IsWindows()
@@ -227,10 +228,13 @@ public class AcpEditorMcpTests
                 sessionId = created["sessionId"]!.GetValue<string>();
                 var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
                 Assert.Equal(McpTrust.Pending, binding.Trust);
+                Assert.Empty(started);
                 Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
-                child = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(pidFile));
+                child = McpHangCommand.Observe(Assert.Single(started));
                 Assert.False(child.WaitForExit(0), "The structured MCP fixture exited before the prompt.");
                 var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "structured call" }]);
+                Assert.Equal(child.Id, await McpHangCommand.WaitForPidAsync(pidFile));
+                Assert.Single(started);
                 Assert.True(prompt.Permissions > 0);
                 Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
                 if (withCredentials)

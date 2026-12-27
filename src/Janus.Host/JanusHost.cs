@@ -26,21 +26,19 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     private Session _session;
     private int _disposed;
 
-    public JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers = null)
-        : this(dataDirectory, engine, providers, request => request.Remote is { } remote
+    internal static IMcpClient? StartMcp(McpStartRequest request) =>
+        request.Remote is { } remote
             ? new McpHttpClient(request.Name, remote.Url, remote.Transport == "sse", request.Environment)
             : ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
-            request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace),
-            harnessSettings: null)
+                request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace);
+
+    public JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers = null)
+        : this(dataDirectory, engine, providers, StartMcp, harnessSettings: null)
     {
     }
 
     public JanusHost(string dataDirectory, ITurnEngine engine, HarnessRuntimeSettings harnessSettings, Func<ProviderResolution>? providers = null)
-        : this(dataDirectory, engine, providers, request => request.Remote is { } remote
-            ? new McpHttpClient(request.Name, remote.Url, remote.Transport == "sse", request.Environment)
-            : ChatClientFactory.TryCreateClient(request.Command, request.Arguments,
-            request.Name, request.Environment, string.IsNullOrEmpty(request.Workspace) ? null : request.Workspace),
-            harnessSettings)
+        : this(dataDirectory, engine, providers, StartMcp, harnessSettings)
     {
     }
 

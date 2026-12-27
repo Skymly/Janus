@@ -65,7 +65,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
     public string Workspace { get; }
 
     public static AcpPipeFixture Start(string? dataDirectory = null, ITurnEngine? engine = null,
-        Func<ProviderResolution>? providers = null)
+        Func<ProviderResolution>? providers = null, Action<int>? onStdioStart = null)
     {
         var root = dataDirectory ?? Path.Combine(Path.GetTempPath(), "janus-acp-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(root, "ws");
@@ -74,7 +74,15 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
         var inbound = new Pipe();
         var outbound = new Pipe();
-        var host = new JanusHost(root, engine ?? new ScriptedTurnEngine(), providers);
+        // Observe the actual Host-owned process, independently of the time
+        // the script takes to initialize its runtime or publish a PID file.
+        IMcpClient? StartMcp(McpStartRequest request)
+        {
+            var client = JanusHost.StartMcp(request);
+            if (client is McpStdioClient stdio) onStdioStart?.Invoke(stdio.ProcessId);
+            return client;
+        }
+        var host = new JanusHost(root, engine ?? new ScriptedTurnEngine(), providers, StartMcp);
         var agent = new AcpAgent(host);
         var fromAgent = new StreamReader(outbound.Reader.AsStream(), new UTF8Encoding(false));
         var run = agent.RunAsync(inbound.Reader.AsStream(), outbound.Writer.AsStream(), CancellationToken.None);

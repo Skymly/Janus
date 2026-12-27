@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Janus.Runtime;
 using Janus.Tests.Shared;
@@ -13,7 +12,8 @@ public class AcpMcpProcessLeakTests
     {
         var (command, argList, pidFile) = McpHangCommand.CreateWithArgList();
         var engine = new CaptureMcpEngine();
-        await using var fixture = await AcpPipeFixture.StartAsync(engine: engine);
+        var started = new List<int>();
+        await using var fixture = AcpPipeFixture.Start(engine: engine, onStdioStart: started.Add);
         await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
         var created = await fixture.RequestAsync("session/new", new
         {
@@ -27,9 +27,10 @@ public class AcpMcpProcessLeakTests
         var sessionId = created["sessionId"]!.GetValue<string>();
         var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
         Assert.Equal(Janus.Ahp.McpTrust.Pending, binding.Trust);
+        Assert.Empty(started);
         Assert.False(File.Exists(pidFile));
         Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
-        var pid = await McpHangCommand.WaitForPidAsync(pidFile);
+        using var child = McpHangCommand.Observe(Assert.Single(started));
         var prompt = await fixture.RequestAsync("session/prompt", new
         {
             sessionId,
@@ -38,7 +39,7 @@ public class AcpMcpProcessLeakTests
         Assert.Equal("end_turn", prompt["stopReason"]!.GetValue<string>());
         var client = Assert.Single(engine.Clients);
         Assert.Equal("editor", client.ServerName);
-        using var child = Process.GetProcessById(pid);
+        Assert.Single(started);
         Assert.False(child.HasExited, "The MCP child exited before session/close.");
 
         await fixture.RequestAsync("session/close", new { sessionId });

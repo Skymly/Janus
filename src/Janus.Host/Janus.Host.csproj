@@ -14,5 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Janus.Host.Tests" />
+    <InternalsVisibleTo Include="Janus.Protocols.Acp.Tests" />
   </ItemGroup>
 </Project>
