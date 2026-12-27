@@ -10,7 +10,7 @@ internal static class VerificationReply
     // Test each sentence after streaming has finished, including claims split across chunks.
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly Regex Verdict = new(
-        @"\d+\s*/\s*\d+[*`\s]*(?:项|个)?\s*(?:均|全部|已)?通过|全绿|零失败|(?:测试|自测|验收|验证|检查|全部|全都|均|都|已|\d+\s*项).{0,8}(?:通过|成功)|通过\s*\d+\s*项|通过[。！\s]*$|确认无误|无异常|没有问题|一切正常|" +
+        @"全部解决|全部完成且|all (?:issues )?resolved|\d+\s*/\s*\d+[*`\s]*(?:项|个)?\s*(?:均|全部|已)?通过|全绿|零失败|(?:测试|自测|验收|验证|检查|全部|全都|均|都|已|\d+\s*项).{0,8}(?:通过|成功)|通过\s*\d+\s*项|通过[。！\s]*$|确认无误|无异常|没有问题|一切正常|" +
         @"看图|(?:看过|已看|看了|查过|检查|核对|观察|已查看|查看了|审阅).{0,6}(?:截图|图片|画面)|(?:外观|视觉|界面|布局|画面|截图).{0,12}(?:正常|正确|无误|符合|完美|已验证|已确认)|" +
         @"(?:^|[^\w./\\-])(?:pass(?:ed|es|ing)?|verified|confirmed|all green|no (?:issues|failures)|looks? (?:good|correct)|(?:saw|seen|viewed|inspected|reviewed|checked).{0,24}(?:image|screenshot|preview))\b|✅", Options);
     private static readonly Regex Limitation = new(
@@ -48,6 +48,14 @@ internal static class VerificationReply
                 var end = text.IndexOf('\n', i);
                 if (end < 0) end = text.Length;
                 var line = text.AsSpan(i, end - i).Trim();
+                if (delimiter==null && line.StartsWith("> ",StringComparison.Ordinal))
+                {
+                    start=Math.Min(text.Length,end+1);
+                    kept.Append(text.AsSpan(i,start-i));
+                    i=end;
+                    removedClause=false;
+                    continue;
+                }
                 if (delimiter != null || Fence(line))
                 {
                     if (delimiter == null)
@@ -139,6 +147,7 @@ internal static class VerificationReply
         else
             lines.Add((tools.HasProcess ? "仅有命令输出或执行记录，" : "") + "未声明检查，功能未核实。" +
                 (tools.HasLocalPreviews || tools.PreviewUnavailable || checks.VisualGap ? " 目标外观未核实。" : ""));
+        if (tools.Audit!=null) lines.Add(tools.Audit.Summary);
         if (tools.Reports.ExecutionSummary is { } execution) lines.Add(execution);
         if (tools.HasBackgroundLaunch) lines.Add("后台进程已启动；存活、自然退出或主动停止均不能证明交互成功。");
         if (tools.HasShell) lines.Add("命令或脚本仅记录外层退出码，管道上游未核实。");
@@ -179,6 +188,60 @@ internal static class VerificationReply
         return false;
     }
 
+    private static readonly Regex Bullet = new(@"^(?:[-*+]|\d+[.)])\s",Options);
+    private static readonly Regex Link = new(@"^(?:[-*+]\s+)?!?\[[^\]]*\]\(([^)]+)\)$",Options);
+
+    // If the parent is shared, merge its missing children in place. Keep
+    // indentation and fences together instead of orphaning them in the preface.
+    private static string MergeChildren(string latest,string[] older)
+    {
+        var lines=latest.Split('\n').ToList();
+        var fenced=false;
+        for (int i=0;i<older.Length;i++)
+        {
+            var parent=older[i];
+            if (Fence(parent)) { fenced=!fenced; continue; }
+            if (fenced || !Bullet.IsMatch(parent)) continue;
+            var parentLink=Link.Match(parent.TrimEnd());
+            bool SameParent(string candidate) => candidate==parent ||
+                parentLink.Success && Bullet.IsMatch(candidate) && Link.Match(candidate.TrimEnd()) is { Success:true } other &&
+                other.Groups[1].Value==parentLink.Groups[1].Value;
+            var at=lines.FindIndex(SameParent);
+            if (at<0 || lines.FindLastIndex(SameParent)!=at) continue;
+            int end=i+1;
+            while (end<older.Length && (older[end].Length==0 || char.IsWhiteSpace(older[end][0]))) end++;
+            if (end==i+1) continue;
+            int insert=at+1;
+            while (insert<lines.Count && (lines[insert].Length==0 || char.IsWhiteSpace(lines[insert][0]))) insert++;
+            var replacement=HasLaunch(string.Join("\n",lines.GetRange(at+1,insert-at-1)));
+            for (var j=i+1;j<end;)
+            {
+                var start=j++;
+                while (j<end && !(Bullet.IsMatch(older[j].TrimStart()) &&
+                    older[j].Length-older[j].TrimStart().Length<=older[start].Length-older[start].TrimStart().Length)) j++;
+                var block=older[start..j];
+                if (replacement && Launch.Match(block[0]) is { Success:true } launch)
+                {
+                    if (launch.Groups[1].Success)
+                    {
+                        block[0]=block[0][launch.Length..].TrimStart();
+                        if (block[0].Length==0) block=block[1..];
+                    }
+                    else if (FencedCommandEnd(block,0) is var until && until>=0)
+                        block=block[(until+1)..];
+                }
+                if (block.Length>0 && !string.Join("\n",lines.GetRange(at+1,insert-at-1)).Contains(string.Join("\n",block).TrimEnd(),StringComparison.Ordinal))
+                {
+                    lines.InsertRange(insert,block);
+                    insert+=block.Length;
+                }
+            }
+            Array.Fill(older,"",i,end-i);
+            i=end-1;
+        }
+        return string.Join("\n",lines);
+    }
+
     internal static string KeepHandoff(string latest, string previous)
     {
         if (latest.Length == 0) return previous;
@@ -196,6 +259,7 @@ internal static class VerificationReply
             .Select(s=>s.TrimStart('#').Trim().Trim('*').Split(['（','('],2)[0].Trim())
             .ToHashSet(StringComparer.Ordinal);
         var lines = previous.Split('\n');
+        latest=MergeChildren(latest,lines);
         for (var i=0; i<lines.Length; i++)
         {
             var line = lines[i];
@@ -223,6 +287,8 @@ internal static class VerificationReply
                     line = line[launch.Length..].TrimStart();
                     if (string.IsNullOrWhiteSpace(line)) continue;
                 }
+                if (Link.Match(line.Trim()) is { Success:true } link &&
+                    latest.Contains("]("+link.Groups[1].Value+")",StringComparison.Ordinal)) continue;
                 if (latest.Contains(line.Trim(),StringComparison.Ordinal)) continue;
                 if (HeadingLevel(line.Trim()) > 0 && headings.Contains(line.Trim().TrimStart('#').Trim().Trim('*'))) continue;
             }

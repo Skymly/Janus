@@ -1419,6 +1419,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
         await FinishMcpCleanupAsync(doomed).ConfigureAwait(false);
         await _turns.DisposeAsync().ConfigureAwait(false);
+        _reviews.FlushPending();
         _rollout.Dispose();
         await _scopedMcp.DisposeAsync().ConfigureAwait(false);
         _subscribers.Clear();

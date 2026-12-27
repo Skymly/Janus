@@ -13,6 +13,8 @@ public sealed partial class WorkspaceTools
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     internal const string AvaloniaHelp =
+        "For verified input effects pass body='' + appType + windowType + actions:[{case,target,observe,expected,key?,x?,y?,signal?,until?,timeoutMs?}]. " +
+        "Use unique Control.Name, optional PhysicalKey name instead of click, public window scalar property and independent invariant string expected; signal must transition to until. " +
         "Run a disposable C# interaction test against a workspace .csproj/.fsproj with .NET SDK 8+ and cached Avalonia.Skia + Headless. " +
         "Match framework (net8.0 etc.) and avaloniaVersion; optional headlessVersion. Body example: " +
         "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); ClickControl(w.Start); After(\"first\",()=>w.Settled,()=>w.Count,1); w.Close(); " +
@@ -24,18 +26,30 @@ public sealed partial class WorkspaceTools
         "WaitUntil(Func<bool>, timeoutMs=5000) pumps UI callbacks. Check(name,bool) emits one manifest case. " +
         "After(\"stale\",()=>w.Settled,()=>(w.Count,w.Busy),(0,false),5000) waits for completion/discard then compares state (one case; null signal = unverified). " +
         "During(\"paused\",()=>w.Count==before,1200) pumps while sampling a predicate for 1-30000ms (one case); never block UI with Thread.Sleep. " +
+        "Progress(name,end,index=>\"running 1\",maxIdle,minSamples,maxSamples) pumps UI callbacks before each sample. End done/cancelled/closed must be observed twice. " +
         "Gate work; click reset/cancel/mode while busy, release stale or reversed results, verify state and next input. " +
         "Include source/test files in checkPaths. expectedChecks must equal all emitted cases, including each PointCases tuple. Interaction cannot verify appearance.";
 
     internal Task<string> RunAvaloniaCheckAsync(string project, string framework, string avaloniaVersion,
         string body, string checkId, string scope, int expectedChecks, string[] checkPaths,
-        string? headlessVersion = null, int? timeoutMs = null, string? baseline = null) =>
-        RunDesktopAsync(project, framework, avaloniaVersion, body, checkId, scope, expectedChecks, checkPaths,
-            headlessVersion, timeoutMs, baseline, null);
+        string? headlessVersion = null, int? timeoutMs = null, string? baseline = null,
+        string? appType=null,string? windowType=null,DesktopAction[]? actions=null)
+    {
+        if (actions!=null)
+        {
+            if (!string.IsNullOrEmpty(body) || actions.Length!=expectedChecks ||
+                DesktopAction.Program(appType,windowType,actions) is not { } generated)
+                return RejectCommandAsync("RunAvaloniaCheck",AvaloniaHelp);
+            body=generated;
+        }
+        else if (appType!=null || windowType!=null) return RejectCommandAsync("RunAvaloniaCheck",AvaloniaHelp);
+        return RunDesktopAsync(project, framework, avaloniaVersion, body, checkId, scope, expectedChecks, checkPaths,
+            headlessVersion, timeoutMs, baseline, null,actions);
+    }
 
     private async Task<string> RunDesktopAsync(string project, string framework, string avaloniaVersion,
         string body, string checkId, string scope, int expectedChecks, string[] checkPaths,
-        string? headlessVersion, int? timeoutMs, string? baseline, FrameRequest? frame)
+        string? headlessVersion, int? timeoutMs, string? baseline, FrameRequest? frame,DesktopAction[]? actions=null)
     {
         var tool = frame == null ? "RunAvaloniaCheck" : "CaptureAvalonia";
         if (_request.WorkMode is { AllowWriteFile: false } or { AllowRunCommand: false } ||
@@ -62,7 +76,7 @@ public sealed partial class WorkspaceTools
             file != Path.GetFullPath(project, WorkspacePath.CanonicalDirectory(_request.Workspace)))
             return await RejectCommandAsync(tool, "Use a plain, existing workspace project path.");
         if (!CheckResult.Covers(checkPaths, project)) checkPaths = [.. checkPaths,project];
-        var declaration = frame == null ? new CheckDeclaration(null, checkId, scope, expectedChecks, baseline, checkPaths, Desktop:true) : default;
+        var declaration = frame == null ? new CheckDeclaration(null, checkId, scope, expectedChecks, baseline, checkPaths, Desktop:true, Actions:actions) : default;
         if (!CheckResult.ValidInputs(checkPaths)) return await RejectCommandAsync(tool,CheckResult.InputsHelp);
         if (declaration.Error is { } error) return await RejectCommandAsync(tool,error);
         var rules = await ApplyPathRulesAsync(project);
@@ -84,7 +98,7 @@ public sealed partial class WorkspaceTools
         if (!permission.Allowed)
         {
             _toolOutcome = ToolOutcome.Declined;
-            await RecordCheckAsync(OperationId, declaration.Evaluate(display,Checks.Version));
+            await RecordCheckAsync(OperationId, declaration.Evaluate(display,Checks.Version) is { } denied ? denied with { Execution="未获授权" } : null);
             return permission.DenialMessage ?? "Declined.";
         }
 
@@ -102,6 +116,8 @@ public sealed partial class WorkspaceTools
             await stream.WriteAsync(Encoding.UTF8.GetBytes(contents),_cancellationToken);
         }
         await Create("JanusCheck.csproj",csproj.ToString());
+        using (var source=new StreamReader(typeof(WorkspaceTools).Assembly.GetManifestResourceStream("ProgressContract.cs")!))
+            await Create("ProgressContract.cs",await source.ReadToEndAsync(_cancellationToken));
         await Create("Program.cs",AvaloniaHarness + "\n" + body);
 
         // Fixed launcher. Only the generated C# file contains the test body.
@@ -176,6 +192,41 @@ public sealed partial class WorkspaceTools
             if (!new Rect(control.Bounds.Size).Contains(local) || !new Rect(window.ClientSize).Contains(point))
                 throw new InvalidOperationException($"Point {local} outside control {control.Bounds.Size} or window {window.ClientSize}.");
             SendClick(window,point);
+        }
+        void Exercise(Window w,string id,string target,string observe,string expected,string key,double? x,double? y,
+            string signal,string until,int timeout)
+        {
+            string Read(string member)
+            {
+                var property=w.GetType().GetProperty(member);
+                if (property==null || property.DeclaringType==typeof(Window) || property.DeclaringType.IsAssignableFrom(typeof(Window)))
+                    throw new InvalidOperationException("Expected application state on the window.");
+                var value=property.GetValue(w);
+                if (value is not (string or bool or int or long or double or decimal or Enum))
+                    throw new InvalidOperationException("Expected scalar state.");
+                return Convert.ToString(value,System.Globalization.CultureInfo.InvariantCulture);
+            }
+            try
+            {
+                PumpLayout();
+                var control=w.GetVisualDescendants().OfType<Control>().Single(c=>c.Name==target);
+                if (!control.IsEffectivelyEnabled || !VisibleInWindow(control)) throw new InvalidOperationException("Unavailable control.");
+                var before=Read(observe);
+                var initial=signal==null ? null : Read(signal);
+                if (key==null) ClickControl(control,x,y);
+                else PressControl(control,Enum.Parse<PhysicalKey>(key));
+                PumpLayout();
+                if (signal!=null && (initial==until || !WaitUntil(()=>Read(signal)==until,timeout)))
+                {
+                    Console.Error.WriteLine($"{id}: no completion transition for {signal}");
+                    manifest.WriteLine("UNKNOWN "+id);
+                    return;
+                }
+                var after=Read(observe);
+                Console.Error.WriteLine($"{id}: {target} {key??"click"} {observe} {before} -> {after} expected={expected}");
+                Check(id,before!=after && after==expected);
+            }
+            catch (Exception error) { Console.Error.WriteLine($"{id}: {error.Message}"); Check(id,false); }
         }
         Point GridPoint(Control control,int columns,int rows,int col,int row,
             double? firstX=null,double? firstY=null,double? stepX=null,double? stepY=null)
@@ -302,6 +353,15 @@ public sealed partial class WorkspaceTools
                 return;
             }
             Compare(name,"settled",expected,read());
+        }
+        void Progress(string name,string end,Func<int,string> sample,int maxIdle,int minSamples,int maxSamples)
+        {
+            var contract=new Janus.Runtime.ProgressContract(name,end,maxIdle,minSamples,maxSamples);
+            if (!contract.Valid) throw new ArgumentException("Invalid progress window.");
+            var outcome=contract.Evaluate(Enumerable.Range(1,maxSamples).Select(i=> { PumpLayout(); return sample(i); }));
+            Console.Error.WriteLine($"{name}: first deviation={outcome.Deviation}, budget={maxSamples}");
+            if (outcome.Pass is bool passed) Check(name,passed);
+            else manifest.WriteLine("UNKNOWN "+name);
         }
         void During(string name,Func<bool> invariant,int durationMs)
         {

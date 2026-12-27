@@ -32,9 +32,11 @@ public sealed record TurnRequest(
     internal string? ImageInputVariant { get; init; }
     internal ImagePrompt? ImagePrompt { get; init; }
     internal VisionRoute? Vision { get; init; }
+    internal Func<IReadOnlyDictionary<string,string>,CancellationToken,WorkspaceAudit>? AuditWorkspace { get; init; }
     internal Func<byte[],string?>? SaveFrame { get; init; }
     internal bool VisionRouteConfigured { get; init; }
     public TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal IEnumerable<string>? RetiredTasks { get; init; }
     internal VerificationLedger? InitialChecks { get; init; }
     public IReadOnlyList<PlanStepState>? InitialTasks { get; init; }
     public string? InitialTaskTitle { get; init; }

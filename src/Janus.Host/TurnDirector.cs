@@ -305,6 +305,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             CreateApprovalClient = resolution is null ? null :
                 ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
             ImagePrompt = images,
+            AuditWorkspace = thread.Mode=="coding" && thread.ParentOrNull==null && workMode is not { AllowRunCommand:false,AllowWriteFile:false }
+                ? (edits,token)=>_reviews.Audit(thread,turnId,edits,token) : null,
             SaveFrame = bytes => new FrameStore(_dataDirectory).Save(threadId,turnId,bytes),
             ImageInputVariant = imageVariant,
             VisionRouteConfigured = !string.IsNullOrWhiteSpace(resolution?.Catalog.ModelRoutes.Vision),
@@ -314,6 +316,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             InitialTaskTitle = recovery?.Title,
             InitialChecks = recovery == null ? null : TurnRecovery.Checks(thread),
             InitialTasks = recovery?.Tasks,
+            RetiredTasks = recovery?.Intent=="continue" ? TurnRecovery.Retired(thread).ToArray() : null,
             Subagents = subagents,
             SubagentDepth = subagentDepth,
             AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null

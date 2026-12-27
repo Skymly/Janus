@@ -91,7 +91,11 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
                         invalid = true;
                     fragment.Id ??= part.ToolCallId;
                     fragment.Name ??= part.FunctionName;
-                    if (part.FunctionArgumentsUpdate is { } data) fragment.Arguments.Append(data.ToString());
+                    if (part.FunctionArgumentsUpdate is { } data && !data.ToMemory().IsEmpty)
+                    {
+                        fragment.Arguments.Append(data.ToString());
+                        fragment.LastPart=AttemptCounter.Current?.Elapsed?.Invoke();
+                    }
                 }
             }
             finish ??= update.FinishReason;
@@ -114,6 +118,10 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
                     if (!fragments.TryGetValue(i, out var fragment) || fragment.Id == null ||
                         !byId.Remove(fragment.Id, out var call) || call.Name != fragment.Name || !fragment.ValidArguments())
                         throw new IncompleteResponseException("工具分片与解析结果不一致");
+                    // Backdate only after validating the aggregate. An intermediate
+                    // JSON prefix is not a dispatchable function call.
+                    if (fragment.LastPart is long at && AttemptCounter.Current is { } meter)
+                        meter.FirstCompleteArguments=Math.Min(at,meter.FirstCompleteArguments??at);
                     calls.Add(call);
                 }
                 update.Contents = [.. update.Contents.Where(c => c is not FunctionCallContent), .. calls];
@@ -132,6 +140,7 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
 
     private sealed class Fragment
     {
+        internal long? LastPart;
         internal string? Id, Name;
         internal readonly StringBuilder Arguments = new();
 

@@ -104,7 +104,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
                 _nudgesIssued++;
                 _consecutiveSameFailure = 0;
                 _lastFailureSignature = null;
-                if (calls is [{ Name: "RunCommand" or "RunProcess" or "RunTurnFile" or "RunScript" or "RunAvaloniaCheck" or "CaptureAvalonia" }])
+                if (calls is [{ Name: "RunCommand" or "RunProcess" or "VerifyNativeWindow" or "RunTurnFile" or "RunScript" or "RunAvaloniaCheck" or "CaptureAvalonia" }])
                 {
                     _pausedCall = Signature(calls[0]);
                     _pausedAt = clock.GetTimestamp();

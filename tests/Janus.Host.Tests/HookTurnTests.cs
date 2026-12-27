@@ -196,6 +196,32 @@ public class HookTurnTests
     }
 
     [Fact]
+    public async Task BlockedManifestExplainsWhyTheMappingWasNotEvaluated()
+    {
+        using var files=new KnowledgeFixture();
+        HookTestFiles.Add(files,"block",HookStage.PreToolUse,"exit 2",tool:"RunCommand");
+        var model=new HookModel((round,_)=>round==0 ?
+            [new FunctionCallContent("b","DeclareBehavior",new Dictionary<string,object?> {
+                ["id"]="sample",["kind"]="other",["behavior"]="Read input",["checkId"]="probe",["scope"]="read",["caseName"]="row" }),
+             new FunctionCallContent("r","RunCommand",new Dictionary<string,object?> {
+                ["command"]="echo PASS row",["checkId"]="probe",["scope"]="read",["expectedChecks"]=1 })]
+            : [new TextContent("全部通过。")]);
+        await using var host=new JanusHost(files.Data,new CodingLiteTurnEngine(model));
+        var id=host.CreateThread("probe",files.Workspace);
+        HookTestFiles.TrustAll(host,id);
+        Assert.True(host.SetThreadApprovalPolicy(id,"bypass",out var error),error);
+        Assert.True(host.TryStartTurn(id,"read",out error),error);
+        await HostTurns.WaitFor(()=>!host.IsTurnActive(id));
+        var turn=host.FindThread(id)!.Turns.Single();
+        Assert.Empty(turn.Items.OfType<Item.CommandExecution>());
+        var reply=Assert.Single(turn.Items.OfType<Item.AgentMessage>()).text;
+        Assert.Contains("probe/read · Hook 拦截，未执行",reply);
+        Assert.DoesNotContain("未找到断言",reply);
+        Assert.DoesNotContain("全部通过",reply);
+        Assert.Single(HookItems(turn));
+    }
+
+    [Fact]
     public async Task PostToolReceivesDeclinedOutcomeAndHookApprovalIsIndependent()
     {
         using var files = new KnowledgeFixture();

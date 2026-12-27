@@ -18,6 +18,7 @@ public sealed partial class WorkspaceTools
     internal int DeliverableVersion { get; private set; }
     internal bool HasBackgroundLaunch { get; private set; }
     internal bool HasProcess { get; private set; }
+    private bool _externalToolRan;
     internal bool HasShell { get; private set; }
     private bool HasVerificationScope => Checks.HasDelivery || Checks.HasCases || Checks.Open || Checks.HasBehaviors ||
         HasLocalPreviews || PreviewUnavailable || HasBackgroundLaunch;
@@ -28,11 +29,29 @@ public sealed partial class WorkspaceTools
     // Multiple commands in one dispatch share one reconciliation pass.
     internal bool RecheckAfterBatch { get; private set; }
 
+    private readonly Dictionary<string,string> _editedVersions=new(OperatingSystem.IsWindows() ?
+        StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    internal WorkspaceAudit? Audit { get; private set; }
+
+    internal async Task ReconcileDiskAsync()
+    {
+        if (_request.AuditWorkspace==null || Audit!=null ||
+            DeliverableVersion==0 && !HasProcess && !HasBackgroundLaunch && !_externalToolRan) return;
+        Audit=_request.AuditWorkspace(_editedVersions,_cancellationToken);
+        // An external read may be the only operation in a Turn. Avoid adding
+        // an unrelated tool result when no workspace change was observed.
+        if (DeliverableVersion==0 && !HasProcess && !HasBackgroundLaunch && Audit is { Known:true,Net:0,Entries.Length:0 }) return;
+        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,_request.TurnId+":workspace",
+            CheckResult.Server,"Workspace",JsonSerializer.Serialize(Audit),CommandExecutionStatus.Completed,
+            Audit.Summary),settles:false);
+    }
+
     private void TrackEdit(string path, string? before, string after)
     {
         if (before == after) return;
         DeliverableVersion++;
         Checks.Edited(path);
+        ObservePath(path,edited:true);
     }
     private readonly Dictionary<string, (string? Baseline, string Last, bool Rebased)> _turnFileBaselines =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -107,6 +126,7 @@ public sealed partial class WorkspaceTools
 
         try
         {
+            _externalToolRan=true;
             var result = structured ? await binding!.Client.CallToolAsync(name, arguments, _cancellationToken) : null;
             var output = result?.Output ?? await (binding is null
                 ? McpCatalog.CallAsync(_mcp, server, name, arguments, _cancellationToken)
@@ -128,26 +148,6 @@ public sealed partial class WorkspaceTools
             var message = projection.ErrorForModel(ex.Message);
             return (McpFunction.Error(message), McpToolResult.Text(message, isError: true));
         }
-    }
-
-    public async Task<string> UpdatePlanAsync(string title, string steps)
-    {
-        var parsed = ParsePlanSteps(steps);
-        var resolvedTitle = string.IsNullOrWhiteSpace(title) ? "Plan" : title.Trim();
-        lock (_taskBoardLock)
-        {
-            if (_taskBoardTitle == resolvedTitle && _taskBoard.Count == parsed.Count &&
-                _taskBoard.Zip(parsed).All(pair => SameTask(pair.First, pair.Second)))
-                return "Plan unchanged.";
-            RememberOpenScope();
-            _taskBoardTitle = resolvedTitle;
-            _lastUpdatedTask = null;
-            _taskBoard.Clear();
-            _taskBoard.AddRange(parsed);
-        }
-
-        await EmitTaskBoardAsync(resolvedTitle, parsed).ConfigureAwait(false);
-        return "Plan updated.";
     }
 
     public string ReadFile(string path) => ReadText(path, null, null, 0);
@@ -245,6 +245,7 @@ public sealed partial class WorkspaceTools
         if (failure != null) return await WriteConflictAsync(failure);
 
         if (version.Text == contents) return null;
+        _editedVersions[target.Replace(Path.DirectorySeparatorChar,'/')]=version.WrittenDigest!;
         TrackEdit(target, version.Text, contents);
         var (baseline, rebased) = RecordFileBaseline(full, version.Text, contents);
         var patch = UnifiedDiff.Build(target, baseline, contents).Patch;
@@ -271,13 +272,27 @@ public sealed partial class WorkspaceTools
     public Task<string> RunCommandAsync(string command, int? timeoutMs = null) =>
         ExecuteAsync(command, timeoutMs, null, structured: false);
 
-    internal Task<string> RunCommandToolAsync(string command, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null) =>
-        ExecuteAsync(command, timeoutMs, null, true, new(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths));
+    internal Task<string> RunCommandToolAsync(string command, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null) =>
+        ExecuteAsync(command, timeoutMs, null, true, new(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths, Roles:checkRoles));
 
-    public Task<string> RunProcessAsync(string executable, string[] arguments, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null)
+    public Task<string> RunProcessAsync(string executable, string[] arguments, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null, ProgressContract? progress = null, bool build=false, string? artifact=null,bool reuseBuild=false)
     {
         var display = "RunProcess " + JsonSerializer.Serialize(new { executable, arguments });
-        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths);
+        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths, Roles:checkRoles);
+        if (build || artifact!=null || reuseBuild)
+        {
+            if (!build || progress!=null || arguments==null || arguments.Any(a=>string.IsNullOrEmpty(a)))
+                return RejectCommandAsync("RunProcess build",BuildEvidence.Help);
+            return BuildAsync(executable,arguments,display,declaration,artifact,reuseBuild,timeoutMs);
+        }
+        if (progress!=null)
+        {
+            if (!progress.Valid || !CheckResult.Valid(progress.Case) || checkId==null || scope==null ||
+                expectedChecks!=null || expectedStdout!=null)
+                return RejectCommandAsync(display,"Use progress with checkId + scope and no other assertion. "+CheckResult.ProgressHelp);
+            display+=" · "+JsonSerializer.Serialize(progress);
+            declaration=declaration with { Count=1, Progress=progress };
+        }
         if (string.IsNullOrWhiteSpace(executable) || arguments is null || arguments.Any(arg => arg is null))
             return RejectCommandAsync(display, "Invalid executable or arguments.", declaration);
         // With UseShellExecute=false, WorkingDirectory is not the executable lookup directory.
@@ -295,10 +310,10 @@ public sealed partial class WorkspaceTools
         return ExecuteAsync(display, timeoutMs, start, true, declaration);
     }
 
-    public Task<string> RunScriptAsync(string shell, string script, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null)
+    public Task<string> RunScriptAsync(string shell, string script, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null)
     {
         var display = $"RunScript [{shell}]\n{script}";
-        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths);
+        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths, Roles:checkRoles);
         if (string.IsNullOrWhiteSpace(script)) return RejectCommandAsync(display, "Empty script.", declaration);
         string[]? args = shell switch
         {
@@ -339,9 +354,10 @@ public sealed partial class WorkspaceTools
         // A rejected sensitive dependency cannot be rechecked. Do not copy its
         // name into the ledger or rollout, including on a declined invocation.
         if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
-            check = check with { Inputs = null, Stamp = null, Complete = false, Passed = [], Points = null,
+            check = check with { Inputs = null, Roles=null, Digests=null, Stamp = null, Complete = false, Passed = [], Points = null,
                 Settled = null, Problem = InputProblem.Private };
-        var resolution = Checks.Record(check) + Checks.MappingHints(check);
+        var resolution = Checks.Record(check) + Checks.MappingHints(check) + Checks.RevisionHint(check);
+        ObserveFeedback(check);
         var blocked = Checks.BlockedPasses(check);
         var feedback = check.Summary + (blocked.Length > 0 ? blocked : Checks.RetestHint(check)) + resolution + detail;
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 } || check.Unobserved != null;
@@ -364,26 +380,50 @@ public sealed partial class WorkspaceTools
     }
 
     // Reconcile at evidence boundaries, never in a view or on every model step.
-    internal async Task RecheckAsync(bool forCompletion = false)
+    internal async Task RecheckAsync(bool forCompletion = false, Func<ValueTask>? whileReading = null)
     {
         RecheckAfterBatch = false;
         if (!Checks.HasCases) return;
-        var pass = new VerificationInputs(_request.Workspace,_cancellationToken);
+        var pass = new VerificationInputs(_request.Workspace, _cancellationToken) { WhileReading = whileReading };
         foreach (var result in Checks.ToRecheck())
         {
             var sample = await pass.SampleAsync(result.Inputs);
             var current = sample.Stamp;
             var stamp = result.Stamp!;
-            if (stamp == current) continue;
-            var reason = current == null || stamp.Workspace != current.Workspace || stamp.Scope != current.Scope ? "无法核对输入" :
-                stamp.Content == current.Content ? "文档变化" : "输入变化";
-            var change = new InputDrift(stamp,reason,current?.Content,sample.Problem);
+            InputDrift change;
+            if (stamp==current)
+            {
+                if (result.Build is not { Output:not null, Artifact:not null } b || result.Run==null) continue;
+                var output=await pass.SampleAsync([b.Artifact]);
+                if (output.Stamp==b.Output) continue;
+                // Two checks may share the very same sources. Losing the binary
+                // invalidates only its build, never the independent source check.
+                change=new(stamp,output.Stamp==null ? "无法核对产物" : "产物变化或缺失",
+                    Problem:output.Problem, BuildRun:result.Run);
+            }
+            else
+            {
+                var issue=current==null || stamp.Workspace!=current.Workspace || stamp.Scope!=current.Scope
+                    ? "无法核对输入" : stamp.Content==current.Content ? "文档变化" : "输入变化";
+                change=new(stamp,issue,current?.Content,sample.Problem);
+            }
+            if (change.Problem == InputProblem.Background && !_backgroundJobs.IsEmpty)
+            {
+                // Own jobs have a guaranteed post-exit checkpoint before delivery.
+                // Other Turns may outlive us, so their interference must still
+                // invalidate evidence if we cannot measure at our checkpoint.
+                Checks.AwaitingBackground = true;
+                RecheckAfterBatch = true;
+                return;
+            }
+            var reason=change.Reason;
             if (!Checks.Invalidate(change)) continue;
-            var detail = sample.Problem == null ? "" : result.SamplingDetail(sample.Problem);
+            var detail = change.Problem == null ? "" : result.SamplingDetail(change.Problem);
             await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,NewOperation()+":drift",
                 CheckResult.Server,"InputDrift",JsonSerializer.Serialize(change),CommandExecutionStatus.Completed,
                 $"{result.Id}/{result.Scope} · {reason}{detail} · 历史证据不代表当前版本"), settles:false);
         }
+        Checks.AwaitingBackground = false;
         if (forCompletion) await Checks.RefreshPendingAsync(pass);
     }
 
@@ -395,7 +435,7 @@ public sealed partial class WorkspaceTools
         var id = OperationId;
         await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId,
             id + ":cmd", command, CommandExecutionStatus.Failed, invalid ?? reason));
-        if (invalid == null) await RecordCheckAsync(id, declaration.Evaluate(command, Checks.Version));
+        if (invalid == null) await RecordCheckAsync(id, declaration.Evaluate(command, Checks.Version) is { } pending ? pending with { Execution = "未启动" } : null);
         return "Invalid command: " + (invalid ?? reason);
     }
 
@@ -418,7 +458,7 @@ public sealed partial class WorkspaceTools
         var itemId = operation + ":cmd";
         var outerOnly = direct is null || command.StartsWith("RunScript ", StringComparison.Ordinal) ||
             CommandEnvironment.IsShell(direct.FileName);
-        Task Unverified() => RecordCheckAsync(operation, declaration.Evaluate(command, Checks.Version));
+        Task Unverified(string stage="未启动") => RecordCheckAsync(operation, declaration.Evaluate(command, Checks.Version) is { } pending ? pending with { Execution = stage } : null);
         var ctx = new ApprovalContext(
             ApprovalKind.RunCommand,
             command,
@@ -433,13 +473,19 @@ public sealed partial class WorkspaceTools
             Reports.Declined++;
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty));
-            await Unverified();
+            await Unverified("未获授权");
             return denial ?? "User declined the command.";
         }
 
         var start = direct ?? CreateShellStartInfo(command);
         var before = declaration == default ? null :
             await SampleAsync(declaration.Inputs, declaration.ResolveId(command), declaration.Scope);
+        var artifact=declaration.Build?.Artifact;
+        var originalOutput=artifact==null ? null :
+            await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync([artifact]);
+        var native=declaration.Native;
+        if (native!=null && !await CurrentBuildAsync(native.Build))
+            return await RejectCommandAsync(command,"Build changed during approval.",declaration);
         System.Diagnostics.Process? launched;
         try { launched = StartProcess(start); }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
@@ -559,8 +605,9 @@ public sealed partial class WorkspaceTools
         string? verification = null;
         string Report(int? exitCode, bool timedOut)
         {
+            string json;
             lock (bufferLock)
-                return JsonSerializer.Serialize(new
+                json = JsonSerializer.Serialize(new
                 {
                     exitCode, timedOut, assertionPassed, verification, captureComplete, outerOnly,
                     manifest = check?.Manifest?.Report,
@@ -571,6 +618,10 @@ public sealed partial class WorkspaceTools
                     stdout = Truncate(stdout.ToString(), _limits.CommandOutputChars),
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
                 });
+            if (check==null) return json;
+            var fields = JsonSerializer.Serialize(new { native=check.Native, build=check.Build, buildRun=check.Build==null ? null : check.Run, stage = check.Execution ?? check.Manifest?.Issue,
+                observed = check.Observed?.Length, accepted = check.Passed.Length, failures = check.Failed.Length });
+            return json[..^1]+","+fields[1..];
         }
         async Task RecordInterruptedAsync()
         {
@@ -580,6 +631,7 @@ public sealed partial class WorkspaceTools
             captured = captured[..(captured.AsSpan().LastIndexOfAny('\r','\n') + 1)];
             check = declaration.Evaluate(command, Checks.Version, captured, complete: false);
             if (check == null) return;
+            check = check with { Execution = _cancellationToken.IsCancellationRequested ? "取消" : "超时" };
             if (check.Failed.Length > 0 && !_cancellationToken.IsCancellationRequested)
                 check = check.Bind(before, await SampleAsync(declaration.Inputs, check.Id, check.Scope));
             verification = await RecordCheckAsync(operation, check);
@@ -591,13 +643,29 @@ public sealed partial class WorkspaceTools
         timeoutCts.CancelAfter(effectiveTimeoutMs);
         try
         {
+            if (native!=null)
+            {
+                try { await native.ObserveAsync(process,timeoutCts.Token).ConfigureAwait(false); }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    TryKill(process);
+                    native.Finish(true,process.HasExited);
+                }
+            }
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            if (native!=null) native.Finish(native.Result.Forced,true);
         }
         catch (OperationCanceledException) when (!_cancellationToken.IsCancellationRequested)
         {
             Reports.TimedOut++;
             _toolOutcome = ToolOutcome.Failed;
+            var forced=!process.HasExited;
             TryKill(process);
+            if (native!=null)
+            {
+                await WaitBrieflyAsync(process.WaitForExitAsync(),Task.CompletedTask);
+                native.Finish(forced,process.HasExited);
+            }
             await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             string snapshot;
             lock (bufferLock) snapshot = Snapshot();
@@ -611,7 +679,13 @@ public sealed partial class WorkspaceTools
         }
         catch (OperationCanceledException)
         {
+            var forced=!process.HasExited;
             TryKill(process);
+            if (native!=null)
+            {
+                await WaitBrieflyAsync(process.WaitForExitAsync(),Task.CompletedTask);
+                native.Finish(forced,process.HasExited);
+            }
             await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Aborted, "[已取消]"));
@@ -636,7 +710,25 @@ public sealed partial class WorkspaceTools
         Reports.Exited(process.ExitCode);
         var output = Truncate(finalRaw, _limits.CommandOutputChars);
         check = declaration.Evaluate(command, Checks.Version, captured, process.ExitCode == 0 && captureComplete);
-        if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs,check.Id,check.Scope));
+        if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs,check.Id,check.Scope)) with
+        {
+            Execution = process.ExitCode != 0
+                ? declaration.Desktop && !File.Exists(Path.Combine(start.Environment["JANUS_CHECK"]!,"run","JanusCheck.dll"))
+                    ? "编译失败" : "非零退出"
+                : !captureComplete ? "采集不完整" : null
+        };
+        if (check?.Build is { } target)
+        {
+            InputStamp? produced=null;
+            if (artifact!=null && originalOutput!=null && process.ExitCode==0 && check.Stamp!=null &&
+                await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync([artifact]) is { } after &&
+                after.Workspace==originalOutput.Workspace && after!=originalOutput &&
+                File.Exists(Path.Combine(_request.Workspace,artifact))) produced=after;
+            check=check with { Build=target with { ExitCode=process.ExitCode,Output=produced },
+                Execution=process.ExitCode==0 ? null : "构建失败",
+                Complete=check.Stamp!=null, Failed=process.ExitCode==0 ? [] : ["build"],
+                Passed=process.ExitCode==0 && check.Stamp!=null ? ["build"] : [] };
+        }
         if (!string.IsNullOrEmpty(declaration.Expected) && check is { Complete: true })
         {
             assertionPassed = check.Passed.Length == 1;
@@ -759,7 +851,7 @@ public sealed partial class WorkspaceTools
         return (decision != ApprovalDecision.Decline, null);
     }
 
-    internal static IReadOnlyList<PlanStepState> ParsePlanSteps(string steps)
+    internal static IReadOnlyList<PlanStepState> ParsePlanSteps(string steps,HashSet<int>? implicitIds=null,HashSet<int>? implicitStates=null)
     {
         var parsed = new List<PlanStepState>();
         if (string.IsNullOrWhiteSpace(steps))
@@ -790,6 +882,7 @@ public sealed partial class WorkspaceTools
 
             if (checkboxStatus is not null)
             {
+                implicitIds?.Add(parsed.Count);
                 parsed.Add(new PlanStepState("s" + (parsed.Count + 1), line, checkboxStatus.Value));
                 continue;
             }
@@ -806,10 +899,12 @@ public sealed partial class WorkspaceTools
                 var status = NormalizeStepStatus(pipeOrTab[0]);
                 if (status is not null)
                 {
+                    implicitIds?.Add(parsed.Count);
                     parsed.Add(new PlanStepState("s" + (parsed.Count + 1), pipeOrTab[1], status.Value));
                 }
                 else
                 {
+                    implicitStates?.Add(parsed.Count);
                     parsed.Add(new PlanStepState(pipeOrTab[0], pipeOrTab[1], PlanStepStatus.Pending));
                 }
 
@@ -824,6 +919,7 @@ public sealed partial class WorkspaceTools
                 var status = NormalizeStepStatus(head);
                 if (status is not null)
                 {
+                    implicitIds?.Add(parsed.Count);
                     parsed.Add(new PlanStepState("s" + (parsed.Count + 1), tail, status.Value));
                     continue;
                 }
@@ -841,11 +937,14 @@ public sealed partial class WorkspaceTools
                         }
                     }
 
+                    implicitStates?.Add(parsed.Count);
                     parsed.Add(new PlanStepState(head, tail, PlanStepStatus.Pending));
                     continue;
                 }
             }
 
+            implicitIds?.Add(parsed.Count);
+            implicitStates?.Add(parsed.Count);
             parsed.Add(new PlanStepState("s" + (parsed.Count + 1), line, PlanStepStatus.Pending));
         }
 

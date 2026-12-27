@@ -7,8 +7,11 @@ internal sealed class TurnTimer(TimeProvider clock)
     private readonly long _start=clock.GetTimestamp();
     private readonly Lock _gate=new();
     private long _last=clock.GetTimestamp();
+    internal Action<bool>? ApprovalBoundary { get; set; }
     private int _approvals, _tools, _models;
     private TimeSpan _approval, _tool, _model;
+
+    internal long ElapsedMs => (long)clock.GetElapsedTime(_start).TotalMilliseconds;
 
     private long Advance()
     {
@@ -32,7 +35,11 @@ internal sealed class TurnTimer(TimeProvider clock)
         return new Period(()=> { lock (_gate) { Advance(); change(-1); } });
     }
 
-    internal IDisposable Approval() => Measure(n=>_approvals+=n);
+    internal IDisposable Approval() => Measure(n=>
+    {
+        _approvals+=n;
+        if (_approvals==0 || n==1 && _approvals==1) ApprovalBoundary?.Invoke(n>0);
+    });
     internal IDisposable Model() => Measure(n=>_models+=n);
     internal IDisposable ToolBatch() => Measure(n=>_tools+=n);
 

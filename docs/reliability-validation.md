@@ -1,5 +1,25 @@
 # 验收、执行与请求开销的离线对照
 
+## 通用执行与交付的离线对照（基线 `68f6d47`）
+
+[复跑索引与验收记录](reliability-acceptance.md) 列出 M0–M7 命令、各次发现数、首轮失败、修正、A–D 和平台边界。下面的类和方法均在 `tests/Janus.*.Tests` 中。除已注明的 Host、App 外，测试属于 Runtime。Debug 离线基线 1,616/1,616，M7 首次收口 1,674/1,674，重启专项 1,684/1,684，共享读写专项 1,702/1,702，Windows 作业协调专项最终 1,719/1,719，失败和跳过均为 0。Release 构建 0 警告、0 错误。基线信号包括修复前执行的反例及原接口中可直接核对的缺失能力。不要用历史发现数推算当前筛选结果。
+
+| 项 | 原先的信号 | 生产路径 | 永久回归及修复后观察 |
+|---|---|---|---|
+| R01 | 仅脚本 PASS 也能关联，无法说明控件效果 | `Acceptance`、`ControlledActions`、`WorkspaceTools.Avalonia` | `PrintedTagsCannotVerifyInputEffects`、`RealActionsRequireEffectAndCompletion`。断开、固定策略、无信号、正常分别采信 1、2、1、3 项。`OnlyConsumedSteerAllowsExplicitChangeOfEffectScope` 验证显式变更仅在用户追加后有效 |
+| R02 | 减少依赖后 3 个失败只剩 2 个 | `VerificationInputs`、`VerificationRetest`、`CheckRevision`、Host `TurnRecovery` | `DroppedDependencyCannotEraseThreeFailures` 仍保留 3 个。`MeasuredChangesNeedOneFreshRevisionPerCase` 与 `ReplayingANewNameCannotResolveTwoDifferentFailures` 覆盖产品、测试、混改、重放、并发及重复改名 |
+| R03 | 仅有瞬时断言、After 和 During，缺有界进展检查 | `ProgressContract`、`WorkspaceTools.Avalonia` | `BoundedQueueReportsFirstViolationOrUnknown` 覆盖 9 组终态、进展、停顿和心跳。`CloseAndPumpRevealsLateUpdates` 在关闭后抓到旧回调，停滞在第 7 步暴露。App `gatedCallbacksMustSettleBeforeAssertingAndRepeating` 验证逆序释放和再次操作 |
+| R04 | 普通构建没有直接登记结果，显式样本为 0 项 | `BuildVerification`、`WorkspaceTools`、`Verification` | `DirectBuildRegistersARealTarget` 带警告 C# 项目得到 1 项。`BuildReuseRequiresUnchangedProjectOutputAndConfiguration` 验证重用、配置、语法错误、旧文件。`FSharpBuildAndChangedOutputsAreScopedToOneTarget` 替换产物后 2 项仅撤回 1 项。`InterruptedDirectBuildNeverClaimsAnArtifactOrLeavesItsProcess` 验证超时和取消清理。`MissingBuildTargetPreservesPagedDiagnosticWithoutInferringCompilerFailure` 验证缺目标时保留分页诊断并拒绝错误配置 |
+| R05 | 进程和 Headless 无实例级原生窗口证据 | `NativeStartup`、`WorkspaceTools.ExecuteAsync` | `OwnedWindowsOnlyReceiveBoundedQueriesAndClose` 的 6 种真实子进程中 2 种正常结束。`OwnershipIsRecheckedBeforeEachMessage`、`ConcurrentAdaptersIgnoreOtherInstancesAndRespectCancellation`、`DeclinesAndOutputReplacementDuringApprovalCannotStartTheArtifact` 覆盖身份变化与审批 |
+| R06 | 收尾中看不到脚本覆盖专用编辑 | `WorkspaceFileVersion`、`WorkspaceAudit`、`WorkspaceSampling`、`WorkspaceTools.Background`、Host `WorkspaceReview`、App `Inspector` | Host `LastWrittenBytesAreIndependentOfNetChangesAndTime`、App `templateAndScriptBuildOnlyVerifyTheRealDiskBytes`。保留构建失败的补丁，最后磁盘内容构建通过，独立核对 SHA-256、新增、删除、还原和同时间戳变化。重启专项补充 `BlockedSnapshotPublicationPreservesTheOriginalBaselineAcrossRestart`、`TemporarySnapshotStoreFailureNeverRebasesOntoEditedFiles` 及[其余锁冲突、失效、扫描和桌面回归](reliability-acceptance.md#重启后工作区起点专项排查)。[后台读写专项](reliability-acceptance.md#后台命令与输入核对的并发验收) 覆盖 `ConcurrentSamplingTests` 和 Host `ReviewNeverBlocksAWritingProcessOrPublishesAChangedFile`，核对打开句柄期间的覆盖由退出 1 修复为退出 0，旧通过由 1 项撤至 0 项。[Windows 独占写入与覆盖式移动](reliability-acceptance.md#windows-独占写入与覆盖式移动) 用 `BackgroundSamplingTests` 和 `BackgroundLaunchDrainsHostScanAndPreservesRecoveredBaseline` 验证两种启动顺序、缓存失效、最后一个作业退出、旧证据待复测及重启起点保护 |
+| R07 | 单帧只说明构造状态 | `WorkspaceTools.Frames` | `CaptureSeparatesInitialGrowthAndMinimumFromIndependentVision` 检查三帧，初始符合、两次底部越界。`ScrollAndCollapsedDescendantsRequireReviewWithoutInventingClipping` 保留滚动和隐藏限制。无独立视觉结论 |
+| R08 | 额外摘要导致已观察 ID 被报成缺失 | `Verification`、`Acceptance`、`ToolResultBudget`、`WorkspaceTools.Hooks` | `InvalidOutputKeepsObservedIdsAndPrioritizesExecution` 从 4 行识别 3 个 ID，采信 0 个 PASS，保留 1 个 FAIL。`SummaryAndOffByOneAreRepairableEvenWithClippedCommandResults` 与 Host `BlockedManifestExplainsWhyTheMappingWasNotEvaluated` 覆盖小预算与未执行 |
+| R09 | 旧子列表游离于父项，新旧命令混杂 | `VerificationReply`、`CodingLiteTurnEngine` | `HandoffMergesChildrenUnderTheirParentAndKeepsLiteralQuotes`、`NestedLaunchIsSupersededWithoutDuplicatingTheParentOrItsOtherCommands`。保留新启动参数、唯一链接、导出围栏和限制。`SteerSupersedesADraftEvenWhenTheCheckRemainsOpen` 保留独立验证状态 |
+| R10 | 缺少发布、参数到达与执行分段 | `ModelAttempt`、`OpenAIStreamingClient`、`TurnTimer`、Host `ActionMapper`、App `TurnActivity` | `TransportClockSeparatesKeepaliveSplitFramesAndSdkTextWithNoRealWait`、`CompleteArgumentsAreEarlierThanAuthorizedDispatch`、`TurnTimingSeparatesHumanWaitFromToolAndModelTime`。虚拟 70 ms 参数到齐，80,000 ms 才可调度。审批 228,788 ms 和工具 750 ms 分计 |
+| R11 | 反序后的原 ID q、p 变成 s1、s2 | `PlanIdentity`、`WorkspaceTools.Tasks`、`TurnRecovery` | `ReorderKeepsTaskIdentityAndRemovedIdsStayRetired` 保留 q、p 与元数据，失效 ID 不误改新任务。`TitleOnlyAndStaleBoardUpdateAreAtomic`、`ConcurrentBoardWritersCannotBothConsumeOneRevision` 只让一份并发修改生效 |
+| R12 | 无关编辑使同一意图重复，故障样本可见 3 条 | `ProgressMessages`、AHP `GoalProgress`、App `TaskBoardCard` | `UnrelatedEditKeepsIntentButNotFreshDiagnostic` 只留下首个意图及 E73 共 2 条。App `finishedDevelopmentDoesNotSettleReview` 验证开发完成后区分验收状态 |
+| R13 | 固定决策模型得不到适用提示，正确和错误项目均执行 0 条命令 | `EarlyFeedback`、`LiveTurnState`、`CodingLiteTurnEngine` | `EarliestBuildDependsOnObservedProjectAndDiagnostic` 正常 2 条、故障 3 条命令。`FreshSecondModuleGetsItsOwnCheckWithoutRebuildingTheFirst` 两个项目各构建一次。`ChangedCliInputOffersOneTargetedRetestWithoutAutoExecution`、`NoRunnableTargetDoesNotSuggestOrDispatchBuild` 覆盖非编译检查和无目标对照 |
+
 ## JanusSpace8 可靠性回归（基线 `25b7bf9`）
 
 使用临时项目和固定模型输入复现错误，不改写真实对话，也不把新测试结果归入历史账本。

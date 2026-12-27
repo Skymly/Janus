@@ -12,13 +12,19 @@ open Janus.Host
 open Janus.Ahp
 open Janus.App
 
-type private Model(script: int -> AIContent list) =
+type private Model(script: int -> AIContent list, ?observeResults: string list -> unit) =
     let mutable step = 0
     interface IChatClient with
         member _.Dispose() = ()
         member _.GetService(_,_) = null
         member _.GetResponseAsync(_,_,_) = Task.FromResult(ChatResponse(ChatMessage(ChatRole.Assistant,"summary")))
-        member _.GetStreamingResponseAsync(_,_,ct) =
+        member _.GetStreamingResponseAsync(messages,_,ct) =
+            match observeResults with
+            | Some record ->
+                messages |> Seq.collect _.Contents
+                |> Seq.choose (function :? FunctionResultContent as r -> Some(string r.Result) | _ -> None)
+                |> List.ofSeq |> record
+            | None -> ()
             step <- step+1
             let channel = Channel.CreateUnbounded<ChatResponseUpdate>()
             for part in script step do
@@ -572,6 +578,7 @@ let staleScriptEvidenceSurvivesRestartAndConvergesAfterRealRetest () =
                 Assert.Contains(turn.Items,function ToolCall(_,"janus.checks","InputDrift",_,_,_) -> true | _ -> false)
                 let history = Inspector.files client.Snapshot id |> List.exactlyOne
                 Assert.Contains("+good",history.Patch)
+                Assert.Contains("src/input.txt · 编辑后内容已变",text)
                 let disk = client.ReviewWorkspace id
                 let delta = Assert.Single(disk.Changes)
                 Assert.Contains("+bad",delta.Patch)
@@ -586,6 +593,7 @@ let staleScriptEvidenceSurvivesRestartAndConvergesAfterRealRetest () =
             use client = resumed.Subscribe()
             let! _,prior,priorText = observe client id true
             Assert.Contains("待复测",priorText)
+            Assert.Contains("编辑后内容已变",priorText)
             let mutable error = null
             Assert.True(client.TryRecoverTurn(id,prior.Id,false,&error),error)
             let! thread,turn,text = observe client id false
@@ -595,6 +603,7 @@ let staleScriptEvidenceSurvivesRestartAndConvergesAfterRealRetest () =
             Assert.Contains("当前版本通过 1 项",TaskBoard.telemetryDetails thread)
             Assert.Contains("file/read",text)
             Assert.Contains("读取预期内容 → file/read/literal · 关联断言通过",text)
+            Assert.Contains("src/input.txt · 与末次编辑一致",text)
             Assert.DoesNotContain("待复测",text)
             Assert.False(client.TryRecoverTurn(id,turn.Id,false,&error))
             Assert.True(client.TryStartTurn(id,"another question",&error),error)
@@ -654,5 +663,256 @@ let commandDetailsAndIndependentOperationsSurviveAHPAndRestart timeouts =
             use client = restarted.Subscribe()
             let! result = observe client id timeouts
             verify result
+        finally root.Delete(true)
+    }
+
+[<Theory>]
+[<InlineData(true)>]
+[<InlineData(false)>]
+let measuredProjectSurvivesRevisionOrRepairAcrossHostRestart revision =
+    task {
+        let root=Directory.CreateTempSubdirectory("janus-verified-")
+        let work=root.CreateSubdirectory("project").FullName
+        let data=root.CreateSubdirectory("state").FullName
+        let project="Metric.csproj"
+        let dll="bin/Debug/net11.0/Metric.dll"
+        let before="""
+using System;
+using System.IO;
+var spec=File.ReadAllText("spec").Trim().Split(' ');
+var measure=int.Parse(File.ReadAllText("input"))+1;
+Console.WriteLine("PASS read");
+Console.WriteLine((measure==int.Parse(spec[1])?"PASS ":"FAIL ")+spec[0]);
+if(spec.Length>2) Console.WriteLine("summary");
+"""
+        let build = call "build" "RunProcess"
+                        ["executable",box "dotnet"; "arguments",box [|"build";project;"--nologo"|]
+                         "build",box true; "checkId",box "compile"; "scope",box "core"; "artifact",box dll
+                         "checkPaths",box [|"Program.cs"|]]
+        let run narrow =
+            let dependencies=[| "Program.cs";dll;project;"spec";"input" |]
+            let roles=[| "product";"product";"config";"test";"fixture" |]
+            let length=if narrow then 4 else 5
+            call (if narrow then "reduced" else "test") "RunProcess"
+                ["executable",box "dotnet"; "arguments",box [|dll|]; "checkId",box "sample";"scope",box "batch"
+                 "expectedChecks",box 2; "checkPaths",box (Array.take length dependencies)
+                 "checkRoles",box (Array.take length roles)]
+        let spec id value = call id "WriteFile" ["path",box "spec"; "contents",box value]
+        let externalWrite =
+            call "external" "RunScript"
+                ["shell",box (if OperatingSystem.IsWindows() then "powershell" else "sh")
+                 "script",box (if OperatingSystem.IsWindows() then "Set-Content spec 'changed 8 ' -NoNewline" else "printf 'changed 8 ' > spec")]
+        let mutable last=""
+        let record results=last <- results |> List.tryLast |> Option.defaultValue ""
+        let mutable diagnostic=""
+        let mutable reduced=""
+        let first = function
+            | 1 -> [spec "seed" (if revision then "old 9 extra" else "old 9");build;run false]
+            | 2 when revision -> diagnostic<-last; [spec "replace" "changed 8";run true]
+            | 3 when revision -> reduced<-last;[externalWrite]
+            | _ -> claim()
+        let owned script = new JanusHost(data,new CodingLiteTurnEngine(new Model(script,record)))
+        try
+            File.WriteAllText(Path.Combine(work,project),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>""")
+            File.WriteAllText(Path.Combine(work,"Program.cs"),before)
+            File.WriteAllText(Path.Combine(work,"input"),"7")
+            let! id,oldText = task {
+                use owner=owned first
+                use client=owner.Subscribe()
+                let id=start client work
+                let! thread,turn,text=observe client id true
+                Assert.Contains("sample/batch/old",text)
+                Assert.DoesNotContain("全部通过",text)
+                let checks=turn.Items |> List.choose (function ToolCall(_,"janus.checks","Verification",_,_,output) -> Some output | _ -> None)
+                Assert.Contains("构建退出 0",checks.Head)
+                Assert.Contains("old",checks[1])
+                if revision then
+                    Assert.Contains("extra-output",diagnostic)
+                    Assert.Contains("stderr",diagnostic)
+                    use report=System.Text.Json.JsonDocument.Parse(reduced)
+                    Assert.Contains("缺失依赖 input",report.RootElement.GetProperty("verification").GetString())
+                    Assert.Contains("清单预期 2 项，stdout 实际 3 行，有效 2 项",checks[1])
+                    Assert.Contains(turn.Items,function ToolCall(_,"janus.checks","InputDrift",_,_,_) -> true | _ -> false)
+                    let disk=Inspector.finalReview thread |> Option.get
+                    Assert.Contains("spec · 编辑后内容已变",disk)
+                    Assert.Contains(disk,text)
+                    Assert.Equal("changed 8 ",File.ReadAllText(Path.Combine(work,"spec")))
+                return id,text
+            }
+            let mutable retest=""
+            let again = function
+                | 1 when revision -> [run false]
+                | 1 -> [call "fix" "WriteFile" ["path",box "Program.cs";"contents",box (before.Replace("+1;","+2;"))];build;run false]
+                | 2 when revision ->
+                    retest<-last
+                    let reference prefix = System.Text.RegularExpressions.Regex.Match(last,prefix+"([a-f0-9]{32})").Groups[1].Value
+                    [call "link" "ConfirmCheckRevision"
+                        ["checkId",box "sample";"scope",box "batch";"failure",box (reference "old@")
+                         "oldCase",box "old";"retest",box (reference "retest=");"newCase",box "changed"
+                         "reason",box "Adjusted expected offset using the independent sample."]]
+                | _ -> claim()
+            do! task {
+                use owner=owned again
+                use client=owner.Subscribe()
+                let! _,prior,priorText=observe client id true
+                Assert.Equal(oldText,priorText)
+                let mutable error=null
+                Assert.True(client.TryRecoverTurn(id,prior.Id,false,&error),error)
+                let! thread,turn,text=observe client id false
+                Assert.Contains("未解决 0 项",text)
+                Assert.Contains("未解决 0 项",TaskBoard.telemetryDetails thread)
+                if revision then
+                    Assert.Contains("ConfirmCheckRevision",retest)
+                    Assert.Contains("仅测试修订",text)
+                    Assert.Contains("非产品修复证明",text)
+                    Assert.Single(turn.Items |> List.filter (function ToolCall(_,"janus.checks","Revision",_,CommandStatus.Completed,_) -> true | _ -> false)) |> ignore
+                else
+                    Assert.Contains("仅声明的实现输入变化",text)
+                    Assert.Contains("当前版本通过 3 项",text)
+            }
+            use reopened=host data (fun _ -> claim())
+            use client=reopened.Subscribe()
+            let! thread,_,text=observe client id false
+            Assert.Equal(2,thread.Turns.Length)
+            Assert.Contains("未解决 0 项",text)
+        finally root.Delete(true)
+    }
+
+[<Fact>]
+let controlledDeliveryRequiresRealEventsSettledEffectsAndGeometry () =
+    task {
+        let root=Directory.CreateTempSubdirectory("janus-checkpoint-")
+        let work=root.CreateSubdirectory("project").FullName
+        let data=root.CreateSubdirectory("data").FullName
+        let code="""
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
+public class SurfaceApp : Application {
+    public override void Initialize() => Styles.Add(new FluentTheme());
+}
+public class Desk : Window {
+    bool repaired=false;
+    public int Units { get; private set; }
+    public int Sum { get; private set; }
+    public int Epoch { get; private set; }
+    public int Rows { get; private set; }
+    public void Direct()=>Units=3;
+    public Desk() {
+        Width=320; Height=210;
+        var source=new Button { Name="Pick",Content="Pick",Width=120,Height=42 };
+        var compute=new Button { Name="Compute",Content="Apply",Width=120,Height=42 };
+        var expand=new Button { Name="Expand",Content="Grow",Width=120,Height=42 };
+        var panel=new StackPanel { Children={source,compute,expand} };
+        Content=panel;
+        if(repaired) source.Click+=(_,_)=>Direct();
+        compute.Click+=(_,_)=>Dispatcher.UIThread.Post(()=>{Sum=12; if(repaired) Epoch++;});
+        expand.Click+=(_,_)=>{Rows++; panel.Children.Insert(0,new Border {Height=repaired?20:120});};
+    }
+}
+"""
+        let common = ["project",box "Desk.csproj";"framework",box "net11.0";"avaloniaVersion",box "12.1.6";"checkPaths",box [|"Desk.cs"|]]
+        let classes=["appType",box "SurfaceApp";"windowType",box "Desk"]
+        let declare=call "requirement" "DeclareBehavior"
+                        ["id",box "compute";"kind",box "interaction";"behavior",box "Complete asynchronously"
+                         "checkId",box "inputs";"scope",box "panel";"caseName",box "sum";"evidence",box "settled"
+                         "target",box "Compute";"observe",box "Sum"]
+        let legacy=call "weak" "RunAvaloniaCheck" (common @
+                        ["body",box """Boot<SurfaceApp>(); var w=new Desk();w.Show();w.Direct();Check("internal",w.Units==3);w.Close();"""
+                         "checkId",box "methods";"scope",box "panel";"expectedChecks",box 1])
+        let actions=[| box {| Case="pick";Target="Pick";Observe="Units";Expected="3" |}
+                       box {| Case="sum";Target="Compute";Observe="Sum";Expected="12";Signal="Epoch";Until="1";TimeoutMs=300 |} |]
+        let controlled=call "actual" "RunAvaloniaCheck" (common @ classes @
+                          ["body",box "";"checkId",box "inputs";"scope",box "panel";"expectedChecks",box 2;"actions",box actions])
+        let capture=call "frame" "CaptureAvalonia" (common @ classes @
+                       ["target",box "$window";"visualCheck",box "layout";"scope",box "panel";"purpose",box "check dynamic growth"
+                        "stateId",box "expanded";"width",box 320;"height",box 210;"visible",box [|"Expand"|]
+                        "actions",box [| {| Case="grow";Target="Expand";Observe="Rows";Expected="1" |} |]])
+        let drain id client =
+            WalkthroughHarness.waitForDraining (TimeSpan.FromSeconds 90.) id client (fun () -> not (client.IsTurnActive id))
+        try
+            File.WriteAllText(Path.Combine(work,"Desk.csproj"),"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" /></ItemGroup></Project>""")
+            File.WriteAllText(Path.Combine(work,"Desk.cs"),code)
+            let! id,prior=task {
+                use owner=host data (function
+                    | 1 -> [call "task" "TaskCreate" ["id",box "update";"label",box "Review"];declare;legacy]
+                    | 2 -> [controlled;capture;call "done" "TaskUpdate" ["id",box "update";"status",box "completed"]]
+                    | _ -> claim())
+                use client=owner.Subscribe()
+                let id=start client work
+                do! drain id client
+                let! thread,turn,text=observe client id true
+                Assert.Equal(1,(Inspector.latestPlan thread |> Option.get).CompletedCount)
+                Assert.Contains("methods/panel（1 项）：internal",text)
+                Assert.Contains("inputs/panel/pick · 失败",text)
+                Assert.Contains("inputs/panel/sum · 未核实",text)
+                Assert.Contains("Expand:底部越界",text)
+                Assert.Contains("未解决 3 项",text)
+                Assert.DoesNotContain("全部通过",text)
+                Assert.DoesNotContain("业务效果通过",text)
+                return id,turn.Id
+            }
+            use owner=host data (function
+                | 1 -> [call "fix" "WriteFile" ["path",box "Desk.cs";"contents",box (code.Replace("repaired=false","repaired=true"))]]
+                | 2 -> [legacy;controlled;capture]
+                | _ -> claim())
+            use client=owner.Subscribe()
+            let mutable error=null
+            Assert.True(client.TryRecoverTurn(id,prior,false,&error),error)
+            do! drain id client
+            let! _,turn,text=observe client id false
+            Assert.Contains("当前版本通过 4 项，未解决 0 项",text)
+            Assert.Contains("回调后业务效果通过",text)
+            Assert.Contains("Expand:几何符合",text)
+            Assert.Contains("启动：未关联行为",text)
+            Assert.Contains("外观未核实",text)
+            Assert.DoesNotContain(turn.Items,function ToolCall(_,"janus.checks","Verification",args,_,_) -> args.Contains("\"Native\":{") | _ -> false)
+        finally root.Delete(true)
+    }
+
+[<Fact>]
+let templateAndScriptBuildOnlyVerifyTheRealDiskBytes () =
+    task {
+        let root=Directory.CreateTempSubdirectory("janus-on-disk-")
+        let work=root.CreateSubdirectory("work").FullName
+        let data=root.CreateSubdirectory("state").FullName
+        let script id powershell sh =
+            let windows=OperatingSystem.IsWindows()
+            call id "RunScript" ["shell",box (if windows then "powershell" else "sh");"script",box (if windows then powershell else sh)]
+        let project="""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>"""
+        let seed=script "template" $"Set-Content Blank.csproj '{project}'\nSet-Content Main.cs 'public class Code {{}}'\nSet-Content extra 'template'"
+                                  $"echo '{project}' > Blank.csproj\necho 'public class Code {{}}' > Main.cs\necho template > extra"
+        let fix=script "generate" "Set-Content Main.cs 'public class Fixed {}' -NoNewline\nSet-Content generated 'result'\nRemove-Item -LiteralPath extra"
+                               "printf 'public class Fixed {}' > Main.cs\necho result > generated\nrm extra"
+        let build id=call id "RunProcess"
+                        ["executable",box "dotnet"; "arguments",box [|"build";"Blank.csproj";"--nologo"|]
+                         "build",box true; "checkId",box "compile"; "scope",box "core"; "checkPaths",box [|"Main.cs"|]]
+        try
+            use owner=host data (function
+                | 1 -> [seed]
+                | 2 -> [call "record" "WriteFile" ["path",box "Main.cs";"contents",box "public ???"]
+                        call "temporary" "WriteFile" ["path",box "extra";"contents",box "changed"];build "fail"]
+                | 3 -> [fix;build "pass"]
+                | _ -> [TextContent("[Library](Main.cs)")])
+            use client=owner.Subscribe()
+            let id=start client work
+            let! thread,turn,text=observe client id false
+            let reports=turn.Items |> List.choose (function ToolCall(_,"janus.checks","Verification",_,status,_) -> Some status | _ -> None)
+            Assert.Equal<CommandStatus list>([CommandStatus.Failed;CommandStatus.Completed],reports)
+            let audit=Inspector.finalReview thread |> Option.get
+            Assert.Contains(audit,text)
+            Assert.Contains("Main.cs · 编辑后内容已变",audit)
+            Assert.Contains("extra · 已删除",audit)
+            Assert.Contains("generated · 仅磁盘发现",audit)
+            Assert.Contains("当前版本通过 1 项，未解决 0 项",text)
+            let files=Inspector.files client.Snapshot id
+            Assert.Equal(2,files.Length)
+            Assert.Contains(files,fun f -> f.Patch.Contains("+public ???"))
+            let actual=File.ReadAllBytes(Path.Combine(work,"Main.cs"))
+            let fingerprint=Convert.ToHexString(Security.Cryptography.SHA256.HashData(actual))
+            let metadata=turn.Items |> List.choose (function ToolCall(_,"janus.checks","Workspace",args,_,_) -> Some args | _ -> None) |> List.exactlyOne
+            Assert.Contains(fingerprint,metadata)
+            Assert.DoesNotContain("public class Fixed",metadata)
         finally root.Delete(true)
     }

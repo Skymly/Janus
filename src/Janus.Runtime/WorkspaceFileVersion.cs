@@ -10,6 +10,7 @@ internal sealed class WorkspaceFileVersion : IDisposable
     private readonly WorkspaceFileIdentity _identity;
     private readonly string? _parent;
     private readonly FileStream? _pin;
+    internal string? WrittenDigest { get; private set; }
     internal string? Text { get; }
     internal bool HasAliases => _identity.Links != 1;
 
@@ -61,6 +62,7 @@ internal sealed class WorkspaceFileVersion : IDisposable
         var output = new byte[_encoding.Preamble.Length + _encoding.GetByteCount(after)];
         _encoding.Preamble.CopyTo(output);
         _encoding.GetBytes(after, output.AsSpan(_encoding.Preamble.Length));
+        WrittenDigest=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(output));
         if (Text is null)
         {
             // Bind the nearest existing directory, even for a nested new path.

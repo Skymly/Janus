@@ -106,9 +106,18 @@ public sealed partial class WorkspaceTools
             if (call.Exception is null && !await RunHooksAsync(HookStage.PreToolUse, new(HookStage.PreToolUse.ToString(), call.Name, path)))
             {
                 // The tool did not run. Preserve the reason without inventing a process or an exit code.
-                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck" or "CaptureAvalonia" or "StartBackgroundCommand")
+                if (call.Name is "RunCommand" or "RunProcess" or "VerifyNativeWindow" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck" or "CaptureAvalonia" or "StartBackgroundCommand")
                     Reports.BlockedByHook++;
                 if (preview) PreviewUnavailable = true;
+                if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck" or "VerifyNativeWindow" &&
+                    call.Arguments is { } args && args.TryGetValue("checkId",out var id) && args.TryGetValue("scope",out var scope) &&
+                    CheckResult.Valid(id?.ToString()) && CheckResult.Valid(scope?.ToString()))
+                {
+                    // No launch, no command fingerprint and no inferred assertion.
+                    // Retain just the declared suite so recovery won't suggest remapping its cases.
+                    await RecordCheckAsync(OperationId,new CheckResult(id!.ToString()!,scope!.ToString()!,Checks.Version,[],[],false)
+                        { Execution="Hook 拦截，未执行" });
+                }
                 return new("Tool call blocked by a PreToolUse Hook.", invocation.Settled, CommandExecutionStatus.Declined);
             }
 
@@ -200,6 +209,7 @@ public sealed partial class WorkspaceTools
                     await Publish(HookOutcome.Running);
                     var timeout = Math.Min(hook.TimeoutMs ?? HookProcess.DefaultTimeoutMs, _limits.CommandTimeoutMs);
                     var output = Math.Min(hook.OutputChars ?? _limits.CommandOutputChars, _limits.CommandOutputChars);
+                    _externalToolRan=true;
                     result = await HookProcess.RunAsync(process, stage, input, timeout, output, _cancellationToken).ConfigureAwait(false);
                 }
             }

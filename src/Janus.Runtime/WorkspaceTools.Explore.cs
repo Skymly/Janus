@@ -49,6 +49,7 @@ public sealed partial class WorkspaceTools
         }
         var slice = WorkspaceText.Read(full, _limits.ReadFileChars, startLine, endLine, Math.Max(0, startChar), _cancellationToken);
         if (slice.Binary) _toolOutcome = ToolOutcome.Skipped;
+        else ObservePath(Path.GetRelativePath(_request.Workspace,full));
         return slice.Text;
     }
 
@@ -114,6 +115,7 @@ public sealed partial class WorkspaceTools
                 }
 
                 var relative = Path.GetRelativePath(root, child).Replace('\\', '/');
+                if (!isDir) ObservePath(relative);
                 entries.Add(isDir ? relative + "/" : relative);
 
                 if (isDir && depth < depthLimit && remaining > 0)

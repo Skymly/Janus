@@ -271,6 +271,7 @@ let telemetryDetails (thread: Thread) =
             turn.Items |> Seq.map Item.surface |> TurnActivity.countIssues
         let traces = Inspector.traceCount { thread with Turns = [turn] }
         [ yield sprintf "本轮轨迹 %d 项 · 命令 %d 条 · 已应用编辑 %d 次 · 命令或工具失败 %d 次" traces commands edits failures
+          yield! GoalProgress.deliveryStatus thread |> Option.toList
           if unverified > 0 then yield sprintf "另有 %d 项未核实" unverified
           if legacy then yield TurnActivity.countingNote
           match Janus.Host.JanusHost.VerificationReconciliation thread with

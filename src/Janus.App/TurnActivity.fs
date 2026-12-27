@@ -38,7 +38,14 @@ let private layers json =
           | None -> yield label + " 未知"
           | Some (n,fields) ->
               let time key = metric key fields |> Option.map duration |> Option.defaultValue "—"
-              yield sprintf "%s %d（首次 %s，最近 %s，最大间隔 %s）" label n (time "FirstMs") (time "LastMs") (time "MaxGapMs") ]
+              yield sprintf "%s %d（首次 %s，最近 %s，最大间隔 %s）" label n (time "FirstMs") (time "LastMs") (time "MaxGapMs")
+      for name,label in ["SentMs","发送";"ArgumentsMs","参数完整";"ExecutableMs","整批可执行";"DispatchMs","调度";
+                         "ApprovalStartMs","首次审批";"ApprovalEndMs","末次审批结束";"ToolEndMs","工具结束";
+                         "PublishedMs","回复已发布";"TextTailMs","正文后静默";"FinishMs","收尾"] do
+          match metric name json with
+          | Some n when n >= 0L -> yield label + " " + duration n
+          | _ -> ()
+      yield "客户端显示时间未知，静默原因未归因" ]
     |> String.concat Environment.NewLine
 
 let private stepInfo sinceUpdate json =

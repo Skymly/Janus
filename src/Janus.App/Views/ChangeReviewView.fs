@@ -92,8 +92,10 @@ let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
         | Some review ->
             [ if review.ExistingRecorded.HasValue then
                   label p (sprintf "历史路径中现存 %d 个" review.ExistingRecorded.Value)
+              if review.SnapshotPending then
+                  label p "起点仅保存在内存中。请检查本地数据目录是否可写，恢复后重新核对以保存起点。"
               if not review.BaselineKnown then
-                  label p "缺少可靠起点，无法确认当前净差异。"
+                  label p (Inspector.workspaceReviewIssue review.Issue)
               else
                   label p (sprintf "相对首轮开始前 · %d 个路径有净变化 · 来源未归因" review.Changes.Length)
                   if review.Partial then label p "仅显示可核对的文本范围，部分文件或补丁已省略。"
@@ -106,7 +108,10 @@ let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
                           let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed; Partial=false }
                           fileCard model p dispatch (thread.Id+":net:"+file.Path) name stats
                               (fun () -> [ DiffView.render p file.Patch ]) ]
-        | _ -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
+        | _ ->
+            match Inspector.finalReview thread with
+            | Some summary -> [label p ("本轮收尾时 · " + summary)]
+            | None -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
     [ if model.Workbench.Reviewing |> Option.exists (fun (scope,_) -> scope.ThreadId = thread.Id) then
           label p "正在核对工作区…"
       else action "核对工作区" (RefreshWorkspaceReview thread.Id) dispatch

@@ -7,7 +7,7 @@ namespace Janus.Runtime;
 
 internal sealed record FrameEvidence(string Target, string Scope, string CaseName, string Purpose, double Scale,
     int Width, int Height, string Digest, long CapturedUtcMs, string Local, string Inspection,
-    string? ArtifactId = null, string? Retention = null)
+    string? ArtifactId = null, string? Retention = null,string? State=null,string? InputDigest=null,double? LayoutWidth=null,double? LayoutHeight=null)
 {
     public string Source => "Avalonia.Headless";
     internal string Capture => $"{Source} · {Target} · {Width}×{Height} · {Scale:G}x · {Scope}/{CaseName} · {Purpose}。" +
@@ -18,19 +18,21 @@ internal sealed record FrameEvidence(string Target, string Scope, string CaseNam
 public sealed partial class WorkspaceTools
 {
     internal const string FrameHelp =
+        "For distinct checkpoints supply stateId (scope becomes scope.stateId), optional width+height, visible Control.Name[] and controlled actions as RunAvaloniaCheck. Repeat for another state. " +
         "Capture the actual initial Avalonia rendered frame, not desktop pixels. Same project/framework/avaloniaVersion/checkPaths as RunAvaloniaCheck. " +
         "Use fully qualified public appType and windowType with default constructors, target=unique Control.Name or $window. " +
         "Stable visualCheck (1-57 ID chars) + scope, purpose (single line 1-240). Local inspection only by default. retain=true requests local history; inspect=true requests independent vision with separate per-image consent. " +
         "Reports local descendant layout risks (off-window, clipped or hidden); inspect intended visibility and scroll state. " +
         "Link to checkId=vision-<visualCheck>, scope and caseName=<visualCheck>. No script or path.";
 
-    private sealed record FrameRequest(string Target, string Check, string Scope, string Purpose, bool Inspect, bool Retain);
+    private sealed record FrameRequest(string Target, string Check, string Scope, string Purpose, bool Inspect, bool Retain,string? State,string[]? Visible);
     private readonly List<string> _frames = [];
     internal IEnumerable<string> FrameSummaries => _frames.TakeLast(6);
 
     internal Task<string> CaptureAvaloniaAsync(string project, string framework, string avaloniaVersion,
         string appType, string windowType, string target, string visualCheck, string scope, string purpose,
-        string[] checkPaths, bool retain = false, bool inspect = false, string? headlessVersion = null, int? timeoutMs = null)
+        string[] checkPaths, bool retain = false, bool inspect = false, string? headlessVersion = null, int? timeoutMs = null,
+        string? stateId=null,int? width=null,int? height=null,string[]? visible=null,DesktopAction[]? actions=null)
     {
         static bool TypeName(string? s) => s is { Length: > 0 and <= 200 } &&
             Regex.IsMatch(s, @"\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\z", RegexOptions.NonBacktracking);
@@ -39,12 +41,32 @@ public sealed partial class WorkspaceTools
             string.IsNullOrWhiteSpace(purpose) || purpose.Length > 240 || purpose.Any(char.IsControl))
             return RejectCommandAsync("CaptureAvalonia", FrameHelp);
 
+        if (stateId!=null || width!=null || height!=null || actions!=null || visible!=null)
+        {
+            if (!CheckResult.Valid(stateId) || !CheckResult.Valid(scope+"."+stateId) ||
+                (width==null)!=(height==null) || width is <1 or >4096 || height is <1 or >4096 ||
+                visible!=null && (visible.Length is <1 or >8 || visible.Any(n=>!CheckResult.Valid(n)) || visible.Distinct().Count()!=visible.Length) ||
+                actions!=null && DesktopAction.Program(appType,windowType,actions)==null)
+                return RejectCommandAsync("CaptureAvalonia",FrameHelp);
+            scope+="."+stateId;
+        }
+        var resize=width==null ? "" : $"window.Width={width};window.Height={height};";
+        var steps=actions==null ? "" : string.Join("\n",actions.Select(a=>a.Invoke("window")+
+            $" if (result.ToString().Trim()!=\"PASS {a.Case}\") throw new InvalidOperationException(\"Action {a.Case} incomplete\"); result.GetStringBuilder().Clear();"));
+        var names=string.Join(",",(visible??[]).Select(n=>JsonSerializer.Serialize(n)));
         // No model body, file name or arbitrary expression participates in a frame receipt.
         // The project itself still runs as approved user code, not in a sandbox.
         var body = $$"""
             Boot<global::{{appType}}>();
             var window = new global::{{windowType}}();
+            {{resize}}
             window.Show();
+            ReadyWindow(window);
+            var sink=manifest;
+            using var result=new StringWriter();
+            manifest=result;
+            {{steps}}
+            manifest=sink;
             ReadyWindow(window);
             Control target = "{{target}}" == "$window" ? window :
                 window.GetVisualDescendants().OfType<Control>().Single(c=>c.Name=="{{target}}");
@@ -57,10 +79,30 @@ public sealed partial class WorkspaceTools
             var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
             var risks = new List<string>();
             var visibility = new List<string>();
+            if ({{(stateId==null ? "false" : "true")}})
+                risks.Add(FormattableString.Invariant($"size:{window.ClientSize.Width:R}:{window.ClientSize.Height:R}"));
+            var declared=new string[]{ {{names}} };
+            foreach (var id in declared)
+            {
+                var matches=target.GetVisualDescendants().OfType<Control>().Prepend(target).Take(1024).Where(c=>c.Name==id).Take(2).ToArray();
+                if (matches.Length!=1) { risks.Add(id+":missing"); continue; }
+                var child=matches[0];
+                var cause=LayoutIssue(child,window,target);
+                if (cause is "outside" or "partial" or "clipped" &&
+                    child.GetVisualAncestors().OfType<ScrollViewer>().Any()) cause="scroll";
+                if (cause is "outside" or "partial" && child.TransformToVisual(window) is { } matrix)
+                {
+                    var bounds=new Rect(child.Bounds.Size).TransformToAABB(matrix);
+                    cause=bounds.Bottom>window.ClientSize.Height ? "bottom" : bounds.Top<0 ? "top" :
+                        bounds.Right>window.ClientSize.Width ? "right" : "left";
+                }
+                risks.Add(id+":"+(cause=="" ? "visible" : cause));
+            }
             int seen=0;
             foreach (var child in target.GetVisualDescendants().OfType<Control>())
             {
                 if (++seen>1024 || risks.Count>12) break;
+                if (declared.Contains(child.Name)) continue;
                 var cause=LayoutIssue(child,window,target);
                 if (cause.Length==0) continue;
                 // Hidden template parts should not crowd a clipped label out of the receipt.
@@ -78,7 +120,7 @@ public sealed partial class WorkspaceTools
             window.Close();
             """;
         return RunDesktopAsync(project,framework,avaloniaVersion,body,visualCheck,scope,0,checkPaths,
-            headlessVersion,timeoutMs,null,new(target,visualCheck,scope,purpose,inspect,retain));
+            headlessVersion,timeoutMs,null,new(target,visualCheck,scope,purpose,inspect,retain,stateId,visible));
     }
 
     private static string LayoutDetail(string[] risks)
@@ -91,6 +133,8 @@ public sealed partial class WorkspaceTools
             if (risk.Split(':') is not [var id,var reason] || !CheckResult.Valid(id)) throw new InvalidDataException();
             notes.Add(id+":"+(reason switch
             {
+                "visible"=>"几何符合","missing"=>"缺失或同名","scroll"=>"滚动区域待核对",
+                "bottom"=>"底部越界","top"=>"顶部越界","right"=>"右侧越界","left"=>"左侧越界",
                 "outside"=>"窗口外", "partial"=>"窗口裁切", "clipped"=>"祖先裁切", "crop"=>"超出目标帧",
                 "hidden"=>"不可见", "empty"=>"无尺寸", "unknown"=>"几何未知", "limited"=>"已达抽查上限",
                 _=>throw new InvalidDataException()
@@ -104,11 +148,25 @@ public sealed partial class WorkspaceTools
     {
         PreviewImage image;
         FrameEvidence evidence;
+        string[] geometry=[];
         try
         {
             if (receipt?.Trim().Split(' ') is not [var scaleText,var digest,.. var risks] ||
                 !double.TryParse(scaleText,NumberStyles.Float,CultureInfo.InvariantCulture,out var scale) ||
                 !double.IsFinite(scale) || scale <= 0) throw new InvalidDataException();
+            double? w=null,h=null;
+            if (frame.State!=null)
+            {
+                if (risks.Length==0 || risks[0].Split(':') is not ["size",var sw,var sh] ||
+                    !double.TryParse(sw,NumberStyles.Float,CultureInfo.InvariantCulture,out var width) ||
+                    !double.TryParse(sh,NumberStyles.Float,CultureInfo.InvariantCulture,out var height) ||
+                    width is <=0 or >16384 || height is <=0 or >16384 || !double.IsFinite(width+height))
+                    throw new InvalidDataException();
+                w=width;h=height;
+                risks=risks[1..];
+                geometry=risks.Take(frame.Visible?.Length??0).ToArray();
+                if (!geometry.Select(x=>x.Split(':')[0]).SequenceEqual(frame.Visible??[])) throw new InvalidDataException();
+            }
             var file = temp.Resolve("frame.png");
             if (!WorkspaceFileIdentity.IsRegularFile(file)) throw new InvalidDataException();
             using var stream = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);
@@ -120,7 +178,7 @@ public sealed partial class WorkspaceTools
             image = ImagePrompt.Validate(bytes);
             evidence = new(frame.Target,frame.Scope,frame.Check,frame.Purpose,scale,image.Width,image.Height,digest,
                 _request.Clock.GetUtcNow().ToUnixTimeMilliseconds(),ArtifactPreview.InspectEdges(image,original:true)+" "+LayoutDetail(risks),
-                "未执行独立检查，外观未核实。");
+                "未执行独立检查，外观未核实。",State:frame.State,InputDigest:before.Stamp?.Content,LayoutWidth:w,LayoutHeight:h);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -129,6 +187,17 @@ public sealed partial class WorkspaceTools
             var error = $"Avalonia · {frame.Target} 采集失败，外观未核实。检查目标、布局、进程及 PNG 限额。";
             _frames.Add(error);
             return error + "\n" + report;
+        }
+        if (geometry.Length!=0)
+        {
+            var id="layout-"+CheckResult.ProbeId(frame.Target,frame.Check)[..20];
+            var rows=geometry.Select(x=>x.Split(':')).Select(pair=>(pair[1] switch
+            {
+                "visible"=>"PASS ","unknown" or "scroll" or "hidden"=>"UNKNOWN ",_=>"FAIL "
+            })+pair[0]);
+            var measured=CheckResult.Parse(id,frame.Scope,geometry.Length,null,Checks.Version,null,
+                string.Join("\n",rows),true,true)! with { Inputs=inputs, Probe=CheckResult.ProbeId(display,null) };
+            await RecordCheckAsync(OperationId+":geometry",measured.Bind(before,await SampleAsync(inputs,id,frame.Scope)));
         }
         if (frame.Retain)
         {

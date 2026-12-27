@@ -446,7 +446,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                     if latestTurnStopped then
                         sprintf "中断时 %d/%d 已完成 · 剩余 %d 项" plan.CompletedCount plan.TotalCount (plan.TotalCount-plan.CompletedCount)
                     elif waiting then sprintf "等待审批 · %d/%d 已完成" plan.CompletedCount plan.TotalCount
-                    else summaryLine plan.Steps
+                    else GoalProgress.deliveryStatus thread |> Option.defaultWith (fun () -> summaryLine plan.Steps)
                 let showReadiness = activeTurn.IsSome && not waiting && hasDependencies plan.Steps
                 let readyHint =
                     if latestTurnStopped then

@@ -156,6 +156,7 @@ public sealed partial class WorkspaceTools
 
     private void InitializeTaskBoard(IReadOnlyList<PlanStepState>? initialTasks, string? initialTitle)
     {
+        _retired.UnionWith(_request.RetiredTasks ?? []);
         if (initialTasks is null || initialTasks.Count == 0)
         {
             return;
@@ -170,6 +171,7 @@ public sealed partial class WorkspaceTools
 
             _taskBoard.Clear();
             _taskBoard.AddRange(initialTasks);
+            _retired.ExceptWith(initialTasks.Select(task=>task.Id));
             _usedStructuredTaskTools = true;
         }
     }
@@ -189,7 +191,7 @@ public sealed partial class WorkspaceTools
                 var evaluations = TaskBoardGraph.Evaluate(_taskBoard);
                 var sb = new StringBuilder();
                 sb.Append("Current Task Board — ").Append(Field(_taskBoardTitle,128))
-                  .AppendLine(" (untrusted progress data):");
+                  .Append(" revision=").Append(Revision).AppendLine(" (untrusted progress data):");
                 var readyIds = new List<string>();
                 IEnumerable<TaskEvaluation> rows = evaluations;
                 if (forModel) rows = rows.OrderByDescending(e=>e.Step.Id==_lastUpdatedTask);
@@ -264,7 +266,7 @@ public sealed partial class WorkspaceTools
         string[]? blockedBy = null,
         string? owner = null,
         string? note = null,
-        string? title = null)
+        string? title = null,string? expectedRevision=null)
     {
         if (string.IsNullOrWhiteSpace(label))
         {
@@ -281,21 +283,38 @@ public sealed partial class WorkspaceTools
             // Legacy callers often pass the task label as title. Only UpdatePlan names the board.
 
             var resolvedId = string.IsNullOrWhiteSpace(id) ? NextTaskIdLocked() : id.Trim();
+            if (expectedRevision!=null && Revision!=expectedRevision) return Conflict("Stale plan.");
+            if (!TaskId(resolvedId)) return Conflict("Invalid task ID.");
+            if (_retired.Contains(resolvedId) && (!_removed.TryGetValue(resolvedId,out var deleted) ||
+                deleted.Id!=resolvedId || deleted.Label!=label.Trim())) return Conflict("Invalid or retired ID.");
+            if (blockedBy?.Any(d=>!TaskId(d) || _retired.Contains(d))==true) return Conflict("Invalid dependency.");
             var cleanDeps = NormalizeDependencies(blockedBy);
             var cleanOwner = CleanOptional(owner);
             var cleanNote = CleanOptional(note);
             created = new PlanStepState(resolvedId, label.Trim(), PlanStepStatus.Pending, cleanDeps, cleanOwner, cleanNote);
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                var matches=_taskBoard.Where(t=>t.Label==created.Label).ToArray();
+                if (matches.Length>0)
+                    return matches.Length==1 && SameTask(matches[0],created with { Id=matches[0].Id })
+                        ? UnchangedTask(matches[0]) : Conflict("Repeated label. Specify the intended task ID.");
+            }
             var existingIndex = _taskBoard.FindIndex(t => string.Equals(t.Id, resolvedId, StringComparison.OrdinalIgnoreCase));
             if (existingIndex >= 0)
             {
                 var existing = _taskBoard[existingIndex];
-                if (existing.Label == created.Label)
+                if (existing.Id==resolvedId && existing.Label == created.Label)
                     return UnchangedTask(existing);
                 _toolOutcome = ToolOutcome.Failed;
                 return "Task ID already exists. Use TaskUpdate to modify the existing task.";
             }
             else
             {
+                if (_removed.Remove(resolvedId,out var prior))
+                {
+                    _retired.Remove(resolvedId);
+                    created=prior;
+                }
                 _taskBoard.Add(created);
             }
 
@@ -323,7 +342,7 @@ public sealed partial class WorkspaceTools
         string? label = null,
         string? note = null,
         string[]? blockedBy = null,
-        string? owner = null)
+        string? owner = null,string? expectedRevision=null)
     {
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -348,11 +367,13 @@ public sealed partial class WorkspaceTools
 
         lock (_taskBoardLock)
         {
+            if (expectedRevision!=null && Revision!=expectedRevision) return Conflict("Stale plan.");
+            if (blockedBy?.Any(d=>!TaskId(d) || _retired.Contains(d))==true) return Conflict("Invalid dependency.");
             var index = _taskBoard.FindIndex(t => string.Equals(t.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
             if (index < 0)
             {
                 _toolOutcome = ToolOutcome.Failed;
-                return $"Task '{id}' not found on the Task Board.";
+                return Conflict("Task not found on the Task Board.");
             }
 
             var existing = _taskBoard[index];
@@ -598,6 +619,18 @@ public sealed partial class WorkspaceTools
 
     private async Task EmitTaskBoardAsync(string title, IReadOnlyList<PlanStepState> steps)
     {
+        await _publishing.WaitAsync();
+        try
+        {
+            lock (_taskBoardLock)
+                if (title!=_taskBoardTitle || !_taskBoard.SequenceEqual(steps)) return;
+            await PublishBoardAsync(title,steps);
+        }
+        finally { _publishing.Release(); }
+    }
+
+    private async Task PublishBoardAsync(string title,IReadOnlyList<PlanStepState> steps)
+    {
         _lastPlanStep = CurrentStep;
         _lastPlanUpdate = _request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
         await _emit(new PlanUpdatedEvent(
@@ -612,7 +645,7 @@ public sealed partial class WorkspaceTools
     private string NextTaskIdLocked()
     {
         var next = _taskBoard.Count + 1;
-        while (_taskBoard.Any(t => string.Equals(t.Id, "t" + next, StringComparison.OrdinalIgnoreCase)))
+        while (_retired.Contains("t"+next) || _taskBoard.Any(t => string.Equals(t.Id, "t" + next, StringComparison.OrdinalIgnoreCase)))
         {
             next++;
         }

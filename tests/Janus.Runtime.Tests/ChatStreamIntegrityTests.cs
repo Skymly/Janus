@@ -51,7 +51,7 @@ public sealed class ChatStreamIntegrityTests : IDisposable
     }
 
     private async Task RunAsync(string? thinking, string provider = "opencode-go", bool cancelRetry = false, int budget = 0,
-        IMcpClient? mcp = null, bool bareSdk = false, TimeProvider? clock = null, int resultBytes = 1)
+        IMcpClient? mcp = null, bool bareSdk = false, TimeProvider? clock = null, int resultBytes = 1, SteerMailbox? steering = null)
     {
         var pilot = ProviderPilots.All.SingleOrDefault(p => p.Id == provider);
         var model = pilot != null ? new ModelSettings("fixture", pilot.Model, pilot.BaseUrl, provider) { IsPilot = true }
@@ -69,20 +69,20 @@ public sealed class ChatStreamIntegrityTests : IDisposable
             : ChatClientFactory.CreateChatClient(model, "t", ModelCapabilityRegistry.ResolveEffective(options, caps), http);
         // A one-byte result limit makes every invocation (including errors) emit a result trace.
         await using var engine = new CodingLiteTurnEngine(client,
-            harness: new HarnessRuntimeSettings(5, null, null, MaxTurnOutputTokens: budget),
+            harness: new HarnessRuntimeSettings(steering==null ? 5 : 6, null, null, MaxTurnOutputTokens: budget),
             tools: WorkspaceToolLimits.Default with { ResultBytes = resultBytes });
         var request = new TurnRequest("t", "u", _workspace.FullName, "edit", new CodingLiteMode(),
             Model: model, ModelOptions: options, ModelCapabilities: caps, ExtraMcp: mcp == null ? null : [mcp])
             { Clock = clock ?? TimeProvider.System };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var gate = new ApprovalGate();
-        await foreach (var ev in engine.RunAsync(request, gate, new SteerMailbox(), timeout.Token))
+        await foreach (var ev in engine.RunAsync(request, gate, steering ?? new SteerMailbox(), timeout.Token))
         {
             _events.Add(ev);
             if (ev is AgentMessageEvent { Text: "visible" }) _visible.TrySetResult();
             if (ev is ApprovalRequestedEvent approval)
             {
-                Assert.True(approval.Kind == ApprovalKind.WriteFile || mcp != null && approval.Kind == ApprovalKind.McpTool);
+                Assert.True(approval.Kind == ApprovalKind.WriteFile || steering!=null && approval.Kind==ApprovalKind.RunCommand || mcp != null && approval.Kind == ApprovalKind.McpTool);
                 Assert.True(gate.TryResolve(approval.ApprovalId, true));
             }
             if (cancelRetry && ev is ModelAttemptEvent { Name: "Retry" }) timeout.Cancel();
@@ -145,6 +145,8 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         Assert.Equal(910,end.GetProperty("Consumed").GetProperty("FirstMs").GetInt64());
         Assert.Equal(1,end.GetProperty("Text").GetProperty("Count").GetInt64());
         Assert.Equal(98551,end.GetProperty("Text").GetProperty("FirstMs").GetInt64());
+        Assert.Equal(98551,end.GetProperty("PublishedMs").GetInt64());
+        Assert.Equal(14060,end.GetProperty("TextTailMs").GetInt64());
         Assert.Equal(7,events[^1].Output);
         Assert.Equal(7,Assert.Single(_events.OfType<TurnUsageEvent>()).OutputTokens);
         foreach (long tick in new long[] { 23000,50000 })
@@ -918,4 +920,80 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
+
+    [Fact]
+    public async Task CompleteArgumentsAreEarlierThanAuthorizedDispatch()
+    {
+        string[] blocks=[Call(0),":ping\n\n",Frame(new {},"tool_calls")+Done];
+        var first=_http.Add(string.Concat(blocks));
+        first.ReadSize=i=>{
+            if (i>=blocks.Length) return 1;
+            _clock.Now=new long[]{70,72000,80000}[i];
+            return Encoding.UTF8.GetByteCount(blocks[i]);
+        };
+        _http.Add(Text("final"));
+        await RunAsync(null,clock:_clock);
+        AssertDispatches(1);
+        var step=Assert.Single(_events.OfType<AttemptDetailEvent>(),e=>e.Snapshot.Step==1).Snapshot;
+        Assert.Equal(70,step.ArgumentsMs);
+        Assert.Equal(80000,step.ExecutableMs);
+        Assert.Equal(80000,step.DispatchMs);
+        Assert.Null(step.PublishedMs);
+        Assert.Equal(0,step.Text?.Count);
+        Assert.DoesNotContain("value0",JsonSerializer.Serialize(step));
+        Assert.True(_events.OfType<ModelAttemptEvent>().Count()<18);
+    }
+
+
+    [Fact]
+    public async Task LongStreamReorderAndSteerDeliverOneVerifiedReply()
+    {
+        var steering=new SteerMailbox();
+        static string Op(int index,string id,string name,object arguments)=>Frame(new {
+            tool_calls=new[]{new {index,id,type="function",function=new {name,arguments=JsonSerializer.Serialize(arguments)}}}
+        });
+        static string Finish()=>Frame(new {},"tool_calls")+Done;
+        static string Verify(int index,string id)=>Op(index,id,"RunCommand",new {
+            command=OperatingSystem.IsWindows()?"type metric":"cat metric",expectedStdout="17",
+            checkId="evaluate",scope="local",checkPaths=new[]{"metric"}});
+        var lead=Frame(new {role="assistant"});
+        var first=_http.Add(lead+Op(0,"taskA","TaskCreate",new {id="alpha",label="read",note="retain"})+
+            Op(1,"taskB","TaskCreate",new {id="beta",label="convert",blockedBy=new[]{"alpha"}})+
+            Op(2,"seed","WriteFile",new {path="metric",contents="5"})+Verify(3,"first")+Finish());
+        first.ReadSize=i=>{
+            if (i==0) { _clock.Now=40; return Encoding.UTF8.GetByteCount(lead); }
+            if (i==1) { _clock.Now=99000; steering.Post("keep","keep the nondefault mode"); }
+            return 4096;
+        };
+        _http.Add(Frame(new {content="准备复测输出。"})+Op(0,"reorder","UpdatePlan",new {title="Check",steps="convert\nread"})+Finish());
+        _http.Add(Frame(new {content="正在检查输出。"})+Op(0,"done","TaskUpdate",new {id="alpha",status="completed"})+Finish());
+        _http.Add(Text("[输入](metric)\n保留非默认模式。\n全部通过。"));
+        _http.Add(Op(0,"repair","WriteFile",new {path="metric",contents="17"})+Verify(1,"second")+
+            Op(2,"complete","TaskUpdate",new {id="beta",status="completed"})+Finish());
+        _http.Add(Text("交付非默认模式。"));
+        await RunAsync(null,clock:_clock,resultBytes:16384,steering:steering);
+        Assert.IsType<TurnCompletedEvent>(_events.Last());
+        Assert.Equal(6,_http.Requests.Count);
+        Assert.Contains("keep the nondefault mode",_http.Requests[1].ToJsonString());
+        var board=_events.OfType<PlanUpdatedEvent>().Last().Steps;
+        Assert.Equal(["beta","alpha"],board.Select(s=>s.Id));
+        Assert.Equal("retain",board[1].Note);
+        Assert.Equal(["alpha"],board[0].BlockedBy);
+        Assert.All(board,x=>Assert.Equal(PlanStepStatus.Completed,x.Status));
+        var stream=Assert.Single(_events.OfType<AttemptDetailEvent>(),a=>a.Snapshot.Step==1).Snapshot;
+        Assert.Equal(98960,stream.Sse?.MaxGapMs);
+        Assert.Equal(99000,stream.DispatchMs);
+        Assert.Equal(4,_events.OfType<ApprovalRequestedEvent>().Count());
+        var timing=Assert.Single(_events.OfType<ToolCallEvent>(),e=>e.Name=="Feedback");
+        Assert.Contains("首次诊断 #1",timing.Output);
+        Assert.Contains("首次运行验证 #5",timing.Output);
+        var visible=_events.OfType<AgentMessageEvent>().ToArray();
+        Assert.Equal(2,visible.Length);
+        Assert.Equal("准备复测输出。",visible[0].Text);
+        Assert.Contains("交付非默认模式",visible[1].Text);
+        Assert.Contains("[输入](metric)",visible[1].Text);
+        Assert.Contains("当前版本通过 1 项",visible[1].Text);
+        Assert.DoesNotContain("全部通过",visible[1].Text);
+    }
+
 }

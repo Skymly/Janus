@@ -94,3 +94,19 @@ let dismissalsAreIsolatedAndExpireOnRollbackEvenIfTheSameEditIsReapplied () =
     let edited = Reducer.apply rollback (TurnStarted("t","a","edit"))
     let again = Reducer.apply edited events.Head
     Assert.True((Inspector.changesetStrip (Inspector.files again "t") (left.TryFind "t")).IsSome)
+
+[<Fact>]
+let incompleteScanAndMissingStartHaveDifferentRecoveryAdvice () =
+    let advice = Inspector.workspaceReviewIssue
+    let budget = advice Janus.Host.WorkspaceReviewIssue.CurrentScanLimit
+    let offline = advice Janus.Host.WorkspaceReviewIssue.CurrentScanIncomplete
+    let missing = advice Janus.Host.WorkspaceReviewIssue.SnapshotMissing
+    let active = advice Janus.Host.WorkspaceReviewIssue.BackgroundCommand
+    Assert.Contains("后台命令", active)
+    Assert.Contains("重新核对", active)
+    Assert.Contains("预算", budget)
+    Assert.Contains("重新核对", offline)
+    Assert.DoesNotContain("缺少", offline)
+    Assert.Contains("起点", missing)
+    Assert.NotEqual(missing, budget)
+    Assert.Contains("无法确认", advice Janus.Host.WorkspaceReviewIssue.None)

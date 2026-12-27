@@ -14,6 +14,7 @@ internal sealed class LayerMeter
     internal bool Add(long elapsed, int increment = 1)
     {
         var prior = Value;
+        if (elapsed<0 || elapsed<prior.LastMs) return false;
         Value = new(prior.Count + increment, prior.FirstMs ?? elapsed, elapsed,
             Math.Max(prior.MaxGapMs, elapsed - (prior.LastMs ?? elapsed)));
         if (_published.HasValue && elapsed - _published.Value < 2000) return false;
@@ -35,6 +36,18 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
     public StreamLayer? Sdk { get; init; }
     public StreamLayer? Consumed { get; init; }
     public StreamLayer? Text { get; init; }
+    // Monotonic offsets from this attempt. Later execution observations are
+    // annotations, never added to the duration of the model request.
+    public long? SentMs { get; init; }
+    public long? ArgumentsMs { get; init; }
+    public long? ExecutableMs { get; init; }
+    public long? PublishedMs { get; init; }
+    public long? DispatchMs { get; init; }
+    public long? ApprovalStartMs { get; init; }
+    public long? ApprovalEndMs { get; init; }
+    public long? ToolEndMs { get; init; }
+    public long? FinishMs { get; init; }
+    public long? TextTailMs => Text?.LastMs is long last && ElapsedMs>=last ? ElapsedMs-last : null;
     public bool? TextBuffered { get; init; }
     public long? SnapshotUtcMs { get; init; }
     private static string Duration(long ms) => ms < 1000 ? $"{ms} ms" : $"{ms / 1000.0:0.0} s";
@@ -58,6 +71,9 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
         (FirstUpdateMs.HasValue && Name != "Streaming" ? " · 首次更新 " + Duration(FirstUpdateMs.Value) : "");
 }
 
+// Enrich the existing Item after dispatch without reporting a second completed request.
+public sealed record AttemptDetailEvent(ModelAttemptEvent Snapshot) : RuntimeEvent(Snapshot.ThreadId,Snapshot.TurnId);
+
 internal sealed class AttemptCounter : IDisposable
 {
     private static readonly AsyncLocal<AttemptCounter?> Active = new();
@@ -65,12 +81,17 @@ internal sealed class AttemptCounter : IDisposable
     private int _count;
     internal AttemptCounter() => Active.Value = this;
     internal int? Count => _count == 0 ? null : _count;
+    internal Action? OnSend { get; set; }
+    internal Func<long>? Elapsed { get; set; }
+    internal long? FirstCompleteArguments { get; set; }
     internal Action? OnFrame { get; set; }
     internal Action<int>? OnRead { get; set; }
     internal Action? OnSdk { get; set; }
     internal static AttemptCounter? Current => Active.Value;
     public void Dispose()
     {
+        OnSend=null;
+        Elapsed=null;
         OnFrame = null;
         OnRead = null;
         OnSdk = null;
@@ -81,7 +102,7 @@ internal sealed class AttemptCounter : IDisposable
     {
         private static void Increment()
         {
-            if (Active.Value is { } counter) Interlocked.Increment(ref counter._count);
+            if (Active.Value is { } counter && Interlocked.Increment(ref counter._count)==1) counter.OnSend?.Invoke();
         }
 
         public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)

@@ -35,6 +35,7 @@ internal static class LiveTurnState
         var snapshot = string.Join("\n", new[]
         {
             Clip(tools.RenderBoard(true),6000), Clip(checks.Summary,3000),
+            Clip(tools.NextCheck,750),
             checks.HasBehaviors ? Clip(checks.BehaviorProgress,2000) : "",
             earlierScope == null ? "" : Clip(earlierScope,2000)
         }.Where(s=>s.Length>0));
@@ -75,7 +76,7 @@ internal static class LiveTurnState
                 raw += "\n\n" + state;
                 if (Encoding.UTF8.GetByteCount(raw)>limit) break;
             }
-            else if (name is "TaskCreate" or "TaskUpdate" or "RunProcess" or "RunCommand" or "RunTurnFile" or "RunScript" or "RunAvaloniaCheck"
+            else if (name is "TaskCreate" or "TaskUpdate" or "RunProcess" or "VerifyNativeWindow" or "RunCommand" or "RunTurnFile" or "RunScript" or "RunAvaloniaCheck"
                      or "SpawnSubagent" or "SpawnSubagents" or "WaitSubagents"
                      or "StartBackgroundCommand" or "ReadBackgroundCommand" or "StopBackgroundCommand"
                      && raw.Length>2 && raw[0]=='{' && raw[^1]=='}')

@@ -6,7 +6,15 @@
 
 `TaskCreate` 添加一个任务。整板改名请用 `UpdatePlan`。任务板显示模型维护的进度和最后更新时间。重复创建相同任务、重复提交相同计划或 `TaskUpdate` 未改变内容时，不重发计划或刷新计划时钟。备注、负责人和依赖关系变化仍会更新。活动计划连续 10 个步骤没有更新时，每轮最多提醒一次。底部状态来自当前审批、命令或模型尝试。勾完任务仍可能有未关闭的检查。
 
-只在工具批次结束后压缩**尚未发布**的中间说明。同一交付版本内，重复计划可以省略，但新动作、诊断和结果应保留。修改文件或收到追加后重新计。已经流出的正文、最终回复、模型上下文、配对工具结果、真实用量和计划时间戳不由该过滤器改写。
+只在工具批次结束后压缩**尚未发布**的中间说明。同一交付版本内，重复计划可以省略，但新动作、诊断和结果应保留。相关检查输入改变或收到用户追加后重新计。未关联文件的编辑不会单独重置已有检查的进度说明。已经流出的正文、最终回复、模型上下文、配对工具结果、真实用量和计划时间戳不由该过滤器改写。
+
+`UpdatePlan` 省略 `steps` 只改标题。全量提交优先给出 `id | label | status`。无 ID 的旧清单仅按唯一且相同的标签继承身份。冲突时依据返回的有效 ID 修正。新旧 ID 的对应、保留、新增和失效信息随结果返回。用 `TaskList` 中的 `revision` 作为 `expectedRevision` 提交并发写入。缺少依赖的任务仍由调度图阻塞。
+
+### 尝试时间与 AHP 元数据
+
+`ModelAttempt` 继续按 Turn、Step、Attempt 使用一个 Item。`SentMs`、`ArgumentsMs`、`ExecutableMs`、`DispatchMs` 分别记录可观察的发送、首个完整参数、整批可执行与实际调度。OpenAI 分片在聚合校验后回填最后一个参数分片的时间。其他客户端仅能观察到解析后的调用时使用其到达时间。缺字段表示未知。尚未正常结束的流不能调度。
+
+`Body`、`Sse`、`Sdk`、`Consumed`、`Text` 分别记录计数、首次、最近和最大中途间隔。`TextBuffered` 标记正文暂存。`PublishedMs` 仅表示 Runtime 发布回复，客户端显示时间未知。`TextTailMs` 是正文最后一次更新到模型结束的间隔。`ApprovalStartMs` 到 `ApprovalEndMs` 覆盖首次至末次审批的边界，中间可能包含其他操作。`ToolEndMs` 与 `FinishMs` 表示工具批次结束及收尾。时间点相对同一次尝试，不能相加。Turn 用量按墙钟区间统计，并发工具重叠计一次，审批从工具耗时中分出。无独立信号时不推断静默原因。计量不复制请求体、参数、推理文本或原始帧。旧客户端可忽略元数据。
 
 ## M1　流式历史与离线压缩
 
@@ -77,7 +85,7 @@ PASS frame
 FAIL caption
 ```
 
-每个非空行只包含状态和唯一用例名，最多 128 项。把构建诊断和摘要写入 stderr。普通日志中的 FAIL 只是线索。逐项声明与 `expectedStdout` 二选一。检查声明有误时，工具在审批和启动进程前指出出错字段，便于修正，不创建占位用例。逐项清单可以同时记录进程退出 0 和检查失败；原有字面断言不匹配时命令仍标为失败。合法声明遇到启动失败、拒绝、超时、采集不完整、清单不完整等情况不会新增通过。后台命令记录自然退出或主动停止的发起方、可得的退出码及有限输出。启动成功只说明进程已创建。
+每个非空行只包含状态和唯一用例名，最多 128 项。把构建诊断和摘要写入 stderr。普通日志中的 FAIL 只是线索。逐项声明与 `expectedStdout` 二选一。检查声明有误时，工具在审批和启动进程前指出出错字段，便于修正，不创建占位用例。逐项清单可以同时记录进程退出 0 和检查失败；原有字面断言不匹配时命令仍标为失败。合法声明遇到启动失败、拒绝、超时、采集不完整、清单不完整等情况不会新增通过。后台命令记录自然退出或主动停止的发起方、可得的退出码及有限输出。启动成功只说明进程已创建。Windows 上，后台进程会等同一进程内、重叠工作区的输入核对和 Host 扫描关闭句柄后才启动。后台命令等待启动或仍在运行时，核对会明确报告暂时无法采样。本轮旧通过暂不计数，作业结束后须经实际采样确认输入和产物仍一致。输入变化或仍无法核对时要求复测。外部程序仍受操作系统共享规则限制，详见[恢复与审阅](recovery-and-review.md)。
 
 逐项输出有误时，命令结果的 `manifest` 包含 `expected`（声明数）、`actual`（捕获到的非空行数）、`valid`（不同的合法用例数）、`line`（从 1 起算的首个异常非空行，缺行时为 0）、`issue` 和 `fix`。`count` 先查是否漏测；`extra-output` 把摘要移到 stderr；`invalid` 修正行格式；`duplicate` 使用唯一 ID。不要直接按日志行数调大声明。清单不完整时只保留完整的失败行，不给出部分通过。stdout 截断时忽略末尾残行。只要 stdout 已完整读到结尾，即使没有末尾换行、进程非零退出或 stderr 超限，也能识别最后一项失败。历史诊断不复制非法行原文。`outerOnly` 的管道结果可带 `executionHint`，建议直接启动进程并通过 `ReadCommandOutput` 分页，不会自动改写或重放命令。
 
@@ -127,6 +135,20 @@ FAIL caption
 
 子进程可用环境变量 `JANUS_TURN_TEMP` 存放临时验证材料。每个 Turn 拥有独立目录，结束时尝试清理。被占用的文件或异常退出可能留下临时目录。Janus 不会自动删除工作区中模型自己创建的脚本。
 
+### 直接构建、入口与早期反馈
+
+`RunProcess` 可选择下列形式，`checkPaths` 要覆盖真实源文件、配置和引用项目。项目本身自动补入。`checkRoles` 如提供须与传入路径一一对应。
+
+```json
+{"executable":"dotnet","arguments":["build","Tool.csproj","-c","Release","--nologo"],"build":true,"scope":"release","checkId":"compile","checkPaths":["src","Directory.Build.props"],"checkRoles":["product","config"],"artifact":"bin/Release/net11.0/Tool.dll"}
+```
+
+只识别运行时安装目录的 dotnet 与受支持的 `build` 参数、相对路径的 csproj、fsproj、sln、slnx。构建模式与清单、字面断言、进度契约互斥。命令退出、构建和声明产物分开记录。构建进程非零退出统一记录构建失败，具体是项目缺失、还原失败还是源文件错误，以首条实际诊断及分页输出为准。警告数未知。仅当产物存在且前后安全采样确认发生改变才记录其摘要，增量构建沿用的旧文件不能单独证明本次产出。`reuseBuild=true` 仅在已有记录、探针、输入、目标、配置和产物仍可核实时复用。未获复用时由调用方决定是否显式重建。其他构建器保留进程结果。
+
+Windows 交互桌面用 `VerifyNativeWindow(buildRun, checkId, scope, arguments, timeoutMs)`。该工具经命令审批运行本次确认的 DLL 或 EXE，审批后重新核对。只向新进程拥有的可见窗口发送有界响应探测、文本长度查询和关闭请求，不采集标题或屏幕。进程存活、窗口出现、响应、正常退出与强制清理分别记载。需要强制清理不算通过。多窗口应用不能据此推断主业务窗口或全部业务流程已验证。
+
+`ListDir`、读写源码、`ProbeEnvironment` 和带输入的检查可提供最小验证建议。Runtime 仅使用已观察的项目和检查，不扫描依赖图，不自动构建或启动。先核对用户顺序、外部副作用、生成步骤和授权。`janus.checks/Feedback` 只在适用时给出步骤和相对 Turn 开始的毫秒数。阶段性检查不代替最终整体验证。
+
 ### Avalonia 桌面交互
 
 优先运行项目已有的交互测试。缺少测试项目时，允许写入和运行命令且没有限定写入路径的工作模式可使用 `RunAvaloniaCheck`。它在独立临时目录生成 C# 工程，引用工作区的 `.csproj` 或 `.fsproj`，使用本机 .NET SDK 8+、本地 NuGet 缓存、Avalonia.Headless 和 Skia。`framework` 用 `net8.0`、`net11.0` 等基础目标框架；`avaloniaVersion` 与应用的 Skia 版本匹配，必要时另指定兼容的 `headlessVersion`。缓存缺包时先解决依赖或报告限制。生成文件和运行代码分别受写入与命令审批控制。项目构建及测试代码拥有普通子进程的权限，审批时需核对代码。
@@ -156,7 +178,21 @@ FAIL caption
 
 异步检查先通过输入发起任务、核对忙碌状态，再点击重置、取消或切换模式，放行旧结果。用 `After("old", () => w.Settled == expectedCount, () => (w.Value,w.Busy), (0,false), 5000);` 等待此次回调确实已执行或被丢弃，再核对状态并再次输入。两次请求可逆序放行。每个 `After` 计一个用例；没有可观测完成信号时传 `null`，与超时一样列为未核实，stderr 区分原因。立即满足的值谓词不能证明旧请求已经结束。
 
+### 受控操作与持续进度
+
+关键效果可在 `DeclareBehavior` 中指定 `evidence=effect` 或 `settled`、`target` 与 `observe`。使用 `RunAvaloniaCheck` 时传入空 `body`、`appType`、`windowType`，再提供如下 `actions`，`expectedChecks` 等于操作数。每个目标必须有唯一名称。键盘使用 `PhysicalKey`，不指定 `Key` 时点击控件中心或局部 `X/Y`。
+
+```json
+[{"Case":"apply","Target":"Go","Observe":"CompletedRows","Expected":"4","Signal":"Generation","Until":"1","TimeoutMs":2000}]
+```
+
+受控执行器要求窗口的公开标量状态从操作前值变到独立预期值。`settled` 还要求另一完成或丢弃信号发生指定转换。选择属性变动只说明该属性变化，仍须分别验证选择对后续输出的影响。脚本打印和普通用例不能生成受控操作回执。自定义脚本可继续用 `After`、`During`、`PointCases`。解释效果与期望是否符合实际用户需求仍需审阅。
+
+非图形任务在 `RunProcess` 指定 `checkId`、`scope` 和 `progress`，例如 `{"case":"batch","end":"done","maxIdle":2,"minSamples":3,"maxSamples":128}`。每行输出一个状态和非负累计完成数，状态为 `running`、`paused`、`cancelled`、`closed`、`done` 或 `heartbeat`。Headless 中可用 `Progress(name,end,index=>sample(index),maxIdle,minSamples,maxSamples)`，采样前泵送消息。进度不可倒退，暂停时不得增长，完成、取消或关闭后须至少两次稳定终态。服务可选择持续运行或心跳契约。超过允许的空转次数或终态后变化会报告首处偏离，样本不足或无完成信号保留未核实。只证明已采样区间，CLI 的进度真实性取决于上报方。
+
 ### 目标帧与本地留存
+
+多状态捕获每次建立独立窗口，传入唯一 `stateId`，再按需给出成对的 `width/height`、受控 `actions` 和最多 8 个应可见的 `visible` 名称。关联范围为 `scope.stateId`。每帧重放这次声明的输入，初始、增长、缩小等状态分别登记。几何诊断会标注具体控件和越界方向，隐藏与滚动需人工确认。`layout-…` 是几何检查，`vision-…` 是另行授权的视觉判定，`ArtifactId` 仅供取回留存的原图。没有视觉授权也可查看本地几何结果。
 
 对公开、可无参构造的应用和窗口，使用固定采集器 `CaptureAvalonia`，不提供脚本、表达式、截图路径或屏幕坐标。示例：
 

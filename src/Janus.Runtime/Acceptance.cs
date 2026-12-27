@@ -6,7 +6,7 @@ namespace Janus.Runtime;
 // A model-supplied coverage map is descriptive. Only an exact case in the
 // ledger can contribute a verdict; neither a task nor this map can create one.
 internal sealed record Acceptance(string Id, string Kind, string Behavior, string? CheckId, string? Scope,
-    string? CaseName, string? Reason, string[]? CaseNames = null)
+    string? CaseName, string? Reason, string[]? CaseNames = null,string? Evidence=null,string? Target=null,string? Observe=null,string? ScopeChange=null)
 {
     internal string[] Names => CaseNames ?? (CaseName == null ? [] : [CaseName]);
     internal const int Limit = 32;
@@ -16,8 +16,9 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
         """Example: {"id":"again","kind":"interaction","behavior":"Second input","checkId":"ui","scope":"pointer","caseName":"second"}""" +
         """ OR {"id":"appearance","kind":"visual","behavior":"Full view","reason":"No vision route"}""";
     internal static readonly string Help = $"Map requirements, no verdict. Max {Limit} IDs; reuse id to update. " +
+        "For critical interaction set evidence=effect or settled, target=control name, observe=window state. Use controlled RunAvaloniaCheck actions. " +
         "Use checkId + scope + caseName (literal for expectedStdout) or caseNames:[\"first\",\"second\"] (ALL required). " +
-        "Use exact emitted IDs, not a group label. Alternatively supply reason alone. " + Examples;
+        "Use scopeChange with a reason only after user Steer changes a requirement. Use exact emitted IDs. Alternatively supply reason alone. " + Examples;
 
     // Keep a flat object for providers without support for conditional schemas.
     internal static readonly JsonElement Schema = CreateSchema();
@@ -28,7 +29,7 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
         return JsonSerializer.SerializeToElement(new {
             type="object", additionalProperties=false, required=new[] { "id","kind","behavior" },
             properties=new { id=key,kind=new { type="string", @enum=Kinds },behavior=text,
-                checkId=key,scope=key,caseName=key,caseNames=new { type="array",items=key,minItems=1,maxItems=128,uniqueItems=true },reason=text }
+                checkId=key,scope=key,caseName=key,evidence=key,target=key,observe=key,scopeChange=text,caseNames=new { type="array",items=key,minItems=1,maxItems=128,uniqueItems=true },reason=text }
         });
     }
 
@@ -39,6 +40,10 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
         if (!CheckResult.Valid(Id)) return "id: "+CheckResult.IdFormat;
         if (!Kinds.Contains(Kind)) return "kind: use "+string.Join("/",Kinds);
         if (!Text(Behavior)) return $"behavior: nonblank single line, max {TextLimit}";
+        if (ScopeChange!=null && !Text(ScopeChange)) return "scopeChange: explain the user correction";
+        if (Evidence!=null || Target!=null || Observe!=null)
+            if (Kind!="interaction" || Evidence is not ("effect" or "settled") ||
+                !CheckResult.Valid(Target) || !CheckResult.Valid(Observe)) return "interaction needs evidence effect/settled, target and observe";
         if (Reason != null)
         {
             if (!Text(Reason)) return $"reason: nonblank single line, max {TextLimit}";
@@ -83,7 +88,7 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
         }
         var candidate = new Acceptance(values.GetValueOrDefault("id",""),values.GetValueOrDefault("kind",""),
             values.GetValueOrDefault("behavior",""),values.GetValueOrDefault("checkId"),values.GetValueOrDefault("scope"),
-            values.GetValueOrDefault("caseName"),values.GetValueOrDefault("reason"),names);
+            values.GetValueOrDefault("caseName"),values.GetValueOrDefault("reason"),names,values.GetValueOrDefault("evidence"),values.GetValueOrDefault("target"),values.GetValueOrDefault("observe"),values.GetValueOrDefault("scopeChange"));
         if (candidate.Error() is { } error) return error+". "+Examples;
         if (ids.Count>=Limit && !ids.Contains(candidate.Id)) return $"id: max {Limit}; update an existing id. "+Examples;
         ids.Add(candidate.Id);
@@ -132,8 +137,14 @@ internal sealed partial class VerificationLedger
     private readonly Dictionary<string,Acceptance> _behaviors = new(StringComparer.Ordinal);
     internal HashSet<string> BehaviorIds() => new(_behaviors.Keys,StringComparer.Ordinal);
     internal bool HasBehaviors => _behaviors.Count != 0;
-    private bool MissingLink(Acceptance row) => row.Reason == null &&
-        row.Names.Any(name=>!TryEvidence(row,name,out _));
+    private string? BarrierFor(Acceptance row) => row.CheckId!=null && row.Scope!=null &&
+        _barriers.TryGetValue((row.CheckId,row.Scope),out var result) ? result.Barrier : null;
+    private bool Weak(Acceptance row) => row.Evidence!=null && row.Names.Any(name=>
+        TryEvidence(row,name,out var e) && e.State=="通过" &&
+        e.Result.Actions?.Any(a=>a.Case==name && a.Target==row.Target && a.Observe==row.Observe &&
+            (row.Evidence!="settled" || a.Signal!=null))!=true);
+    private bool MissingLink(Acceptance row) => row.Reason == null && BarrierFor(row)==null &&
+        (Weak(row) || row.Names.Any(name=>!TryEvidence(row,name,out _)));
     internal bool MissingLinks => _behaviors.Values.Any(MissingLink);
     // Explicit visual requirements remain actionable without requesting another
     // model step merely because an optional inspection was unavailable.
@@ -149,11 +160,11 @@ internal sealed partial class VerificationLedger
 
     internal string MappingHint(Acceptance row)
     {
-        if (row.Reason!=null) return "";
+        if (row.Reason!=null || BarrierFor(row)!=null) return "";
         if (row.Kind=="visual" && row.Names is [var name] && name.Length<=57 && row.CheckId!="vision-"+name)
             return $" · {row.Id}：CaptureAvalonia 对应 checkId=vision-{name}，scope={row.Scope}，caseName={name}";
         var missing=row.Names.Where(n=>!TryEvidence(row,n,out _)).ToArray();
-        if (missing.Length==0) return "";
+        if (missing.Length==0) return Weak(row) ? $" · {row.Id} 实际输入后业务效果未核实。RunAvaloniaCheck actions: target={row.Target}, observe={row.Observe}, evidence={row.Evidence}" : "";
         var known=_cases.Keys.Where(k=>k.Id==row.CheckId && k.Scope==row.Scope && k.Case!="?")
             .Select(k=>k.Case).Distinct().ToArray();
         if (known.Length==0)
@@ -175,6 +186,7 @@ internal sealed partial class VerificationLedger
     private string CoverageStatus(Acceptance row)
     {
         if (row.Reason!=null) return "未核实";
+        if (BarrierFor(row) is { } barrier) return "未核实 · "+barrier;
         var names=row.Names;
         var missing=names.Where(n=>!TryEvidence(row,n,out _)).ToArray();
         var known=names.Except(missing).Select(n=>_cases[new(row.CheckId!,row.Scope!,n)]).ToArray();
@@ -188,12 +200,35 @@ internal sealed partial class VerificationLedger
         if (row.Kind=="visual") return known.All(e=>e.Result.Visual?.Source=="avalonia")
             ? "独立视觉通过（仅限该图与该问题）" : "未核实（没有关联目标帧的独立判定）";
         if (known.Any(e=>e.Result.Visual!=null)) return "未核实（只有视觉证据）";
-        return row.Kind=="interaction" ? "关联断言通过（仅限脚本声明的操作，不代表全部交互）" : "关联断言通过";
+        if (row.Kind=="startup" && known.Any(e=>e.Result.Native!=null))
+            return known.All(e=>e.Result.Native?.Passed==true) ? "原生启动、窗口查询与退出通过" : "原生启动未核实";
+        if (row.Kind=="build" && known.All(e=>e.Result.Build?.ExitCode==0)) return "指定目标直接构建通过";
+        if (row.Kind is "startup" or "build") return "关联断言通过（仅脚本，未确认指定构建目标或原生窗口）";
+        if (Weak(row)) return "部分验证（只有脚本断言，实际输入后业务效果未核实）";
+        if (row.Evidence!=null) return $"{row.Target} 输入 → {row.Observe} "+(row.Evidence=="settled" ? "回调后" : "")+"业务效果通过";
+        return row.Kind=="interaction" ? "关联断言通过（仅限脚本声明，控件输入与业务效果未核实）" : "关联断言通过";
     }
 
-    internal bool Declare(Acceptance item)
+    // A Steer can change a declared requirement, never a measured failure.
+    // Replay applies only the already accepted Behavior Items.
+    private HashSet<string> _beforeSteer=[];
+    internal void OnSteer() => _beforeSteer=BehaviorIds();
+
+    internal bool Declare(Acceptance item,bool replay=false)
     {
         if (!item.Valid || _behaviors.Count >= Acceptance.Limit && !_behaviors.ContainsKey(item.Id)) return false;
+        if (item.ScopeChange!=null)
+        {
+            if (!replay && !_beforeSteer.Contains(item.Id)) return false;
+        }
+        else if (_behaviors.TryGetValue(item.Id,out var original) && original.Evidence!=null &&
+            (original.Evidence=="settled" && item.Evidence!="settled" || item.Evidence==null ||
+             original.Target!=item.Target || original.Observe!=item.Observe ||
+             original.Names.Length>item.Names.Length ||
+             original.Names.Except(item.Names).Any(name=>TryEvidence(original,name,out _) &&
+                !item.Names.Any(next=>_assigned.TryGetValue(new(item.CheckId!,item.Scope!,next),out var key) &&
+                    key==new CaseKey(original.CheckId!,original.Scope!,name))))) return false;
+        _beforeSteer.Remove(item.Id);
         _behaviors[item.Id] = item;
         return true;
     }
@@ -218,7 +253,8 @@ internal sealed partial class VerificationLedger
                 var rows = _behaviors.Values.Where(b=>b.Kind==kind).ToArray();
                 if (rows.Length==0 && kind!="other") lines.Add($"{title}：未关联行为");
                 foreach (var row in rows)
-                    lines.Add($"{title} · {row.Behavior} → {BehaviorLink(row)} · {CoverageStatus(row)}");
+                    lines.Add($"{title} · {row.Behavior} → {BehaviorLink(row)} · {CoverageStatus(row)}" +
+                        (row.ScopeChange==null ? "" : $" · 追加要求后调整（模型说明）{row.ScopeChange}"));
             }
             return "行为范围（模型提供关联，未关联部分未核实）：\n- " + string.Join("\n- ",lines);
         }

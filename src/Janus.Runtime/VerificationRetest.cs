@@ -11,6 +11,11 @@ internal sealed partial class VerificationLedger
         .Where(e => result.AffectedBy(e.Key) && !CheckResult.Documentation(e.Key))
         .Select(e => e.Value).DefaultIfEmpty().Max();
 
+    internal CheckResult? PriorCheckFor(string path) => _cases.Values.Select(x=>x.Result)
+        .FirstOrDefault(x=>x.Inputs!=null && x.Native==null && x.Visual==null && x.Actions==null && x.AffectedBy(path));
+
+    internal bool EditedSince(CheckResult result) => LastEdit(result)>result.Version;
+
     internal bool ReconciledLegacy { get; private set; }
 
     private static bool DifferentVisual(CheckResult prior, CheckResult next) =>
@@ -27,6 +32,7 @@ internal sealed partial class VerificationLedger
 
     private static bool Corrects(CheckResult prior, CheckResult next)
     {
+        if (prior.Native!=null || prior.Build!=null || next.Native!=null || next.Build!=null) return false;
         if (next.Basis==null || next.Basis==prior.Basis || prior.Visual!=null || next.Visual!=null) return false;
         if (prior.Probe!=null && (prior.Probe==next.Probe || next.Probe==null || prior.Stamp==null ||
             next.Stamp?.Workspace!=prior.Stamp.Workspace || next.Stamp.Scope!=prior.Stamp.Scope)) return false;
@@ -66,6 +72,7 @@ internal sealed partial class VerificationLedger
         var prior = old.Result;
         string Block(string why) => $"本次通过未消除旧失败：{why}；原 v{prior.Version} checkPaths: {prior.Paths}，本次: {next.Paths}。";
         if (DifferentVisual(prior,next)) return Block("请沿用原图路径和检查目的复测，独立视觉不能由命令断言替代");
+        if (RevisionBarrier(prior,next) is { } revision) return Block(revision);
         var corrected = Corrects(prior,next);
         if (next.Stamp is not { } stamp)
             return prior.Stamp == null && prior.InputIssue == null &&
@@ -142,7 +149,7 @@ internal sealed partial class VerificationLedger
 
     internal string RetestHint(CheckResult result)
     {
-        if (result.Visual != null || result.Id.StartsWith("vision-",StringComparison.Ordinal)) return "";
+        if (result.Native!=null || result.Build!=null || result.Visual != null || result.Id.StartsWith("vision-",StringComparison.Ordinal)) return "";
         foreach (var name in result.Failed.Concat(result.Passed))
             if (_cases.TryGetValue(new(result.Id,result.Scope,name),out var old) && old.State=="失败" &&
                 old.Result is { Probe:not null, Stamp:not null, Visual:null } prior &&
@@ -201,12 +208,17 @@ internal sealed partial class VerificationLedger
         List<string> cases = [];
         foreach (var (key,e) in _cases)
         {
-            if (!Pending(e)) continue;
+            // The engine already reconciles suspended checks after draining
+            // its jobs. Only an unresolved check needs a model reminder.
+            if (!Unresolved(e)) continue;
             var content = e.CurrentContent ?? e.Result.Stamp?.Content;
             var edit = e.ValidThrough < Version && e.CurrentContent == null ? LastEdit(e.Result) : 0;
             if (_reminded.Add((key.Id,key.Scope,key.Case,content,edit)) && cases.Count < 8)
                 cases.Add($"{key.Id}/{key.Scope}/{key.Case}");
         }
+        foreach (var row in _behaviors.Values.Where(Weak))
+            if (_reminded.Add((row.Id,"interaction",row.Target!,row.Observe,0)))
+                cases.Add($"{row.Id} needs controlled RunAvaloniaCheck actions on {row.Target} observing {row.Observe}");
         return cases.Count == 0 ? null : string.Join(", ",cases);
     }
 }

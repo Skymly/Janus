@@ -243,3 +243,14 @@ let pelicanActivityFollowsObservedWorkAcrossReconnect () =
     Assert.Equal("等待审批", state [service;retry;ask])
     Assert.Equal("已结束", state [service;finish])
     Assert.Contains("HTTP 发送 未知", TaskBoard.telemetryDetails (replay [retry]))
+
+[<Fact>]
+let finishedDevelopmentDoesNotSettleReview () =
+    let donePlan = plan [ { a with Status = PlanStepStatus.Completed } ]
+    let evidence state = ItemUpserted("t","1",ToolCall("1:evidence","janus.checks","Evidence",state,CommandStatus.Completed,""))
+    Assert.Equal(Some "开发已完成，本轮仍在执行或补验",GoalProgress.deliveryStatus (replay [donePlan]))
+    Assert.Equal(None,GoalProgress.deliveryStatus (replay [donePlan;finish]))
+    for state,label in ["review","仍有待核对项";"verified","已声明检查通过";"undeclared","未声明检查";"previous","当前未复测"] do
+        let thread = replay [donePlan;evidence state;finish]
+        Assert.Contains(label,TaskBoard.telemetryDetails thread)
+        Assert.Contains(label,GoalProgress.deliveryStatus thread |> Option.get)

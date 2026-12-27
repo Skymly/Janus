@@ -2,6 +2,14 @@
 
 Janus real-model checks stay on the developer machine. They must not run in CI and must not persist keys.
 
+## Offline reliability checks
+
+From the repository root, run `dotnet test tests/Janus.Runtime.Tests --nologo --filter "FullyQualifiedName~NativeStartupTests" --logger "console;verbosity=detailed"`. On interactive Windows with the .NET 11 Windows Desktop targeting pack this builds and launches an isolated, nonactivating WinForms fixture. Verify the six scenario records, including clean shutdown and forced cleanup. Other environments exercise the unavailable-desktop result and the platform adapter only. No provider credentials are required.
+
+The Windows background sampling tests use `pwsh.exe` (PowerShell 7 on `PATH`) for a child process that calls the three-argument `File.Move` and opens files with `FileShare.None`. Named events hold jobs open for the writer-first checks. The [Windows acceptance record](reliability-acceptance.md#windows-独占写入与覆盖式移动) includes the filters and controls.
+
+The [acceptance record](reliability-acceptance.md) lists the offline gates, fixed-model journeys, required locally cached Avalonia packages and limits. Use disposable workspaces. Desktop project code is executable and requires normal command authorization. Image retention and per-image sharing are separate choices.
+
 ## Custom providers
 
 OpenCode-style / CC Switch-style named providers live in `%AppData%\Janus\providers.json` (`JANUS_PROVIDERS_PATH` overrides). Comments and trailing commas are allowed. `provider` is an alias for `providers`.

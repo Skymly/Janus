@@ -712,6 +712,18 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.Equal(750,last.GetProperty("ToolMs").GetInt64());
         Assert.Equal(2600,last.GetProperty("ModelMs").GetInt64());
         Assert.Equal(232138,last.GetProperty("ElapsedMs").GetInt64());
+        var requestTimes=events.OfType<AttemptDetailEvent>().Select(e=>e.Snapshot).ToArray();
+        var dispatch=Assert.Single(requestTimes,e=>e.Step==1);
+        Assert.Equal(1300,dispatch.ExecutableMs);
+        Assert.Equal(1300,dispatch.DispatchMs);
+        Assert.Equal(1300,dispatch.ApprovalStartMs);
+        Assert.Equal(230088,dispatch.ApprovalEndMs);
+        Assert.Equal(230838,dispatch.ToolEndMs);
+        Assert.Null(dispatch.PublishedMs);
+        var final=Assert.Single(requestTimes,e=>e.Step==2);
+        Assert.True(final.TextBuffered);
+        Assert.Equal(1300,final.PublishedMs);
+        Assert.Null(final.DispatchMs);
     }
 
     [Fact]
@@ -1394,10 +1406,20 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
                     case "irrelevant": File.WriteAllText(FileAt("notes.md"),"ok"); break;
                     case "replace": File.WriteAllText(file,"else"); break;
                     case "locked": held=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None); break;
-                    case "background": return [Call("bg","StartBackgroundCommand",new {command=Windows?@"echo bad>src\item":"echo bad > src/item"})];
+                    case "background":
+                        // The writer starts immediately, including during the launch batch's
+                        // input check. Only observe the completion marker until redirection ends.
+                        Assert.Equal("data",File.ReadAllText(file));
+                        var command = Windows
+                            ? @"echo bad>src\item && echo ok>finished"
+                            : "echo bad > src/item && echo ok > finished";
+                        return [Call("bg","StartBackgroundCommand",new {command})];
                 }
             if (i==3 && change=="background")
-                Assert.True(SpinWait.SpinUntil(()=>File.ReadAllText(file).Contains("bad"),5000));
+            {
+                Assert.True(SpinWait.SpinUntil(()=>File.Exists(FileAt("finished")),5000));
+                Assert.Equal("bad",File.ReadAllText(file).Trim());
+            }
             return [new TextContent("done")];
         });
         try
@@ -1662,5 +1684,169 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.Contains("stopped",await tools.StopBackgroundCommandAsync(job.RootElement.GetProperty("jobId").GetString()!));
         await child.WaitForExitAsync(timeout.Token);
         Assert.True(child.HasExited);
+    }
+
+    [Fact]
+    public async Task UnrelatedEditKeepsIntentButNotFreshDiagnostic()
+    {
+        File.WriteAllText(FileAt("input"),"ok");
+        var model=new Model(i=>i switch
+        {
+            1=>[Call("r","RunCommand",new {command=Windows?"type input":"cat input",expectedStdout="ok",checkPaths=new[]{"input"}})],
+            2=>[new TextContent("准备复测导出。"),Call("n","WriteFile",new {path="notes.md",contents="draft"})],
+            3=>[new TextContent("正在检查导出。"),Call("b","RunCommand",new {command="echo ok"})],
+            4=>[new TextContent("准备复测导出，发现 E73 错误。"),Call("c","RunCommand",new {command="echo ok"})],
+            _=>[new TextContent("保留 [说明](notes.md)。")]
+        });
+        var events=await Run(model);
+        var rows=events.OfType<AgentMessageEvent>().Select(e=>e.Text).ToArray();
+        Assert.Equal(["准备复测导出。","发现 E73 错误。"],rows[..^1]);
+        Assert.Equal(3,events.OfType<CommandExecutionEvent>().Count(e=>e.Status==CommandExecutionStatus.Completed));
+        Assert.Equal(5,model.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EarliestBuildDependsOnObservedProjectAndDiagnostic(bool broken)
+    {
+        const string project="unit/Core.csproj";
+        const string definition="<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>";
+        const string good="System.Console.WriteLine(21);";
+        FunctionCallContent Build(string id)=>Call(id,"RunProcess",new { executable="dotnet",arguments=new[]{"build",project,"--nologo"},
+            build=true,scope="debug",checkId="core",checkPaths=new[]{"unit/Program.cs"},artifact="unit/bin/Debug/net11.0/Core.dll" });
+        Model model=null!;
+        model=new Model(i=>
+        {
+            if (i==1) return [Call("p","WriteFile",new {path=project,contents=definition}),
+                Call("src","WriteFile",new {path="unit/Program.cs",contents=broken?"invalid ???":good})];
+            if (i==2)
+            {
+                if (!model.Results.Last().Contains("build=true")) return [new TextContent("missing feedback")];
+                return [Build("b")];
+            }
+            if (broken && i==3)
+            {
+                if (!model.Results.Last().Contains("CS")) return [new TextContent("missing diagnostic")];
+                return [Call("fix","WriteFile",new {path="unit/Program.cs",contents=good})];
+            }
+            if (broken && i==4) return [Build("retry")];
+            if (i==(broken?5:3)) return [
+                Call("other","WriteFile",new {path="extras/notes.md",contents="independent"}),
+                Call("run","RunProcess",new { executable="dotnet",arguments=new[]{"unit/bin/Debug/net11.0/Core.dll"},
+                    expectedStdout="21",checkPaths=new[]{project,"unit/Program.cs"}})];
+            return [new TextContent("Delivered.")];
+        });
+        var events=await Run(model);
+        var commands=events.OfType<CommandExecutionEvent>().Where(c=>c.Status!=CommandExecutionStatus.Running).ToArray();
+        Assert.Equal(broken?3:2,commands.Length);
+        Assert.Equal(broken?CommandExecutionStatus.Failed:CommandExecutionStatus.Completed,commands[0].Status);
+        Assert.True(events.IndexOf(commands[0])<events.FindIndex(e=>e is FileChangeEvent f && f.Path.EndsWith("notes.md")));
+        Assert.Equal(2,events.OfType<ToolCallEvent>().Count(e=>e.Name=="Verification" && e.Status==CommandExecutionStatus.Completed));
+        var timing=Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="Feedback");
+        log.WriteLine(timing.Output);
+        Assert.Contains("目标探测 #1",timing.Output);
+        Assert.Contains(broken?"首次构建成功 #4":"首次构建成功 #2",timing.Output);
+        Assert.Contains(broken?"首次运行验证 #5":"首次运行验证 #3",timing.Output);
+    }
+
+
+    [Fact]
+    public async Task ChangedCliInputOffersOneTargetedRetestWithoutAutoExecution()
+    {
+        File.WriteAllText(FileAt("payload"),"before");
+        FunctionCallContent Read(string id)=>Call(id,"RunCommand",new {command=Windows?"type payload":"cat payload",
+            checkId="parse",scope="single",expectedStdout="after",checkPaths=new[]{"payload"}});
+        Model model=null!;
+        model=new Model(i=>i switch
+        {
+            1=>[Read("a")],
+            2=>[Call("fix","WriteFile",new {path="payload",contents="after"})],
+            3 when model.Results.Last().Contains("优先复测最小检查 parse/single")=>[Read("b")],
+            _=>[new TextContent("Finished.")]
+        });
+        var events=await Run(model);
+        var timing=Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="Feedback");
+        Assert.Contains("首次诊断 #1",timing.Output);
+        Assert.Contains("首次运行验证 #3",timing.Output);
+        Assert.DoesNotContain("首次构建",timing.Output);
+        Assert.Equal(4,model.Calls.Count);
+        Assert.Equal([CommandExecutionStatus.Failed,CommandExecutionStatus.Completed],
+            events.OfType<CommandExecutionEvent>().Where(c=>c.Status!=CommandExecutionStatus.Running).Select(c=>c.Status));
+    }
+
+    [Theory]
+    [InlineData("manual.md")]
+    [InlineData("Empty.fsproj")]
+    [InlineData("Part.cs")]
+    public async Task NoRunnableTargetDoesNotSuggestOrDispatchBuild(string path)
+    {
+        var model=new Model(i=>i==1 ? [Call("w","WriteFile",new {path,contents="notes"})] : [new TextContent("Saved.")]);
+        var events=await Run(model);
+        Assert.DoesNotContain("build=true",model.Results.Last());
+        Assert.Empty(events.OfType<CommandExecutionEvent>());
+        Assert.Equal(2,model.Calls.Count);
+    }
+
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyConsumedSteerAllowsExplicitChangeOfEffectScope(bool steer)
+    {
+        var mailbox=new SteerMailbox();
+        var model=new Model(i=>
+        {
+            if (i==1)
+            {
+                if (steer) mailbox.Post("Limit this goal to inspecting the source.");
+                return [Call("required","DeclareBehavior",new {id="flow",kind="interaction",behavior="verify effect",
+                    checkId="view",scope="entry",caseName="run",evidence="effect",target="Apply",observe="Rows"})];
+            }
+            if (i==2) return [Call("narrow","DeclareBehavior",new {id="flow",kind="other",behavior="source only",
+                reason="static inspection",scopeChange="user narrowed to source inspection"})];
+            return [new TextContent("Reviewed.")];
+        });
+        var request=new TurnRequest("t","turn",_root.FullName,"review",new CodingLiteMode());
+        await using var engine=new CodingLiteTurnEngine(model);
+        List<RuntimeEvent> events=[];
+        await foreach (var item in engine.RunAsync(request,new ApprovalGate(),mailbox,default)) events.Add(item);
+        Assert.IsType<TurnCompletedEvent>(events.Last());
+        var reply=events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains(steer ? "source only" : "verify effect",reply);
+        Assert.DoesNotContain(steer ? "verify effect" : "source only",reply);
+        Assert.Equal(steer ? 2 : 1,events.OfType<ToolCallEvent>().Count(x=>x.Name=="Behavior"));
+        Assert.DoesNotContain("业务效果通过",reply);
+    }
+
+    [Fact]
+    public async Task FreshSecondModuleGetsItsOwnCheckWithoutRebuildingTheFirst()
+    {
+        Model model=null!;
+        var targets=new[]{"lib/Core","pack/Next"};
+        const string project="<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>";
+        foreach(var target in targets)
+        {
+            Directory.CreateDirectory(FileAt(Path.GetDirectoryName(target)!));
+            File.WriteAllText(FileAt(target+".csproj"),project);
+        }
+        model=new Model(i=>{
+            if (i==1) return [Call("list","ListDir",new {path="."})];
+            if (i>5) return [new TextContent("Delivered.")];
+            var name=targets[(i-2)/2];
+            if (i%2==0) return [Call("source"+i,"WriteFile",new {path=name+".cs",contents="public class Value {}"})];
+            var candidate=model.Results.Last();
+            if (!candidate.Contains(name+".csproj") || !candidate.Contains("build=true")) return [new TextContent("missing module")];
+            return [Call("build"+i,"RunProcess",new { executable="dotnet",arguments=new[]{"build",name+".csproj","--nologo"},
+                checkId=Path.GetFileName(name),scope="lib",build=true,checkPaths=new[]{name+".cs"}})];
+        });
+        var events=await Run(model);
+        Assert.Equal(6,model.Calls.Count);
+        var commands=events.OfType<CommandExecutionEvent>().Where(x=>x.Status==CommandExecutionStatus.Completed).ToList();
+        Assert.Equal(2,commands.Count);
+        Assert.Contains("lib/Core.csproj",commands[0].Command);
+        Assert.Contains("pack/Next.csproj",commands[1].Command);
+        Assert.Contains("当前版本通过 2 项",events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.Single(events.OfType<ToolCallEvent>(),x=>x.Name=="Feedback");
     }
 }

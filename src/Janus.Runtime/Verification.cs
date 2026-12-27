@@ -45,13 +45,27 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
     public string[]? Settled { get; init; }
     public string[]? Unobserved { get; init; }
     public VisualEvidence? Visual { get; init; }
+    public NativeEvidence? Native { get; init; }
+    public BuildEvidence? Build { get; init; }
+    public int Deviation { get; init; }
+    internal const string ProgressHelp = "progress:{case,end,maxIdle,minSamples,maxSamples}: one stdout line per step: running/paused/done/closed/cancelled/heartbeat + space + nondecreasing completed count. Repeat terminal sample. Declared trace only.";
+    public ActionReceipt[]? Actions { get; init; }
+    public string? Run { get; init; }
+    public string[]? Roles { get; init; }
+    public string[]? Digests { get; init; }
+    public string[]? Observed { get; init; }
+    public string? Execution { get; init; }
+    internal string? Barrier => Complete ? null : (Execution ?? (Manifest != null ? "输出无效" :
+        InputIssue != null ? "输入未核实" : "执行未完成")) +
+        $"（已观察 {Observed?.Length ?? Failed.Length}，采信通过 0，明确失败 {Failed.Length}）" +
+        (Manifest == null ? "" : " · "+Manifest.Detail);
     public ManifestDiagnostic? Manifest { get; init; }
     public const string Server = "janus.checks";
     internal const string Unmeasured = "输入无法安全核对，请缩小 checkPaths";
     private const string Inconsistent = "执行前后采样状态不一致";
     internal const string IdFormat = "1-64 letters/digits/._- only; no spaces or slashes";
     internal const string InputsHelp = " Optional checkPaths: all dependencies (1-16 relative files/dirs, / separator, no globs; 32 MiB, 4096 entries). Prefer sources + test files to whole build trees.";
-    public const string Help = " Optional literal expectedStdout OR checkId + scope + expectedChecks (1-128 unique stdout lines: PASS id / FAIL id). Corrected baseline ID required for NA (unverified). Stable IDs incl. scope: " + IdFormat + "." + InputsHelp;
+    public const string Help = " Optional literal expectedStdout OR checkId + scope + expectedChecks (1-128 unique stdout lines: PASS id / FAIL id). Corrected baseline ID required for NA (unverified). Stable IDs incl. scope: " + IdFormat + "." + InputsHelp + " Optional checkRoles parallel to checkPaths: product/test/fixture/config/mixed. Separate files, stable case IDs; revisions require fresh evidence.";
     public static bool Valid(string? id) => id is { Length: > 0 and <= 64 }
         && id.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_');
 
@@ -59,6 +73,11 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         paths is { Length: > 0 and <= 16 } && paths.All(path => path is { Length: > 0 and <= 256 } &&
             !path.Any(char.IsControl) && path.IndexOfAny(['\\', ':', '*', '?']) < 0 &&
             path.Split('/').All(part => part is not ("" or "." or "..") && part.Trim() == part));
+
+    internal static bool ValidRoles(string[]? inputs,string[]? roles) => roles==null ||
+        inputs != null && inputs.Length==roles.Length &&
+        roles.All(x=>x is "product" or "test" or "fixture" or "config" or "mixed") &&
+        inputs.All(p => inputs.Count(q=>Covers([q],p))==1);
 
     internal static bool Documentation(string path) =>
         path.Equals("README.md", StringComparison.OrdinalIgnoreCase) ||
@@ -127,7 +146,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         else if (count != lines.Length && (complete || lines.Length>0))
             diagnostic = new(count.Value,lines.Length,names.Count,"count",lines.Length>count ? count.Value+1 : 0);
         complete &= diagnostic == null;
-        return result with { Manifest=diagnostic, Complete = complete, Passed = complete ? [.. passed] : [],
+        return result with { Observed=names.Take(128).ToArray(), Manifest=diagnostic, Complete = complete, Passed = complete ? [.. passed] : [],
             Failed = [.. failed], Excluded = complete ? [.. excluded] : [],
             Points = complete && points.Count > 0 ? [..points] : null,
             Settled = complete && settled.Count > 0 ? [..settled] : null,
@@ -143,7 +162,8 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         {
             var compared = Complete && before.Compared != null && after.Compared != null
                 ? before.Compared.Intersect(after.Compared).ToArray() : null;
-            return this with { Stamp = before.Stamp, Compared = compared };
+            return this with { Stamp = before.Stamp, Compared = compared,
+                Digests = Inputs != null && before.Parts != null ? Inputs.Select(p=>before.Parts[p]).ToArray() : null };
         }
         // Preserve the actual limit even if it was hit on just one side. A
         // one-sided failure is not a stable budget failure eligible for migration.
@@ -154,7 +174,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
             problem = after.Problem.Value;
         // Retract provenance tags together with the positive manifest. Otherwise
         // replay sees dangling case references and discards real failures too.
-        return this with { Passed = [], Complete = false, Points = null, Settled = null,
+        return this with { Passed = [], Complete = false, Actions=null, Points = null, Settled = null,
             WorkspaceId = before?.Workspace == after.Workspace ? after.Workspace : null,
             Problem = problem,
             InputIssue = before?.Problem != after.Problem ? Inconsistent :
@@ -176,6 +196,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         InputProblem.Depth => "目录超过 64 层",
         InputProblem.Private => "敏感依赖已隐藏",
         InputProblem.Access => "无权读取",
+        InputProblem.Background => "后台命令正在启动或运行，请在结束后复测",
         InputProblem.Changed => "执行前后输入或采样状态不一致",
         InputProblem.Unsafe => "路径不安全或不可读",
         _ => "旧记录没有保存采样失败原因"
@@ -187,10 +208,13 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
 
     internal string Summary => $"{Id}/{Scope} v{Version} · " +
         (Complete ? $"通过 {Passed.Length}" : "证据不完整") +
-        (Manifest == null ? "" : " · " + Manifest.Detail) +
+        (Barrier == null ? Complete && Execution!=null ? " · "+Execution : "" : " · " + Barrier) +
         (Complete || Failed.Length > 0 ? $" · 失败 {Failed.Length}" : "") +
         InputDetail +
         (Failed.Length == 0 ? "" : " · " + string.Join(", ", Failed.Take(8))) +
+        (Native==null ? "" : $" · {Native.Summary}") +
+        (Build==null ? "" : $" · {Build.Summary} · buildRun={Run}") +
+        (Deviation>0 ? $" · 首次偏离第 {Deviation} 步" : "") +
         (Points == null ? "" : $" · 指针 {Points.Length} 项") +
         (Settled == null ? "" : $" · 回调后状态 {Settled.Length} 项") +
         (Unobserved == null ? "" : " · 未核实（信号缺失或超时）" + string.Join(", ",Unobserved.Take(8))) +
@@ -203,6 +227,25 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         {
             var c = JsonSerializer.Deserialize<CheckResult>(json);
             if (c is not { Passed.Length: <= 128, Failed.Length: <= 128, Version: >= 0 } || !Valid(c.Id) || !Valid(c.Scope)
+                || c.Actions!=null && (c.Actions.Length>128 || c.Actions.Any(a=>a==null || !Valid(a.Case) ||
+                    !Valid(a.Target) || !Valid(a.Method) || !DesktopAction.Identifier(a.Observe) ||
+                    a.Signal!=null && !DesktopAction.Identifier(a.Signal) || !c.Passed.Contains(a.Case)))
+                || c.Actions!=null && (c.Actions.DistinctBy(a=>a.Case).Count()!=c.Actions.Length ||
+                    c.Build!=null || c.Native!=null || c.Visual!=null || !c.Complete && c.Actions.Length>0)
+                || c.Native is { } native && (!Guid.TryParseExact(native.BuildRun,"N",out _) || c.Visual!=null || c.Build!=null ||
+                    c.Passed.Length>0 && (!native.Passed || c.Passed is not ["window"] || c.Stamp==null))
+                || c.Build!=null && (c.Visual!=null || c.Build.Arguments is not { Length:>=2 } args ||
+                    args.Any(string.IsNullOrEmpty) || args[1]!=c.Build.Project ||
+                    c.Passed.Length>0 && (c.Passed is not ["build"] || c.Build.ExitCode!=0 || c.Stamp==null) ||
+                    !ValidInputs([c.Build.Project]) || VerificationInputs.PrivatePath(c.Build.Project) ||
+                    c.Build.Artifact!=null && (!ValidInputs([c.Build.Artifact]) || VerificationInputs.PrivatePath(c.Build.Artifact)) ||
+                    c.Build.Output is { Valid:false } || c.Build.Output!=null && c.Build.Artifact==null)
+                || c.Run!=null && !Guid.TryParseExact(c.Run,"N",out _)
+                || !ValidRoles(c.Inputs,c.Roles)
+                || c.Digests!=null && (c.Digests.Length!=c.Inputs?.Length ||
+                    c.Digests.Any(d=>d is not { Length:64 } || !d.All(char.IsAsciiHexDigit)))
+                || c.Observed is { Length: >128 } || c.Observed?.Any(n=>!Valid(n))==true
+                || c.Execution is not (null or "Hook 拦截，未执行" or "未启动" or "未获授权" or "超时" or "取消" or "非零退出" or "采集不完整" or "编译失败" or "构建失败")
                 || c.Manifest is { } diagnostic && (!diagnostic.IsValid || c.Complete || c.Passed.Length>0)
                 || c.Visual is { Valid:false } || c.Visual != null && (c.Probe == null || c.Basis != null ||
                     c.Complete && (c.Stamp == null || c.Passed.Length+c.Failed.Length != 1))
@@ -224,7 +267,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
 }
 
 internal readonly record struct CheckDeclaration(string? Expected, string? Id, string? Scope, int? Count, string? Baseline,
-    string[]? Inputs = null, string? PointerProbe = null, bool Desktop = false)
+    string[]? Inputs = null, string? PointerProbe = null, bool Desktop = false, string[]? Roles = null, DesktopAction[]? Actions = null, ProgressContract? Progress=null,BuildEvidence? Build=null, NativeProbe? Native=null)
 {
     internal string? Error
     {
@@ -232,6 +275,7 @@ internal readonly record struct CheckDeclaration(string? Expected, string? Id, s
         {
             if (this == default) return null;
             if (!CheckResult.ValidInputs(Inputs)) return CheckResult.InputsHelp;
+            if (!CheckResult.ValidRoles(Inputs,Roles)) return "checkRoles: product/test/fixture/config/mixed, one per non-overlapping checkPaths entry.";
             if (Id != null && !CheckResult.Valid(Id)) return "checkId: " + CheckResult.IdFormat;
             if (Scope != null && !CheckResult.Valid(Scope)) return "scope: " + CheckResult.IdFormat;
             if (Baseline != null && !CheckResult.Valid(Baseline)) return "baseline: " + CheckResult.IdFormat;
@@ -249,8 +293,30 @@ internal readonly record struct CheckDeclaration(string? Expected, string? Id, s
     {
         bool? assertion = string.IsNullOrEmpty(Expected) ? null : output.Contains(Expected, StringComparison.Ordinal);
         var check = CheckResult.Parse(ResolveId(command), Scope, Count, Baseline, version, assertion, output, complete, Desktop);
+        if (Native!=null)
+        {
+            bool passed=complete && Native.Result.Passed;
+            check=new CheckResult(Id!,Scope!,version,passed ? ["window"]:[],
+                !passed && Native.Result.Started ? ["window"]:[],complete) { Native=Native.Result };
+        }
+        if (Build!=null)
+            check=new CheckResult(Id!,Scope!,version,complete ? ["build"]:[],[],complete) { Build=Build };
+        if (Progress!=null && check!=null)
+        {
+            var outcome=Progress.Evaluate(output.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries));
+            check=new CheckResult(Id!,Scope!,version,complete && outcome.Pass==true ? [Progress.Case]:[],
+                outcome.Pass==false ? [Progress.Case]:[],complete,Baseline)
+                { Deviation=outcome.Deviation,Unobserved=complete && outcome.Pass==null ? [Progress.Case]:null };
+        }
+        if (Actions!=null && check is { Complete:true })
+        {
+            if (!Actions.Select(a=>a.Case).SequenceEqual(check.Observed ?? []))
+                check=check with { Complete=false,Passed=[],Points=null,Settled=null };
+            else check=check with { Actions=Actions.Where(a=>check.Passed.Contains(a.Case))
+                .Select(a=>new ActionReceipt(a.Case,a.Target,a.Key ?? "click",a.Observe,a.Signal)).ToArray() };
+        }
         return check == null ? null : check with
-            { Inputs = Inputs, Probe = CheckResult.ProbeId(command, Expected), PointerProbe = PointerProbe };
+            { Inputs = Inputs, Roles = Roles, Run = Guid.NewGuid().ToString("N"), Probe = CheckResult.ProbeId(command, Expected), PointerProbe = PointerProbe };
     }
 }
 
@@ -263,7 +329,7 @@ internal sealed partial class VerificationLedger
         internal CaseKey Next() => this with { Slot = Slot + 1 };
     }
     private readonly Dictionary<CaseKey, Evidence> _cases = [];
-    private readonly Dictionary<(string Id,string Scope),ManifestDiagnostic> _manifestIssues = [];
+    private readonly Dictionary<(string Id,string Scope),CheckResult> _barriers = [];
 
     // One public case can have several independent failing images/questions.
     // Slot zero stays unresolved for behavior mappings until the last repair.
@@ -297,6 +363,9 @@ internal sealed partial class VerificationLedger
     }
     // A missing prerequisite is useful feedback for this Turn, never a persisted verdict.
     private readonly Dictionary<(string Id, string Scope), string> _deferred = [];
+    internal int ProgressVersion { get; private set; }
+    internal string DeliveryState => NeedsReview || MissingLinks || VisualGap || Open ? "review" :
+        CurrentPasses>0 ? "verified" : HasEarlierPasses ? "previous" : "undeclared";
     internal int Version { get; private set; }
     internal bool HasDelivery { get; private set; }
     internal void Edited(string? path = null)
@@ -304,6 +373,8 @@ internal sealed partial class VerificationLedger
         Version++;
         if (string.IsNullOrEmpty(path)) return;
         path = path.Replace(Path.DirectorySeparatorChar, '/');
+        if (_cases.Count==0 ? !CheckResult.Documentation(path) : _cases.Values.Any(x=>x.Result.AffectedBy(path)))
+            ProgressVersion++;
         _edits[path] = Version;
         HasDelivery |= Path.GetExtension(path).ToLowerInvariant() is not (".md" or ".mdx" or ".rst" or ".txt" or ".adoc");
         foreach (var (key, item) in _cases)
@@ -313,8 +384,15 @@ internal sealed partial class VerificationLedger
                 _cases[key] = item with { ValidThrough = Version };
     }
 
-    private bool Pending(Evidence x) => x.State != "通过" || x.ValidThrough < Version;
-    private bool Earlier(Evidence x) => !Pending(x) && (x.Result.Version < Version || x.Drift != null);
+    // This Turn owns a background job and will remeasure after it exits.
+    // Suspend existing verdicts without inventing a durable input change.
+    internal bool AwaitingBackground { get; set; }
+    private bool Unresolved(Evidence x) => x.State != "通过" || x.ValidThrough < Version;
+    private bool Pending(Evidence x) => Unresolved(x) || AwaitingBackground && x.Result.Stamp != null;
+    // A direct build has an explicit source set and its output is rechecked
+    // at the completion boundary. An edit in a sibling module doesn't age it.
+    private bool Earlier(Evidence x) => !Pending(x) &&
+        (x.Drift!=null || x.Result.Version<Version && x.Result.Build==null);
     internal bool HasCases => _cases.Count > 0;
     internal bool HasEarlierPasses => _cases.Values.Any(Earlier);
     internal int CurrentPasses => _cases.Values.Count(x => !Pending(x) && !Earlier(x));
@@ -326,7 +404,7 @@ internal sealed partial class VerificationLedger
     // may describe stale contents. Preserve failures and permit a fresh check.
     internal bool Invalidate()
     {
-        var current = _cases.Where(p => !Pending(p.Value)).ToArray();
+        var current = _cases.Where(p => !Unresolved(p.Value)).ToArray();
         foreach (var (key, value) in current)
             _cases[key] = value with { ValidThrough = Version - 1 };
         return current.Length != 0;
@@ -334,13 +412,14 @@ internal sealed partial class VerificationLedger
 
     internal IEnumerable<CheckResult> ToRecheck() =>
         _cases.Values.Where(e => e.Result.Stamp != null && e.ValidThrough >= Version && e.Drift != "无法核对输入")
-            .Select(e => e.Result).DistinctBy(r=>r.Stamp).ToArray();
+            .Select(e => e.Result).DistinctBy(r=>(r.Stamp,BuildRun:r.Build?.Output==null ? null : r.Run)).ToArray();
 
     internal bool Invalidate(InputDrift change)
     {
         bool changed = false;
         foreach (var (key,item) in _cases)
         {
+            if (change.BuildRun!=null && (item.Result.Build==null || item.Result.Run!=change.BuildRun)) continue;
             if (item.Result.Stamp != change.Stamp || item.ValidThrough < Version || item.Drift == change.Reason) continue;
             changed = true;
             var advisory = change.Reason == "文档变化";
@@ -353,10 +432,11 @@ internal sealed partial class VerificationLedger
     internal string Record(CheckResult result, bool replay = false)
     {
         if (result.Version != Version)
-            result = result with { Complete = false, Passed = [], Version = Version };
+            result = result with { Complete = false, Passed = [], Actions=null, Version = Version };
+        _latest[(result.Id,result.Scope)] = result;
         if (result.Visual != null) _deferred.Remove((result.Id, result.Scope));
-        if (result.Manifest != null) _manifestIssues[(result.Id,result.Scope)] = result.Manifest;
-        else if (result.Complete) _manifestIssues.Remove((result.Id,result.Scope));
+        if (!result.Complete) _barriers[(result.Id,result.Scope)] = result;
+        else _barriers.Remove((result.Id,result.Scope));
         var incomplete = new CaseKey(result.Id, result.Scope, "?");
         // The placeholder represents an unknown case, not an extra failure
         // next to named ones from an incomplete manifest.
@@ -377,7 +457,7 @@ internal sealed partial class VerificationLedger
             {
                 // An unrelated command cannot take ownership of a known failure.
                 var prior = old.Result;
-                if (DifferentCheck(prior,result)) continue;
+                if (DifferentCheck(prior,result) || RevisionBarrier(prior,result)!=null) continue;
                 // A narrower failing retry cannot replace the original dependency
                 // evidence until the original scope has a demonstrable change.
                 if (prior.Stamp != null && prior.Stamp.Scope != result.Stamp?.Scope &&
@@ -418,12 +498,16 @@ internal sealed partial class VerificationLedger
                 if (old.State=="失败")
                 {
                     if (old.Result.Probe!=result.Probe && Corrects(old.Result,result)) corrected++;
-                    else repaired++;
+                    else
+                    {
+                        repaired++;
+                        RememberResolution($"{result.Id}/{result.Scope}/{name} · {ChangeKind(old.Result,result)}");
+                    }
                 }
             }
             RecordPass(key,result,replay);
         }
-        return (repaired>0 ? $" · 原检查复测消除 {repaired} 项失败" : "") +
+        return (repaired>0 ? $" · 原检查复测消除 {repaired} 项失败（仅限检查结果，见输入归因）" : "") +
             (corrected>0 ? $" · 修正测试基准后消除 {corrected} 项失败（非产品修复证明）" : "");
     }
 
@@ -451,8 +535,11 @@ internal sealed partial class VerificationLedger
                 var v = p.Value.Result.Visual!;
                 return $"\n独立视觉 · {v.Target ?? "普通预览（控件来源未知）"} · {p.Key.Scope}/{p.Key.Case} · {v.Purpose} · {v.Digest[..12]}";
             });
-            return summary + (scopes.Length == 0 ? "" : "\n当前版本已通过的范围（最多列 6 组）：" + string.Join("、", scopes)) +
-                string.Concat(inspected);
+            var builds=current.Select(p=>p.Value.Result).Where(c=>c.Build!=null).Take(6)
+                .Select(c=>$"\n直接构建 · {c.Build!.Summary} · buildRun={c.Run}");
+            var native=_latest.Values.Where(c=>c.Native!=null).TakeLast(6).Select(c=>$"\n{c.Scope} · {c.Native!.Summary}");
+            return summary + string.Concat(native) + string.Concat(builds) + (scopes.Length == 0 ? "" : "\n当前版本已通过的范围（最多列 6 组）：" + string.Join("、", scopes)) +
+                string.Concat(inspected) + string.Concat(_resolutions.TakeLast(8).Select(s=>"\n复测 · "+s));
         }
     }
 
@@ -473,13 +560,15 @@ internal sealed partial class VerificationLedger
                 (x.Value.State == "失败" ? $" v{x.Value.Result.Version}" : "") +
                 (x.Value.Result.Visual is { } visual
                     ? $" · {visual.Target ?? x.Value.Result.Paths} · {visual.Purpose} · {visual.Digest[..12]}" : "") +
-                (x.Value.ValidThrough < Version ? "，修改后待复测" : "") +
+                (x.Value.ValidThrough < Version ? "，修改后待复测" :
+                    !Unresolved(x.Value) && AwaitingBackground ? "，等待后台命令结束后核对输入" : "") +
                 (x.Value.Drift is { } drift ? $" · {drift}" : "") +
                 Once(x.Value.DriftProblem != null ? x.Value.Result.SamplingDetail(x.Value.DriftProblem) : x.Value.Result.InputDetail) +
                 Once(x.Value.Blocked == null ? "" : $" · {x.Value.Blocked}") +
+                (x.Value.State=="失败" && x.Value.Result.Run!=null ? $" · 失败引用 {x.Value.Result.Run}" : "") +
                 (x.Value.Result.Basis is { } b ? $" · 基准 {b}" : ""));
             return $"验证记录 · 当前版本通过 {_cases.Count - pending.Length - earlier.Length} 项，未解决 {pending.Length} 项。" +
-                string.Concat(_manifestIssues.Take(6).Select(x=>$"\n{x.Key.Id}/{x.Key.Scope} · {x.Value.Detail}")) +
+                string.Concat(_barriers.Take(6).Select(x=>$"\n{x.Key.Id}/{x.Key.Scope} · {x.Value.Barrier}")) +
                 (earlier.Length == 0 ? "" : $"\n另有 {earlier.Length} 项此前通过，未复测：" +
                     string.Join("、", earlier.Select(x => x.Key.Id + "/" + x.Key.Scope +
                         (x.Value.Drift is { } reason ? $"（{reason}）" : "")).Distinct().Take(6))) +

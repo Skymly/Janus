@@ -28,6 +28,33 @@ let files (session: Session) threadId =
               Patch = file.Patch })
         |> List.rev |> List.distinctBy _.Path |> List.rev)
 
+let workspaceReviewIssue (issue: Janus.Host.WorkspaceReviewIssue) =
+    match issue with
+    | Janus.Host.WorkspaceReviewIssue.BackgroundCommand ->
+        "后台命令正在启动或运行，无法确认净差异。请在命令结束后重新核对。"
+    | Janus.Host.WorkspaceReviewIssue.CurrentScanLimit ->
+        "当前工作区扫描超出预算，无法确认净差异。可在磁盘空闲时重新核对。"
+    | Janus.Host.WorkspaceReviewIssue.CurrentScanIncomplete ->
+        "当前工作区扫描未完成。请检查目录和文件是否可读，再重新核对。"
+    | Janus.Host.WorkspaceReviewIssue.WorkspaceMismatch ->
+        "工作区目录与首轮起点不匹配，无法确认净差异。"
+    | Janus.Host.WorkspaceReviewIssue.FirstTurnMismatch ->
+        "保存的起点属于其他轮次，无法确认净差异。"
+    | Janus.Host.WorkspaceReviewIssue.SnapshotUnreadable ->
+        "暂时无法读取起点快照。请检查访问权限或文件占用后重新核对。"
+    | Janus.Host.WorkspaceReviewIssue.SnapshotInvalid ->
+        "起点快照无效，无法确认净差异。"
+    | Janus.Host.WorkspaceReviewIssue.SnapshotMissing ->
+        "未找到首轮起点快照，无法确认净差异。"
+    | _ -> "缺少可靠起点，无法确认当前净差异。"
+
+let finalReview (thread: Thread) =
+    thread.Turns |> List.tryLast |> Option.bind (fun turn ->
+        turn.Items |> List.tryPick (function
+            | ToolCall(id,"janus.checks","Workspace",_,CommandStatus.Completed,summary)
+                when id = turn.Id + ":workspace" -> Some summary
+            | _ -> None))
+
 let distinctFileCount (session: Session) threadId =
     files session threadId |> List.distinctBy _.Path |> List.length
 

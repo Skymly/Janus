@@ -83,3 +83,23 @@ let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<Thread,
 
 let current (thread: Thread) =
     cache.GetValue(thread, fun snapshot -> compute snapshot)
+
+// Plan completion does not give a verdict. Read the Runtime's optional state,
+// leaving old summaries and interrupted attempts intact.
+let deliveryStatus (thread: Thread) =
+    let scope = current thread
+    match scope.Current, List.tryLast scope.Attempts with
+    | Some (_,_,steps), Some turn when steps |> List.forall (fun step -> step.Status = PlanStepStatus.Completed) ->
+        let verdict =
+            turn.Items |> List.tryPick (function
+                | ToolCall(id,"janus.checks","Evidence",state,CommandStatus.Completed,_) when id = turn.Id + ":evidence" -> Some state
+                | _ -> None)
+        if turn.Status = Failed || turn.Status = Aborted then Some "本轮已中断，验收未完成"
+        elif scope.NeedsReview then Some "原目标待核验"
+        elif thread.ActiveTurn.IsSome then Some "开发已完成，本轮仍在执行或补验"
+        elif scope.ReviewOnly || verdict = Some "review" then Some "本轮已结束，仍有待核对项"
+        elif verdict = Some "verified" then Some "本轮已结束，已声明检查通过"
+        elif verdict = Some "previous" then Some "此前通过，当前未复测"
+        elif verdict = Some "undeclared" then Some "开发已完成，未声明检查"
+        else None
+    | _ -> None

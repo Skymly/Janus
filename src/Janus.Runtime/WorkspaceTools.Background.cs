@@ -19,12 +19,11 @@ public sealed partial class WorkspaceTools : IDisposable
             return;
         }
 
-        foreach (var job in _backgroundJobs.Values)
-        {
-            job.StopAndDispose();
-        }
+        // A launch draining an existing scan may race disposal. Only the
+        // caller that removes a job owns its process and exit watcher.
+        foreach (var id in _backgroundJobs.Keys)
+            if (_backgroundJobs.TryRemove(id, out var job)) job.StopAndDispose();
 
-        _backgroundJobs.Clear();
         if (_scratch.IsValueCreated) _scratch.Value.Dispose();
     }
 
@@ -72,13 +71,16 @@ public sealed partial class WorkspaceTools : IDisposable
         }
 
         var start = CreateShellStartInfo(command);
+        var reservation = await WorkspaceSampling.ReserveAsync(start.WorkingDirectory, _cancellationToken).ConfigureAwait(false);
         Process? process;
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             process = StartProcess(start);
         }
         catch (Exception ex)
         {
+            reservation?.Dispose();
             Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new CommandExecutionEvent(
@@ -88,6 +90,7 @@ public sealed partial class WorkspaceTools : IDisposable
 
         if (process is null)
         {
+            reservation?.Dispose();
             Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
@@ -96,11 +99,17 @@ public sealed partial class WorkspaceTools : IDisposable
         }
 
         HasProcess = HasBackgroundLaunch = HasShell = true;
+        if (reservation != null && Checks.HasCases) Checks.AwaitingBackground = true;
         RecheckAfterBatch |= Checks.HasCases;
         var jobId = "bg-" + Guid.NewGuid().ToString("N")[..8];
-        var job = new BackgroundCommandJob(jobId, itemId, "[后台] " + command, process, _limits.CommandOutputChars * 2);
-        _backgroundJobs[jobId] = job;
+        var job = new BackgroundCommandJob(jobId, itemId, "[后台] " + command, process, _limits.CommandOutputChars * 2, reservation);
         job.StartReading();
+        _backgroundJobs[jobId] = job;
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            if (_backgroundJobs.TryRemove(jobId, out var removed)) removed.StopAndDispose();
+            throw new ObjectDisposedException(nameof(WorkspaceTools));
+        }
 
         await _emit(new CommandExecutionEvent(
             _request.ThreadId, _request.TurnId, itemId, job.Command, CommandExecutionStatus.Running, string.Empty)).ConfigureAwait(false);
@@ -209,13 +218,15 @@ public sealed partial class WorkspaceTools : IDisposable
         return start;
     }
 
-    private sealed class BackgroundCommandJob(string jobId, string itemId, string command, Process process, int maxBufferChars)
+    private sealed class BackgroundCommandJob(string jobId, string itemId, string command, Process process, int maxBufferChars,
+        WorkspaceSampling.Reservation? reservation)
     {
         private readonly object _lock = new();
         private readonly StringBuilder _buffer = new();
         private int _readCursor;
         private int _completionEmitted;
         private TaskCompletionSource<bool> _activitySignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Task? _exit;
         private Task? _stdoutTask;
         private Task? _stderrTask;
 
@@ -227,15 +238,36 @@ public sealed partial class WorkspaceTools : IDisposable
         {
             get
             {
-                try { return !process.HasExited; }
+                try
+                {
+                    if (!process.HasExited) return true;
+                    reservation?.Dispose();
+                    return false;
+                }
                 catch { return false; }
             }
         }
 
         public void StartReading()
         {
+            if (reservation != null) _exit = ReleaseOnExitAsync(reservation);
             _stdoutTask = Task.Run(() => PumpAsync(process.StandardOutput));
             _stderrTask = Task.Run(() => PumpAsync(process.StandardError));
+        }
+
+        // Natural exit must unblock scans even when the model never reads
+        // this job again. Turn cancellation is not proof of process exit.
+        private async Task ReleaseOnExitAsync(WorkspaceSampling.Reservation held)
+        {
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            held.Dispose();
+        }
+
+        private async Task DisposeProcessAsync()
+        {
+            // A kill request or a timed out wait does not release a reservation.
+            if (_exit != null) await _exit.ConfigureAwait(false);
+            process.Dispose();
         }
 
         public bool TryMarkCompletionEmitted() =>
@@ -319,15 +351,14 @@ public sealed partial class WorkspaceTools : IDisposable
             var exit = IsRunning ? (int?)null : process.ExitCode;
             WaitReadersBriefly();
             var output = Truncate(FullOutputSnapshot(), maxChars);
-            process.Dispose();
+            _ = DisposeProcessAsync();
             return (output, requested, exit);
         }
 
         public void StopAndDispose()
         {
             TryKill(process);
-            try { process.Dispose(); }
-            catch { }
+            _ = DisposeProcessAsync();
         }
 
         private void WaitReadersBriefly()

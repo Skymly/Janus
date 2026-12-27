@@ -31,6 +31,14 @@ internal sealed class ProgressMessages
         if (text.Length > 100 || !Intent.IsMatch(text)) return text;
         // A plan heading may itself mention unverified items. Split it before
         // classifying the message, but never shorten a diagnostic heading.
+        var separator=text.IndexOfAny(['，',',','；',';','。']);
+        if (separator>0 && separator+1<text.Length)
+        {
+            var prefix=text[..separator];
+            var remainder=text[(separator+1)..].TrimStart();
+            if (Intent.IsMatch(prefix) && !Finding.IsMatch(prefix) && Finding.IsMatch(remainder) &&
+                !Remember(prefix)) return remainder;
+        }
         if (NextAction.Match(text) is { Success:true } split)
         {
             var lead = text[..split.Index];

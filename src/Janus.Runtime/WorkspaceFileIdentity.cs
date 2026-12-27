@@ -24,11 +24,88 @@ internal readonly record struct WorkspaceFileIdentity(long Volume, long File, lo
         return new(stat.Device, stat.Inode, 0, stat.HardLinkCount, stat.CTime, stat.CTimeNsec);
     }
 
+    // Only passive observation uses this sharing policy. Guarded edits still require
+    // their own pin/lock and never use these observations as authority to write.
+    private const FileShare ObserveShare = FileShare.ReadWrite | FileShare.Delete;
+
+    internal static FileStream OpenSample(string path, bool asynchronous)
+    {
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, ObserveShare, 1, asynchronous);
+        // Release any advisory shared flock acquired by FileStream on Unix.
+        // Consistency is checked by observation, not enforced by a reader lock.
+        if (OperatingSystem.IsWindows()) return stream;
+        try
+        {
+            LockUnix(stream.SafeFileHandle, exclusive: false);
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    // Change markers are local to one sampling pass. They never enter the content
+    // digest: touching a stable file between two passes is not a content change.
+    internal readonly record struct Observation(WorkspaceFileIdentity Identity, long Size, long Written, long ChangeMarker)
+    {
+        internal bool StillOpenVersion(SafeFileHandle handle)
+        {
+            try { return Observe(handle) == this; }
+            catch (IOException) { return false; } // Includes Windows delete-pending handles.
+        }
+
+        internal bool StillAtPath(string path, bool directory)
+        {
+            try { return ObservePath(path, directory) == this; }
+            catch (IOException) { return false; }
+        }
+    }
+
+    private static Observation Observe(SafeFileHandle handle, bool directory = false)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            const int FileBasicInfo = 0, FileStandardInfo = 1, FileIdInfo = 18;
+            if (!GetFileInformationByHandleEx(handle, FileBasicInfo, out BasicInfo basic, 40) ||
+                !GetFileInformationByHandleEx(handle, FileStandardInfo, out StandardInfo info, 24) ||
+                !GetFileInformationByHandleEx(handle, FileIdInfo, out FileId id, 24))
+                throw IdentityError();
+            if ((basic.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Offline)) != 0 ||
+                basic.Attributes.HasFlag(FileAttributes.Directory) != directory || (info.Flags & 0xff) != 0)
+                throw new IOException("Workspace entry is no longer accessible.");
+            return new(new(id.Volume, id.Low, id.High, info.NumberOfLinks), info.EndOfFile, basic.LastWrite, basic.Change);
+        }
+        if (FStat(handle, out var stat) != 0) throw IdentityError();
+        return ObserveUnix(stat, directory);
+    }
+
+    private static Observation ObserveUnix(FileStatus stat, bool directory)
+    {
+        if ((stat.Mode & 0xF000) != (directory ? 0x4000 : 0x8000))
+            throw new IOException("Unexpected workspace entry type.");
+        return new(new(stat.Device, stat.Inode, 0, stat.HardLinkCount, stat.CTime, stat.CTimeNsec),
+            stat.Size, stat.MTime, stat.MTimeNsec);
+    }
+
+    internal static Observation ObservePath(string path, bool directory = false)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            const int OpenReparsePoint = 0x00200000;
+            using var handle = OpenAttributes(path, ObserveShare, OpenReparsePoint);
+            return Observe(handle, directory);
+        }
+        if (LStat(path, out var stat) != 0) throw IdentityError();
+        return ObserveUnix(stat, directory);
+    }
+
     internal static WorkspaceFileIdentity DirectoryId(string path)
     {
         if (OperatingSystem.IsWindows())
         {
-            using var handle = OpenDirectory(path, FileShare.ReadWrite | FileShare.Delete);
+            using var handle = OpenAttributes(path, ObserveShare);
             return Read(handle) with { Links = 1 };
         }
         if (Stat(path, out var stat) != 0) throw IdentityError();
@@ -55,12 +132,12 @@ internal readonly record struct WorkspaceFileIdentity(long Volume, long File, lo
         Stat(full, out var stat) == 0 && (stat.Mode & 0xF000) == 0x8000;
 
     internal static SafeFileHandle? PinDirectory(string path) =>
-        OperatingSystem.IsWindows() ? OpenDirectory(path, FileShare.ReadWrite) : null;
+        OperatingSystem.IsWindows() ? OpenAttributes(path, FileShare.ReadWrite) : null;
 
-    private static SafeFileHandle OpenDirectory(string path, FileShare share)
+    private static SafeFileHandle OpenAttributes(string path, FileShare share, int flags = 0)
     {
         const int ReadAttributes = 0x80, OpenExisting = 3, BackupSemantics = 0x02000000;
-        var handle = CreateFileW(path, ReadAttributes, share, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        var handle = CreateFileW(path, ReadAttributes, share, IntPtr.Zero, OpenExisting, BackupSemantics | flags, IntPtr.Zero);
         if (handle.IsInvalid) throw IdentityError();
         return handle;
     }
@@ -98,6 +175,16 @@ internal readonly record struct WorkspaceFileIdentity(long Volume, long File, lo
     [StructLayout(LayoutKind.Sequential)]
     private struct StandardInfo { internal long AllocationSize, EndOfFile; internal int NumberOfLinks, Flags; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInfo
+    {
+        internal long Creation, LastAccess, LastWrite, Change;
+        internal FileAttributes Attributes;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out BasicInfo info, int length);
+
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern SafeFileHandle CreateFileW(string path, int access, FileShare share, IntPtr security,
         int creation, int flags, IntPtr template);
@@ -126,6 +213,9 @@ internal readonly record struct WorkspaceFileIdentity(long Volume, long File, lo
 
     [DllImport("System.Native", EntryPoint = "SystemNative_FLock", SetLastError = true)]
     private static extern int FLock(SafeFileHandle handle, int operation);
+
+    [DllImport("System.Native", EntryPoint = "SystemNative_LStat", SetLastError = true)]
+    private static extern int LStat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out FileStatus status);
 
     [DllImport("System.Native", EntryPoint = "SystemNative_Stat", SetLastError = true)]
     private static extern int Stat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out FileStatus status);

@@ -25,7 +25,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
         var bytes = Encoding.UTF8.GetByteCount(text);
         int allowance = Math.Max(0, Math.Min(limits.ResultBytes, _remaining / _calls--));
         var binary = text.StartsWith("(binary:", StringComparison.Ordinal);
-        var command = call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck";
+        var command = call.Name is "RunCommand" or "RunProcess" or "VerifyNativeWindow" or "RunScript" or "RunTurnFile" or "RunAvaloniaCheck";
         // Leave room in the final command envelope for the request-local
         // snapshot. Always prefer usable command metadata in very small budgets.
         if (_calls == 0 && command && allowance >= 512 && stateBytes != null)
@@ -137,6 +137,13 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
                 outputId, repeated
             });
             if (metadata.Length <= allowance) best = metadata;
+            if (root.TryGetProperty("stage",out var stage) && stage.ValueKind==JsonValueKind.String)
+            {
+                var counts = ",\"stage\":"+stage.GetRawText()+",\"observed\":"+root.GetProperty("observed").GetRawText()+
+                    ",\"accepted\":"+root.GetProperty("accepted").GetRawText()+",\"failures\":"+root.GetProperty("failures").GetRawText()+"}";
+                if (pointer.Length+counts.Length-1<=allowance) best=pointer[..^1]+counts;
+                if (metadata.Length+counts.Length-1<=allowance) best=metadata=metadata[..^1]+counts;
+            }
             if (manifest.HasValue)
             {
                 var reason=metadata[..^1]+",\"manifest\":"+manifest.Value.GetRawText()+"}";
@@ -160,7 +167,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
                 exitCode = root.GetProperty("exitCode"), timedOut = root.GetProperty("timedOut"),
                 assertionPassed = root.GetProperty("assertionPassed"), truncated = true,
                 captureComplete = root.GetProperty("captureComplete"), outerOnly = root.GetProperty("outerOnly"),
-                outputId, repeated, diagnostic, manifest, executionHint,
+                outputId, repeated, diagnostic, manifest, executionHint, stage = root.TryGetProperty("stage",out var s) ? s : (JsonElement?)null,
                 verification = root.TryGetProperty("verification", out var verification) ? verification.GetString() : null,
                 stdout = Cut(stdout, n), stderr = Cut(stderr, n)
             });

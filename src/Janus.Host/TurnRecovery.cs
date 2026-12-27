@@ -25,6 +25,20 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             s.OwnerOrNull is { } owner ? Field(owner, 100) : null,
             s.NoteOrNull is { } note ? Field(note, 256) : null);
 
+    internal static IEnumerable<string> Retired(Janus.Ahp.Thread thread)
+    {
+        foreach (var turn in GoalProgress.current(thread).Attempts)
+        foreach (var call in turn.Items.OfType<Item.ToolCall>())
+        {
+            if (call.server!="janus.plan" || call.name!="Retired" || !call.status.IsCompleted ||
+                !call.id.EndsWith(":retired",StringComparison.Ordinal)) continue;
+            string[]? ids;
+            try { ids=System.Text.Json.JsonSerializer.Deserialize<string[]>(call.arguments); }
+            catch (System.Text.Json.JsonException) { continue; }
+            foreach (var id in ids??[]) if (id is { Length:>0 and <=128 }) yield return id;
+        }
+    }
+
     internal static VerificationLedger Checks(Janus.Ahp.Thread thread) => RestoreChecks(thread, out _);
 
     private static VerificationLedger RestoreChecks(Janus.Ahp.Thread thread, out bool obsoleteReview)
@@ -59,7 +73,7 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             if (item is Item.ToolCall { server: CheckResult.Server, name: "Behavior" } behavior &&
                 behavior.status.IsCompleted && behavior.id.EndsWith(":behavior",StringComparison.Ordinal) &&
                 Acceptance.Read(behavior.arguments) is { } mapping)
-                ledger.Declare(mapping);
+                ledger.Declare(mapping,replay:true);
             if (item is Item.ToolCall { server: CheckResult.Server, name: "WriteConflict" } conflict &&
                 conflict.id.EndsWith(":conflict", StringComparison.Ordinal)) ledger.Invalidate();
             if (item is Item.ToolCall { server: CheckResult.Server, name: "Verification" } c &&
@@ -84,13 +98,25 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
                     ledger.Record(check, replay:true);
                 }
             }
+            if (item is Item.ToolCall { server: CheckResult.Server, name: "Revision" } revision &&
+                revision.status.IsCompleted && revision.id.EndsWith(":revision",StringComparison.Ordinal))
+            {
+                try
+                {
+                    if (System.Text.Json.JsonSerializer.Deserialize<CheckRevision>(revision.arguments) is not { } link ||
+                        !ledger.ConfirmRevision(link)) unreadable=true;
+                }
+                catch (System.Text.Json.JsonException) { unreadable=true; }
+            }
             if (item is Item.ToolCall { server: CheckResult.Server, name: "InputDrift" } drift &&
                 drift.id.EndsWith(":drift", StringComparison.Ordinal))
             {
                 try
                 {
                     if (System.Text.Json.JsonSerializer.Deserialize<InputDrift>(drift.arguments) is
-                        { Stamp.Valid:true, Reason:"文档变化" or "输入变化" or "无法核对输入" } change &&
+                        { Stamp.Valid:true } change &&
+                        (change.BuildRun==null ? change.Reason is "文档变化" or "输入变化" or "无法核对输入" :
+                            Guid.TryParseExact(change.BuildRun,"N",out _) && change.Reason is "产物变化或缺失" or "无法核对产物") &&
                         (change.Problem == null || Enum.IsDefined(change.Problem.Value)) &&
                         (change.CurrentContent == null || change.CurrentContent.Length == 64 && change.CurrentContent.All(char.IsAsciiHexDigit)))
                         ledger.Invalidate(change);
