@@ -32,11 +32,9 @@ public sealed record TurnContextRetention(
         IReadOnlyList<HistoryItem> history,
         string? safetyConstraints = null)
     {
-        var original = history
-            .OfType<UserMessageHistory>()
-            .Select(item => item.Text)
-            .FirstOrDefault(text => !string.IsNullOrWhiteSpace(text))
-            ?? currentText;
+        // The Host supplies the recovery prompt for a continuation. Earlier
+        // completed requests may have unrelated goals.
+        var original = currentText;
         var anchor = history
             .Select(item => item.TurnId)
             .LastOrDefault(id => !string.IsNullOrWhiteSpace(id));

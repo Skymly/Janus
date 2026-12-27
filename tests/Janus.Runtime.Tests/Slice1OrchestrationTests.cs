@@ -123,6 +123,48 @@ public class Slice1OrchestrationTests
     }
 
     [Fact]
+    public async Task ReadBatchOverlapsUpToSixAndReturnsInRequestOrder()
+    {
+        using var workspace = new TempWorkspace();
+        var request = new TurnRequest("t","u",workspace.FullName,"read",new CodingLiteMode());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var ctx = new WorkspaceTools(request,new ApprovalGate(),_ => Task.CompletedTask,timeout.Token);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new ConcurrentQueue<int>();
+        var running = 0;
+        var peak = 0;
+        async Task<string> Read(string path)
+        {
+            var index = int.Parse(path);
+            var active = Interlocked.Increment(ref running);
+            lock (finished) peak = Math.Max(peak,active);
+            if (active == 6) ready.TrySetResult();
+            try
+            {
+                await ready.Task.WaitAsync(timeout.Token);
+                // Keep all six slots occupied while the remaining work is scheduled.
+                if (finished.IsEmpty) await Task.Delay(100, timeout.Token);
+                if (index == 0) await releaseFirst.Task.WaitAsync(timeout.Token);
+                finished.Enqueue(index);
+                releaseFirst.TrySetResult();
+                return "result-" + index;
+            }
+            finally { Interlocked.Decrement(ref running); }
+        }
+        var calls = Enumerable.Range(0,12).Select(i => new FunctionCallContent("r"+i,"ReadFile",
+            new Dictionary<string,object?> { ["path"]=i.ToString() })).ToArray();
+        var tools = new Dictionary<string,AIFunction> { ["ReadFile"] = AIFunctionFactory.Create(Read, "ReadFile") };
+        var batch = await CodingLiteTurnEngine.InvokeToolBatchAsync(request,ctx,tools,calls,
+            new ToolResultBudget(new WorkspaceToolLimits(5000,32768,262144),calls.Length),
+            System.Threading.Channels.Channel.CreateUnbounded<RuntimeEvent>().Writer,timeout.Token);
+        Assert.Equal(6,peak);
+        Assert.Equal(12,finished.Count);
+        Assert.NotEqual(0,finished.First());
+        Assert.Equal(Enumerable.Range(0,12).Select(i => "result-" + i),batch.Visible.Select(v=>v?.ToString()));
+    }
+
+    [Fact]
     public async Task ReadOnlyToolBatchExecutesAndPreservesToolResultOrder()
     {
         var workspace = Path.Combine(Path.GetTempPath(), "janus-batch-" + Guid.NewGuid().ToString("N"));

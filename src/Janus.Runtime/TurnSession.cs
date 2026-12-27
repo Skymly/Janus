@@ -24,6 +24,11 @@ public sealed class TurnSession : IAsyncDisposable
 
     public void Cancel() => _cts.Cancel();
 
+    internal bool TryPostSteer(string inputId, string text) =>
+        !_cts.IsCancellationRequested && _mailbox.TryPost(inputId, text);
+
+    internal string[] TakeConsumedSteers() => _mailbox.TakeConsumed();
+
     public void PostSteer(string text) => _mailbox.Post(text);
 
     public void PostSteer(string inputId, string text) => _mailbox.Post(inputId, text);

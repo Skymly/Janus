@@ -660,6 +660,15 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         continue;
                     }
 
+                    if (!mailbox.TryFinish())
+                    {
+                        // A steer arrived during the last inference. Keep the draft
+                        // as context and let the next iteration consume the correction.
+                        if (iteration == maxIterations) break;
+                        messages.AddRange(response.Messages);
+                        PublishUsage();
+                        continue;
+                    }
                     await ctx.FinishJobsAsync();
                     await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     if (ctx.HasBackgroundLaunch || ctx.HasHook(HookStage.AfterTurnComplete)) await ctx.RecheckAsync();
@@ -877,7 +886,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         return false;
     }
 
-    private static async Task<ToolBatchResult> InvokeToolBatchAsync(
+    internal static async Task<ToolBatchResult> InvokeToolBatchAsync(
         TurnRequest request,
         WorkspaceTools ctx,
         IReadOnlyDictionary<string, AIFunction> functions,
@@ -886,6 +895,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         ChannelWriter<RuntimeEvent> writer,
         CancellationToken cancellationToken)
     {
+        // The MCP invocation publishes its own credential-aware projection. Earlier
+        // claims and exceptional exits are durable too and must never record raw input.
+        string TraceArguments(FunctionCallContent call) =>
+            IsMcp(functions, call) ? "[redacted]" : SerializeArguments(call.Name, call.Arguments);
+
         using var batchTime = ctx.Timer.ToolBatch();
         var results = new object?[calls.Length];
         var visible = new object?[calls.Length];
@@ -906,11 +920,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     request.ThreadId,
                     request.TurnId,
                     itemIds[i],
-                    functions.TryGetValue(calls[i].Name, out var claimedFunction) && claimedFunction is McpFunction
-                        ? "mcp"
-                        : "janus.tools",
+                    IsMcp(functions, calls[i]) ? "mcp" : "janus.tools",
                     calls[i].Name,
-                    SerializeArguments(calls[i].Name, calls[i].Arguments)),
+                    TraceArguments(calls[i])),
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -943,7 +955,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         itemIds[slot],
                         "janus.tools",
                         calls[slot].Name,
-                        SerializeArguments(calls[slot].Name, calls[slot].Arguments),
+                        TraceArguments(calls[slot]),
                         CommandExecutionStatus.Aborted,
                         "Tool invocation aborted."),
                     CancellationToken.None).ConfigureAwait(false);
@@ -965,7 +977,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     ? projected.Event(request, call, timings[i], itemIds[i], statuses[i])
                     : new ToolCallEvent(request.ThreadId, request.TurnId, itemIds[i],
                         IsMcp(functions, call) ? "mcp" : ToolResultBudget.Server,
-                        call.Name, SerializeArguments(call.Name, call.Arguments), statuses[i], LimitToolOutput(projected.Value));
+                        call.Name, TraceArguments(call), statuses[i], LimitToolOutput(projected.Value));
                 await writer.WriteAsync(ev, CancellationToken.None).ConfigureAwait(false);
             }
         }
@@ -1013,7 +1025,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         return new ToolBatchResult(results, visible, statuses);
     }
 
-    private sealed record ToolBatchResult(object?[] Raw, object?[] Visible, CommandExecutionStatus[] Statuses);
+    internal sealed record ToolBatchResult(object?[] Raw, object?[] Visible, CommandExecutionStatus[] Statuses);
 
     private static bool IsMcp(
         IReadOnlyDictionary<string, AIFunction> functions,

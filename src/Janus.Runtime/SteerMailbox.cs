@@ -2,41 +2,57 @@ namespace Janus.Runtime;
 
 public sealed class SteerMailbox
 {
-    private sealed record Message(string Id, string Text);
-    private readonly System.Collections.Concurrent.ConcurrentQueue<Message> _messages = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _seen = new();
+    private readonly object _gate = new();
+    private readonly List<(string Id, string Text)> _messages = [];
+    private readonly HashSet<string> _seen = [];
+    private readonly List<string> _consumed = [];
+    private bool _closed;
 
     public void Post(string text) => Post(string.Empty, text);
+    public void Post(string id, string text) => TryPost(id, text);
 
-    public void Post(string id, string text)
+    internal bool TryPost(string id, string text)
     {
-        if (!string.IsNullOrWhiteSpace(id) && !_seen.TryAdd(id, 0))
+        lock (_gate)
         {
-            return;
+            if (_closed) return false;
+            if (string.IsNullOrWhiteSpace(id) || _seen.Add(id)) _messages.Add((id, text));
+            return true;
         }
-
-        _messages.Enqueue(new Message(id, text));
     }
 
-    public IReadOnlyList<string> Drain()
+    // Race the last model response against new submissions under a single lock.
+    internal bool TryFinish()
     {
-        var drained = new List<string>();
-        while (_messages.TryDequeue(out var message))
+        lock (_gate)
         {
-            drained.Add(message.Text);
+            if (_messages.Count != 0) return false;
+            _closed = true;
+            return true;
         }
-
-        return drained;
     }
+
+    public IReadOnlyList<string> Drain() => DrainWithIds().Select(m => m.Text).ToArray();
 
     internal IReadOnlyList<(string Id, string Text)> DrainWithIds()
     {
-        var drained = new List<(string Id, string Text)>();
-        while (_messages.TryDequeue(out var message))
+        lock (_gate)
         {
-            drained.Add((message.Id, message.Text));
+            var result = _messages.ToArray();
+            foreach (var message in result)
+                if (!string.IsNullOrWhiteSpace(message.Id)) _consumed.Add(message.Id);
+            _messages.Clear();
+            return result;
         }
+    }
 
-        return drained;
+    internal string[] TakeConsumed()
+    {
+        lock (_gate)
+        {
+            var result = _consumed.ToArray();
+            _consumed.Clear();
+            return result;
+        }
     }
 }

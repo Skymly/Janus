@@ -14,9 +14,10 @@ namespace Janus.Host.Tests;
 public class McpCredentialStdioTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RealProcessReceivesCredentialWhileApprovalAndRevocationStillGuardCalls(bool revokeBeforeApproval)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RealProcessReceivesCredentialWhileApprovalAndRevocationStillGuardCalls(bool revokeBeforeApproval, bool nestedKey)
     {
         await using var files = new McpPhase1Files();
         var audit = Path.Combine(files.Data, "credential-audit.txt");
@@ -30,7 +31,7 @@ public class McpCredentialStdioTests
             args = new[] { "-NoProfile", "-NonInteractive", "-File", Path.Combine(AppContext.BaseDirectory, "McpCredentialFixture.ps1"), "-AuditPath", audit },
             credentials = new { API_TOKEN = new { local = "account", env = source } }
         }));
-        var model = new ProbeModel();
+        var model = new ProbeModel(nestedKey);
         var processId = 0;
         Environment.SetEnvironmentVariable(source, "fallback-private-sentinel");
         try
@@ -71,14 +72,21 @@ public class McpCredentialStdioTests
                     Assert.True(call.status.IsCompleted);
                     var expectedHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(expected)));
                     Assert.Equal(expectedHash, File.ReadAllText(audit).Trim());
-                    using var output = JsonDocument.Parse(call.output);
-                    Assert.Equal("[redacted]", output.RootElement.GetProperty("unlabelledValue").GetString());
-                    Assert.Equal(expectedHash, output.RootElement.GetProperty("hash").GetString());
-                    Assert.Equal(McpDiscovery.Scope(files.Workspace), McpDiscovery.Scope(output.RootElement.GetProperty("cwd").GetString()!));
-                    Assert.Equal(3, output.RootElement.GetProperty("payload").GetProperty("items").GetArrayLength());
+                    if (nestedKey) Assert.Equal("[redacted]",call.output);
+                    else
+                    {
+                        using var output = JsonDocument.Parse(call.output);
+                        Assert.Equal("[redacted]", output.RootElement.GetProperty("unlabelledValue").GetString());
+                        Assert.Equal(expectedHash, output.RootElement.GetProperty("hash").GetString());
+                        Assert.Equal(McpDiscovery.Scope(files.Workspace), McpDiscovery.Scope(output.RootElement.GetProperty("cwd").GetString()!));
+                        Assert.Equal(3, output.RootElement.GetProperty("payload").GetProperty("items").GetArrayLength());
+                    }
                 }
                 var snapshot = JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot));
                 var rollout = File.ReadAllText(Path.Combine(files.Data, "rollout.jsonl"));
+                // Check every persisted frame, including the initial Running claim.
+                Assert.DoesNotContain("test-only-nested-key", rollout);
+                Assert.DoesNotContain("test-only-nested-key", snapshot);
                 foreach (var value in new[] { secret, "fallback-private-sentinel" })
                 {
                     Assert.DoesNotContain(value, snapshot);
@@ -91,7 +99,7 @@ public class McpCredentialStdioTests
         finally { Environment.SetEnvironmentVariable(source, null); }
     }
 
-    private sealed class ProbeModel : IChatClient
+    private sealed class ProbeModel(bool nestedKey) : IChatClient
     {
         private bool _called;
         internal string Result { get; private set; } = "";
@@ -113,7 +121,9 @@ public class McpCredentialStdioTests
                 Assert.Contains(options!.Tools!.OfType<AIFunction>(), tool => tool.Name == "mcp_secure_probe");
                 content = new FunctionCallContent("probe", "mcp_secure_probe", new Dictionary<string, object?>
                 {
-                    ["payload"] = new { items = new[] { 1, 2, 3 } }
+                    ["payload"] = nestedKey
+                        ? new { items = new[] { 1, 2, 3 }, nested = new { apiKey = "test-only-nested-key" } }
+                        : new { items = new[] { 1, 2, 3 } }
                 });
             }
             yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);

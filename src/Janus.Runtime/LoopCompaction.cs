@@ -9,6 +9,19 @@ internal static class LoopCompaction
     // A coarse token estimate: UTF-8 bytes divided by four, rounded up, plus message framing.
     private const int MessageFramingTokens = 4;
     private const int MaxHandoffTranscriptChars = 24_000;
+    private const string TrimSuffix = " earlier messages in this Turn's model context.";
+    private const string OverBudget = " Protected messages still exceed the estimated input budget.";
+
+    // Both versions are notifications, never replacement history on replay.
+    internal static bool IsTrimNotice(string summary)
+    {
+        const string prefix = "Compacted ";
+        if (!summary.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        if (summary.EndsWith(OverBudget, StringComparison.Ordinal)) summary = summary[..^OverBudget.Length];
+        return summary.Length > prefix.Length + TrimSuffix.Length && summary.EndsWith(TrimSuffix, StringComparison.Ordinal) &&
+            int.TryParse(summary.AsSpan(prefix.Length, summary.Length - prefix.Length - TrimSuffix.Length), out var count) && count > 0;
+    }
+
     internal const string HandoffSummarizeMarker = "Create a concise structured handoff summary of earlier work in this Turn so execution can continue seamlessly without losing progress.";
 
     internal static long EstimateOptions(ChatOptions options)
@@ -25,7 +38,7 @@ internal static class LoopCompaction
         return (bytes + 3) / 4;
     }
 
-    internal sealed record TrimPlan(List<ChatMessage> Kept, IReadOnlyList<ChatMessage> RemovedDialogue, string Summary);
+    internal sealed record TrimPlan(List<ChatMessage> Kept, IReadOnlyList<ChatMessage> RemovedDialogue, string Summary, bool ExceedsBudget);
 
     internal sealed record HandoffPlan(
         List<ChatMessage> SummaryRequest,
@@ -204,31 +217,38 @@ internal static class LoopCompaction
 
     private static string FormatTranscriptForHandoff(List<ChatMessage> removed)
     {
-        var sb = new StringBuilder();
-        foreach (var msg in removed)
+        const string omitted = "... (earlier entries omitted)\n";
+        var chunks = new Stack<string>();
+        var remaining = MaxHandoffTranscriptChars;
+        foreach (var block in GroupAtomicBlocks(removed).AsEnumerable().Reverse())
         {
-            var role = msg.Role.Value;
-            foreach (var content in msg.Contents)
+            var sb = new StringBuilder();
+            for (var i = block.Start; i < block.End; i++)
             {
-                var line = content switch
+                var msg = removed[i];
+                var role = msg.Role.Value;
+                foreach (var content in msg.Contents)
                 {
-                    TextContent text when !string.IsNullOrWhiteSpace(text.Text) => $"{role}: {TrimLine(text.Text, 1200)}",
-                    FunctionCallContent call => $"tool_call {call.Name}({TrimLine(JsonPreview(call.Arguments), 300)})",
-                    FunctionResultContent res => $"tool_result {TrimLine(res.Result?.ToString() ?? string.Empty, 800)}",
-                    _ => null
-                };
-                if (line is null) continue;
-                if (sb.Length + line.Length + 1 > MaxHandoffTranscriptChars)
-                {
-                    sb.AppendLine("... (earlier entries omitted)");
-                    return sb.ToString();
+                    var line = content switch
+                    {
+                        TextContent text when !string.IsNullOrWhiteSpace(text.Text) => $"{role}: {TrimLine(text.Text, 1200)}",
+                        FunctionCallContent call => $"tool_call {call.Name}({TrimLine(JsonPreview(call.Arguments), 300)})",
+                        FunctionResultContent res => $"tool_result {TrimLine(res.Result?.ToString() ?? string.Empty, 800)}",
+                        _ => null
+                    };
+                    if (line is null) continue;
+                    sb.Append(line).Append('\n');
                 }
-
-                sb.AppendLine(line);
             }
+            if (sb.Length + (block.Start > 0 ? omitted.Length : 0) > remaining)
+            {
+                chunks.Push(omitted);
+                break;
+            }
+            remaining -= sb.Length;
+            chunks.Push(sb.ToString());
         }
-
-        return sb.ToString();
+        return string.Concat(chunks);
     }
 
     private static string JsonPreview(IDictionary<string, object?>? args)
@@ -253,6 +273,17 @@ internal static class LoopCompaction
         if (total <= budget)
         {
             return null;
+        }
+
+        if (retention is { IsEmpty: false })
+        {
+            // Charge exactly one current snapshot before choosing what can fit.
+            messages = messages.Where(m => !(m.Role == ChatRole.System &&
+                m.Text.StartsWith("[Durable Turn State]\n", StringComparison.Ordinal))).ToList();
+            var first = messages.FindIndex(m => m.Role != ChatRole.System);
+            messages.Insert(first < 0 ? messages.Count : first, new ChatMessage(ChatRole.System, retention.Render()));
+            costs = messages.Select(EstimateMessage).ToArray();
+            total = costs.Sum();
         }
 
         var lastBatch = messages.Count - 1;
@@ -320,15 +351,8 @@ internal static class LoopCompaction
             return null;
         }
 
-        if (retention is { IsEmpty: false })
-        {
-            kept.RemoveAll(m => m.Role == ChatRole.System && m.Text.StartsWith("[Durable Turn State]\n",StringComparison.Ordinal));
-            var state = new ChatMessage(ChatRole.System, retention.Render());
-            var firstNonSystem = kept.FindIndex(message => message.Role != ChatRole.System);
-            kept.Insert(firstNonSystem < 0 ? kept.Count : firstNonSystem, state);
-        }
-
-        return new(kept, removedDialogue, $"Compacted {removed} earlier messages in this Turn's model context.");
+        var over = EstimateMessages(kept) > budget;
+        return new(kept, removedDialogue, $"Compacted {removed}{TrimSuffix}" + (over ? OverBudget : ""), over);
     }
 
     private static long EstimateMessage(ChatMessage message)

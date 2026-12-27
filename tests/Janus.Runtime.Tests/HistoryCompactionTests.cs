@@ -108,7 +108,7 @@ public class HistoryCompactionTests
     }
 
     [Fact]
-    public void BuildOmitsApprovalPayload()
+    public void ShortHistoryPreservesDialogueWithExplicitBudget()
     {
         var request = new TurnRequest(
             "t1",
@@ -120,9 +120,9 @@ public class HistoryCompactionTests
                 HistoryItem.User("turn1", "hi"),
                 HistoryItem.Agent("turn1", "done")
             ]);
-        var (messages, compaction) = ModelContext.Build(request);
+        var (messages, compaction) = ModelContext.Build(request, compact:new CompactSettings(10000,null));
         Assert.Null(compaction);
-        Assert.DoesNotContain(messages, m => (m.Text ?? "").Contains("write file"));
+        Assert.Equal(["hi","done","next"], messages.Select(m => m.Text));
         Assert.Equal(3, messages.Count);
     }
 
