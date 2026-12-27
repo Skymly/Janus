@@ -23,6 +23,20 @@ public sealed class AcpMediaTests : IDisposable
     private static readonly byte[] Red = Png(SKColors.Red);
     private static readonly byte[] Blue = Png(SKColors.Blue);
 
+    private static void AssertNoImages(string jsonLines)
+    {
+        static string Fields(string line) =>
+            JsonNode.Parse(line)!.ToJsonString(new System.Text.Json.JsonSerializerOptions
+            { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        var decoded = string.Join("\n", jsonLines.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Fields));
+        foreach (var image in new[] { Red, Blue })
+        {
+            var payload = Convert.ToBase64String(image);
+            Assert.Contains(payload, Fields(System.Text.Json.JsonSerializer.Serialize(new { payload })));
+            Assert.DoesNotContain(payload, decoded);
+        }
+    }
+
     public void Dispose() => _root.Delete(true);
 
     private static byte[] Png(SKColor color)
@@ -126,8 +140,7 @@ public sealed class AcpMediaTests : IDisposable
             Assert.Single(pipe.Client.FindThread(id)!.Turns);
         }
         var log = File.ReadAllText(Path.Combine(_root.FullName, "rollout.jsonl"));
-        Assert.DoesNotContain(Convert.ToBase64String(Red), log);
-        Assert.DoesNotContain(Convert.ToBase64String(Blue), log);
+        AssertNoImages(log);
         Assert.DoesNotContain("private-source", log);
         Assert.DoesNotContain("embedded", log);
         await using var restarted = new JanusHost(_root.FullName, new CodingLiteTurnEngine(_model), Providers);
@@ -220,7 +233,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.DoesNotContain("private", error.Message);
         Assert.Empty(pipe.Client.FindThread(id)!.Turns);
         Assert.Empty(_model.Inputs);
-        Assert.DoesNotContain(Convert.ToBase64String(Red), File.ReadAllText(Path.Combine(_root.FullName, "rollout.jsonl")));
+        AssertNoImages(File.ReadAllText(Path.Combine(_root.FullName,"rollout.jsonl")));
     }
 
     [Theory]
@@ -403,8 +416,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.Equal(queued[0], queued[2]);
         Assert.Empty(_model.Inputs);
         var log = File.ReadAllText(Path.Combine(_root.FullName, "rollout.jsonl"));
-        Assert.DoesNotContain(Convert.ToBase64String(Red), log);
-        Assert.DoesNotContain(Convert.ToBase64String(Blue), log);
+        AssertNoImages(log);
         if (action == "cancel")
         {
             await pipe.NotifyAsync("session/cancel", new { sessionId = id });
@@ -836,7 +848,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.False(restarted.TryRecoverTurn(id, live.Id, true, out var error));
         Assert.Contains("图片", error);
         Assert.Single(_model.Inputs);
-        Assert.DoesNotContain(Convert.ToBase64String(Blue), File.ReadAllText(log));
+        AssertNoImages(File.ReadAllText(log));
     }
 
     [Theory]
@@ -895,7 +907,9 @@ public sealed class AcpMediaTests : IDisposable
         var pending = Prompt(pipe, id, Image(Red), Text("between"), Image(Blue));
         await AllowAsync(pipe, await pipe.WaitForAsync(IsPermission));
         await AllowAsync(pipe, await pipe.WaitForAsync(IsPermission));
-        Assert.Equal(echoFailure ? "refusal" : "end_turn", (await pending)["stopReason"]!.GetValue<string>());
+        if (echoFailure)
+            Assert.Contains("turn failed", (await Assert.ThrowsAsync<InvalidOperationException>(() => pending)).Message);
+        else Assert.Equal("end_turn", (await pending)["stopReason"]!.GetValue<string>());
         Assert.Equal(2, pipe.PermissionCount);
         var body = Assert.Single(bodies);
         Assert.Equal("fixture", Assert.Single(projects));
@@ -916,7 +930,7 @@ public sealed class AcpMediaTests : IDisposable
         }
         else Assert.Contains("400", pipe.Client.FindThread(id)!.Turns.Last().ErrorOrNull);
         var log = File.ReadAllText(Path.Combine(_root.FullName, "rollout.jsonl"));
-        Assert.DoesNotContain(Convert.ToBase64String(Red), log);
+        AssertNoImages(log);
         Assert.DoesNotContain("private-reasoning", log);
         Assert.DoesNotContain("between", log);
     }
@@ -951,7 +965,7 @@ public sealed class AcpMediaTests : IDisposable
         var id = await OpenAsync(pipe);
         var pending = Prompt(pipe, id, Image(Red));
         await AllowAsync(pipe, await pipe.WaitForAsync(IsPermission));
-        Assert.Equal("refusal", (await pending)["stopReason"]!.GetValue<string>());
+        Assert.Contains("turn failed", (await Assert.ThrowsAsync<InvalidOperationException>(() => pending)).Message);
         Assert.Equal(1, originals);
         Assert.Equal(0, redirected);
         Assert.Equal(1, pipe.PermissionCount);

@@ -8,6 +8,46 @@ namespace Janus.Protocols.Acp.Tests;
 
 public class AcpAttachTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FakeAttachmentRequiresConfirmedScriptedHost(bool fake)
+    {
+        var (data, _, port) = NewEndpoint("janus-fake-attach");
+        await using var host = await LocalAhp.ListenAsync(data, HostEngines.Create(fake), port);
+        if (!fake)
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => HostEngines.ListenOrAttachAsync(true, data, port));
+            Assert.Contains("scripted mode", ex.Message);
+            Assert.Empty(host.Client.Snapshot.Threads);
+            return;
+        }
+        await using var client = await HostEngines.ListenOrAttachAsync(true, data, port);
+        Assert.False(client.OwnsHost);
+    }
+
+    [Fact]
+    public async Task UnconfiguredCoWorkFailsBeforeAnyFileChange()
+    {
+        var (data, workspace, _) = NewEndpoint("janus-no-model");
+        var readme = Path.Combine(workspace, "README.md");
+        File.WriteAllText(readme, "existing");
+        await using var host = new JanusHost(data, HostEngines.Create(false),
+            () => ProviderResolution.Isolated(new Dictionary<string, string?>()));
+        var id = host.CreateThread("No model", workspace, "cowork");
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.SnapshotChanged += (_, _) =>
+        {
+            if (host.FindThread(id)!.Turns.Any(t => t.Status == Janus.Ahp.TurnStatus.Failed)) done.TrySetResult();
+        };
+        Assert.True(host.TryStartTurn(id, "How are you?", out var error), error);
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var turn = Assert.Single(host.FindThread(id)!.Turns);
+        Assert.Contains("No model configured", turn.Error!.Value);
+        Assert.DoesNotContain(turn.Items, item => item is Janus.Ahp.Item.Approval or Janus.Ahp.Item.FileChange);
+        Assert.Equal("existing", File.ReadAllText(readme));
+    }
+
     [Fact]
     public async Task AttachToExistingHostSharesThreadItemsAndEndsTurn()
     {

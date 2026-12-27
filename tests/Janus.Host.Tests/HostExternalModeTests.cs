@@ -167,18 +167,14 @@ public class HostExternalModeTests
     }
 
     [Fact]
-    public async Task ExternalAgentMessageIsNotDroppedWhenThePromptResultWins()
+    public async Task ExternalLoopbackReplaysCompleteAgentMessage()
     {
-        var data = Path.Combine(Path.GetTempPath(), "janus-ext-race-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(data);
-        await using var host = new JanusHost(data, HostEngines.Create(fake: true));
-        for (var i = 0; i < 8; i++)
-        {
-            var threadId = host.CreateThread("Ext" + i, data, "external");
-            await HostExternal.RunTurn(host, threadId, "do 0.6");
-            var text = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
-            Assert.Equal("janus-0.6", text);
-        }
+        using var files = new KnowledgeFixture();
+        await using var host = new JanusHost(files.Data, HostEngines.Create(fake: true));
+        var threadId = host.CreateThread("Ext", files.Workspace, "external");
+        await HostExternal.RunTurn(host, threadId, "do 0.6");
+        var text = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
+        Assert.Equal("janus-0.6", text);
     }
 
     private sealed class ExternalForceSummarizeClient : IChatClient

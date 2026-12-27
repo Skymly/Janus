@@ -125,6 +125,11 @@ internal sealed class LoopbackAcpAgent
                 new JsonObject
                 {
                     ["sessionId"] = "loopback",
+                    ["options"] = new JsonArray
+                    {
+                        new JsonObject { ["optionId"] = "loopback-deny", ["kind"] = "reject_once", ["name"] = "Decline" },
+                        new JsonObject { ["optionId"] = "loopback-ok", ["kind"] = "allow_once", ["name"] = "Allow once" }
+                    },
                     ["toolCall"] = new JsonObject
                     {
                         ["toolCallId"] = "ext-tool",
@@ -151,7 +156,7 @@ internal sealed class LoopbackAcpAgent
         if (id is JsonValue value && value.TryGetValue<int>(out var inbound) && inbound == 9001)
         {
             var option = envelope.Message["result"]?["outcome"]?["optionId"]?.GetValue<string>() ?? "";
-            if (option != "reject_once")
+            if (option == "loopback-ok")
             {
                 await WriteAsync(JsonRpcNdjson.Notification(
                     AcpMethods.SessionUpdate,
@@ -170,7 +175,7 @@ internal sealed class LoopbackAcpAgent
             {
                 await WriteAsync(JsonRpcNdjson.Success(
                     _promptId,
-                    new JsonObject { ["stopReason"] = option == "reject_once" ? "cancelled" : "end_turn" }), cancellationToken)
+                    new JsonObject { ["stopReason"] = option != "loopback-ok" ? "cancelled" : "end_turn" }), cancellationToken)
                     .ConfigureAwait(false);
                 _promptId = null;
             }

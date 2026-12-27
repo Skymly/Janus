@@ -43,6 +43,7 @@ public class AcpMcpProcessLeakTests
 
         await fixture.RequestAsync("session/close", new { sessionId });
         Assert.True(child.HasExited, "The MCP child survived session/close.");
+        Assert.NotNull(fixture.Host.FindThread(sessionId));
     }
 
     private sealed class CaptureMcpEngine : ITurnEngine

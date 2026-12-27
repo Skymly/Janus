@@ -57,6 +57,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
     public JanusHost Host => _host ?? throw new InvalidOperationException("Attached ACP fixture has no local Host.");
     public IAhpClient Client => _client;
+    internal void Resync(Janus.Ahp.Session snapshot) => _agent.ReconcileSnapshot(snapshot);
     public bool OwnsHost => _attached is null;
     private int _permissions;
     public int PermissionCount => Volatile.Read(ref _permissions);
@@ -139,7 +140,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
             throw new InvalidOperationException(error.ToJsonString());
         }
 
-        return envelope["result"] as JsonObject ?? [];
+        return Assert.IsType<JsonObject>(envelope["result"]);
     }
 
     public Task NotifyAsync(string method, object? @params) =>
@@ -258,24 +259,13 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         {
         }
 
-        try
-        {
-            await _run.WaitAsync(TimeSpan.FromSeconds(2));
-        }
-        catch
-        {
-        }
-
+        Exception? failure = null;
+        try { await _run.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception ex) { failure = ex; }
         _agent.Dispose();
         await _outbound.Writer.CompleteAsync();
-        try
-        {
-            await _pump.WaitAsync(TimeSpan.FromSeconds(2));
-        }
-        catch
-        {
-        }
-
+        try { await _pump.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception ex) { failure ??= ex; }
         _fromAgent.Dispose();
         if (_attached is not null)
         {
@@ -285,6 +275,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
         {
             await _host.DisposeAsync();
         }
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private async Task PumpAsync()
@@ -294,10 +285,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
             while (await _fromAgent.ReadLineAsync() is { } line)
             {
                 var message = JsonRpcNdjson.Parse(line);
-                if (message is null)
-                {
-                    continue;
-                }
+                Assert.NotNull(message);
 
                 Assert.Equal("2.0", message["jsonrpc"]!.GetValue<string>());
                 if (message["method"]?.GetValue<string>() == "session/request_permission")
@@ -305,8 +293,10 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
                 await _incoming.Writer.WriteAsync(message);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            _incoming.Writer.TryComplete(ex);
+            throw;
         }
         finally
         {

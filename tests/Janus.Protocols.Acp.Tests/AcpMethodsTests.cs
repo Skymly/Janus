@@ -71,7 +71,9 @@ public class AcpMethodsTests
         Assert.NotNull(capabilities["detachMcp"]);
         Assert.NotNull(capabilities["clearMcp"]);
         Assert.NotNull(capabilities["attachMcp"]);
-        Assert.Equal(16, capabilities.Count);
+        Assert.NotNull(capabilities["close"]);
+        Assert.NotNull(capabilities["title"]);
+        Assert.Equal(18, capabilities.Count);
         Assert.False(AcpMethods.TryMatch("session/set_mode", out _));
         Assert.False(AcpMethods.TryMatch("session/update", out _));
         Assert.False(AcpMethods.TryMatch("session/request_permission", out _));

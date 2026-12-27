@@ -58,7 +58,8 @@ try {
                 $server = $request.params.mcpServers[0]
                 $endpoint = $server.url
                 $http.DefaultRequestHeaders.Add('Accept', 'application/json, text/event-stream')
-                $http.DefaultRequestHeaders.Add('Authorization', $server.headers[0].value)
+                if ($server.headers.Count -ne 1 -or $server.headers[0].name -ne 'Authorization') { throw 'Missing authorization header' }
+                $http.DefaultRequestHeaders.Add([string]$server.headers[0].name, [string]$server.headers[0].value)
                 $mcp = Send-Mcp 1 'initialize' @{ protocolVersion = '2025-11-25'; capabilities = @{}; clientInfo = @{ name = 'fixture'; version = '1' } }
                 $http.DefaultRequestHeaders.Add('MCP-Protocol-Version', $mcp.protocolVersion)
                 $null = Send-Mcp $null 'notifications/initialized' $null

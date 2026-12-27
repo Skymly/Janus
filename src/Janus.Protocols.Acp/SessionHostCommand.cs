@@ -4,7 +4,7 @@ using Janus.Host;
 
 namespace Janus.Protocols.Acp;
 
-internal readonly record struct SessionHostOutcome(bool Ok, int Code, string? Error);
+internal readonly record struct SessionHostOutcome(bool Ok, int Code, string? Error, JsonObject? Result = null);
 
 internal static class SessionHostCommand
 {
@@ -52,10 +52,7 @@ internal static class SessionHostCommand
             AcpInbound.SessionClearMcp => ClearMcp(client, sessionId),
             AcpInbound.SessionAttachMcp => AttachMcp(client, sessionId, raw),
             AcpInbound.SessionSetTitle => SetTitle(client, sessionId, raw),
-            AcpInbound.SessionClose => Host(
-                client.DeleteThread(sessionId, out var closeError),
-                closeError,
-                "Could not close."),
+            AcpInbound.SessionClose => Host(client.CloseThread(sessionId, out var closeError), closeError, "Could not close."),
             AcpInbound.SessionRollback => Host(
                 client.RollbackThread(sessionId, 1, out var rollbackError),
                 rollbackError,
@@ -72,7 +69,11 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.InvalidParams, "title is required.");
         }
 
-        return Host(client.SetThreadTitle(sessionId, title, out var error), error, "Could not set title.");
+        if (!client.SetThreadTitle(sessionId, title, out var error))
+            return Host(false, error, "Could not set title.");
+        var stored = client.FindThread(sessionId)?.Title;
+        return stored is null ? Fail(JsonRpcNdjson.ServerError, "Thread not found.")
+            : new(true, 0, null, new JsonObject { ["title"] = stored });
     }
 
     private static SessionHostOutcome SetCwd(IAhpClient client, string sessionId, JsonNode? raw)

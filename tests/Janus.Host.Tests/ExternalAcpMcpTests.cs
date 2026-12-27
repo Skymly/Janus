@@ -251,13 +251,16 @@ public class ExternalAcpMcpTests
                 }
 
                 var server = Assert.Single(servers)!;
-                var authorization = server["headers"]![0]!["value"]!.GetValue<string>();
+                var header = Assert.Single(server["headers"]!.AsArray())!;
+                var name = header["name"]!.GetValue<string>();
+                Assert.Equal("Authorization", name, ignoreCase: true);
+                var authorization = header["value"]!.GetValue<string>();
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
                 await using var clientTransport = new HttpClientTransport(new HttpClientTransportOptions
                 {
                     Endpoint = new Uri(server["url"]!.GetValue<string>()),
                     TransportMode = transport == "sse" ? HttpTransportMode.Sse : HttpTransportMode.StreamableHttp,
-                    AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = authorization }
+                    AdditionalHeaders = new Dictionary<string, string> { [name] = authorization }
                 }, http);
                 await using var mcp = await McpClient.CreateAsync(clientTransport, cancellationToken: stop.Token);
                 Assert.Equal(JanusProduct.Version, mcp.ServerInfo?.Version);

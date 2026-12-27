@@ -119,6 +119,25 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             _ = NotifyCancelAsync(client, sessionId);
         });
 
+        var messages = new Dictionary<(bool Thought, string Id), System.Text.StringBuilder>();
+        void AppendUpdate(JsonObject notice)
+        {
+            if (notice["params"] is not JsonObject parameters || parameters["update"] is not JsonObject update ||
+                update["sessionUpdate"]?.GetValue<string>() is not ("agent_message_chunk" or "agent_thought_chunk") ||
+                update["content"] is not JsonObject content || content["text"] is not JsonValue value ||
+                !value.TryGetValue<string>(out var chunk) || chunk.Length == 0) return;
+            if (parameters["sessionId"] is JsonValue sid && sid.GetValue<string>() != sessionId) return;
+            var thought = update["sessionUpdate"]!.GetValue<string>() == "agent_thought_chunk";
+            var message = update["messageId"]?.GetValue<string>() ?? "";
+            var key = (thought, message);
+            if (!messages.TryGetValue(key, out var buffer)) messages[key] = buffer = new();
+            var text = buffer.Append(chunk).ToString();
+            text = relay?.Redact(text) ?? text;
+            var id = request.TurnId + (thought ? ":ext-thought" : ":ext-msg") + (message.Length == 0 ? "" : ":" + message);
+            events.TryWrite(thought ? new ReasoningEvent(request.ThreadId, request.TurnId, id, text)
+                : new AgentMessageEvent(request.ThreadId, request.TurnId, id, text));
+        }
+
         while (!promptTask.IsCompleted)
         {
             JsonObject? notice = null;
@@ -182,29 +201,37 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                     events.TryWrite(new ApprovalRequestedEvent(request.ThreadId, request.TurnId, approvalId, approvalId,
                         ApprovalKind.RunCommand, (singleUse ? "[仅本次] " : "") + (relay?.Redact(title) ?? title), singleUse));
                     try { decision = await pending.ConfigureAwait(false); }
-                    catch (OperationCanceledException) { return false; }
+                    catch (OperationCanceledException)
+                    {
+                        await CancelPermissionAsync(client, notice).ConfigureAwait(false);
+                        return false;
+                    }
                     events.TryWrite(new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value));
                 }
-                var option = decision.Value == ApprovalDecision.Decline ? "reject_once" : "allow_once";
-                await client.RespondAsync(
-                    notice["id"],
-                    new { outcome = new { outcome = "selected", optionId = option } },
-                    cancellationToken).ConfigureAwait(false);
+                var resultOption = PermissionResponse(notice["params"]?["options"] as JsonArray, decision.Value);
+                using var reply = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                if (cancellationToken.IsCancellationRequested) resultOption = Cancelled();
+                await client.RespondAsync(notice["id"], resultOption, reply.Token).ConfigureAwait(false);
             }
             else if (method == AcpMethods.SessionUpdate)
             {
-                var text = ReadUpdateText(notice);
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    events.TryWrite(new AgentMessageEvent(
-                        request.ThreadId,
-                        request.TurnId,
-                        request.TurnId + ":ext-msg",
-                        relay?.Redact(text) ?? text));
-                }
+                AppendUpdate(notice);
             }
         }
 
+        return await FinishPromptAsync(client, promptTask, AppendUpdate, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task CancelPermissionAsync(AcpClient client, JsonObject notice)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try { await client.RespondAsync(notice["id"], Cancelled(), timeout.Token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    internal static async Task<bool> FinishPromptAsync(AcpClient client, Task<JsonObject> promptTask,
+        Action<JsonObject> appendUpdate, CancellationToken cancellationToken)
+    {
         JsonObject? result = null;
         try
         {
@@ -214,22 +241,15 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         {
         }
 
-        if (result is null) return false;
-
         while (client.TryTakeNotification(out var late) && late is not null)
         {
-            if (late["method"]?.GetValue<string>() != AcpMethods.SessionUpdate)
-            {
-                continue;
-            }
-
-            var text = ReadUpdateText(late);
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                events.TryWrite(new AgentMessageEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":ext-msg", relay?.Redact(text) ?? text));
-            }
+            var method = late["method"]?.GetValue<string>();
+            if (method == AcpMethods.SessionRequestPermission)
+                await CancelPermissionAsync(client, late).ConfigureAwait(false);
+            else if (method == AcpMethods.SessionUpdate && result != null)
+                appendUpdate(late);
         }
+        if (result is null) return false;
 
         return !cancellationToken.IsCancellationRequested && result["stopReason"]?.GetValue<string>() != "cancelled";
     }
@@ -286,10 +306,26 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         return string.Join("\n", parts);
     }
 
-    private static string? ReadUpdateText(JsonObject notice) =>
-        notice["params"] is JsonObject parameters && parameters["update"] is JsonObject update
-        && update["sessionUpdate"] is JsonValue kind && kind.TryGetValue<string>(out var name)
-        && name == "agent_message_chunk" && update["content"] is JsonObject content
-        && content["text"] is JsonValue value && value.TryGetValue<string>(out var text)
-            ? text : null;
+    internal static JsonObject PermissionResponse(JsonArray? options, ApprovalDecision decision)
+    {
+        // Janus remembers grants locally. Do not extend a local grant to a
+        // persistent external permission, even if the peer offers one.
+        var kind = decision == ApprovalDecision.Decline ? "reject_once" : "allow_once";
+        string? selected = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var option in options ?? [])
+        {
+            if (option is not JsonObject entry || entry["optionId"] is not JsonValue id ||
+                !id.TryGetValue<string>(out var value) || string.IsNullOrWhiteSpace(value) || !seen.Add(value))
+                return Cancelled();
+            if (entry["kind"] is JsonValue k && k.TryGetValue<string>(out var name) && name == kind)
+                selected ??= value;
+        }
+        return selected == null ? Cancelled() : new JsonObject
+        {
+            ["outcome"] = new JsonObject { ["outcome"] = "selected", ["optionId"] = selected }
+        };
+    }
+
+    private static JsonObject Cancelled() => new() { ["outcome"] = new JsonObject { ["outcome"] = "cancelled" } };
 }

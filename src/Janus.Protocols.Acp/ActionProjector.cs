@@ -18,6 +18,9 @@ public static class ActionProjector
     {
         return action switch
         {
+            AhpAction.TurnStartedFromInput resumed => SessionUpdate(
+                resumed.threadId,
+                MessageChunk("user_message_chunk", resumed.turnId + ":user", resumed.userText)),
             AhpAction.TurnStartedWithIntent resumed => SessionUpdate(
                 resumed.threadId,
                 MessageChunk("user_message_chunk", resumed.turnId + ":user", resumed.userText)),
@@ -156,6 +159,7 @@ public static class ActionProjector
 
     public static string? ThreadId(AhpAction action) => action switch
     {
+        AhpAction.TurnStartedFromInput resumed => resumed.threadId,
         AhpAction.TurnStartedWithIntent resumed => resumed.threadId,
         AhpAction.TurnStarted started => started.threadId,
         AhpAction.ItemUpserted upserted => upserted.threadId,
@@ -264,4 +268,44 @@ public static class ActionProjector
 
     private static string AbsolutePath(string workspace, string path) =>
         Path.IsPathRooted(path) ? path : Path.GetFullPath(Path.Combine(workspace, path));
+}
+
+// AHP upserts carry the complete latest value. ACP live text is append-only,
+// while replay uses the stateless projector above on each final Item.
+internal sealed class TurnUpdates
+{
+    private readonly Dictionary<(string Kind, string Id), (string Text, int Revision)> _messages = [];
+    private readonly HashSet<string> _tools = [];
+
+    internal bool Prepare(JsonObject envelope)
+    {
+        var update = envelope["update"]!.AsObject();
+        var kind = update["sessionUpdate"]!.GetValue<string>();
+        lock (_messages)
+        {
+            if (kind == "tool_call")
+            {
+                if (!_tools.Add(update["toolCallId"]!.GetValue<string>()))
+                    update["sessionUpdate"] = "tool_call_update";
+                return true;
+            }
+            if (update["messageId"] is not JsonValue id || update["content"]?["text"] is not JsonValue value)
+                return true;
+            var key = (kind, id.GetValue<string>());
+            var text = value.GetValue<string>();
+            var revision = 0;
+            if (_messages.TryGetValue(key, out var prior))
+            {
+                revision = prior.Revision;
+                if (text == prior.Text) return false;
+                if (text.StartsWith(prior.Text, StringComparison.Ordinal))
+                    update["content"]!["text"] = text[prior.Text.Length..];
+                else
+                    revision++; // A replacement cannot be appended to the old message.
+            }
+            _messages[key] = (text, revision);
+            if (revision > 0) update["messageId"] = $"{key.Item2}:revision:{revision}";
+            return text.Length != 0;
+        }
+    }
 }

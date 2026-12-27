@@ -36,7 +36,10 @@ public sealed class AcpClient : IAsyncDisposable
     {
         var result = await RequestAsync(AcpMethods.Initialize, new JsonObject { ["protocolVersion"] = AcpMethods.ProtocolVersion }, cancellationToken)
             .ConfigureAwait(false);
-        return result?.AsObject() ?? [];
+        if (result is not JsonObject initialized || initialized["protocolVersion"] is not JsonValue version ||
+            !version.TryGetValue<int>(out var number) || number != AcpMethods.ProtocolVersion)
+            throw new InvalidDataException("Unsupported ACP protocol version.");
+        return initialized;
     }
 
     public Task<string> SessionNewAsync(string cwd, CancellationToken cancellationToken) =>

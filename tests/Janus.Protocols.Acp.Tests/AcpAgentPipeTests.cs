@@ -486,6 +486,7 @@ public class AcpAgentPipeTests
             var initialized = await first.RequestAsync("initialize", new { protocolVersion = 1 });
             Assert.Equal(1, initialized["protocolVersion"]!.GetValue<int>());
             Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["setTitle"]);
+            Assert.NotNull(initialized["agentCapabilities"]!["sessionCapabilities"]?["title"]);
 
             var created = await first.RequestAsync("session/new", new { cwd = first.Workspace, mcpServers = Array.Empty<object>() });
             sessionId = created["sessionId"]!.GetValue<string>();
@@ -496,8 +497,8 @@ public class AcpAgentPipeTests
             Assert.Contains("title", blank.Message, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(original, first.Host.FindThread(sessionId)!.Title);
 
-            var set = await first.RequestAsync("session/set_title", new { sessionId, title = renamed });
-            Assert.Empty(set);
+            var set = await first.RequestAsync("session/set_title", new { sessionId, title = "  " + renamed + "  " });
+            Assert.Equal(renamed, set["title"]!.GetValue<string>());
             Assert.Equal(renamed, first.Host.FindThread(sessionId)!.Title);
 
             var listed = await first.RequestAsync("session/list", new { });
@@ -1200,7 +1201,7 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
-    public async Task SessionCloseRemovesIdleThreadAndSurvivesResume()
+    public async Task SessionCloseDetachesAndKeepsThreadAcrossRestart()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-acp-close-" + Guid.NewGuid().ToString("N"));
         string sessionId;
@@ -1217,15 +1218,16 @@ public class AcpAgentPipeTests
 
             var closed = await fixture.RequestAsync("session/close", new { sessionId });
             Assert.Empty(closed);
-            Assert.Null(fixture.Host.FindThread(sessionId));
+            Assert.NotNull(fixture.Host.FindThread(sessionId));
             Assert.NotNull(fixture.Host.FindThread(otherId));
+            await fixture.RequestAsync("session/resume", new { sessionId });
             using var observer = fixture.Host.Subscribe();
-            Assert.Null(observer.FindThread(sessionId));
+            Assert.NotNull(observer.FindThread(sessionId));
             Assert.NotNull(observer.FindThread(otherId));
         }
 
         await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.Null(resumed.FindThread(sessionId));
+        Assert.NotNull(resumed.FindThread(sessionId));
         Assert.NotNull(resumed.FindThread(otherId));
     }
 
@@ -1526,7 +1528,7 @@ public class AcpAgentPipeTests
     }
 
     [Fact]
-    public async Task IdleCancelCompletesStrandedAcpWaiters()
+    public async Task DesktopDropImmediatelyCompletesOnlyTheMatchingAcpWaiter()
     {
         await using var fixture = await AcpPipeFixture.StartAsync();
         var initialized = await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
@@ -1548,7 +1550,9 @@ public class AcpAgentPipeTests
 
         Assert.True(fixture.Host.DropQueue(sessionId, out _));
         Assert.Null(fixture.Host.FindThread(sessionId)!.QueuedTextOrNull);
-        Assert.False(stranded.IsCompleted);
+        var cancelled = await stranded.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
+        Assert.False(first.IsCompleted);
 
         await fixture.RespondAsync(permission["id"]!, new
         {
@@ -1558,11 +1562,6 @@ public class AcpAgentPipeTests
         Assert.Equal("end_turn", firstResult["stopReason"]!.GetValue<string>());
         Assert.False(fixture.Host.IsTurnActive(sessionId));
         Assert.False(fixture.Host.Interrupt(sessionId, out _));
-        Assert.False(stranded.IsCompleted);
-
-        await fixture.NotifyAsync("session/cancel", new { sessionId });
-        var cancelled = await stranded.WaitAsync(TimeSpan.FromSeconds(8));
-        Assert.Equal("cancelled", cancelled["stopReason"]!.GetValue<string>());
         Assert.Equal(1, fixture.Host.FindThread(sessionId)!.Turns.Length);
     }
 

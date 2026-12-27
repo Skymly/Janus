@@ -11,8 +11,13 @@ internal sealed class FakeAcpServer : IAsyncDisposable
     private readonly Task _run;
     private JsonNode? _promptId;
 
-    public FakeAcpServer(Stream input, Stream output)
+    private readonly int _version;
+    public bool Opened { get; private set; }
+    public TaskCompletionSource<string> Outcome { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public FakeAcpServer(Stream input, Stream output, int version = 1)
     {
+        _version = version;
         _input = new StreamReader(input, new UTF8Encoding(false), false, 1024, leaveOpen: true);
         _output = new StreamWriter(output, new UTF8Encoding(false), 1024, leaveOpen: true)
         {
@@ -41,12 +46,13 @@ internal sealed class FakeAcpServer : IAsyncDisposable
             {
                 await WriteAsync(JsonRpcNdjson.Success(id?.DeepClone(), new JsonObject
                 {
-                    ["protocolVersion"] = 1,
+                    ["protocolVersion"] = _version,
                     ["agentCapabilities"] = new JsonObject { ["loadSession"] = false }
                 })).ConfigureAwait(false);
             }
             else if (method == "session/new")
             {
+                Opened = true;
                 await WriteAsync(JsonRpcNdjson.Success(id?.DeepClone(), new JsonObject { ["sessionId"] = "ext-1" }))
                     .ConfigureAwait(false);
             }
@@ -60,6 +66,11 @@ internal sealed class FakeAcpServer : IAsyncDisposable
                     new JsonObject
                     {
                         ["sessionId"] = "ext-1",
+                        ["options"] = new JsonArray
+                        {
+                            new JsonObject { ["optionId"] = "fixture-deny", ["kind"] = "reject_once", ["name"] = "Decline" },
+                            new JsonObject { ["optionId"] = "fixture-ok", ["kind"] = "allow_once", ["name"] = "Allow once" }
+                        },
                         ["toolCall"] = new JsonObject
                         {
                             ["toolCallId"] = "ext-tool",
@@ -71,8 +82,12 @@ internal sealed class FakeAcpServer : IAsyncDisposable
             }
             else if (id is JsonValue value && value.TryGetValue<int>(out var inbound) && inbound == 9001)
             {
+                var outcome = message["result"]?["outcome"]?["outcome"]?.GetValue<string>() ?? "";
+                Outcome.TrySetResult(outcome);
+                if (outcome == "cancelled") return;
                 PermissionOption = message["result"]?["outcome"]?["optionId"]?.GetValue<string>() ?? "";
-                await WriteAsync(JsonRpcNdjson.Notification(
+                foreach (var chunk in new[] { "janus", " ", "0.6" })
+                    await WriteAsync(JsonRpcNdjson.Notification(
                     "session/update",
                     new JsonObject
                     {
@@ -80,14 +95,14 @@ internal sealed class FakeAcpServer : IAsyncDisposable
                         ["update"] = new JsonObject
                         {
                             ["sessionUpdate"] = "agent_message_chunk",
-                            ["content"] = new JsonObject { ["type"] = "text", ["text"] = "janus-0.6" }
+                            ["content"] = new JsonObject { ["type"] = "text", ["text"] = chunk }
                         }
                     })).ConfigureAwait(false);
                 if (_promptId is not null)
                 {
                     await WriteAsync(JsonRpcNdjson.Success(
                         _promptId,
-                        new JsonObject { ["stopReason"] = PermissionOption == "reject_once" ? "cancelled" : "end_turn" }))
+                        new JsonObject { ["stopReason"] = PermissionOption != "fixture-ok" ? "cancelled" : "end_turn" }))
                         .ConfigureAwait(false);
                 }
             }

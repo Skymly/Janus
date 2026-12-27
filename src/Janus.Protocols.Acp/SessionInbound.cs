@@ -13,12 +13,12 @@ internal static class SessionInbound
         new(AcpMethods.SessionLoad, AcpInbound.SessionLoad, null),
         new(AcpMethods.SessionPrompt, AcpInbound.SessionPrompt, null),
         new(AcpMethods.SessionCancel, AcpInbound.SessionCancel, null),
-        new(AcpMethods.SessionClose, AcpInbound.SessionClose, null),
+        new(AcpMethods.SessionClose, AcpInbound.SessionClose, "close"),
         new(AcpMethods.SessionResume, AcpInbound.SessionResume, "resume"),
         new(AcpMethods.SessionFork, AcpInbound.SessionFork, "fork"),
         new(AcpMethods.SessionList, AcpInbound.SessionList, "list"),
         new(AcpMethods.SessionRollback, AcpInbound.SessionRollback, "rollback"),
-        new(AcpMethods.SessionSetTitle, AcpInbound.SessionSetTitle, "setTitle"),
+        new(AcpMethods.SessionSetTitle, AcpInbound.SessionSetTitle, "title"),
         new(AcpMethods.SessionSetCwd, AcpInbound.SessionSetCwd, "setCwd"),
         new(AcpMethods.SessionCompact, AcpInbound.SessionCompact, "compact"),
         new(AcpMethods.SessionForgetGrant, AcpInbound.SessionForgetGrant, "forgetGrant"),
@@ -45,7 +45,7 @@ internal static class SessionInbound
 
     public static JsonObject Capabilities()
     {
-        var capabilities = new JsonObject();
+        var capabilities = new JsonObject { ["setTitle"] = new JsonObject() }; // Older Janus clients.
         foreach (var kind in Kinds)
         {
             if (kind.Capability is { } name)
