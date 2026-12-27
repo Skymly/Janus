@@ -7,6 +7,51 @@ namespace Janus.Runtime.Tests;
 
 public class WorkspaceToolsTests
 {
+    private sealed class OutputClock : TimeProvider
+    {
+        private long _tick;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Interlocked.Add(ref _tick, 300);
+    }
+
+    [Fact]
+    public async Task StderrBetweenStdoutReadsDoesNotSplitTheDiagnostic()
+    {
+        using var workspace = new TempWorkspace();
+        var request = new TurnRequest("t", "u", workspace.FullName, "test", new CodingLiteMode(),
+            ApprovalPolicy: ApprovalPolicyKind.Bypass) { Clock = new OutputClock() };
+        var events = new System.Collections.Concurrent.ConcurrentQueue<CommandExecutionEvent>();
+        using var tools = new WorkspaceTools(request, new ApprovalGate(), e =>
+        {
+            if (e is CommandExecutionEvent command)
+            {
+                events.Enqueue(command);
+                // Acknowledge each read before letting the child write to the other pipe.
+                if (command.Status == CommandExecutionStatus.Running)
+                {
+                    if (command.Output.Contains("left-")) File.WriteAllText(Path.Combine(workspace.FullName, "out.ok"), "");
+                    if (command.Output.Contains("warning")) File.WriteAllText(Path.Combine(workspace.FullName, "err.ok"), "");
+                }
+            }
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        var result = OperatingSystem.IsWindows()
+            ? await tools.RunProcessAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::Out.Write('left-'); while (!(Test-Path out.ok)) { Start-Sleep -Milliseconds 10 }; " +
+                "[Console]::Error.WriteLine('warning'); while (!(Test-Path err.ok)) { Start-Sleep -Milliseconds 10 }; " +
+                "[Console]::Out.WriteLine('right'); exit 9"], timeoutMs: 15000)
+            : await tools.RunProcessAsync("/bin/sh", ["-c",
+                "printf left-; until test -f out.ok; do sleep 0.01; done; " +
+                "echo warning >&2; until test -f err.ok; do sleep 0.01; done; echo right; exit 9"], timeoutMs: 15000);
+        using var report = JsonDocument.Parse(result);
+        Assert.Equal(9, report.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Equal("left-right", report.RootElement.GetProperty("stdout").GetString()!.TrimEnd());
+        Assert.Equal("warning", report.RootElement.GetProperty("stderr").GetString()!.TrimEnd());
+        var failed = Assert.Single(events, e => e.Status == CommandExecutionStatus.Failed);
+        Assert.Contains("warning", failed.Output);
+        Assert.Contains("left-right", failed.Output);
+    }
+
     [Fact]
     public async Task RunProcessLaunchesRelativeExecutableFromWorkspaceNotHostDirectory()
     {

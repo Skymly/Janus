@@ -473,9 +473,33 @@ public sealed partial class WorkspaceTools
             : _limits.CommandTimeoutMs;
 
         var bufferLock = new object();
-        var buffer = new System.Text.StringBuilder();
+        var lines = new System.Text.StringBuilder();
         var stdout = new System.Text.StringBuilder();
         var stderr = new System.Text.StringBuilder();
+        int stdoutStart = 0, stderrStart = 0;
+        // Pipe reads can end anywhere in a diagnostic. Merge complete lines in
+        // arrival order and show partial lines without committing them to the log.
+        void AppendLines(System.Text.StringBuilder stream, ReadOnlySpan<char> chunk, ref int start)
+        {
+            int end = chunk.LastIndexOf('\n');
+            if (end < 0) return;
+            int next = stream.Length - chunk.Length + end + 1;
+            lines.Append(stream, start, next - start);
+            start = next;
+        }
+
+        string Snapshot()
+        {
+            if (stdoutStart == stdout.Length && stderrStart == stderr.Length) return lines.ToString();
+            var text = new System.Text.StringBuilder().Append(lines);
+            text.Append(stdout, stdoutStart, stdout.Length - stdoutStart);
+            // A display-only separator must not displace captured data at the limit.
+            if (stdoutStart < stdout.Length && stderrStart < stderr.Length &&
+                stdout.Length + stderr.Length < _limits.CommandOutputChars) text.Append('\n');
+            text.Append(stderr, stderrStart, stderr.Length - stderrStart);
+            return text.ToString();
+        }
+
         var lastEmittedLen = 0;
         async Task<bool> PumpStreamAsync(StreamReader reader, System.Text.StringBuilder stream)
         {
@@ -490,18 +514,22 @@ public sealed partial class WorkspaceTools
                     string? toEmit = null;
                     lock (bufferLock)
                     {
-                        if (buffer.Length < _limits.CommandOutputChars + 256) buffer.Append(chunk, 0, read);
                         // Keep one character past the limit to distinguish EOF at
                         // the boundary from additional data in a later read.
                         var remaining = _limits.CommandOutputChars - stream.Length;
-                        if (remaining >= 0) stream.Append(chunk, 0, read > remaining ? remaining + 1 : read);
+                        if (remaining < 0) continue;
+                        var count = read > remaining ? remaining + 1 : read;
+                        stream.Append(chunk, 0, count);
+                        if (stream == stdout) AppendLines(stdout, chunk.AsSpan(0, count), ref stdoutStart);
+                        else AppendLines(stderr, chunk.AsSpan(0, count), ref stderrStart);
 
                         var now = _request.Clock.GetTimestamp();
-                        if (buffer.Length > lastEmittedLen && _request.Clock.GetElapsedTime(lastEmitTick,now).TotalMilliseconds >= 250)
+                        var length = stdout.Length + stderr.Length;
+                        if (length > lastEmittedLen && _request.Clock.GetElapsedTime(lastEmitTick,now).TotalMilliseconds >= 250)
                         {
                             lastEmitTick = now;
-                            lastEmittedLen = buffer.Length;
-                            toEmit = Truncate(buffer.ToString(), _limits.CommandOutputChars);
+                            lastEmittedLen = length;
+                            toEmit = Truncate(Snapshot(), _limits.CommandOutputChars);
                         }
                     }
 
@@ -538,7 +566,7 @@ public sealed partial class WorkspaceTools
                     executionHint = outerOnly && !declaration.Desktop && completedOutput==null &&
                         (command.Contains('|') || declaration!=default || command.TrimStart().StartsWith("dotnet ",StringComparison.OrdinalIgnoreCase))
                         ? CommandEnvironment.OuterHint : null,
-                    truncated = buffer.Length > _limits.CommandOutputChars,
+                    truncated = stdout.Length + stderr.Length > _limits.CommandOutputChars,
                     stdout = Truncate(stdout.ToString(), _limits.CommandOutputChars),
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
                 });
@@ -571,7 +599,7 @@ public sealed partial class WorkspaceTools
             TryKill(process);
             await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             string snapshot;
-            lock (bufferLock) snapshot = buffer.ToString();
+            lock (bufferLock) snapshot = Snapshot();
             var timedOut = Truncate(snapshot, _limits.CommandOutputChars);
             var message = "Command timed out after " + effectiveTimeoutMs + "ms."
                 + (timedOut.Length == 0 ? " [等待期间无输出]" : " [已收到输出]" + Environment.NewLine + timedOut);
@@ -592,10 +620,12 @@ public sealed partial class WorkspaceTools
 
         await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
         var stdoutComplete = stdoutTask.IsCompletedSuccessfully && stdoutTask.Result;
+        var stderrComplete = stderrTask.IsCompletedSuccessfully && stderrTask.Result;
         string finalRaw, captured;
         lock (bufferLock)
         {
-            finalRaw = buffer.ToString();
+            finalRaw = Snapshot();
+            captureComplete = stdoutComplete && stderrComplete && stdout.Length + stderr.Length <= _limits.CommandOutputChars;
             captured = stdout.ToString(0, Math.Min(stdout.Length, _limits.CommandOutputChars));
         }
         // Only EOF or a line terminator proves the last ID is whole. A nonzero
@@ -604,8 +634,6 @@ public sealed partial class WorkspaceTools
             captured = captured[..(captured.AsSpan().LastIndexOfAny('\r','\n') + 1)];
         Reports.Exited(process.ExitCode);
         var output = Truncate(finalRaw, _limits.CommandOutputChars);
-        captureComplete = finalRaw.Length <= _limits.CommandOutputChars && stdoutComplete &&
-            stderrTask.IsCompletedSuccessfully && stderrTask.Result;
         check = declaration.Evaluate(command, Checks.Version, captured, process.ExitCode == 0 && captureComplete);
         if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs,check.Id,check.Scope));
         if (!string.IsNullOrEmpty(declaration.Expected) && check is { Complete: true })
