@@ -185,7 +185,8 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
                 Usage = Some { InputTokens = 500L; OutputTokens = 80L; CachedInputTokens = 0L; ContextTokens = 500L; ElapsedMs = 2400L; Iterations = 2; Metrics = None }
                 Items =
                     [ UserMessage("u1", "inspect")
-                      CommandExecution("cmd1", "rg TurnDirector src/", CommandStatus.Running, "") ] } ]
+                      CommandExecution("cmd1", "rg TurnDirector src/", CommandStatus.Running, "")
+                      FileChange("declined", "x.txt", "+x", FileChangeStatus.Declined) ] } ]
 
     let completedChild =
         makeThread "sub-v1" "Subagent · verifier (t2)" "."
@@ -198,6 +199,8 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
                 Items =
                     [ UserMessage("u2", "verify")
                       FileChange("f1", "src/A.cs", "+1", FileChangeStatus.Applied)
+                      FileChange("f2", "src/A.cs", "+2", FileChangeStatus.Applied)
+                      FileChange("f3", "src/skip.cs", "", FileChangeStatus.Declined)
                       AgentMessage("a2", "全部 12 项并发用例通过。\n无冲突。") ] } ]
 
     let queuedChild =
@@ -211,6 +214,12 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
             [ { Id = "ct-4"; Status = Failed; Error = Some "Verification command failed"; Usage = None; Origin = None; Items = [] } ]
 
     let session = { Session.empty with Threads = [ parent; runningChild; completedChild; queuedChild; failedChild ] }
+    let next = { parent.Turns.Head with Id = "pt-2"; Items = [ Plan("p2","next",[makeStep "t1" "新目标" PlanStepStatus.Pending [] None None]) ] }
+    let historical = { parent with Turns = [ { parent.Turns.Head with Status = Completed }; next ] }
+    let later = { session with Threads = [ historical; runningChild ] }
+    Assert.Equal(Some "梳理架构入口", Inspector.subagentParentTaskLabel later runningChild.Parent.Value)
+    let visible = ThreadRail.query later None "" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc
+    Assert.Equal(parent.Id, (Assert.Single visible).Id)
     let rows = Inspector.subagents session "parent-1"
     Assert.Equal(4, rows.Length)
 
@@ -393,7 +402,11 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
             let sectionView = ConversationView.renderTurnSection modelWithClient palette convMsgs.Add thread section
             let sectionRoot = VirtualDom.create sectionView
             let sectionTexts = descendantsOfType<TextBlock> sectionRoot |> List.choose (fun tb -> Option.ofObj tb.Text)
-            Assert.DoesNotContain("0/3 已完成", sectionTexts)
+            Assert.DoesNotContain("0 / 3 已完成", sectionTexts)
+            Assert.DoesNotContain("第 1 轮 · 计划快照", sectionTexts)
+            let inlinePlan = ItemView.block (Plan("plan-1","任务",steps)) false
+            let positive = VirtualDom.create (ItemView.viewStyled palette false ignore ignore inlinePlan ignore ignore ignore)
+            Assert.Contains(descendantsOfType<TextBlock> positive, fun t -> t.Text = "0 / 3 已完成")
             let continueBtn =
                 descendantsOfType<Button> sectionRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "继续执行")

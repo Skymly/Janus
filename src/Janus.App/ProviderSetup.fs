@@ -101,7 +101,7 @@ type private CardConfig =
       OnSaveUsage: ProviderUsageOptions option -> Result<string, string> }
 
 /// refreshAndCheck: called with the qualified model id after a save; refreshes the
-/// model catalog and returns whether the Host currently lists that model.
+/// model catalog and checks the Host configuration source and requested model.
 let private mount (host: Border) (owner: Window) (refreshAndCheck: string option -> bool) =
     let path = ProviderCatalog.ResolvePath()
 
@@ -634,7 +634,7 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                       listStatusError <- not listed
                       listStatusText <-
                           if listed then change.Message
-                          else change.Message + "（当前 Host 尚未列出该模型，请检查是否处于 --fake 模式。）"
+                          else change.Message + "（仅确认本机保存。请核对运行中 Host 的 JANUS_PROVIDERS_PATH、模型列表和演示模式。）"
                       setMode ListView
                   OnSwitchPreset = fun () -> setMode PresetPickerView
                   OnSelectTarget = fun nextTarget -> setMode (FormView(nextTarget, openedFromGallery)) }

@@ -17,6 +17,21 @@ let refreshModelCatalog (model: Model) =
     else
         { model with Catalog.ModelSettingsError = Some (Strings.readModelCatalogFailed (string error)) }
 
+let affectsCustomizations = function
+    | CustomizationsChanged | ThreadModeSwitched _ | ThreadWorkspaceSet _ | ThreadWorkModeSet _
+    | ThreadMcpAttached _ | ThreadMcpRegistered _ | ThreadMcpTrustChanged _
+    | ThreadMcpCleared _ | ThreadMcpDetached _ -> true
+    | _ -> false
+
+let customizationAlert (catalog: CatalogState) =
+    catalog.CustomizationsError.IsSome || catalog.PluginsError.IsSome || catalog.KnowledgeError.IsSome
+    || (catalog.Plugins |> Option.exists (fun result -> not result.Diagnostics.IsEmpty))
+    || (catalog.Customizations |> Option.exists (fun result ->
+        not result.Diagnostics.IsEmpty || (result.Definitions |> Seq.exists (fun row -> not row.Trusted))))
+    || (catalog.Knowledge |> Option.exists (fun result ->
+        not result.Diagnostics.IsEmpty || not result.Hooks.Diagnostics.IsEmpty
+        || (result.Hooks.Definitions |> Seq.exists (fun row -> not row.Trusted))))
+
 let refreshKnowledge (model: Model) =
     match model.SelectedThreadId with
     | None -> { model with Catalog.Knowledge = None; Catalog.KnowledgeError = None }
@@ -54,6 +69,20 @@ let refreshCustomizations (model: Model) =
         else
             { model with Catalog.Customizations = None; Catalog.CustomizationsError = Some (Strings.readCustomizationsFailed (string error)); Overlay.CustomizationReview = None }
 
+let scheduleDiscovery (model: Model) =
+    if not model.Overlay.SettingsOpen || model.Overlay.SettingsSection <> SettingsContract.Customizations then model, Cmd.none
+    elif model.Catalog.DiscoveryPending then { model with Catalog.DiscoveryDirty = true }, Cmd.none
+    else
+        let load () =
+            System.Threading.Tasks.Task.Run(fun () ->
+                try
+                    let fresh = refreshCustomizations model
+                    CustomizationsLoaded(model.SelectedThreadId, fresh.Catalog, model.Overlay.CustomizationReview, fresh.Overlay.CustomizationReview)
+                with _ ->
+                    let failed = { model.Catalog with CustomizationsError = Some "无法刷新配置，请检查 Host 连接。" }
+                    CustomizationsLoaded(model.SelectedThreadId, failed, model.Overlay.CustomizationReview, None))
+        { model with Catalog.DiscoveryPending = true; Catalog.DiscoveryDirty = false }, Cmd.OfTask.perform load () id
+
 let newThreadTitle (model: Model) =
     let cleaned = model.RailUi.TitleDraft.Replace("\r", "").Replace("\n", "").Trim()
     let selectedTitle =
@@ -62,7 +91,7 @@ let newThreadTitle (model: Model) =
             match model.Client.FindThread id with
             | null -> None
             | thread -> Some (thread.Title.Trim()))
-    if String.IsNullOrWhiteSpace cleaned
+    if String.IsNullOrWhiteSpace cleaned || not model.RailUi.NewTitleEdited
        || model.RailUi.EditingTitle
        || model.RailUi.RenamingId.IsSome
        || selectedTitle = Some cleaned then
@@ -199,6 +228,7 @@ let createThreadInWorkspaceWithMode (model: Model) (modeOverride: string option)
                 Catalog.KnowledgeError = None
                 Workbench.McpReview = None
                 RailUi.TitleDraft = title
+                RailUi.NewTitleEdited = false
                 RailUi.RenamingId = None
                 RailUi.EditingTitle = false
                 RailUi.Rail = { (model.RailUi.Rail) with HiddenWorkspaces = Set.remove key model.RailUi.Rail.HiddenWorkspaces; CollapsedWorkspaces = Set.remove key model.RailUi.Rail.CollapsedWorkspaces }
@@ -222,6 +252,7 @@ let createThreadInWorkspaceWithMode (model: Model) (modeOverride: string option)
                     Catalog.KnowledgeError = None
                     Workbench.McpReview = None
                     RailUi.TitleDraft = title
+                    RailUi.NewTitleEdited = false
                     RailUi.RenamingId = None
                     RailUi.EditingTitle = false
                     RailUi.Rail = { (model.RailUi.Rail) with HiddenWorkspaces = Set.remove key model.RailUi.Rail.HiddenWorkspaces; CollapsedWorkspaces = Set.remove key model.RailUi.Rail.CollapsedWorkspaces }

@@ -40,12 +40,15 @@ let activitySummary (blocks: ItemView.Block list) =
     let running = activity |> List.exists (fun b -> b.Surface.Status = "Running" || b.Surface.Status = "InProgress")
     activity.Length, running
 
+let imageRequest (turn: Turn) = GoalProgress.intent turn = Janus.Runtime.ImagePrompt.Intent
+
 let private canRetry (thread: Thread) (turn: Turn) busy =
     not busy && thread.Parent.IsNone
     && (match List.tryLast thread.Turns with
         | Some last when last.Id = turn.Id -> true
         | _ -> false)
     && (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed)
+    && not (imageRequest turn)
     && (firstUserText turn).IsSome
 
 let private canContinue (thread: Thread) (turn: Turn) busy =
@@ -70,6 +73,11 @@ let sections (thread: Thread) =
     thread.Turns |> List.map (section thread)
 
 let pending (thread: Thread) =
-    sections thread
-    |> List.collect (fun section -> section.Blocks)
-    |> List.filter (fun block -> block.Pending)
+    match thread.ActiveTurn with
+    | None -> []
+    | Some turn ->
+        turn.Items
+        |> List.choose (function
+            | Approval(_, id, _, _, ApprovalStatus.Pending) as item when not (System.String.IsNullOrWhiteSpace id) ->
+                Some (ItemView.block item true)
+            | _ -> None)

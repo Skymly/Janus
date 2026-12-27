@@ -49,9 +49,9 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
             let content = MarkdownView.render p ignore "~~old~~ and `code`\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n- [x] Done"
             let tree = VirtualDom.create content
             Assert.Contains(tree.GetLogicalDescendants(), fun control -> control :? CheckBox)
-            let mutable selected = Chrome.Files
+            let selected = ResizeArray<_>()
             let context : WorkspaceToolsPane.Context = { Workspaces = Map.ofList [ "", "." ]; CurrentId = ""; FileRequest = None; Tool = None }
-            let panel = WorkspacePanel.view p Chrome.Plan context true 0 (fun tab -> selected <- tab) ignore (fun () -> [])
+            let panel = WorkspacePanel.view p Chrome.Plan context true 0 selected.Add ignore (fun () -> [])
             let root = VirtualDom.create panel
             let tabButton label =
                 root.GetLogicalDescendants()
@@ -66,7 +66,7 @@ let bothThemesRenderRichMarkdownAndDirectWorkspaceTabs () =
             Assert.Equal<string list>(names |> List.sort, actualTabNames |> List.sort)
             for name in names do Assert.True((tabButton name).IsSome, name)
             (tabButton "切换到文件").Value.RaiseEvent(Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent))
-            Assert.Equal(Chrome.Files, selected))
+            Assert.Equal(Chrome.Files, Assert.Single(selected)))
 
 [<Fact>]
 let viewportAndConsoleRespectReadingSpace () =

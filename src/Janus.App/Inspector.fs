@@ -37,8 +37,9 @@ let diffTotals (fileRows: FileRow list) : DiffView.DiffStats =
         (fun (acc: DiffView.DiffStats) file ->
             let s = DiffView.stats file.Patch
             { Added = acc.Added + s.Added
-              Removed = acc.Removed + s.Removed })
-        { Added = 0; Removed = 0 }
+              Removed = acc.Removed + s.Removed
+              Partial = acc.Partial || s.Partial })
+        { Added = 0; Removed = 0; Partial = false }
 
 type ChangesetStrip =
     { FileCount: int
@@ -203,7 +204,7 @@ let private liveProgressSummary (turn: Turn) (iterations: int) (toolCount: int) 
                     Some ("正在运行命令 · " + clipSingleLine 48 cmd)
                 | CommandExecution(_, cmd, _, _) ->
                     Some ("已运行命令 · " + clipSingleLine 48 cmd)
-                | FileChange(_, path, _, _) ->
+                | FileChange(_, path, _, FileChangeStatus.Applied) ->
                     Some ("修改了 " + clipSingleLine 48 path)
                 | ModelAttempt(_,_,_,CommandStatus.Running,text) -> Some text
                 | ToolCall(_, _, name, _, CommandStatus.Running, _) ->
@@ -266,7 +267,8 @@ let subagents (session: Session) (parentThreadId: string) : SubagentRow list =
             | None -> 0
             | Some t ->
                 t.Items
-                |> List.filter (function FileChange _ -> true | _ -> false)
+                |> List.choose (function FileChange(_,path,_,FileChangeStatus.Applied) -> Some (WorkspaceFile.key child.Workspace path) | _ -> None)
+                |> List.distinct
                 |> List.length
         let progressText =
             match latest with
@@ -293,7 +295,10 @@ let subagentParentTaskLabel (session: Session) (parentRef: SubagentRef) : string
     | Some taskId when System.String.IsNullOrWhiteSpace taskId -> None
     | Some taskId ->
         session.TryThread parentRef.ParentThreadId
-        |> Option.bind latestPlan
+        |> Option.bind (fun parent ->
+            parent.Turns
+            |> List.tryFindIndex (fun turn -> turn.Id = parentRef.ParentTurnId)
+            |> Option.bind (fun index -> latestPlan { parent with Turns = List.take (index + 1) parent.Turns }))
         |> Option.bind (fun plan ->
             plan.Steps
             |> List.tryFind (fun step -> System.String.Equals(step.Id, taskId.Trim(), System.StringComparison.OrdinalIgnoreCase))

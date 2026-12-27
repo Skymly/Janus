@@ -52,7 +52,7 @@ let createView () =
             |> Option.bind session.TryThread
         let railKey =
             (model.RailUi, model.Chrome.CompactRailOpen, model.Chrome.RailWidth, model.SelectedThreadId,
-             model.Workspace, model.Preferences.Mode, model.Preferences.ThemeMode)
+             model.Workspace, model.Preferences.Mode, model.Preferences.ThemeMode, ShellQueries.customizationAlert model.Catalog)
         let conversation = centerView model p dispatch selected
         let pendingOverlay = ConversationView.pendingOverlay model p dispatch selected
         let composer = ComposerView.composer model p dispatch selected pendingOverlay
@@ -143,7 +143,7 @@ let subscriptions (model: Model) : Sub<Msg> =
         let onModel = EventHandler<Janus.Ahp.Action>(fun _ action ->
             match action with
             | ThreadModelSet _ -> Dispatcher.UIThread.Post(fun () -> dispatch RefreshModelCatalog)
-            | _ -> ())
+            | _ -> if ShellQueries.affectsCustomizations action then Dispatcher.UIThread.Post(fun () -> dispatch CustomizationsInvalidated))
         model.Client.ActionApplied.AddHandler onModel
         { new IDisposable with
             member _.Dispose() =

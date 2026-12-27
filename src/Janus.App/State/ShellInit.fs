@@ -44,6 +44,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               SearchOpen = false
               RenamingId = None
               EditingTitle = false
+              NewTitleEdited = false
               TitleDraft =
                 match selected with
                 | Some id ->
@@ -51,7 +52,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
                     | null -> "Thread"
                     | thread -> thread.Title
                 | None -> "" }
-          Composer = { Text = ""; PromptHistory = [] }
+          Composer = { Text = ""; ChoosingSkill = false; PromptHistory = [] }
           Workbench =
             { McpName = ""
               McpCommand = ""
@@ -81,7 +82,9 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               PluginsError = None
               Knowledge = None
               KnowledgeError = None
-              CustomizationsError = None }
+              CustomizationsError = None
+              DiscoveryPending = false
+              DiscoveryDirty = false }
           Preferences =
             { ThemeMode = preferences.Theme
               Mode = preferences.DefaultMode

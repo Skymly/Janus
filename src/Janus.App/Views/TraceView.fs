@@ -187,10 +187,10 @@ let private monoBlock (p: Theme.Palette) (label: string option) (text: string) (
     ]
     |> iview
 
-let private renderTraceItem (p: Theme.Palette) dispatch frame (item: Item) =
+let private renderTraceItem (p: Theme.Palette) dispatch actionable frame (item: Item) =
     let surface = Item.surface item
     let payload = copyPayload item
-    let status = TurnActivity.displayStatus surface
+    let status = if ItemView.approvalExpired item actionable then "Not active" else TurnActivity.displayStatus surface
     let statusLabel = ItemView.statusText status
     let titleText =
         match item with
@@ -224,8 +224,8 @@ let private renderTraceItem (p: Theme.Palette) dispatch frame (item: Item) =
                   StackPanel.spacing 4.
                   StackPanel.children [
                       TextBlock.create [
-                          TextBlock.text (approvalDecisionDetail status)
-                          TextBlock.foreground (statusBrush p (string status))
+                          TextBlock.text (if ItemView.approvalExpired item actionable then "已失效" else approvalDecisionDetail status)
+                          TextBlock.foreground (statusBrush p (if ItemView.approvalExpired item actionable then "Not active" else string status))
                           TextBlock.fontSize Theme.typeScaleCaption.Size
                           TextBlock.fontWeight FontWeight.Medium
                       ]
@@ -426,7 +426,7 @@ let private renderTurnGroup (p: Theme.Palette) dispatch frame (index: int) (turn
                       TextBlock.fontSize Theme.typeScaleMicro.Size
                   ] |> iview
               | None -> () ]
-            @ (items |> List.map (renderTraceItem p dispatch frame)))
+            @ (items |> List.map (renderTraceItem p dispatch (turn.Status = InProgress) frame)))
     ]
     |> View.withKey ("trace-turn:" + turn.Id)
     |> iview
@@ -434,6 +434,7 @@ let private renderTurnGroup (p: Theme.Palette) dispatch frame (index: int) (turn
 type Entry =
     { Key: string
       Header: (int * Turn) option
+      Actionable: bool
       Frame: Msg option
       Item: Item }
 
@@ -457,6 +458,7 @@ let entries (thread: Thread) activeFilter =
                if matchesFilter activeFilter item then
                    yield { Key = turn.Id + ":" + Item.id item
                            Header = if first then Some(index,turn) else None
+                           Actionable = turn.Status = InProgress
                            Frame = frameAction thread.Id turn.Id item
                            Item = item }
                    first <- false |]
@@ -468,7 +470,7 @@ let private template p dispatch =
         else
             match entry.Header with
             | Some(index,turn) -> renderTurnGroup p dispatch entry.Frame index turn [entry.Item] |> VirtualDom.create
-            | None -> renderTraceItem p dispatch entry.Frame entry.Item |> VirtualDom.create)
+            | None -> renderTraceItem p dispatch entry.Actionable entry.Frame entry.Item |> VirtualDom.create)
 
 type Projection =
     { Palette: Theme.Palette

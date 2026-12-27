@@ -118,11 +118,11 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         let mutable b, _ = init other harness.Workspace
         a <- fst (update NewThread a)
         let first = Option.get a.SelectedThreadId
-        a <- { a with RailUi.TitleDraft = "Alpha" }
+        a <- fst (update (TitleDraftChanged "Alpha") a)
         a <- fst (update SetTitle a)
         a <- fst (update (ModeChanged "cowork") a)
         Assert.Equal("coding", (requireThread first a.Client).Mode)
-        a <- { a with RailUi.TitleDraft = "Beta" }
+        a <- fst (update (TitleDraftChanged "Beta") a)
         a <- fst (update NewThread a)
         let second = Option.get a.SelectedThreadId
         Assert.Equal("cowork", (requireThread second a.Client).Mode)
@@ -134,7 +134,7 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailUi.RailFilter b.RailUi.ShowArchived).Length >= 2)
         a <- fst (update (StartRename first) a)
         Assert.Equal(Some first, a.RailUi.RenamingId)
-        a <- { a with RailUi.TitleDraft = "Alpha renamed" }
+        a <- fst (update (TitleDraftChanged "Alpha renamed") a)
         a <- fst (update SetTitle a)
         Assert.Equal(None, a.RailUi.RenamingId)
         Assert.Equal("Alpha renamed", (requireThread first a.Client).Title)
@@ -155,7 +155,7 @@ let headerEditAndComposerOverflowStayOnThisWindow () =
         let threadId = Option.get a.SelectedThreadId
         a <- fst (update EditTitle a)
         Assert.True(a.RailUi.EditingTitle)
-        a <- { a with RailUi.TitleDraft = "Named" }
+        a <- fst (update (TitleDraftChanged "Named") a)
         a <- fst (update SetTitle a)
         Assert.False(a.RailUi.EditingTitle)
         Assert.Equal("Named", (requireThread threadId a.Client).Title)
@@ -314,9 +314,9 @@ let pinAndArchiveAreSharedWhileArchivedViewStaysPerWindow () =
         let mutable b, _ = init other harness.Workspace
         a <- fst (update NewThread a)
         let first = Option.get a.SelectedThreadId
-        a <- { a with RailUi.TitleDraft = "Alpha" }
+        a <- fst (update (TitleDraftChanged "Alpha") a)
         a <- fst (update SetTitle a)
-        a <- { a with RailUi.TitleDraft = "Beta" }
+        a <- fst (update (TitleDraftChanged "Beta") a)
         a <- fst (update NewThread a)
         let second = Option.get a.SelectedThreadId
         b <- fst (update Snapshot b)
@@ -384,12 +384,12 @@ let nextAndPrevThreadFollowVisibleSidebarRows () =
         let mutable model, _ = init harness.Host harness.Workspace
         model <- fst (update NewThread model)
         let first = Option.get model.SelectedThreadId
-        model <- { model with RailUi.TitleDraft = "Red" }
+        model <- fst (update (TitleDraftChanged "Red") model)
         model <- fst (update SetTitle model)
-        model <- { model with RailUi.TitleDraft = "Blue" }
+        model <- fst (update (TitleDraftChanged "Blue") model)
         model <- fst (update NewThread model)
         let second = Option.get model.SelectedThreadId
-        model <- { model with RailUi.TitleDraft = "Green" }
+        model <- fst (update (TitleDraftChanged "Green") model)
         model <- fst (update NewThread model)
         let third = Option.get model.SelectedThreadId
         model <- fst (update (TogglePin second) model)
@@ -423,7 +423,7 @@ let renameCommandUsesStartRenameAndDoesNotCallHost () =
         let mutable model, _ = init harness.Host harness.Workspace
         model <- fst (update NewThread model)
         let threadId = Option.get model.SelectedThreadId
-        model <- { model with RailUi.TitleDraft = "Alpha" }
+        model <- fst (update (TitleDraftChanged "Alpha") model)
         model <- fst (update SetTitle model)
         let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
         let rollout = File.ReadAllBytes(rolloutPath)
@@ -449,7 +449,7 @@ let newThreadDoesNotInheritSelectedThreadTitle () =
         let mutable model, _ = init harness.Host harness.Workspace
         model <- fst (update NewThread model)
         let firstId = Option.get model.SelectedThreadId
-        model <- { model with RailUi.TitleDraft = "写一个单文件html俄罗斯方块" }
+        model <- fst (update (TitleDraftChanged "写一个单文件html俄罗斯方块") model)
         model <- fst (update SetTitle model)
         Assert.Equal("写一个单文件html俄罗斯方块", (requireThread firstId model.Client).Title)
 
@@ -457,6 +457,10 @@ let newThreadDoesNotInheritSelectedThreadTitle () =
         let mutable reopened, _ = init harness.Host harness.Workspace
         Assert.Equal("写一个单文件html俄罗斯方块", reopened.RailUi.TitleDraft)
 
+        use peer = harness.Host.Subscribe()
+        let mutable error = null
+        Assert.True(peer.SetThreadTitle(firstId, "Changed remotely", &error), error)
+        reopened <- fst (update Snapshot reopened)
         reopened <- fst (update NewThread reopened)
         let secondId = Option.get reopened.SelectedThreadId
         Assert.Equal("Thread", (requireThread secondId reopened.Client).Title)

@@ -21,19 +21,22 @@ type DiffLine =
 
 type DiffStats =
     { Added: int
-      Removed: int }
+      Removed: int
+      Partial: bool }
 
 let parse (patch: string) : DiffLine list =
     if String.IsNullOrEmpty patch then
         []
     else
+        let mutable inHunk = false
         patch.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n')
         |> Array.map (fun line ->
             let kind =
                 if line.StartsWith("@@", StringComparison.Ordinal) then
+                    inHunk <- true
                     Hunk
-                elif line.StartsWith("+++", StringComparison.Ordinal)
-                     || line.StartsWith("---", StringComparison.Ordinal) then
+                elif not inHunk && (line.StartsWith("+++", StringComparison.Ordinal)
+                                    || line.StartsWith("---", StringComparison.Ordinal)) then
                     Context
                 elif line.StartsWith("+", StringComparison.Ordinal) then
                     Added
@@ -53,19 +56,22 @@ let private computeStats (patch: string) : DiffStats =
         | Added -> added <- added + 1
         | Removed -> removed <- removed + 1
         | _ -> ()
-    { Added = added; Removed = removed }
+    { Added = added; Removed = removed
+      Partial = patch.TrimEnd().EndsWith("... (diff truncated)", StringComparison.Ordinal) }
 
 let private statsByPatch = System.Runtime.CompilerServices.ConditionalWeakTable<string, DiffStats>()
 let stats (patch: string) =
-    if System.String.IsNullOrEmpty patch then { Added=0; Removed=0 }
+    if System.String.IsNullOrEmpty patch then { Added=0; Removed=0; Partial=false }
     else statsByPatch.GetValue(patch, fun text -> computeStats text)
 
 let formatStats (s: DiffStats) =
-    match s.Added, s.Removed with
-    | 0, 0 -> ""
-    | a, 0 -> sprintf "+%d" a
-    | 0, r -> sprintf "-%d" r
-    | a, r -> sprintf "+%d -%d" a r
+    let counts =
+        match s.Added, s.Removed with
+        | 0, 0 -> ""
+        | a, 0 -> sprintf "+%d" a
+        | 0, r -> sprintf "-%d" r
+        | a, r -> sprintf "+%d -%d" a r
+    if s.Partial then counts + "（补丁已截断，仅计可见行）" else counts
 
 let badge (p: Theme.Palette) stats =
     StackPanel.create [

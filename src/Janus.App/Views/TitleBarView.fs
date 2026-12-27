@@ -250,12 +250,15 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                     Button.create [
                         Grid.column 2
                         Button.maxWidth 140.
+                        Button.isEnabled (selected |> Option.forall (fun t -> t.ActiveTurn.IsNone))
                         Button.content (Icons.label Icons.folderGlyph wsLeaf)
                         Button.classes [ "btn-ghost" ]
                         Button.fontSize Theme.typeScaleCaption.Size
                         Button.padding (Thickness(6., 2.))
                         Button.verticalAlignment VerticalAlignment.Center
-                        Control.tip (if String.IsNullOrWhiteSpace headerInfo.Workspace then "选择工作区文件夹" else headerInfo.Workspace)
+                        Control.tip (if selected |> Option.exists (fun t -> t.ActiveTurn.IsSome) then "本轮结束后可更改工作区"
+                                     elif selected.IsNone then "选择新对话的工作区"
+                                     else "更改当前对话和新对话的工作区 · " + headerInfo.Workspace)
                         Button.onClick (fun _ -> pickWorkspaceFolder (fun path -> dispatch (ApplyWorkspaceFolder path)))
                     ]
                 ]

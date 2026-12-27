@@ -55,11 +55,15 @@ let dispatchAction (dispatch: Msg -> unit) (action: SettingsContract.Action) =
     | SettingsContract.OverrideHook _
     | SettingsContract.OpenCustomizationsDirectory _ -> dispatch (CustomizationAction action)
 
+let hostUsesCatalog (path: string) (catalog: Janus.Host.HostModels) qualifiedId =
+    let comparison = if System.OperatingSystem.IsWindows() then System.StringComparison.OrdinalIgnoreCase else System.StringComparison.Ordinal
+    not (System.String.IsNullOrWhiteSpace catalog.CatalogPath)
+    && System.String.Equals(System.IO.Path.GetFullPath path, catalog.CatalogPath, comparison)
+    && (qualifiedId |> Option.forall (fun id -> catalog.Models |> Array.contains id))
+
 let refreshAndCheckProviderModel (model: Model) (dispatch: Msg -> unit) qualifiedId =
     dispatch RefreshModelCatalog
-    match qualifiedId with
-    | None -> true
-    | Some id ->
-        let mutable ids: string[] = [||]
-        let mutable listError = null
-        model.Client.TryListModels(&ids, &listError) && (ids |> Array.contains id)
+    let mutable catalog = Unchecked.defaultof<Janus.Host.HostModels>
+    let mutable listError = null
+    model.Client.TryGetModelCatalog(&catalog, &listError)
+    && hostUsesCatalog (Janus.Runtime.ProviderCatalog.ResolvePath()) catalog qualifiedId

@@ -14,12 +14,18 @@ type McpLaunchReview =
 
 type ComposerState =
     { Text: string
+      ChoosingSkill: bool
       PromptHistory: string list }
 
 type FileCheck =
     { ThreadId: string
       Workspace: string
       Contributors: (string * string option * int64 option) list }
+
+type ReviewScope =
+    { ThreadId: string
+      Workspace: string
+      LatestTurns: (string * Turn option) list }
 
 type WorkbenchState =
     { McpName: string
@@ -28,8 +34,8 @@ type WorkbenchState =
       McpReview: McpLaunchReview option
       ExistingFiles: (FileCheck * int option) option
       FileRequest: (string * string * string * System.Guid) option
-      Review: (string * int * WorkspaceReview) option
-      Reviewing: (string * int) option
+      Review: (ReviewScope * WorkspaceReview) option
+      Reviewing: (ReviewScope * System.Guid) option
       ExpandedPatches: string list
       DismissedChangesetFingerprints: Map<string, string> }
 
@@ -64,6 +70,7 @@ type RailUiState =
       SearchOpen: bool
       RenamingId: string option
       EditingTitle: bool
+      NewTitleEdited: bool
       TitleDraft: string }
 
 type OverlayState =
@@ -90,7 +97,9 @@ type CatalogState =
       PluginsError: string option
       Knowledge: KnowledgeDiscovery option
       KnowledgeError: string option
-      CustomizationsError: string option }
+      CustomizationsError: string option
+      DiscoveryPending: bool
+      DiscoveryDirty: bool }
 
 type Model =
     { Client: IAhpClient
@@ -109,8 +118,11 @@ type Model =
 
 type Msg =
     | Snapshot
+    | CustomizationsInvalidated
+    | CustomizationsLoaded of threadId: string option * catalog: CatalogState * prior: CustomizationReview option * review: CustomizationReview option
     | WorkspaceChanged of string
     | ComposerChanged of string
+    | ChooseSkill of bool
     | ModeChanged of string
     | SelectThread of string
     | TitleDraftChanged of string
@@ -175,7 +187,7 @@ type Msg =
     | FilesCounted of FileCheck * int option
     | OpenArtifact of threadId: string * workspace: string * path: string
     | RefreshWorkspaceReview of string
-    | WorkspaceReviewed of string * int * WorkspaceReview
+    | WorkspaceReviewed of string * System.Guid * WorkspaceReview
     | OpenFrame of threadId:string * turnId:string * artifactId:string
     | FrameLoaded of threadId:string * turnId:string * png:byte[] option
     | TogglePatch of string

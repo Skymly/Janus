@@ -21,7 +21,7 @@ let modeChanged mode model =
 
 
 let composerChanged text model =
-    let next = { model with Composer.Text = text }
+    let next = { model with Composer.Text = text; Composer.ChoosingSkill = model.Composer.ChoosingSkill && text = model.Composer.Text }
     (if (ComposerBar.skillQuery text).IsSome && ((ComposerBar.skillQuery model.Composer.Text).IsNone || model.Catalog.Knowledge.IsNone)
      then refreshKnowledge next else next), Cmd.none
 
@@ -31,12 +31,12 @@ let selectThread id model =
         match model.Client.FindThread id with
         | null -> ""
         | thread -> thread.Title
-    let next = { model with Chrome = { model.Chrome with CompactRailOpen = false }; SelectedThreadId = Some id; RailUi.TitleDraft = title; RailUi.RenamingId = None; RailUi.EditingTitle = false; Overlay.SettingsOpen = false; Workbench.McpReview = None; Overlay.CustomizationReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }
+    let next = { model with Composer.ChoosingSkill = false; Chrome = { model.Chrome with CompactRailOpen = false }; SelectedThreadId = Some id; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false; RailUi.RenamingId = None; RailUi.EditingTitle = false; Overlay.SettingsOpen = false; Workbench.McpReview = None; Overlay.CustomizationReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }
     (if (ComposerBar.skillQuery next.Composer.Text).IsSome then refreshKnowledge next else next), Cmd.none
 
 
 let titleDraftChanged text model =
-    { model with RailUi.TitleDraft = text }, Cmd.none
+    { model with RailUi.TitleDraft = text; RailUi.NewTitleEdited = model.RailUi.RenamingId.IsNone && not model.RailUi.EditingTitle }, Cmd.none
 
 
 let setTitle model =
@@ -44,7 +44,7 @@ let setTitle model =
     | None -> notifyInfo Strings.createThreadFirst model, Cmd.none
     | Some threadId ->
         let ok, status = HostCommand.setTitle model.Client threadId model.RailUi.TitleDraft
-        let updated = if ok then { model with RailUi.RenamingId = None; RailUi.EditingTitle = false } else model
+        let updated = if ok then { model with RailUi.RenamingId = None; RailUi.EditingTitle = false; RailUi.NewTitleEdited = false } else model
         reportResult ok status updated, Cmd.none
 
 
@@ -92,7 +92,7 @@ let setWorkMode threadId workMode model =
         | Some current when ComposerBar.crossesMode current.Id workMode ->
             // Keep the project path while CoWork uses its own personal workspace.
             let project =
-                if current.Id = "cowork" && thread.Workspace = (Janus.Runtime.Modes.Resolve "cowork").DefaultWorkspace then model.Workspace
+                if current.Id = "cowork" && thread.Workspace = model.Client.DefaultCoworkWorkspace then model.Workspace
                 else thread.Workspace
             let mutable error = null
             match model.Client.SwitchThreadMode(threadId, workMode, project, newThreadTitle model, &error) with
@@ -149,11 +149,11 @@ let applyWorkspaceFolder path (model: Model) =
     match updated.SelectedThreadId with
     | Some threadId ->
         match updated.Client.FindThread threadId with
-        | null -> updated, Cmd.none
+        | null -> notifyFailure "当前对话已不存在，工作区未更改。" model, Cmd.none
         | thread when thread.ActiveTurn.IsNone ->
             let ok, status = HostCommand.setWorkspace updated.Client threadId path
-            reportResult ok status (if ok then refreshKnowledge updated else updated), Cmd.none
-        | _ -> updated, Cmd.none
+            reportResult ok status (if ok then refreshKnowledge { updated with Workbench.McpReview = None } else model), Cmd.none
+        | _ -> notifyInfo "本轮进行中，工作区未更改。" model, Cmd.none
     | None -> updated, Cmd.none
 
 
@@ -177,6 +177,7 @@ let delete threadId model =
                 Catalog.KnowledgeError = None
                 Workbench.McpReview = None
                 RailUi.TitleDraft = nextThread |> Option.map (fun thread -> thread.Title) |> Option.defaultValue ""
+                RailUi.NewTitleEdited = false
                 RailUi.RenamingId = None
                 RailUi.EditingTitle = false }, Cmd.none
         | _ ->
@@ -211,7 +212,7 @@ let send model =
         let mutable error = null
         if model.Client.Steer(threadId, model.Composer.Text, &error) then
             { model with
-                Composer.Text = ""
+                Composer.ChoosingSkill = false; Composer.Text = ""
                 Composer.PromptHistory = ComposerBar.remember model.Composer.Text model.Composer.PromptHistory
                 Revision = model.Revision + 1 } |> notify Strings.steered, Cmd.none
         else
@@ -221,7 +222,7 @@ let send model =
         let mutable error = null
         if model.Client.TryStartTurn(threadId, model.Composer.Text, &error) then
             { model with
-                Composer.Text = ""
+                Composer.ChoosingSkill = false; Composer.Text = ""
                 Composer.PromptHistory = ComposerBar.remember model.Composer.Text model.Composer.PromptHistory
                 Revision = model.Revision + 1 } |> notify Strings.turnStarted, Cmd.none
         else
@@ -237,7 +238,7 @@ let queue model =
     | Some threadId ->
         let mutable error = null
         if model.Client.QueueTurn(threadId, model.Composer.Text, &error) then
-            notify Strings.queuedNextTurn { model with Composer.Text = ""; Revision = model.Revision + 1 }, Cmd.none
+            notify Strings.queuedNextTurn { model with Composer.ChoosingSkill = false; Composer.Text = ""; Revision = model.Revision + 1 }, Cmd.none
         else
             let status = if isNull error then "Could not queue." else string error
             notifyFailure status model, Cmd.none

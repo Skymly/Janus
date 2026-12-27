@@ -15,7 +15,7 @@ let startRename threadId model =
         match model.Client.FindThread threadId with
         | null -> ""
         | thread -> thread.Title
-    { model with SelectedThreadId = Some threadId; RailUi.TitleDraft = title; RailUi.RenamingId = Some threadId; Workbench.McpReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }, Cmd.none
+    { model with SelectedThreadId = Some threadId; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false; RailUi.RenamingId = Some threadId; Workbench.McpReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }, Cmd.none
 
 
 let cancelRename model =
@@ -26,7 +26,7 @@ let cancelRename model =
             match model.Client.FindThread id with
             | null -> ""
             | thread -> thread.Title
-    { model with RailUi.RenamingId = None; RailUi.EditingTitle = false; RailUi.TitleDraft = title }, Cmd.none
+    { model with RailUi.RenamingId = None; RailUi.EditingTitle = false; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false }, Cmd.none
 
 
 let editTitle model =
@@ -37,7 +37,7 @@ let editTitle model =
             match model.Client.FindThread id with
             | null -> model.RailUi.TitleDraft
             | thread -> thread.Title
-        { model with RailUi.EditingTitle = true; RailUi.TitleDraft = title }, Cmd.none
+        { model with RailUi.EditingTitle = true; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false }, Cmd.none
 
 
 let toggleArchivedView model =
@@ -101,7 +101,14 @@ let toggleWorkspaceVisibility key model =
 
 
 let moveWorkspace key neighbor model =
-    let keys = workspaceChoices model |> List.map fst
+    let layout = workspaceLayout model (filteredRows model)
+    let displayed =
+        (layout.PinnedWorkspaces @ layout.Workspaces)
+        |> List.map (fun group -> group.Key)
+    let keys =
+        if List.contains key displayed && List.contains neighbor displayed then
+            displayed @ (workspaceChoices model |> List.map fst |> List.except displayed)
+        else workspaceChoices model |> List.map fst
     if List.contains key keys && List.contains neighbor keys then
         let swapped = keys |> List.map (fun k -> if k = key then neighbor elif k = neighbor then key else k)
         changeRail model { (model.RailUi.Rail) with WorkspaceOrder = swapped; WorkspaceSort = None }

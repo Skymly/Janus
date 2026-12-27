@@ -69,9 +69,30 @@ let checkFiles (model:Model, cmd:Cmd<Msg>) =
                 } |> ignore)
             next, Cmd.batch [cmd; count]
 
+// Disk checks follow the selected workspace and its contributing Turns.
+let reviewScope (snapshot: Janus.Ahp.Session) id =
+    snapshot.TryThread id |> Option.map (fun thread ->
+        let workspace = ThreadRail.workspaceKey thread.Workspace thread.Mode
+        let related =
+            snapshot.Threads
+            |> List.filter (fun t -> not t.Turns.IsEmpty && ThreadRail.workspaceKey t.Workspace t.Mode = workspace)
+        { ThreadId = id
+          Workspace = thread.Workspace
+          LatestTurns =
+              snapshot.ContributorsFor id @ related
+              |> List.distinctBy _.Id
+              |> List.map (fun t -> t.Id, List.tryLast t.Turns)
+              |> List.sortBy fst })
+
+let currentReview (model: Model) id =
+    model.Workbench.Review
+    |> Option.bind (fun (scope,review) ->
+        if scope.ThreadId = id && Some scope = reviewScope model.Client.Snapshot id then Some review else None)
+
 let refreshReview id model =
-    let revision = model.Revision
-    { model with Workbench.Reviewing = Some(id,revision) },
+    let revision = System.Guid.NewGuid()
+    let pending = reviewScope model.Client.Snapshot id |> Option.map (fun scope -> scope,revision)
+    { model with Workbench.Reviewing = pending },
     Cmd.ofEffect (fun dispatch ->
         task {
             let! review =
@@ -87,13 +108,15 @@ let refreshReview id model =
         } |> ignore)
 
 let reviewed id revision review model =
-    if model.Workbench.Reviewing <> Some(id,revision) then model, Cmd.none
-    else
+    match model.Workbench.Reviewing with
+    | Some(scope,request) when scope.ThreadId = id && request = revision ->
         { model with
             Workbench.Reviewing = None
             Workbench.Review =
-                if model.SelectedThreadId = Some id then Some(id, revision, review)
+                if model.SelectedThreadId = Some id && Some scope = reviewScope model.Client.Snapshot id then
+                    Some(scope,review)
                 else None }, Cmd.none
+    | _ -> model, Cmd.none
 
 let openFrame id turn artifact model =
     if model.SelectedThreadId <> Some id then model, Cmd.none

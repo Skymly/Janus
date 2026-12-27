@@ -19,6 +19,11 @@ type Contents =
     | Text of string * truncated: bool
     | Binary
 
+let parentLocation (location: string) =
+    match Path.GetDirectoryName location with
+    | parent when String.IsNullOrEmpty parent -> "."
+    | parent -> nonNull parent
+
 let previewLimit = 64 * 1024
 
 let private preview path =
@@ -197,7 +202,7 @@ type Pane(root: string) as this =
         DockPanel.SetDock(toggle, Dock.Right)
         bar.Children.Add toggle
         bar.Children.Add pathLabel
-        up.Click.Add(fun _ -> load (Path.GetDirectoryName(location) |> Option.ofObj |> Option.defaultValue "."))
+        up.Click.Add(fun _ -> load (parentLocation location))
         refresh.Click.Add(fun _ -> load location)
         rows.ItemTemplate <- FuncDataTemplate<obj>(fun data _ ->
             match data with

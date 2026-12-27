@@ -88,8 +88,8 @@ let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
                     [ label p (sprintf "%s · FileChange · 已应用  %s" origin (DiffView.formatStats (DiffView.stats f.Patch)))
                       DiffView.render p f.Patch ])))
     let net =
-        match model.Workbench.Review with
-        | Some(id, revision, review) when id=thread.Id && revision=model.Revision ->
+        match WorkbenchActions.currentReview model thread.Id with
+        | Some review ->
             [ if review.ExistingRecorded.HasValue then
                   label p (sprintf "历史路径中现存 %d 个" review.ExistingRecorded.Value)
               if not review.BaselineKnown then
@@ -103,11 +103,11 @@ let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
                       if System.String.IsNullOrEmpty file.Patch then
                           label p (name + " · 无完整补丁，行数未知")
                       else
-                          let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed }
+                          let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed; Partial=false }
                           fileCard model p dispatch (thread.Id+":net:"+file.Path) name stats
                               (fun () -> [ DiffView.render p file.Patch ]) ]
         | _ -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
-    [ if model.Workbench.Reviewing |> Option.exists (fst >> (=) thread.Id) then
+    [ if model.Workbench.Reviewing |> Option.exists (fun (scope,_) -> scope.ThreadId = thread.Id) then
           label p "正在核对工作区…"
       else action "核对工作区" (RefreshWorkspaceReview thread.Id) dispatch
       yield! net

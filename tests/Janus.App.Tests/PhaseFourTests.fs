@@ -324,6 +324,8 @@ let circularPrimaryCtaSwitchesBetweenSendStopAndSteerAndDispatchesCorrectMsgs ()
             Assert.Equal<Msg list>([ StopTurn ], List.ofSeq stopMsgs)
 
             let steerBtn, steerMsgs = renderCta { baseModel with Composer.Text = "steer now" } runningThread
+            let alternate, _ = renderCta { baseModel with Composer.Text = "steer now"; Preferences.EnterToSend = false } runningThread
+            Assert.Equal(ComposerBar.steerHint false, string (ToolTip.GetTip alternate))
             Assert.Equal("追加", AutomationProperties.GetName(steerBtn))
             Assert.True(steerBtn.IsEnabled)
             steerBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))

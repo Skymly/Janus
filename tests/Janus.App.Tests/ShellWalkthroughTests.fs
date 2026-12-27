@@ -7,6 +7,12 @@ open System.Threading.Channels
 open System.Threading.Tasks
 open Microsoft.Extensions.AI
 open Xunit
+open Avalonia.Controls
+open Avalonia.Automation
+open Avalonia.FuncUI.VirtualDom
+open Avalonia.LogicalTree
+open Avalonia.Interactivity
+open Avalonia.Threading
 open Janus.Ahp
 open Janus.App.Shell
 open Janus.App.ShellModel
@@ -250,7 +256,7 @@ let newThreadUsesTitleBoxAndKeepsItAfterFirstTurn () =
                 let host = harness.Host
                 data <- harness.Root
                 let mutable model, _ = init host harness.Workspace
-                model <- { model with RailUi.TitleDraft = "janus-0.52" }
+                model <- fst (update (TitleDraftChanged "janus-0.52") model)
                 model <- fst (update NewThread model)
                 namedId <- Option.get model.SelectedThreadId
                 Assert.Equal("janus-0.52", (requireThread namedId host).Title)
@@ -263,7 +269,7 @@ let newThreadUsesTitleBoxAndKeepsItAfterFirstTurn () =
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) namedId host (fun () -> isNull (host.FindActiveTurn namedId))
                 Assert.Equal("janus-0.52", (requireThread namedId host).Title)
 
-                model <- { model with RailUi.TitleDraft = "" }
+                model <- fst (update (TitleDraftChanged "") model)
                 model <- fst (update NewThread model)
                 let blankId = Option.get model.SelectedThreadId
                 Assert.Equal("Thread", (requireThread blankId host).Title)
@@ -655,7 +661,9 @@ let coworkWriteSkipsApprovalWhileCodingStillAsks () =
         model <- fst (update (ModeChanged "cowork") model)
         model <- fst (update NewThread model)
         let coworkId = Option.get model.SelectedThreadId
+        let coworkRoot = Path.Combine(root, "cowork")
         Assert.Equal("cowork", (requireThread coworkId client).Mode)
+        Assert.Equal(coworkRoot, (requireThread coworkId client).Workspace)
 
         model <- { model with Composer.Text = "写一份 notes.md，第一行 janus-0.3-cowork。" }
         model <- fst (update Send model)
@@ -663,6 +671,8 @@ let coworkWriteSkipsApprovalWhileCodingStillAsks () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" coworkId client)
         Assert.False(hasPending "Write" coworkId client)
         Assert.False(hasApprovalKind "Write" coworkId client)
+        Assert.Equal("janus-0.1" + Environment.NewLine, File.ReadAllText(Path.Combine(coworkRoot, "README.md")))
+        Assert.Equal("hello", File.ReadAllText(Path.Combine(workspace, "README.md")))
 
         model <- fst (update (Cancel coworkId) model)
         model <- fst (update (SelectThread codingId) model)
@@ -686,7 +696,7 @@ let newCoworkThreadDoesNotNeedGitWorkspace () =
         Assert.Equal("对话已创建", feedbackMessage model)
         let thread = requireThread (Option.get model.SelectedThreadId) client
         Assert.Equal("cowork", thread.Mode)
-        Assert.Equal(CoWorkMode().DefaultWorkspace, thread.Workspace)
+        Assert.Equal(Path.Combine(root, "cowork"), thread.Workspace)
         view model ignore |> ignore
     }
 
@@ -1059,7 +1069,26 @@ let failedTurnShowsErrorInView () =
             let thread = requireThread threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed && thread.Turns.Head.Error = Some FailingTurnEngine.Message)
         Assert.Equal(Some FailingTurnEngine.Message, (requireThread threadId host).Turns.Head.Error)
-        view model ignore |> ignore
+        Dispatcher.UIThread.Invoke(fun () ->
+            let thread = requireThread threadId host
+            let turn = thread.Turns.Head
+            let messages = ResizeArray<Msg>()
+            let render state current =
+                let section = Janus.App.Conversation.section thread current
+                let tree = Janus.App.ConversationView.renderTurnSection state (Janus.App.Theme.palette Janus.App.Theme.Dark) messages.Add thread section
+                (VirtualDom.create tree).GetLogicalDescendants() |> List.ofSeq
+            let controls = render model turn
+            Assert.Contains(controls, function :? TextBlock as t -> string t.Text = "执行失败，本轮已结束" | _ -> false)
+            let details = controls |> List.pick (function :? Button as b when AutomationProperties.GetName b = "技术详情" -> Some b | _ -> None)
+            details.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            let msg = Assert.Single messages
+            Assert.Equal(ToggleActivityItem("error:" + threadId + ":" + turn.Id), msg)
+            let expanded = fst (update msg model)
+            let diagnostic = FailingTurnEngine.Message + " https://host/path?token=private Bearer private"
+            let rows = render expanded { turn with Error = Some diagnostic }
+            let visible = rows |> List.choose (function :? SelectableTextBlock as t -> Option.ofObj t.Text | _ -> None)
+            Assert.Contains(TurnDiagnostics.redact diagnostic, visible)
+            Assert.DoesNotContain(visible, fun text -> text.Contains("private")))
     }
 
 [<Fact>]

@@ -16,6 +16,13 @@ open Janus.Host
 open Janus.Runtime
 open Janus.App.Tests.WalkthroughHarness
 
+let private reload model =
+    let pending, commands = update CustomizationsInvalidated model
+    let completion = Threading.Tasks.TaskCompletionSource<Msg>()
+    for command in commands do command (fun msg -> completion.TrySetResult(msg) |> ignore)
+    let finished = completion.Task.WaitAsync(TimeSpan.FromSeconds(10.)).GetAwaiter().GetResult()
+    fst (update finished pending)
+
 let private row (model: Model) = model.Catalog.Customizations.Value.Definitions |> Seq.find (fun d -> d.Name = "desk")
 
 let private click label model =
@@ -59,7 +66,7 @@ let settingsInstallsPluginsSwitchesAvailabilityAndShowsConflicts () =
         let enabled = click "review-kit · 工作区 Plugin，已关闭" installed
         Assert.Equal(PluginAvailability.Ready, Assert.Single(enabled.Catalog.Plugins.Value.Plugins).Availability)
         Assert.Contains(enabled.Catalog.Knowledge.Value.Skills, fun entry -> entry.Id = "workspace/plugins/review-kit/skills/skill")
-        Assert.Equal(PluginAvailability.Ready, Assert.Single((fst (update Snapshot other)).Catalog.Plugins.Value.Plugins).Availability)
+        Assert.Equal(PluginAvailability.Ready, Assert.Single((reload (other)).Catalog.Plugins.Value.Plugins).Availability)
         let disabled = click "review-kit · 工作区 Plugin，已开启" enabled
         Assert.Equal(PluginAvailability.Disabled, Assert.Single(disabled.Catalog.Plugins.Value.Plugins).Availability)
         Assert.Equal("workspace/local", Assert.Single(disabled.Catalog.Knowledge.Value.Skills).Id)
@@ -84,6 +91,7 @@ let hooksRequireAReviewOfTheCurrentDefinitionAndRefreshTrustAcrossClients () =
         Assert.DoesNotContain(texts opened, fun text -> text.Contains("HOOK-LAUNCH-ORIGINAL"))
         let premature = fst (update (CustomizationAction(SettingsContract.TrustHook(row opened, true))) opened)
         Assert.False((row premature).Trusted)
+        Assert.True(ShellQueries.customizationAlert opened.Catalog)
         let reviewed = click "查看 Hook 定义 · check" opened
         Assert.Contains("HOOK-LAUNCH-ORIGINAL", reviewed.Overlay.CustomizationReview.Value.Preview)
         File.WriteAllText(definition, """{"event":"PreToolUse","tool":"WriteFile","command":"echo","args":["HOOK-LAUNCH-CHANGED"]}""")
@@ -91,7 +99,7 @@ let hooksRequireAReviewOfTheCurrentDefinitionAndRefreshTrustAcrossClients () =
         Assert.False((row stale).Trusted)
         let trusted = click "信任此 Hook · check" (click "查看 Hook 定义 · check" stale)
         Assert.True((row trusted).Trusted)
-        Assert.True((row (fst (update Snapshot otherOpened))).Trusted)
+        Assert.True((row (reload (otherOpened))).Trusted)
         let revoked = click "撤销 Hook 信任 · check" trusted
         Assert.False((row revoked).Trusted)
     }
@@ -143,6 +151,16 @@ let composerDiscoversAndFiltersSkillSuggestionsThenInsertsAnExplicitSelection ()
         File.WriteAllText(Path.Combine(directory, "SKILL.md"), "---\nname: review\ndescription: Review project conventions\n---\nPRIVATE-BODY")
         harness.Host.CreateThread("Skills", harness.Workspace) |> ignore
         let initial = fst (init harness.Host harness.Workspace)
+        let draft = "保留首行\n  第二行\n"
+        let written = fst (update (ComposerChanged draft) initial)
+        let choosing = fst (update (ChooseSkill true) written)
+        Assert.Equal(draft, choosing.Composer.Text)
+        let cancelled = click "取消选择 Skill" choosing
+        Assert.False(cancelled.Composer.ChoosingSkill)
+        Assert.Equal(draft, cancelled.Composer.Text)
+        let applied = click "选择 Skill · workspace/review" choosing
+        Assert.False(applied.Composer.ChoosingSkill)
+        Assert.Equal("/skill workspace/review\n" + draft, applied.Composer.Text)
         let typing = fst (update (ComposerChanged "/skill rev") initial)
         Assert.Equal("workspace/review", Assert.Single(ComposerBar.skillSuggestions typing.Composer.Text typing.Catalog.Knowledge).Id)
         let selected = click "选择 Skill · workspace/review" typing
@@ -192,6 +210,12 @@ let trustRequiresCurrentLaunchReviewAndSynchronizesWithAnotherClient () =
         let opened = fst (update (OpenSettings SettingsContract.Customizations) initial)
         let second = fst (update (OpenSettings SettingsContract.Customizations) (fst (init otherClient harness.Workspace)))
         let visible = texts opened
+        Assert.True(ShellQueries.customizationAlert opened.Catalog)
+        Assert.False((fst (update Snapshot opened)).Catalog.DiscoveryPending)
+        let pending, _ = update CustomizationsInvalidated opened
+        let combined, commands = update CustomizationsInvalidated pending
+        Assert.True(combined.Catalog.DiscoveryPending && combined.Catalog.DiscoveryDirty)
+        Assert.Empty(commands)
         Assert.Contains("desk · 工作区", visible)
         Assert.Contains(visible, fun text -> text.Contains("broken.json"))
         Assert.DoesNotContain(visible, fun text -> text.Contains("REVIEW-SECRET"))
@@ -202,7 +226,7 @@ let trustRequiresCurrentLaunchReviewAndSynchronizesWithAnotherClient () =
         let reviewed = click "查看启动定义 · desk" opened
         Assert.Contains("REVIEW-SECRET", reviewed.Overlay.CustomizationReview.Value.Preview)
         File.WriteAllText(path, """{"command":"echo","args":["CHANGED-SECRET"]}""")
-        let refreshed = fst (update Snapshot reviewed)
+        let refreshed = reload (reviewed)
         Assert.True(refreshed.Overlay.CustomizationReview.IsNone)
         let stale = fst (update (CustomizationAction(SettingsContract.TrustMcp(row reviewed, true))) refreshed)
         Assert.False((row stale).Trusted)
@@ -211,11 +235,11 @@ let trustRequiresCurrentLaunchReviewAndSynchronizesWithAnotherClient () =
         let trusted = click "信任此定义 · desk" (click "查看启动定义 · desk" refreshed)
         Assert.True((row trusted).Trusted)
         Assert.True(trusted.Overlay.CustomizationReview.IsNone)
-        let second = fst (update Snapshot second)
+        let second = reload (second)
         Assert.True((row second).Trusted)
         let revoked = click "撤销信任 · desk" second
         Assert.False((row revoked).Trusted)
-        let firstAgain = fst (update Snapshot trusted)
+        let firstAgain = reload (trusted)
         Assert.False((row firstAgain).Trusted)
         Assert.Equal(thread, initial.SelectedThreadId.Value)
         Assert.DoesNotContain("REVIEW-SECRET", File.ReadAllText(Path.Combine(harness.Root, "rollout.jsonl")))
@@ -250,7 +274,7 @@ let switchesAndOverridePickerChangeHostStateAndExplainReadOnlyModes () =
         Assert.True((row overridden).Effective)
         let mutable error = null
         Assert.True(harness.Host.SetThreadWorkMode(thread, "ask", &error), error)
-        let ask = fst (update Snapshot overridden)
+        let ask = reload (overridden)
         Assert.False((row ask).Effective)
         Assert.Contains(texts ask, fun text -> text.Contains("Turn 不会连接或调用 MCP"))
         let reloaded = click "重载 Customizations" ask
@@ -288,7 +312,7 @@ let mountedSourceSwitchUsesTheReloadedDefinitionHash () =
         let previous = Dispatcher.UIThread.Invoke(Func<_>(fun () -> view opened messages.Add))
         let root = Dispatcher.UIThread.Invoke(Func<Control>(fun () -> VirtualDom.create previous))
         File.WriteAllText(path, """{"command":"echo","args":["after"]}""")
-        let refreshed = fst (update Snapshot opened)
+        let refreshed = reload (opened)
         Assert.NotEqual((row opened).ConfigHash, (row refreshed).ConfigHash)
         Dispatcher.UIThread.Invoke(fun () ->
             VirtualDom.update (root, previous, view refreshed messages.Add)
@@ -317,7 +341,7 @@ let credentialPanelExposesReferencesAndCanForgetTheProtectedValue () =
             let mutable error = null
             let definition = row opened
             Assert.True(harness.Host.SaveMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "private-ui-credential", &error), error)
-            let refreshed = fst (update Snapshot opened)
+            let refreshed = reload (opened)
             Assert.True((row refreshed).Credentials[0].Stored)
             Assert.DoesNotContain(texts refreshed, fun text -> text.Contains("private-ui-credential"))
             let forgotten = click "移除本机凭据 · API_TOKEN" refreshed
@@ -352,9 +376,15 @@ let passwordFormClearsInputOnSaveFailureAndCancelWithoutPuttingSecretInShellStat
                 Assert.Equal(1, saved)
                 Assert.Equal(1, closed)
             File.WriteAllText(path, """{"command":"changed","credentials":{"API_TOKEN":{"local":"account"}}}""")
+            let successes, closes = saved, closed
+            let labels () = controls |> List.choose (function :? TextBlock as t when t.IsVisible -> Some (string t.Text) | _ -> None)
+            let before = labels ()
             password.Text <- "stale-private-credential"
             save.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             Assert.Equal("", password.Text)
+            Assert.Equal(successes, saved)
+            Assert.Equal(closes, closed)
+            Assert.Contains(labels (), fun label -> not (String.IsNullOrWhiteSpace label) && not (List.contains label before))
             Assert.DoesNotContain(controls, fun control ->
                 match control with
                 | :? TextBlock as text -> (string text.Text).Contains("stale-private-credential")

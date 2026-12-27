@@ -455,6 +455,7 @@ let private modelValue (row: ModelRow) =
 
 let private fileError action (ex: exn) =
     match ex with
+    | :? PilotCatalogRollbackException -> "密钥未更改。模型目录回滚失败，请重新加载并核对模型配置。"
     | :? JsonException -> "无法读取 providers.json。修正文件后重新打开编辑器。"
     | :? InvalidOperationException -> "此配置已在别处更改。关闭编辑器并重新加载后再试。"
     | _ -> action + "失败。请检查本机配置文件或目录的访问权限。"
@@ -748,16 +749,17 @@ let private attachReasoningFlyout (row: ModelRow) (onChanged: unit -> unit) =
                 cb.IsEnabled <- false
             cb.IsCheckedChanged.Add(fun _ ->
                 if not syncing then
-                    let next =
-                        if cb.IsChecked = Nullable true then
-                            canonicalThinkingLevels |> Array.filter (fun l -> active.Contains l || String.Equals(l, level, StringComparison.OrdinalIgnoreCase))
-                        else
-                            canonicalThinkingLevels |> Array.filter (fun l -> active.Contains l && not (String.Equals(l, level, StringComparison.OrdinalIgnoreCase)))
+                    if cb.IsChecked = Nullable true then active.Add level |> ignore
+                    else active.Remove level |> ignore
+                    let next = canonicalThinkingLevels |> Array.filter active.Contains
                     row.ThinkingLevels <- next
                     match row.RequestedThinking with
                     | Some def when not (next |> Array.exists (fun l -> String.Equals(l, def, StringComparison.OrdinalIgnoreCase))) ->
                         row.RequestedThinking <- None
                     | _ -> ()
+                    syncing <- true
+                    try setThinkingChoices defaultCombo next null row.RequestedThinking
+                    finally syncing <- false
                     onChanged ())
             checkPanel.Children.Add cb
 
@@ -783,6 +785,17 @@ let private attachReasoningFlyout (row: ModelRow) (onChanged: unit -> unit) =
     flyout.Content <- body
     flyout.Opening.Add(fun _ -> syncFlyout ())
     btn.Flyout <- flyout
+
+let credentialHint (credentialId: string | null) (legacyKey: string | null) =
+    if not (String.IsNullOrWhiteSpace credentialId) then
+        "此配置引用本机 DPAPI 加密密钥。留空保留，输入新密钥可替换。"
+    elif not (String.IsNullOrWhiteSpace legacyKey) then
+        if isNull (ProviderCatalog.Expand(legacyKey, fun _ -> null)) then
+            "此配置引用环境变量。留空保留原引用。"
+        else
+            "此配置在 providers.json 中以明文保存密钥。留空将保留明文，输入新密钥可替换。"
+    elif not ProviderCredentialStore.CanSaveLocally then "使用环境变量为当前系统提供密钥。"
+    else "密钥使用 Windows DPAPI 加密保存于本机，本地回环服务可留空。"
 
 let buildFormView
     (owner: Window)
@@ -905,6 +918,7 @@ let buildFormView
             | _ -> Some pilot.Model
         | None, Some provider -> Option.ofObj provider.DefaultModel
         | None, None -> None
+    let mutable loadingRows = true
     let mutable updatingDefaultCombo = false
 
     let refreshDefaultModelCombo () =
@@ -1069,8 +1083,9 @@ let buildFormView
         [ nameInput :> Control; idInput; ctxInput; thinkingBtn; imageInput; rowActions ] |> List.iteri (addColumn grid)
         rows.Add row
         modelRowsPanel.Children.Add grid
-        updateRowButtons ()
-        refreshDefaultModelCombo ()
+        if not loadingRows then
+            updateRowButtons ()
+            refreshDefaultModelCombo ()
         row
 
     // Initial rows loading
@@ -1105,6 +1120,8 @@ let buildFormView
             let starter = activeVariant |> Option.map (fun v -> v.Models) |> Option.defaultValue []
             for pm in starter do addRow (Some(ProviderPresets.toProviderModel pm)) |> ignore
 
+    loadingRows <- false
+
     let clearKey = CheckBox(Content = "移除此配置的已保存密钥")
     let originalCredential = originalValue originalOpt (fun provider -> provider.LocalCredentialId)
     let legacyKey = originalValue originalOpt (fun provider -> provider.ApiKey)
@@ -1135,10 +1152,8 @@ let buildFormView
             let originalAddress = sameEndpoint initialUrl urlBox.Text
             clearKey.IsVisible <- originalOpt.IsSome && hasStoredKey && originalAddress
             keyState.Text <-
-                if not ProviderCredentialStore.CanSaveLocally then "使用环境变量为当前系统提供密钥。"
-                elif originalOpt.IsSome && not originalAddress then "API 地址已更改。请为新地址提供密钥或环境变量。"
-                elif hasStoredKey then "此配置已有 DPAPI 加密密钥。留空保留，输入新密钥可替换。"
-                else "密钥使用 Windows DPAPI 加密保存于本机；本地回环服务可留空。"
+                if originalOpt.IsSome && not originalAddress then "API 地址已更改。请为新地址提供密钥或环境变量。"
+                else credentialHint originalCredential legacyKey
 
     let definition (models: IReadOnlyDictionary<string, ProviderModel>) (defaultModel: string | null)
                    (credentialId: string | null) (usageOptions: ProviderUsageOptions | null)
@@ -1470,7 +1485,7 @@ let buildFormView
             let entered = clean apiKeyBox.Text
             task {
                 try
-                    let! result = ProviderPilots.CheckAsync(pilot.Id, (if entered = "" then null else entered), token)
+                    let! result = ProviderPilots.CheckAsync(pilot.Id, (if entered = "" then null else entered), token, Option.toObj selectedDefaultModel)
                     if not token.IsCancellationRequested then
                         report (not result.Ok) result.Message
                 finally
@@ -1568,12 +1583,16 @@ let buildFormView
                     |> Option.filter modelsMap.ContainsKey
                     |> Option.defaultWith (fun () -> modelsMap.Keys |> Seq.head)
 
-                let finishPilotSave savedNewKey =
+                let finishPilotSave (newKey: string option) =
                     try
-                        ProviderCatalog.SavePilotCatalog(pilot.Id, chosenDefault, modelsMap, path)
+                        match newKey with
+                        | Some value ->
+                            ProviderCatalog.SavePilotWithKey(pilot.Id, chosenDefault, modelsMap, path, value)
+                            apiKeyBox.Text <- ""
+                        | None -> ProviderCatalog.SavePilotCatalog(pilot.Id, chosenDefault, modelsMap, path)
                         let qualified = pilot.Id + "/" + chosenDefault
                         let msg =
-                            if savedNewKey then sprintf "已验证密钥并保存 %s（共 %d 个模型）。" pilot.Name modelsMap.Count
+                            if newKey.IsSome then sprintf "已验证密钥并保存 %s（共 %d 个模型）。" pilot.Name modelsMap.Count
                             else sprintf "已保存 %s 模型目录（共 %d 个模型）。" pilot.Name modelsMap.Count
                         callbacks.OnSaved { Message = msg; ModelId = Some qualified }
                     with ex when isFileError ex ->
@@ -1585,22 +1604,17 @@ let buildFormView
                     report false "正在验证新 API 密钥并保存…"
                     task {
                         try
-                            let! check = ProviderPilots.CheckAsync(pilot.Id, enteredKey, token)
+                            let! check = ProviderPilots.CheckAsync(pilot.Id, enteredKey, token, chosenDefault)
                             if not token.IsCancellationRequested then
                                 if not check.Ok then
                                     report true check.Message
                                 else
-                                    let saved, saveErr = PilotKeyStore.TrySave(pilot.Id, enteredKey)
-                                    if saved then
-                                        apiKeyBox.Text <- ""
-                                        finishPilotSave true
-                                    else
-                                        report true saveErr
+                                    finishPilotSave (Some enteredKey)
                         finally
                             if not token.IsCancellationRequested then setBusy false
                     } |> ignore
                 | Null ->
-                    finishPilotSave false
+                    finishPilotSave None
         | None ->
             let providerId = clean idBox.Text
             let legacyAddress = originalOpt.IsSome && sameEndpoint initialUrl urlBox.Text

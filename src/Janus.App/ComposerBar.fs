@@ -320,12 +320,16 @@ let canImplementPlan (thread: Thread option) =
                     | _ -> false))
     | _ -> false
 
+let queueShortcut enterToSend = if enterToSend then "Ctrl+Enter" else "Ctrl+Shift+Enter"
+
+let steerHint enterToSend = "追加到当前轮次 / " + queueShortcut enterToSend + " 排队"
+
 let inputHint enterToSend (thread: Thread option) =
     let send = if enterToSend then "Enter 发送" else "Ctrl+Enter 发送"
     match thread with
     | None -> "创建对话后即可输入任务"
     | Some t when t.ActiveTurn.IsSome ->
-        "追加到当前轮次，" + (if enterToSend then "Ctrl+Enter" else "Ctrl+Shift+Enter") + " 排队下一条…"
+        "追加到当前轮次，" + queueShortcut enterToSend + " 排队下一条…"
     | Some t ->
         let prompt =
             match t.Mode, (effectiveWorkMode t).Id with

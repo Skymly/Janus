@@ -16,9 +16,25 @@ let rec update (msg: Msg) (model: Model) =
                 Workbench.DismissedChangesetFingerprints =
                     Inspector.retainDismissals model.Client.Snapshot model.Workbench.DismissedChangesetFingerprints }
             |> TimelineActions.syncActiveTurnClocks nowMs
-        let refreshed = if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Customizations then refreshCustomizations next else next
-        WorkbenchActions.checkFiles (refreshed, Cmd.none)
+        WorkbenchActions.checkFiles (next, Cmd.none)
+    | CustomizationsInvalidated -> scheduleDiscovery model
+    | CustomizationsLoaded(threadId, catalog, prior, review) ->
+        let idle = { model with Catalog.DiscoveryPending = false; Catalog.DiscoveryDirty = false }
+        if not model.Overlay.SettingsOpen || model.Overlay.SettingsSection <> SettingsContract.Customizations then idle, Cmd.none
+        elif model.Catalog.DiscoveryDirty || model.SelectedThreadId <> threadId then scheduleDiscovery idle
+        else
+            { idle with
+                Catalog.Knowledge = catalog.Knowledge
+                Catalog.KnowledgeError = catalog.KnowledgeError
+                Catalog.Plugins = catalog.Plugins
+                Catalog.PluginsError = catalog.PluginsError
+                Catalog.Customizations = catalog.Customizations
+                Catalog.CustomizationsError = catalog.CustomizationsError
+                Overlay.CustomizationReview = if model.Overlay.CustomizationReview = prior then review else model.Overlay.CustomizationReview }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
+    | ChooseSkill show ->
+        let next = { model with Composer.ChoosingSkill = show }
+        (if show then refreshKnowledge next else next), Cmd.none
     | ComposerChanged text -> ThreadActions.composerChanged text model
     | SelectThread id -> ThreadActions.selectThread id model |> WorkbenchActions.checkFiles
     | TitleDraftChanged text -> ThreadActions.titleDraftChanged text model

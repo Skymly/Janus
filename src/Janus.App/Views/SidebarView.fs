@@ -37,8 +37,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
     let railOptionsFlyout = railOptions model p dispatch workspaces rangeLabel activeFilters.Length
 
     let hasCustomizationAlert =
-        model.Catalog.CustomizationsError.IsSome
-        || model.Catalog.PluginsError.IsSome
+        customizationAlert model.Catalog
         || (session.Threads
             |> List.exists (fun t ->
                 t.Parent.IsNone

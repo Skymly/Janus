@@ -142,8 +142,9 @@ let private combineFileStats workspace (blocks: ItemView.Block list) : DiffView.
         (fun (acc: DiffView.DiffStats) block ->
             let s = DiffView.stats block.Surface.Detail
             { Added = acc.Added + s.Added
-              Removed = acc.Removed + s.Removed })
-        { Added = 0; Removed = 0 }
+              Removed = acc.Removed + s.Removed
+              Partial = acc.Partial || s.Partial })
+        { Added = 0; Removed = 0; Partial = false }
 
 let private summarize workspace (blocks: ItemView.Block list) : string =
     match blocks with

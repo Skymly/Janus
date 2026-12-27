@@ -42,8 +42,8 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
         | None -> []
         | Some strip ->
             let present =
-                match model.Workbench.Review with
-                | Some(id, rev, r) when id = thread.Id && rev = model.Revision && r.ExistingRecorded.HasValue ->
+                match WorkbenchActions.currentReview model thread.Id with
+                | Some r when r.ExistingRecorded.HasValue ->
                     Some r.ExistingRecorded.Value
                 | _ ->
                     model.Workbench.ExistingFiles
@@ -110,7 +110,7 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
               ]
               |> iview ]
 
-let private primaryCtaButton (action: ComposerBar.PrimaryAction) dispatch =
+let private primaryCtaButton enterToSend (action: ComposerBar.PrimaryAction) dispatch =
     match action with
     | ComposerBar.StopActiveTurn ->
         Button.create [
@@ -125,7 +125,7 @@ let private primaryCtaButton (action: ComposerBar.PrimaryAction) dispatch =
         Button.create [
             Button.classes [ "btn-cta-circle" ]
             Button.content (Icons.viewSized 15. Icons.up)
-            Control.tip "追加到当前轮次 / Ctrl+Enter 排队"
+            Control.tip (ComposerBar.steerHint enterToSend)
             automationName<Button> "追加"
             Button.onClick (fun _ -> dispatch Send)
         ]
@@ -219,7 +219,10 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
             TextBox.isEnabled (ComposerBar.sendEnabled primary)
             TextBox.onTextChanged (ComposerChanged >> dispatch)
             TextBox.onKeyDown ((fun args ->
-                if args.Key = Input.Key.Tab && args.KeyModifiers = Input.KeyModifiers.Shift then
+                if args.Key = Input.Key.Escape && model.Composer.ChoosingSkill then
+                    args.Handled <- true
+                    dispatch (ChooseSkill false)
+                elif args.Key = Input.Key.Tab && args.KeyModifiers = Input.KeyModifiers.Shift then
                     args.Handled <- true
                     dispatch CycleWorkMode
                 else
@@ -235,18 +238,26 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                                 && empty ->
                         args.Handled <- true
                         dispatch RestorePrompt
-                    | None -> ()), SubPatchOptions.OnChangeOf (model.Preferences.EnterToSend, canQueue, empty))
+                    | None -> ()), SubPatchOptions.OnChangeOf (model.Preferences.EnterToSend, canQueue, empty, model.Composer.ChoosingSkill))
         ]
         |> View.withOutlet (registerFocusTargetOnAttach Composer)
         |> iview
 
     let skillPicker =
-        if (ComposerBar.skillQuery model.Composer.Text).IsNone then []
+        let query = if model.Composer.ChoosingSkill then "/skill " else model.Composer.Text
+        if (ComposerBar.skillQuery query).IsNone then []
         else
             [ StackPanel.create [
                   StackPanel.spacing 3.
                   StackPanel.children [
-                      for skill in ComposerBar.skillSuggestions model.Composer.Text model.Catalog.Knowledge do
+                      if model.Composer.ChoosingSkill then
+                          Button.create [
+                              Button.classes [ "btn-subtle" ]
+                              Button.content "取消选择 Skill"
+                              automationName<Button> "取消选择 Skill"
+                              Button.onClick (fun _ -> dispatch (ChooseSkill false))
+                          ] |> iview
+                      for skill in ComposerBar.skillSuggestions query model.Catalog.Knowledge do
                           Button.create [
                               Button.classes [ "btn-subtle" ]
                               Button.horizontalContentAlignment HorizontalAlignment.Left
@@ -259,7 +270,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                               automationName<Button> ("选择 Skill · " + skill.Id)
                               Button.onClick ((fun _ -> dispatch (ComposerChanged (ComposerBar.selectSkill skill.Id model.Composer.Text)); focusComposerEnd ()), SubPatchOptions.OnChangeOf (skill.Id, model.Composer.Text))
                           ] |> iview
-                      if (ComposerBar.skillSuggestions model.Composer.Text model.Catalog.Knowledge).IsEmpty then
+                      if (ComposerBar.skillSuggestions query model.Catalog.Knowledge).IsEmpty then
                           TextBlock.create [ TextBlock.text (model.Catalog.KnowledgeError |> Option.defaultValue "没有匹配的 Skill，可在 Customizations 中添加或重载。")
                                              TextBlock.foreground p.Muted; TextBlock.textWrapping TextWrapping.Wrap ] |> iview
                   ]
@@ -269,9 +280,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
         MenuFlyout.create [
             MenuFlyout.viewItems [
                 MenuItem.create [
-                    MenuItem.header (
-                        if model.Preferences.EnterToSend then "排队下一条 (Ctrl+Enter)"
-                        else "排队下一条 (Ctrl+Shift+Enter)")
+                    MenuItem.header ("排队下一条 (" + ComposerBar.queueShortcut model.Preferences.EnterToSend + ")")
                     MenuItem.isEnabled (ComposerBar.canQueue selected model.Composer.Text)
                     MenuItem.onClick (fun _ -> dispatch Queue)
                 ]
@@ -328,13 +337,11 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                                     Button.classes [ "btn-ghost"; "composer-capsule" ]
                                     Button.content "排队"
                                     automationName<Button> "排队"
-                                    Control.tip (
-                                        if model.Preferences.EnterToSend then "当前轮次结束后执行 (Ctrl+Enter)"
-                                        else "当前轮次结束后执行 (Ctrl+Shift+Enter)")
+                                    Control.tip ("当前轮次结束后执行 (" + ComposerBar.queueShortcut model.Preferences.EnterToSend + ")")
                                     Button.onClick (fun _ -> dispatch Queue)
                                 ]
                                 |> iview
-                            primaryCtaButton action dispatch
+                            primaryCtaButton model.Preferences.EnterToSend action dispatch
                             iconButton "更多输入操作" [
                                 Button.content (Icons.viewSized 15. Icons.more)
                                 Button.height 28.

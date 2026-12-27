@@ -239,7 +239,7 @@ let diffParserCountsAdditionsAndRemovalsExcludingHeaders () =
     Assert.Equal(2, stats.Added)
     Assert.Equal(1, stats.Removed)
     Assert.Equal("+2 -1", DiffView.formatStats stats)
-    Assert.Equal("", DiffView.formatStats { Added = 0; Removed = 0 })
+    Assert.Equal("", DiffView.formatStats { Added = 0; Removed = 0; Partial = false })
 
 [<Fact>]
 let threadRailGroupsByWorkspaceAndFiltersByMode () =
@@ -489,10 +489,17 @@ let approvalPolicyPickerAndItemViewHandleAllPolicies () =
         Assert.Equal(Some "auto", (requireThread threadId harness.Host).ApprovalPolicy)
         Assert.Equal("审批策略已更新", feedbackMessage model)
 
+        let path = System.IO.Path.Combine(harness.Workspace, "README.md")
+        let before = System.IO.File.ReadAllText(path)
         model <- { model with Composer.Text = "Edit via auto policy." }
         model <- fst (update Send model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
-        Assert.True(System.IO.File.Exists(System.IO.Path.Combine(harness.Workspace, "README.md")))
+        do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
+            let turns = (requireThread threadId harness.Host).Turns
+            turns.Length = 1 && turns.Head.Status = Janus.Ahp.TurnStatus.Completed)
+        let turn = (requireThread threadId harness.Host).Turns.Head
+        Assert.Contains(turn.Items, function Janus.Ahp.Approval(_,_,_,_,Janus.Ahp.ApprovalStatus.AutoApproved) -> true | _ -> false)
+        Assert.Contains(turn.Items, function Janus.Ahp.FileChange(_, "README.md", _, Janus.Ahp.FileChangeStatus.Applied) -> true | _ -> false)
+        Assert.Equal(before + System.Environment.NewLine + "janus-0.1" + System.Environment.NewLine, System.IO.File.ReadAllText(path))
         view model ignore |> ignore
     }
 
@@ -777,6 +784,8 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
 
 [<Fact>]
 let composerKeyboardUsesSelectedSendPreferenceWithoutLosingQueue () =
+    Assert.Contains("Ctrl+Shift+Enter", ComposerBar.steerHint false)
+    Assert.Contains("Ctrl+Enter", ComposerBar.steerHint true)
     Assert.Equal(Some ComposerBar.Submit, ComposerBar.keyAction true false Key.Enter KeyModifiers.None)
     Assert.Equal(None, ComposerBar.keyAction true false Key.Enter KeyModifiers.Shift)
     Assert.Equal(Some ComposerBar.Submit, ComposerBar.keyAction true false Key.Enter KeyModifiers.Control)
@@ -1096,3 +1105,125 @@ let expandedOpenCodeProviderPresetsAndEditorConfigHelpersAreValid () =
     match ProviderEditor.parseTimeoutSeconds "9999" with
     | Error _ -> ()
     | Ok _ -> failwith "Expected excessive timeout to be rejected"
+
+[<Fact>]
+let workspaceNavigationPreservesRootsAndRejectsDriveRelativePaths () =
+    let root = Path.GetPathRoot(Path.GetTempPath()) |> nonNull
+    Assert.Equal(root,ThreadRail.normalizeWorkspacePath root)
+    Assert.Equal(".",WorkspaceFiles.parentLocation "README.md")
+    Assert.Equal("docs",WorkspaceFiles.parentLocation "docs/README.md")
+    if OperatingSystem.IsWindows() then
+        let mutable accepted, error = "", ""
+        Assert.False(Janus.Host.WorkspacePath.TryAccept("coding",root.Substring(0,2),&accepted,&error))
+
+[<Fact>]
+let workspaceReviewSurvivesUnrelatedEventsAndRejectsStaleResults () =
+    task {
+        use harness = new Harness("janus-review-scope-", ScriptedTurnEngine())
+        let id = harness.Host.CreateThread("A", harness.Workspace)
+        let model = fst (init harness.Host harness.Workspace) |> fun state -> fst (update (SelectThread id) state)
+        let pending = fst (update (RefreshWorkspaceReview id) model)
+        let _,token = pending.Workbench.Reviewing.Value
+        let other = Directory.CreateDirectory(Path.Combine(harness.Workspace,"other")).FullName
+        harness.Host.CreateThread("B",other) |> ignore
+        let changed = fst (update Snapshot pending)
+        let response = WorkspaceReviewed(id,token,harness.Host.ReviewWorkspace(id))
+        let completed = fst (update response changed)
+        let live = fst (update Snapshot completed)
+        Assert.True((WorkbenchActions.currentReview live id).IsSome)
+        let sending = fst (update Send { live with Composer.Text = "work" })
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (nonNull (harness.Host.FindThread id)).Turns.Length > 0)
+        Assert.True((WorkbenchActions.currentReview sending id).IsNone)
+        let stale = fst (update response changed)
+        Assert.True(stale.Workbench.Review.IsNone)
+    }
+
+[<Fact>]
+let credentialHintsDescribeStorageWithoutDisplayingTheValue () =
+    let legacy = ProviderEditor.credentialHint null "plain-example"
+    Assert.Contains("明文",legacy)
+    Assert.DoesNotContain("plain-example",legacy)
+    Assert.DoesNotContain("DPAPI",legacy)
+    Assert.Contains("环境变量",ProviderEditor.credentialHint null "{env:TEST_EXAMPLE}")
+    Assert.Contains("DPAPI",ProviderEditor.credentialHint "ref" null)
+
+[<Fact>]
+let providerEditorKeepsSecondDefaultAndCombinesReasoningChoices () =
+    let path = Path.GetTempFileName()
+    try
+        File.WriteAllText(path, """{"providers":{"local":{"baseUrl":"http://localhost:1234/v1","model":"second","models":{"first":{},"second":{}}}}}""")
+        Dispatcher.UIThread.Invoke(fun () ->
+            let owner = Window()
+            let mutable cleanup = ignore
+            try
+                let resolution = ProviderResolution((fun _ -> null), ProviderCatalog.Load(path), CatalogPath = path)
+                let target = ProviderEditor.CustomProvider("local", None, None, Some resolution.Catalog.Providers["local"])
+                let mutable saved = false
+                let callbacks : ProviderEditor.FormCallbacks =
+                    { OnBack = ignore; OnSaved = (fun _ -> saved <- true); OnSelectTarget = ignore; OnSwitchPreset = ignore }
+                let form = ProviderEditor.buildFormView owner path resolution target false callbacks (fun dispose -> cleanup <- dispose)
+                owner.Styles.Add(Avalonia.Themes.Fluent.FluentTheme())
+                let anchor = Border()
+                owner.Content <- anchor
+                owner.Show()
+                owner.UpdateLayout()
+                Dispatcher.UIThread.RunJobs()
+                let controls = form.GetLogicalDescendants() |> Seq.toList
+                let combo = controls |> List.pick (function :? ComboBox as c when AutomationProperties.GetName c = "默认使用模型" -> Some c | _ -> None)
+                Assert.Equal("second",string combo.SelectedItem)
+                let btn = controls |> List.pick (function :? Button as b when AutomationProperties.GetName b = "思考等级" -> Some b | _ -> None)
+                let flyout = Assert.IsType<Flyout>(btn.Flyout)
+                flyout.ShowAt(anchor)
+                let body = Assert.IsType<StackPanel>(flyout.Content)
+                let select name =
+                    let cb = body.GetLogicalDescendants() |> Seq.pick (function :? CheckBox as c when string c.Content = name -> Some c | _ -> None)
+                    cb.IsChecked <- Nullable true
+                select "low"
+                select "high"
+                let choices = body.GetLogicalDescendants() |> Seq.pick (function :? ComboBox as c -> Some c | _ -> None)
+                Assert.Equal(3,choices.ItemCount)
+                choices.SelectedIndex <- 1
+                flyout.Hide()
+                let save = controls |> List.pick (function :? Button as b when string b.Content = "保存" -> Some b | _ -> None)
+                save.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                Assert.True(saved)
+                let config = ProviderCatalog.Load(path).Providers["local"]
+                Assert.Equal("second", config.DefaultModel)
+                let caps = config.Models["first"].Capabilities |> nonNull
+                Assert.Equal<string list>(["low";"high"],caps.ThinkingLevels |> nonNull |> Seq.toList)
+                Assert.Equal("low",caps.DefaultThinkingLevel)
+            finally
+                cleanup ()
+                owner.Close())
+    finally File.Delete path
+
+[<Fact>]
+let tripleSignsInHunksCountAndTruncatedTotalsAreQualified () =
+    let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- value\n+++ value\n... (diff truncated)\n"
+    let stats = DiffView.stats patch
+    Assert.Equal(1, stats.Added)
+    Assert.Equal(1, stats.Removed)
+    Assert.Contains("截断", DiffView.formatStats stats)
+
+[<Fact>]
+let modelNameAloneDoesNotConfirmHostCatalogSource () =
+    let file = Path.Combine(Path.GetTempPath(), "a", "providers.json")
+    let other = Path.Combine(Path.GetTempPath(), "b", "providers.json")
+    let host = Janus.Host.HostModels([|"demo/same"|], [||], null, CatalogPath = file)
+    Assert.True(SettingsViewAdapter.hostUsesCatalog file host (Some "demo/same"))
+    Assert.False(SettingsViewAdapter.hostUsesCatalog other host (Some "demo/same"))
+    Assert.False(SettingsViewAdapter.hostUsesCatalog file host (Some "demo/absent"))
+
+[<Fact>]
+let moveAfterAutomaticWorkspaceSortUsesDisplayedNeighbors () =
+    task {
+        use harness = new Harness("janus-ordered-rail-", ScriptedTurnEngine())
+        let model, _ = init harness.Host harness.Workspace
+        let paths = [ for name in ["a"; "b"; "c"] -> Directory.CreateDirectory(Path.Combine(harness.Root, name)).FullName ]
+        let keys = paths |> List.map (fun path -> ThreadRail.workspaceKey path "coding")
+        let rail = { model.RailUi.Rail with SavedWorkspaces = paths; WorkspaceOrder = [keys[2];keys[0];keys[1]]; WorkspaceSort = Some ThreadRail.TitleAsc }
+        let sorted = { model with RailUi.Rail = rail }
+        let moved = fst (update (MoveWorkspace(keys[2],keys[1])) sorted)
+        let groups = (ShellQueries.workspaceLayout moved []).Workspaces
+        Assert.Equal<string list>([keys[0];keys[2];keys[1]],groups |> List.map _.Key)
+    }

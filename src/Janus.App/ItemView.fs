@@ -16,9 +16,14 @@ type Block =
       Pending: bool
       PlanSteps: PlanStep list }
 
+let approvalExpired (item: Item) actionable =
+    match item with
+    | Approval(_,_,_,_,ApprovalStatus.Pending) -> not actionable
+    | _ -> false
+
 let block (item: Item) actionable : Block =
     let surface = Item.surface item
-    { Surface = surface
+    { Surface = if approvalExpired item actionable then { surface with Status = "Not active" } else surface
       Pending =
         actionable
         && surface.Role = ApprovalView
@@ -573,7 +578,7 @@ let viewStyledWithFiles onFile (onAcceptForTurn: string -> unit)
         |> iview
     | ApprovalView when block.Pending ->
         pendingApproval p surface onAccept onDecline onAcceptForTurn onAcceptForThread |> iview
-    | ApprovalView when surface.Status = string ApprovalStatus.Pending ->
+    | ApprovalView when surface.Status = "Not active" ->
         collapsibleActivity p surface (Some "Not active") expanded onToggle onCopy
     | ApprovalView ->
         collapsibleActivity p surface None expanded onToggle onCopy

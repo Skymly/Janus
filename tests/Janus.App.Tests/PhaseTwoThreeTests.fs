@@ -223,12 +223,50 @@ let dialogRemovesJanusPrefixExpandsBeatsToTraceAndKeepsApprovalAnchored () =
             traceLink.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             Assert.Equal<Msg list>([ SelectCenterView Chrome.Trace ], List.ofSeq messages)
 
-            let traceModel =
-                { expandedModel with
-                    Chrome = { expandedModel.Chrome with CenterView = Chrome.Trace } }
-            let overlayInTrace =
-                ConversationView.pendingOverlay traceModel palette ignore (Some thread)
-            Assert.Single(overlayInTrace) |> ignore)
+            let interrupted = { activeTurn with Status = Aborted; Error = Some "leftover" }
+            let old = { thread with Turns = [ interrupted ] }
+            Assert.Empty(Conversation.pending old)
+            let approval = (Conversation.section old interrupted).Blocks |> List.last
+            Assert.Equal("已失效", ItemView.statusText approval.Surface.Status)
+            let trace = TraceView.entries old ApprovalTrace |> Array.exactlyOne
+            Assert.False(trace.Actionable)
+            Assert.True(ItemView.approvalExpired trace.Item trace.Actionable)
+            let image = { interrupted with Origin = Some { TurnOrigin.empty with Intent = "images" } }
+            let imageThread = { old with Turns = [image] }
+            Assert.False((Conversation.section imageThread image).CanRetry))
+    }
+
+[<Fact>]
+let approvalMountedInBothProjectionsResolvesExactIdAndDisappears () =
+    task {
+        for trace in [ false; true ] do
+            use harness = new Harness("janus-mounted-approval-", ScriptedTurnEngine())
+            let model = fst (update NewThread (fst (init harness.Host harness.Workspace)))
+            let id = model.SelectedThreadId.Value
+            let model = if trace then fst (update (SelectCenterView Chrome.Trace) model) else model
+            Assert.True(harness.Host.TryStartTurn(id, "edit readme") |> fst)
+            do! waitFor (TimeSpan.FromSeconds 10.) (fun () -> hasPending "Write" id harness.Host)
+            let approval = pendingId "Write" id harness.Host
+            let other = IO.Directory.CreateDirectory(IO.Path.Combine(harness.Root, "other")).FullName
+            let busy = fst (update (ApplyWorkspaceFolder other) model)
+            Assert.Equal(model.Workspace, busy.Workspace)
+            Assert.Equal(model.Workspace, (requireThread id harness.Host).Workspace)
+            let buttons model dispatch =
+                let root = VirtualDom.create (view model dispatch)
+                descendantsOfType<Button> root
+                |> List.filter (fun b -> b.IsVisible && AutomationProperties.GetName(b) = "允许一次 · " + approval)
+            let msg =
+                onUiThread (fun () ->
+                    let messages = ResizeArray<Msg>()
+                    let button = Assert.Single(buttons model messages.Add)
+                    Assert.True(button.IsEnabled)
+                    button.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                    Assert.Single messages)
+            Assert.Equal(Approve(id, approval, true), msg)
+            let after = fst (update msg model)
+            do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> not (hasPending "Write" id harness.Host))
+            onUiThread (fun () -> Assert.Empty(buttons after ignore))
+            harness.Host.Interrupt(id) |> ignore
     }
 
 [<Fact>]

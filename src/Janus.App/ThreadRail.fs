@@ -113,7 +113,10 @@ let markText (row: Row) =
     if row.Pinned then "pinned" else ""
 
 let normalizeWorkspacePath (workspace: string) =
-    (if String.IsNullOrEmpty workspace then "" else workspace).Trim().TrimEnd('\\', '/')
+    let path = if String.IsNullOrEmpty workspace then "" else workspace.Trim()
+    let root = Path.GetPathRoot path |> Option.ofObj |> Option.defaultValue ""
+    let trimmed = path.TrimEnd('\\', '/')
+    if trimmed.Length < root.Length then root else trimmed
 
 let workspaceName (workspace: string) (mode: string) =
     let trimmed = normalizeWorkspacePath workspace
@@ -313,6 +316,7 @@ let query
     (sortOrder: SortOrder)
     : Row list =
     session.Threads
+    |> List.filter (fun thread -> thread.Parent.IsNone)
     |> List.mapi (fun idx thread -> idx, thread)
     |> List.filter (fun (_, thread) -> thread.Archived = showArchived && matches filter thread)
     |> List.map (fun (idx, thread) -> rowWithIndex idx session selectedId thread)

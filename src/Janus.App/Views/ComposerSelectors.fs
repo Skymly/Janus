@@ -120,7 +120,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                 [ MenuItem.create [
                       MenuItem.header "调用 Skill (/skill)"
                       MenuItem.onClick (fun _ ->
-                          dispatch (ComposerChanged "/skill ")
+                          dispatch (ChooseSkill true)
                           focusComposerEnd ())
                   ] |> iview
                   MenuItem.create [
@@ -130,6 +130,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                   Separator.create [] |> iview
                   MenuItem.create [
                       MenuItem.header Strings.menuPickWorkspace
+                      MenuItem.isEnabled (selected |> Option.forall (fun t -> t.ActiveTurn.IsNone))
                       MenuItem.onClick (fun _ -> pickWorkspaceFolder (ApplyWorkspaceFolder >> dispatch))
                   ] |> iview ]
             [ Button.create [

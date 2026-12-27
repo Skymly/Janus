@@ -382,7 +382,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
     let footerActions =
         let replyText = Conversation.lastAgentText turn
         let build = turn.JanusBuild |> Option.filter (fun _ -> turn.Status <> InProgress)
-        if not section.CanFork && not section.CanRetry && not section.CanContinue && replyText.IsNone && build.IsNone then
+        let reattach = Conversation.imageRequest turn && turn.Status <> InProgress && actionClass = "reply-last"
+        if not reattach && not section.CanFork && not section.CanRetry && not section.CanContinue && replyText.IsNone && build.IsNone then
             []
         else
             [ StackPanel.create [
@@ -423,6 +424,12 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.onClick ((fun _ -> dispatch (Fork(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
                           ]
                           |> iview
+                      if reattach then
+                          TextBlock.create [
+                              TextBlock.text "如需重试，请重新附图"
+                              TextBlock.foreground p.Muted
+                              TextBlock.fontSize Theme.typeScaleCaption.Size
+                          ] |> iview
                       if section.CanRetry then
                           Button.create [
                               Button.content (Icons.viewSized 14. Icons.refresh)
