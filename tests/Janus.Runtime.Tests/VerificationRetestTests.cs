@@ -488,6 +488,21 @@ public sealed class VerificationRetestTests : IDisposable
     }
 
     [Fact]
+    public void DescribedLinksAndDetachedRunFragmentsDoNotSurviveACompleteReplacement()
+    {
+        const string old="实现了排序。\n也可以先构建后运行：\n\n**主要文件**\n- [源码](src/app.cs)：旧解释。\n- [帮助](help.md)：仅离线。\n**限制**\n无法访问网络。";
+        const string latest="**交付物**\n- [应用](src/app.cs)：新解释。\n**运行方式**\n```sh\nrun --flag\n```\n修改配置后，测试全部通过。";
+        var text=VerificationReply.Compose(latest,"功能未核实",old);
+        Assert.Equal(2,text.Split("](src/app.cs)").Length);
+        Assert.Contains("新解释",text);
+        Assert.Contains("[帮助](help.md)：仅离线。",text);
+        Assert.Contains("无法访问网络。",text);
+        Assert.DoesNotContain("先构建后运行：",text);
+        Assert.DoesNotContain("修改配置后。",text);
+        Assert.Contains("```sh\nrun --flag\n```",text);
+    }
+
+    [Fact]
     public void ReplacementHandoffDoesNotDuplicateCommandsOrLeaveOrphanedVerdicts()
     {
         const string launch="### 运行方式\n```sh\ndotnet run --project Demo\n```";

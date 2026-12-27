@@ -579,6 +579,77 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     [Fact]
+    public async Task RereadingARevertedFileDoesNotReferToTheInterveningVersion()
+    {
+        var model=new Model(i=>
+        {
+            if (i>3) return [new TextContent("done")];
+            File.WriteAllText(FileAt("source"),new string(i==2?'b':'a',2048));
+            return [Call($"read{i}","ReadFile",new {path="source"})];
+        });
+        await Run(model);
+        Assert.Equal(new string('b',2048),model.Results[1]);
+        Assert.Equal(new string('a',2048),model.Results[2]);
+    }
+
+    [Fact]
+    public async Task LongTurnRereadsCompareLiveBytesAndOnlySendOneFullCopyPerRevision()
+    {
+        const int bytes=16000;
+        File.WriteAllText(FileAt("input"),new string('a',bytes));
+        var model=new Model(i=>
+        {
+            if (i==5) File.WriteAllText(FileAt("input"),new string('b',bytes));
+            return i<=8 ? [Call($"read{i}","ReadFile",new {path="input"})] : [new TextContent("done")];
+        });
+        var events=await Run(model);
+        long cumulative=model.Calls.Sum(c=>c.Messages.SelectMany(m=>m.Contents).OfType<FunctionResultContent>()
+            .Sum(r=>Encoding.UTF8.GetByteCount(r.Result!.ToString()!)));
+        log.WriteLine($"Read result bytes, cumulative: {cumulative}, final: {model.Results.Sum(Encoding.UTF8.GetByteCount)}");
+        Assert.Equal(8,events.OfType<ToolCallEvent>().Count(e=>e.Name=="ReadFile" && e.Status==CommandExecutionStatus.Completed));
+        Assert.Equal(new string('a',bytes),model.Results[0]);
+        Assert.Equal(new string('b',bytes),model.Results[4]);
+        Assert.True(cumulative<210000);
+        Assert.Equal(6,model.Results.Count(r=>r.Contains("unchanged")));
+    }
+
+    [Fact]
+    public async Task RecurrentDiagnosticSurvivesInterveningEditsWithoutBlockingIteration()
+    {
+        File.WriteAllText(FileAt("input"),"error X17: target missing");
+        var model=new Model(i=>i switch
+        {
+            1 or 4 or 7 => [Call($"run{i}","RunCommand",new { command=Windows?"type input & exit 1":"cat input; exit 1" })],
+            2 or 5 => [Call($"view{i}","ReadFile",new { path="input" })],
+            3 or 6 => [Call($"edit{i}","WriteFile",new { path="other",contents=i.ToString() })],
+            _ => [new TextContent("blocked")]
+        });
+        var events=await Run(model);
+        Assert.Equal(3,events.OfType<CommandExecutionEvent>().Count(e=>e.Status==CommandExecutionStatus.Failed));
+        Assert.Single(model.Calls.Last().Messages,m=>m.Text.Contains("actual inputs"));
+    }
+
+    [Fact]
+    public async Task LargeFailurePreservesMidStreamDiagnosticAndPagedSuffix()
+    {
+        File.WriteAllText(FileAt("log"),new string('a',12000)+"\nerror X42: missing dependency\n"+new string('b',5000)+"\nend marker");
+        var model=new Model(i=>i switch
+        {
+            1 => [Call("run","RunCommand",new { command=Windows?"type log & exit 2":"cat log; exit 2" })],
+            2 => [Call("read","ReadCommandOutput",new {outputId="out1",stream="stdout",startChar=17000})],
+            _ => [new TextContent("blocked")]
+        });
+        await Run(model);
+        var raw=model.Results[0];
+        log.WriteLine($"First response bytes: {Encoding.UTF8.GetByteCount(raw)}");
+        Assert.True(Encoding.UTF8.GetByteCount(raw)<=4096);
+        var report=JsonSerializer.Deserialize<JsonElement>(raw);
+        Assert.Equal(2,report.GetProperty("exitCode").GetInt32());
+        Assert.Contains("error X42",report.GetProperty("diagnostic").GetString());
+        Assert.Contains("end marker",model.Results[1]);
+    }
+
+    [Fact]
     public async Task RepeatDiagnosticsKeepFirstErrorAndCostLess()
     {
         var command = Windows ? "echo first-diagnostic & for /L %i in (1,1,150) do @echo repeat-%i" :

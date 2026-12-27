@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -13,7 +14,8 @@ public sealed partial class WorkspaceTools
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     internal const string AvaloniaHelp =
-        "For verified input effects pass body='' + appType + windowType + actions:[{case,target,observe,expected,key?,x?,y?,signal?,until?,timeoutMs?}]. " +
+        "Choose C# body alone OR appType + windowType + actions (omit body). Only actions verify effects. " +
+        DesktopAction.Example+" " +
         "Use unique Control.Name, optional PhysicalKey name instead of click, public window scalar property and independent invariant string expected; signal must transition to until. " +
         "Run a disposable C# interaction test against a workspace .csproj/.fsproj with .NET SDK 8+ and cached Avalonia.Skia + Headless. " +
         "Match framework (net8.0 etc.) and avaloniaVersion; optional headlessVersion. Body example: " +
@@ -30,21 +32,51 @@ public sealed partial class WorkspaceTools
         "Gate work; click reset/cancel/mode while busy, release stale or reversed results, verify state and next input. " +
         "Include source/test files in checkPaths. expectedChecks must equal all emitted cases, including each PointCases tuple. Interaction cannot verify appearance.";
 
+    // Keep the original positional method for callers, while the named wire
+    // contract lets an actions-only request omit the script entirely.
+    internal Task<string> RunAvaloniaToolAsync(string project,string framework,string avaloniaVersion,
+        string checkId,string scope,int expectedChecks,string[] checkPaths,
+        [Description("C# script only. Omit for actions; never supply appType or windowType with a script.")] string body="",
+        string? headlessVersion=null,int? timeoutMs=null,string? baseline=null,string? appType=null,string? windowType=null,
+        [Description("Controlled input only. Requires appType and windowType. One action per expected check.")] DesktopAction[]? actions=null) =>
+        RunAvaloniaCheckAsync(project,framework,avaloniaVersion,body,checkId,scope,expectedChecks,checkPaths,
+            headlessVersion,timeoutMs,baseline,appType,windowType,actions);
+
+    internal static string? ModeError(string? body,string? app,string? type,DesktopAction[]? actions,int count)
+    {
+        if (actions==null)
+            return app!=null || type!=null || string.IsNullOrWhiteSpace(body)
+                ? "body: provide a C# script without appType/windowType, or omit body and supply actions. Mode example: "+DesktopAction.Example : null;
+        var issue=!string.IsNullOrEmpty(body) ? "actions: omit body; arbitrary C# cannot verify controlled effects" :
+            actions.Length!=count ? $"expectedChecks: must equal actions.length ({actions.Length})" : DesktopAction.Error(app,type,actions);
+        return issue==null ? null : issue+". Mode example: "+DesktopAction.Example;
+    }
+
     internal Task<string> RunAvaloniaCheckAsync(string project, string framework, string avaloniaVersion,
         string body, string checkId, string scope, int expectedChecks, string[] checkPaths,
         string? headlessVersion = null, int? timeoutMs = null, string? baseline = null,
         string? appType=null,string? windowType=null,DesktopAction[]? actions=null)
     {
-        if (actions!=null)
-        {
-            if (!string.IsNullOrEmpty(body) || actions.Length!=expectedChecks ||
-                DesktopAction.Program(appType,windowType,actions) is not { } generated)
-                return RejectCommandAsync("RunAvaloniaCheck",AvaloniaHelp);
-            body=generated;
-        }
-        else if (appType!=null || windowType!=null) return RejectCommandAsync("RunAvaloniaCheck",AvaloniaHelp);
+        if (ModeError(body,appType,windowType,actions,expectedChecks) is { } error)
+            return RejectCommandAsync("RunAvaloniaCheck",error);
+        if (actions!=null) body=DesktopAction.Program(appType,windowType,actions)!;
         return RunDesktopAsync(project, framework, avaloniaVersion, body, checkId, scope, expectedChecks, checkPaths,
             headlessVersion, timeoutMs, baseline, null,actions);
+    }
+
+    internal static string? DesktopError(string project,string framework,string avaloniaVersion,
+        string? headlessVersion,string[]? checkPaths,string? body)
+    {
+        static bool Release(string value) => Version.TryParse(value, out var v) && v.Build >= 0 && v.ToString() == value;
+        return !CheckResult.ValidInputs([project]) || VerificationInputs.PrivatePath(project) ||
+            Path.GetExtension(project) is not (".csproj" or ".fsproj") ? "project: workspace-relative .csproj or .fsproj" :
+            framework is not { Length: >= 6 } || !framework.StartsWith("net", StringComparison.Ordinal) ||
+            !Version.TryParse(framework[3..], out var target) || target.Major < 8 || target.ToString(2) != framework[3..]
+                ? "framework: match project, e.g. net8.0 or later" :
+            !Release(avaloniaVersion) || !Release(headlessVersion ?? avaloniaVersion) ? "avaloniaVersion/headlessVersion: use cached release x.y.z" :
+            body!=null && Encoding.UTF8.GetByteCount(body)>65536 ? "body: max 65536 UTF-8 bytes; split large checks" :
+            checkPaths==null || !CheckResult.ValidInputs(checkPaths) || checkPaths.Length==16 && !CheckResult.Covers(checkPaths,project)
+                ? "checkPaths: 1..16 workspace-relative inputs including the project, no globs" : null;
     }
 
     private async Task<string> RunDesktopAsync(string project, string framework, string avaloniaVersion,
@@ -60,15 +92,8 @@ public sealed partial class WorkspaceTools
         }
 
         headlessVersion ??= avaloniaVersion;
-        static bool Release(string value) => Version.TryParse(value, out var v) && v.Build >= 0 && v.ToString() == value;
-        if (!CheckResult.ValidInputs([project]) || VerificationInputs.PrivatePath(project) ||
-            Path.GetExtension(project) is not (".csproj" or ".fsproj") ||
-            framework is not { Length: >= 6 } || !framework.StartsWith("net", StringComparison.Ordinal) ||
-            !Version.TryParse(framework[3..], out var target) || target.Major < 8 || target.ToString(2) != framework[3..] ||
-            !Release(avaloniaVersion) || !Release(headlessVersion) ||
-            string.IsNullOrWhiteSpace(body) || Encoding.UTF8.GetByteCount(body) > 65536 ||
-            checkPaths == null || !CheckResult.ValidInputs(checkPaths))
-            return await RejectCommandAsync(tool, frame == null ? AvaloniaHelp : FrameHelp);
+        if (DesktopError(project,framework,avaloniaVersion,headlessVersion,checkPaths,body) is { } invalid)
+            return await RejectCommandAsync(tool,invalid);
 
         var file = WorkspacePath.Resolve(_request.Workspace, project);
         // A project reference is an MSBuild expression as well as an XML attribute.
@@ -77,7 +102,6 @@ public sealed partial class WorkspaceTools
             return await RejectCommandAsync(tool, "Use a plain, existing workspace project path.");
         if (!CheckResult.Covers(checkPaths, project)) checkPaths = [.. checkPaths,project];
         var declaration = frame == null ? new CheckDeclaration(null, checkId, scope, expectedChecks, baseline, checkPaths, Desktop:true, Actions:actions) : default;
-        if (!CheckResult.ValidInputs(checkPaths)) return await RejectCommandAsync(tool,CheckResult.InputsHelp);
         if (declaration.Error is { } error) return await RejectCommandAsync(tool,error);
         var rules = await ApplyPathRulesAsync(project);
         if (rules.Added)
@@ -141,7 +165,7 @@ public sealed partial class WorkspaceTools
         var before = await SampleAsync(checkPaths,VisualId(checkId),scope);
         string? receipt = null;
         var report = await ExecuteAsync(display,timeoutMs,start,true,completedOutput: output => receipt = output);
-        return await InspectFrameAsync(frame, temp, display, checkPaths, before, receipt, report);
+        return await InspectFrameAsync(frame, temp, display, checkPaths!, before, receipt, report);
     }
 
     private const string AvaloniaHarness = """

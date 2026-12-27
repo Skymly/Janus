@@ -6,7 +6,7 @@ namespace Janus.Runtime;
 
 /// <summary>Bound model-visible text across all calls in one response, including JSON and MCP results.</summary>
 internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, CommandReports? reports = null,
-    Func<int>? stateBytes = null)
+    Func<int>? stateBytes = null, Dictionary<string,string>? deliveredReads = null)
 {
     internal const string Server = "janus.tools";
     private int _remaining = Math.Max(0, limits.BatchBytes);
@@ -36,18 +36,43 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
         bool trace = call.Name is "ReadFile" or "ListDir" or "Glob" or "Grep" or "ReadCommandOutput";
         bool trimmed = bytes > allowance;
         var sent = bytes;
-        if (command && text.StartsWith("{\"exitCode\":", StringComparison.Ordinal))
+        var structured=command && text.StartsWith("{\"exitCode\":",StringComparison.Ordinal);
+        if (structured)
         {
             var saved = (bytes >= 1024 || trimmed) ? reports?.Remember(text) : null;
             var repeated = saved?.Repeated == true;
-            if (trimmed || repeated)
+            // Page long diagnostics, not successful data-producing commands.
+            // The full captured streams remain available via ReadCommandOutput.
+            var longReport=saved!=null && bytes>4096 &&
+                (!text.StartsWith("{\"exitCode\":0,",StringComparison.Ordinal) ||
+                 text.Contains("\"verification\":\"",StringComparison.Ordinal));
+            if (trimmed || repeated || longReport)
             {
-                value = FitCommand(text, repeated ? Math.Min(480,allowance) : allowance, saved?.Id, repeated);
+                value = FitCommand(text, Math.Min(allowance,repeated ? 480 : longReport ? 4096 : allowance), saved?.Id, repeated);
                 sent = Encoding.UTF8.GetByteCount((string)value);
                 trimmed = true;
             }
         }
-        else if (trimmed)
+        if (deliveredReads!=null && call.Name is "ReadFile" or "Grep" or "Glob" or "ListDir")
+        {
+            // Compare only with the last response for this range. A -> B -> A
+            // is a change, even if A is still somewhere in the context.
+            var key=StallDetector.Signature(call);
+            if (trimmed || bytes<1024 || text.Contains("(truncated",StringComparison.Ordinal) ||
+                text.StartsWith("Applicable path Rules",StringComparison.Ordinal))
+                deliveredReads.Remove(key);
+            else
+            {
+                var digest=CheckResult.ProbeId(text,null);
+                if (deliveredReads.GetValueOrDefault(key)==digest)
+                {
+                    value=$"{call.Name}: unchanged ({bytes} bytes). Use the earlier identical result or request a narrower range.";
+                    sent=Encoding.UTF8.GetByteCount((string)value);
+                }
+                deliveredReads[key]=digest;
+            }
+        }
+        if (trimmed && !structured)
         {
             var continuation = call.Name is "ReadFile" or "ReadCommandOutput" && call.Arguments is { } args &&
                 !args.ContainsKey("startLine") && !args.ContainsKey("endLine") &&
@@ -95,18 +120,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
             if (length > 0 && char.IsHighSurrogate(value[length - 1])) length--;
             return value[..length];
         }
-        // Pick an excerpt for display only. Never infer an exit status or verdict from a line.
-        static string? ErrorLine(string stream)
-        {
-            foreach (var line in stream.EnumerateLines())
-            {
-                var at = line.IndexOf("error", StringComparison.OrdinalIgnoreCase);
-                if (at < 0) at = line.IndexOf("错误", StringComparison.Ordinal);
-                if (at >= 0) return Cut(line[Math.Max(0, at - 36)..].ToString(), 120);
-            }
-            return null;
-        }
-        var diagnostic = ErrorLine(stderr) ?? ErrorLine(stdout);
+        var diagnostic = CommandReports.FirstError(stderr) ?? CommandReports.FirstError(stdout);
         if (diagnostic == null)
             foreach (var line in stderr.EnumerateLines())
                 if (!line.IsWhiteSpace()) { diagnostic = Cut(line.ToString(),120); break; }
@@ -168,6 +182,8 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
                 assertionPassed = root.GetProperty("assertionPassed"), truncated = true,
                 captureComplete = root.GetProperty("captureComplete"), outerOnly = root.GetProperty("outerOnly"),
                 outputId, repeated, diagnostic, manifest, executionHint, stage = root.TryGetProperty("stage",out var s) ? s : (JsonElement?)null,
+                recovery = root.TryGetProperty("recovery",out var recovery) ? recovery.GetString() : null,
+                buildRun = root.TryGetProperty("buildRun",out var buildRun) ? buildRun.GetString() : null,
                 verification = root.TryGetProperty("verification", out var verification) ? verification.GetString() : null,
                 stdout = Cut(stdout, n), stderr = Cut(stderr, n)
             });

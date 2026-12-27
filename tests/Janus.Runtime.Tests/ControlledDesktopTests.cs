@@ -138,6 +138,25 @@ public sealed class ControlledDesktopTests : IDisposable
     }
 
     [Fact]
+    public async Task ConflictingModesAndIncompleteCheckpointsIdentifyTheFieldWithoutRunningTheProject()
+    {
+        using var tools=Fixture("normal");
+        var result=await tools.RunAvaloniaCheckAsync("Screen.csproj","net11.0","12.1.6","private-body","ui","input",1,
+            ["Screen.cs"],appType:"Sample",windowType:"Screen",actions:[new("first","Execute","Result","17")]);
+        Assert.Contains("omit body",result);
+        Assert.DoesNotContain("private-body",result);
+        Assert.True(result.Length<512);
+        var invalid=await tools.RunAvaloniaCheckAsync("Screen.csproj","net11.0","12.1.6","","ui","input",1,
+            ["Screen.cs"],appType:"Sample",windowType:"Screen",actions:[new("one","Execute","Result","17",Signal:"Done")]);
+        Assert.Contains("actions[0].until",invalid);
+        var frame=await tools.CaptureAvaloniaAsync("Screen.csproj","net11.0","12.1.6","Sample","Screen","$window","first",
+            "window","layout",["Screen.cs"],width:320,height:240);
+        Assert.Contains("stateId: required",frame);
+        Assert.False(tools.Checks.HasCases);
+        Assert.False(tools.HasProcess);
+    }
+
+    [Fact]
     public async Task MissingOrAmbiguousControlsProduceNoEffectReceipt()
     {
         using var tools=Fixture("ambiguous");

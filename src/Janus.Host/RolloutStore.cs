@@ -173,7 +173,24 @@ internal sealed class RolloutStore : IDisposable
     {
         if (!File.Exists(_path)) yield break;
         using var reader = File.OpenText(_path);
-        foreach (var entry in Decode(reader)) yield return (entry.Action, entry.Time);
+        // Startup only: attempts are complete snapshots, never text deltas.
+        // Keep the last non-null touch just as Reducer.applyAt would.
+        (Key Key, AhpAction Action, long? Time)? pending=null;
+        foreach (var entry in Decode(reader))
+        {
+            if (entry.Action is AhpAction.ItemUpserted { item:Item.ModelAttempt attempt } update)
+            {
+                var key=new Key(update.threadId,update.turnId,attempt.id,"ModelAttempt");
+                if (pending is { } previous && previous.Key!=key)
+                    yield return (previous.Action,previous.Time);
+                pending=(key,entry.Action,entry.Time ?? (pending?.Key==key ? pending?.Time : null));
+                continue;
+            }
+            if (pending is { } last) yield return (last.Action,last.Time);
+            pending=null;
+            yield return entry;
+        }
+        if (pending is { } tail) yield return (tail.Action,tail.Time);
     }
 
     // Coalesce adjacent versions before reducing. Do not move an update past another Item,

@@ -36,6 +36,7 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
     public StreamLayer? Sdk { get; init; }
     public StreamLayer? Consumed { get; init; }
     public StreamLayer? Text { get; init; }
+    public StreamLayer? ArgumentDeltas { get; init; }
     // Monotonic offsets from this attempt. Later execution observations are
     // annotations, never added to the duration of the model request.
     public long? SentMs { get; init; }
@@ -53,7 +54,8 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
     private static string Duration(long ms) => ms < 1000 ? $"{ms} ms" : $"{ms / 1000.0:0.0} s";
     public string Summary => $"步骤 {Step} · 尝试 {Attempt} · " + (Name switch
     {
-        "Streaming" when Text is { Count:0 } => "已收到数据，等待正文",
+        "Streaming" when ArgumentDeltas is { Count:>0 } args && args.LastMs >= (Text?.LastMs ?? 0) => "正在接收工具参数",
+        "Streaming" when Text is { Count:0 } => "已收到数据，等待模型输出",
         "Streaming" when TextBuffered == true => "已收到正文，等待核验",
         "Streaming" => "正在接收模型输出",
         "Retry" => $"等待重试 {DelayMs} ms · {Category}",
@@ -87,6 +89,7 @@ internal sealed class AttemptCounter : IDisposable
     internal Action? OnFrame { get; set; }
     internal Action<int>? OnRead { get; set; }
     internal Action? OnSdk { get; set; }
+    internal Action? OnArgumentDelta { get; set; }
     internal static AttemptCounter? Current => Active.Value;
     public void Dispose()
     {
@@ -95,6 +98,7 @@ internal sealed class AttemptCounter : IDisposable
         OnFrame = null;
         OnRead = null;
         OnSdk = null;
+        OnArgumentDelta = null;
         Active.Value = _prior;
     }
 

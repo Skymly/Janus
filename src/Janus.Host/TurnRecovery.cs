@@ -113,8 +113,10 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             {
                 try
                 {
-                    if (System.Text.Json.JsonSerializer.Deserialize<InputDrift>(drift.arguments) is
-                        { Stamp.Valid:true } change &&
+                    var change=System.Text.Json.JsonSerializer.Deserialize<InputDrift>(drift.arguments);
+                    if (change is { Stamp.Valid:true,Reason:VerificationLedger.RemovedProject,Problem:null,BuildRun:not null })
+                        unreadable |= !ledger.Retire(change);
+                    else if (change is { Stamp.Valid:true } &&
                         (change.BuildRun==null ? change.Reason is "文档变化" or "输入变化" or "无法核对输入" :
                             Guid.TryParseExact(change.BuildRun,"N",out _) && change.Reason is "产物变化或缺失" or "无法核对产物") &&
                         (change.Problem == null || Enum.IsDefined(change.Problem.Value)) &&

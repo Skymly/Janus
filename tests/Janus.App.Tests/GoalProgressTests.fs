@@ -57,6 +57,37 @@ let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
     Assert.Equal("正在接收模型输出", TurnActivity.current old.Turns.Head)
 
 [<Fact>]
+let argumentActivityAndHeartbeatWaitAreNotBodyGeneration () =
+    let show args =
+        let data = sprintf """{"Step":6,"ElapsedMs":76000,"SnapshotUtcMs":77000,"Body":{"Count":282,"LastMs":76000},"Sse":{"Count":1,"LastMs":1200},"Sdk":{"Count":1,"LastMs":1200},"Text":{"Count":0},"ArgumentDeltas":%s}""" args
+        let event = ItemUpserted("t","1",ModelAttempt("one","Streaming",data,CommandStatus.Running,""))
+        TurnActivity.currentAt 78000L (replay [event]).Turns.Head
+    let waiting = show """{"Count":0}"""
+    Assert.Contains("等待模型",waiting)
+    Assert.DoesNotContain("SDK",waiting)
+    Assert.DoesNotContain("生成正文",waiting)
+    let active = show """{"Count":4,"LastMs":75500}"""
+    Assert.Contains("接收工具参数",active)
+    Assert.DoesNotContain("等待正文",active)
+    Assert.Contains("距上次参数 75 秒",show """{"Count":1,"LastMs":1200}""")
+
+[<Fact>]
+let conversationCollapsesOnlyTheExactRuntimeEvidenceAndPreservesCopyAndTrace () =
+    let details = "验证记录 · 当前版本通过 4 项，未解决 1 项。\ninternal/key/a · 失败 v17\n实际输入后业务效果未核实"
+    let text = "运行：`go`\n\n---\n\n**Janus 验证状态**\n\n" + details
+    let evidence = ItemUpserted("t","1",ToolCall("1:evidence","janus.checks","Evidence","review",CommandStatus.Completed,details))
+    let reply = ItemUpserted("t","1",AgentMessage("final",text))
+    let thread = replay [evidence;reply;finish]
+    let display (t: Thread) =
+        (Conversation.section t t.Turns.Head).Blocks |> List.last |> fun block -> block.Surface.Detail
+    Assert.DoesNotContain("internal/key", display thread)
+    Assert.Contains("未解决 1 项",display thread)
+    Assert.Contains("业务效果未核实",display thread)
+    Assert.Contains("运行：`go`",display thread)
+    Assert.Equal(Some text,Conversation.lastAgentText thread.Turns.Head)
+    Assert.Equal(text,display (replay [reply;finish]))
+
+[<Fact>]
 let bodyOnlyActivityCannotHideAStalledFrameOrTextStream () =
     let show phase body frames sdk text =
         let json = sprintf """{"ElapsedMs":14000,"LastActivityUtcMs":15000,"Body":%s,"Sse":{"Count":%d},"Sdk":{"Count":%d},"Text":{"Count":%d,"LastMs":2000}}""" body frames sdk text

@@ -29,11 +29,14 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
     private string? _pausedCall;
     private string? _previousScan;
     private long _pausedAt;
+    private readonly Dictionary<string,(string Error,int Count)> _diagnostics=[];
 
     internal void ResetPause()
     {
         _pausedCall = _previousScan = _lastFailureSignature = null;
         _consecutiveSameFailure = 0;
+        _diagnostics.Clear();
+        _consecutiveReadOnlyIterations=0;
     }
 
     // A pause applies only to the next identical single-tool requests.
@@ -70,6 +73,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         var allReadOnly = true;
         var failedSignature = (string?)null;
         var failedTool = (string?)null;
+        var recurring=false;
 
         for (var i = 0; i < calls.Length; i++)
         {
@@ -80,10 +84,23 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
             }
 
             var resultText = results[i]?.ToString() ?? string.Empty;
+            if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunAvaloniaCheck" or "RunTurnFile")
+            {
+                var key=Signature(call);
+                if (statuses[i]!=CommandExecutionStatus.Failed || CommandReports.FailureKey(resultText) is not { } error)
+                    _diagnostics.Remove(key);
+                else
+                {
+                    var prior=_diagnostics.GetValueOrDefault(key);
+                    var count=prior.Error==error ? prior.Count+1 : 1;
+                    _diagnostics[key]=(error,count);
+                    recurring |= count==repeatFailureThreshold;
+                }
+            }
             if (statuses[i] is CommandExecutionStatus.Failed or CommandExecutionStatus.Declined or CommandExecutionStatus.Unknown)
             {
                 failedTool = call.Name;
-                failedSignature = Signature(call) + "|" + statuses[i] + "|" + resultText;
+                failedSignature = CheckResult.ProbeId(Signature(call) + "|" + statuses[i],resultText);
             }
         }
 
@@ -109,7 +126,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
                     _pausedCall = Signature(calls[0]);
                     _pausedAt = clock.GetTimestamp();
                 }
-                return $"[Loop Guard] Tool '{failedTool}' failed {repeatFailureThreshold} times consecutively with the same error. " +
+                return recurring ? Reconsider : $"[Loop Guard] Tool '{failedTool}' failed {repeatFailureThreshold} times consecutively with the same error. " +
                        "Do not repeat the identical call. Inspect the root cause, adjust your approach, or mark the affected task as 'blocked' via TaskUpdate and explain clearly.";
             }
         }
@@ -119,6 +136,13 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
             _consecutiveSameFailure = 0;
         }
 
+        // The same diagnostic across intervening edits is a reason to
+        // reconsider assumptions, not a reason to prevent a new execution.
+        if (recurring)
+        {
+            _nudgesIssued++;
+            return Reconsider;
+        }
         if (allReadOnly)
         {
             _consecutiveReadOnlyIterations++;
@@ -138,14 +162,16 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         return null;
     }
 
-    private static string Signature(FunctionCallContent call)
+    private const string Reconsider="[Loop Guard] Same command and diagnostic keep recurring. Check the target, configuration, actual inputs and executed artifact against the first error. Do not assume unmentioned files compiled. Test a different premise or report the blocker.";
+
+    internal static string Signature(FunctionCallContent call)
     {
         var args = call.Arguments;
         if (args is null || args.Count == 0) return call.Name;
         try
         {
             var ordered = args.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToDictionary(kv => kv.Key, kv => kv.Value);
-            return call.Name + "|" + JsonSerializer.Serialize(ordered);
+            return CheckResult.ProbeId(call.Name,JsonSerializer.Serialize(ordered));
         }
         catch
         {

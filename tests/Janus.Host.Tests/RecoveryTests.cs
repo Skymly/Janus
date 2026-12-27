@@ -18,6 +18,44 @@ public sealed class RecoveryTests
 {
     private const string Goal = "Build an offline reader with search and selectable fonts";
 
+    [Fact]
+    public async Task RemovedNewBuildIsHistoricalAfterRestartButNotAnExistingProjectOrFailure()
+    {
+        using var files=new KnowledgeFixture();
+        var engine=new Capture();
+        string id,summary;
+        await using (var host=new JanusHost(files.Data,engine))
+        {
+            id=host.CreateThread("test",files.Workspace);
+            Assert.True(host.TryStartTurn(id,Goal,out _));
+            var request=await engine.Next();
+            using var tools=new WorkspaceTools(request with { ApprovalPolicy=ApprovalPolicyKind.Bypass },new ApprovalGate(),
+                e=> { engine.Events.Writer.TryWrite(e); return Task.CompletedTask; },default);
+            const string project="<Project><Target Name=\"Build\" /></Project>";
+            File.WriteAllText(Path.Combine(files.Workspace,"existing.csproj"),project);
+            await tools.WriteFileAsync("scratch.csproj",project);
+            await tools.WriteFileAsync("broken.csproj","<Project />");
+            foreach (var name in new[]{"existing","scratch","broken"})
+            {
+                var target=name+".csproj";
+                await tools.RunProcessAsync("dotnet",["build",target,"--no-restore"],build:true,
+                    checkId:name,scope:"probe",checkPaths:[target]);
+                File.Delete(Path.Combine(files.Workspace,target));
+            }
+            await tools.RecheckAsync(forCompletion:true);
+            summary=tools.Checks.FinalSummary;
+            Assert.Contains("已移除本轮新建目标",summary);
+            Assert.Contains("未解决 2 项",summary);
+            Assert.Contains("broken/probe/build · 失败",summary);
+            Assert.Contains("existing/probe/build · 旧版通过",summary);
+            Assert.Equal(0,tools.Checks.CurrentPasses);
+            Assert.DoesNotContain("scratch",tools.Checks.TakeVerificationReminder());
+            await engine.Finish(host,new TurnCompletedEvent(id,request.TurnId));
+        }
+        await using var restarted=new JanusHost(files.Data,engine);
+        Assert.Equal(summary,TurnRecovery.Checks(restarted.FindThread(id)!).FinalSummary);
+    }
+
     private sealed class Capture : ITurnEngine
     {
         public Channel<TurnRequest> Received { get; } = Channel.CreateUnbounded<TurnRequest>();

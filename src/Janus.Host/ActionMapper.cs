@@ -68,7 +68,7 @@ internal static class ActionMapper
                 attempt.Category, attempt.DelayMs, attempt.Input, attempt.Output, attempt.Cached,
                 attempt.ElapsedMs, attempt.FirstUpdateMs, attempt.Updates, attempt.Frames,
                 attempt.Body, attempt.Sse, attempt.Sdk, attempt.Consumed, attempt.Text, attempt.TextBuffered, attempt.SnapshotUtcMs,
-                attempt.SentMs,attempt.ArgumentsMs,attempt.ExecutableMs,attempt.PublishedMs,attempt.DispatchMs,
+                attempt.SentMs,attempt.ArgumentDeltas,attempt.ArgumentsMs,attempt.ExecutableMs,attempt.PublishedMs,attempt.DispatchMs,
                 attempt.ApprovalStartMs,attempt.ApprovalEndMs,attempt.ToolEndMs,attempt.FinishMs,attempt.TextTailMs
             }), attempt.Name switch
             {

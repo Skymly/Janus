@@ -4,9 +4,63 @@ namespace Janus.Runtime;
 
 // Check the declared JSON shape before binding or running any call. In
 // particular, MCP tools have no CLR method whose parameters can be inspected.
-// Value-level and workspace-dependent business rules remain with the tool.
+// Share static argument checks with the tools. Filesystem checks stay at execution time.
 internal static class ToolArguments
 {
+    // Only completed JSON calls reach this path. Use the same options as
+    // MEAI, and report schema field names only, never invalid payloads.
+    internal static string? Correction(string name,JsonElement schema,JsonElement args,JsonSerializerOptions options)
+    {
+        bool Has(string key) => args.TryGetProperty(key,out var value) && value.ValueKind!=JsonValueKind.Null;
+        T? Read<T>(string key) => Has(key) ? args.GetProperty(key).Deserialize<T>(options) : default;
+        if (schema.TryGetProperty("required",out var required))
+            foreach (var field in required.EnumerateArray())
+                if (!Has(field.GetString()!)) return field.GetString()+": required for "+name;
+        var properties=schema.GetProperty("properties");
+        foreach (var field in args.EnumerateObject())
+            if (!properties.TryGetProperty(field.Name,out _)) return "fields: unexpected parameter for "+name+". Use only its declared fields.";
+        if (!Matches(schema,args))
+        {
+            foreach (var field in args.EnumerateObject())
+                if (!Matches(properties.GetProperty(field.Name),field.Value))
+                    return field.Name+": invalid shape. "+(field.Name=="actions" ? DesktopAction.Example : "Check the declared JSON type.");
+            return "fields: invalid "+name+" arguments; check required types.";
+        }
+        try
+        {
+            var scope=Read<string>("scope");
+            var paths=Read<string[]>("checkPaths");
+            var check=new CheckDeclaration(Read<string>("expectedStdout"),Read<string>("checkId"),scope,
+                Read<int?>("expectedChecks"),Read<string>("baseline"),paths,Roles:Read<string[]>("checkRoles"),
+                Progress:Read<ProgressContract>("progress"));
+            if (name=="RunProcess")
+            {
+                var build=Read<bool>("build");
+                var artifact=Read<string>("artifact");
+                if (BuildEvidence.Options(check,build,artifact,Read<bool>("reuseBuild")) is { } error) return error;
+                var executable=Read<string>("executable");
+                var argv=Read<string[]>("arguments");
+                if (string.IsNullOrWhiteSpace(executable) || argv==null || argv.Any(a=>a==null))
+                    return "executable/arguments: supply a program and an array of strings.";
+                return build && BuildEvidence.Parse(executable,argv,artifact)==null
+                    ? "executable/arguments or artifact: invalid build target or flags. "+BuildEvidence.Help : null;
+            }
+            if (name is "RunCommand" or "RunScript" or "RunTurnFile") return check.Error;
+            var actions=Read<DesktopAction[]>("actions");
+            var app=Read<string>("appType");
+            var type=Read<string>("windowType");
+            var body=Read<string>("body");
+            var issue=name=="RunAvaloniaCheck"
+                ? check.Error ?? WorkspaceTools.ModeError(body,app,type,actions,Read<int>("expectedChecks"))
+                : WorkspaceTools.FrameError(app!,type!,Read<string>("target")!,Read<string>("visualCheck")!,scope!,
+                    Read<string>("purpose")!,Read<string>("stateId"),Read<int?>("width"),Read<int?>("height"),
+                    Read<string[]>("visible"),actions);
+            return issue ?? WorkspaceTools.DesktopError(Read<string>("project")!,Read<string>("framework")!,
+                Read<string>("avaloniaVersion")!,Read<string>("headlessVersion"),paths,body);
+        }
+        catch (JsonException) { return "fields: invalid value or number outside supported range for "+name; }
+    }
+
     internal static bool Matches(JsonElement schema, JsonElement args)
     {
         var remaining = 65536;

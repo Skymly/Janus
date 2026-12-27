@@ -33,7 +33,7 @@ let private layer name root =
     metric "Count" data |> Option.map (fun n -> n,data)
 
 let private layers json =
-    [ for name,label in ["Body","响应体 B"; "Sse","SSE"; "Sdk","SDK"; "Consumed","Runtime"; "Text","正文更新"] do
+    [ for name,label in ["Body","响应体 B"; "Sse","SSE"; "Sdk","SDK"; "Consumed","Runtime"; "Text","正文更新"; "ArgumentDeltas","工具参数增量"] do
           match layer name json with
           | None -> yield label + " 未知"
           | Some (n,fields) ->
@@ -71,13 +71,24 @@ let private running now streaming data =
     let total = (metric "ElapsedMs" json |> Option.defaultValue 0L) + elapsed
     let text = layer "Text" json
     let count key = layer key json |> Option.map fst
+    let last key = layer key json |> Option.bind (snd >> metric "LastMs")
+    let receivingArgs = (last "ArgumentDeltas").IsSome && last "ArgumentDeltas" >= last "Text"
+    let detailed = (count "ArgumentDeltas").IsSome || (last "Sse").IsSome
     let quietMs =
         match text with
+        | _ when receivingArgs -> total - (last "ArgumentDeltas" |> Option.defaultValue total)
         | Some (0L,_) -> total
         | Some (_,data) -> total - (metric "LastMs" data |> Option.defaultValue total)
         | None -> elapsed
     let label =
         match text with
+        | _ when receivingArgs -> if quietMs < 5000L then "正在接收工具参数" else "等待模型继续生成工具参数"
+        | Some (0L,_) when detailed ->
+            match last "Body", count "Body", last "Sse" with
+            | _, Some 0L, _ -> "等待模型响应"
+            | Some at, _, _ when total - at >= 30000L -> "等待模型输出，暂未收到新数据"
+            | Some at, _, Some frame when at > frame && total - frame >= 5000L -> "连接有数据，等待模型输出"
+            | _ -> "等待模型输出"
         | Some (0L,_) ->
             match count "Body", count "Sse", count "Sdk" with
             | Some 0L, _, _ -> "尚未读到响应体"
@@ -94,6 +105,8 @@ let private running now streaming data =
         if quietMs >= 5000L then
             let seconds = quietMs / 1000L
             match text with
+            | _ when receivingArgs -> sprintf "距上次参数 %d 秒" seconds
+            | Some (0L,_) when detailed -> sprintf "已等待 %d 秒" seconds
             | Some (0L,_) -> sprintf "等待正文 %d 秒" seconds
             | Some _ -> sprintf "距上次正文 %d 秒" seconds
             | None when streaming -> sprintf "距上次更新 %d 秒" seconds

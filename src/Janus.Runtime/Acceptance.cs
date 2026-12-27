@@ -124,7 +124,7 @@ public sealed partial class WorkspaceTools
         if (!Checks.Declare(item))
         {
             _toolOutcome = ToolOutcome.Failed;
-            return "id: cannot register. " + Acceptance.Help;
+            return Checks.DeclarationIssue(item);
         }
         await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,OperationId+":behavior",
             CheckResult.Server,"Behavior",JsonSerializer.Serialize(item),CommandExecutionStatus.Completed,"已登记模型声明的行为 · "+item.Kind),settles:false);
@@ -213,6 +213,15 @@ internal sealed partial class VerificationLedger
     // Replay applies only the already accepted Behavior Items.
     private HashSet<string> _beforeSteer=[];
     internal void OnSteer() => _beforeSteer=BehaviorIds();
+
+    internal string DeclarationIssue(Acceptance item)
+    {
+        if (!item.Valid) return "id: invalid declaration. "+Acceptance.Help;
+        if (item.ScopeChange!=null) return "scopeChange: requires a new user Steer changing the requirement; retain the original scope.";
+        if (!_behaviors.TryGetValue(item.Id,out var prior)) return $"id: max {Acceptance.Limit}. Update an existing id.";
+        return $"evidence: retain {prior.Evidence}, target={prior.Target}, observe={prior.Observe} and cases {ListNames(prior.Names)}. "+
+            "Use controlled actions or report unverified effects. Only a user Steer permits scopeChange.";
+    }
 
     internal bool Declare(Acceptance item,bool replay=false)
     {

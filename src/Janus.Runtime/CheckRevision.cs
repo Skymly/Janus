@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Janus.Runtime;
 
 internal sealed record CheckRevision(string CheckId,string Scope,string Failure,string OldCase,
-    string Retest,string NewCase,string Reason);
+    string Retest,string NewCase,string Reason,bool Reviewed=false);
 
 internal sealed partial class VerificationLedger
 {
@@ -38,9 +38,14 @@ internal sealed partial class VerificationLedger
     private static string? RevisionBarrier(CheckResult prior,CheckResult next)
     {
         if (prior.Stamp==null || next.Stamp==null || prior.Visual!=null) return null;
+        if (next.MissingInputs) return "已声明的输入缺失，恢复原依赖再测";
         if (prior.Inputs is { Length:>1 } paths && next.Inputs!=null &&
             paths.Any(p=>!CheckResult.Covers(next.Inputs,p)))
             return "缺失依赖 "+string.Join(", ",paths.Where(p=>!CheckResult.Covers(next.Inputs,p)))+"，恢复原范围再测";
+        if (prior.Artifact!=null && next.Artifact?.Path!=prior.Artifact.Path)
+            return "未确认同一目标的新产物，请重新构建并核对执行路径";
+        if (prior.Artifact!=null && prior.Roles==null && next.Roles==null && prior.Stamp.Content!=next.Stamp.Content)
+            return "输入未分离，需核对测试是否等价，不能推断为产品修复";
         if (prior.Roles==null && next.Roles==null) return null;
         var kind=ChangeKind(prior,next);
         return kind is "仅声明的实现输入变化" or "内容未变" ? null : kind+"，历史待核对";
@@ -61,7 +66,12 @@ internal sealed partial class VerificationLedger
     internal CheckResult? Retest(CheckRevision link) =>
         _latest.TryGetValue((link.CheckId,link.Scope),out var next) && next.Run==link.Retest ? next : null;
 
-    internal bool ConfirmRevision(CheckRevision link)
+    internal bool RequiresReview(CheckRevision link) =>
+        Retest(link)?.Artifact is { } current &&
+        _cases.TryGetValue(new(link.CheckId,link.Scope,link.OldCase),out var old) &&
+        old.Result.Artifact?.Output!=current.Output;
+
+    internal bool ConfirmRevision(CheckRevision link,bool validateOnly=false)
     {
         lock (_used)
         {
@@ -74,12 +84,16 @@ internal sealed partial class VerificationLedger
                 prior.Run!=link.Failure || link.Retest==link.Failure ||
                 Retest(link) is not { Native:null,Build:null,Complete:true,Visual:null,Stamp:not null,Probe:not null,Run:not null } next ||
                 next.Version!=Version || prior.Stamp.Workspace!=next.Stamp.Workspace || prior.Stamp.Scope!=next.Stamp.Scope ||
+                next.MissingInputs || prior.Artifact!=null && (next.Artifact?.Path!=prior.Artifact.Path ||
+                    prior.Observed?.Except(next.Passed.Concat(next.Failed).Append(link.OldCase)).Any()==true) ||
+                !validateOnly && !link.Reviewed && RequiresReview(link) ||
                 next.Probe==prior.Probe && prior.Stamp.Content==next.Stamp.Content ||
                 !next.Passed.Contains(link.NewCase) || next.Failed.Contains(link.OldCase) ||
                 key!=replacement && (!_cases.TryGetValue(replacement,out var valid) || valid.Result.Run!=next.Run ||
                     Pending(valid) || Earlier(valid) || next.Passed.Contains(link.OldCase) || prior.Passed.Contains(link.NewCase)) ||
                 key!=replacement && _assigned.TryGetValue(replacement,out var former) && former!=key ||
                 _used.Contains((prior.Run,link.OldCase)) || _used.Contains((next.Run,link.NewCase))) return false;
+            if (validateOnly) return true;
             _used.Add((prior.Run,link.OldCase));
             _used.Add((next.Run,link.NewCase));
             if (key==replacement) RecordPass(key,next,false);
@@ -100,7 +114,22 @@ public sealed partial class WorkspaceTools
         string retest,string newCase,string reason)
     {
         var link=new CheckRevision(checkId,scope,failure,oldCase,retest,newCase,reason);
+        // A recompiled assertion is opaque. A new hash and a model-written
+        // reason cannot prove it is as strong as the previous test.
+        if (Checks.RequiresReview(link) && Checks.Retest(link) is { } candidate && Checks.ConfirmRevision(link,validateOnly:true))
+        {
+            var review=await ApproveAsync(new(ApprovalKind.ConfirmRevision,
+                $"确认测试修订等价且未弱化？{checkId}/{scope}：{oldCase} → {newCase}。输入：{candidate.Paths}。模型说明：{reason}。不确定时请拒绝，保留失败。",
+                _request.Workspace),Guid.NewGuid().ToString("N"),explicitConsent:true);
+            if (!review.Allowed)
+            {
+                _toolOutcome=ToolOutcome.Declined;
+                return "用户未确认测试等价性，保留历史失败。请报告限制，不要重复申请。";
+            }
+            link=link with { Reviewed=true };
+        }
         if (Checks.Retest(link) is not { Stamp:not null } run ||
+            run.Artifact is { } used && await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync([used.Path])!=used.Output ||
             await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync(run.Inputs)!=run.Stamp ||
             !Checks.ConfirmRevision(link))
         {

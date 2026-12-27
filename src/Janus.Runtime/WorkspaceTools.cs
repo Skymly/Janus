@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json;
 
 namespace Janus.Runtime;
@@ -22,7 +23,8 @@ public sealed partial class WorkspaceTools
     internal bool HasShell { get; private set; }
     private bool HasVerificationScope => Checks.HasDelivery || Checks.HasCases || Checks.Open || Checks.HasBehaviors ||
         HasLocalPreviews || PreviewUnavailable || HasBackgroundLaunch;
-    internal bool GuardDelivery => HasVerificationScope || HasProcess || Reports.HasUnstarted;
+    internal int InvalidToolCalls { get; set; }
+    internal bool GuardDelivery => HasVerificationScope || HasProcess || Reports.HasUnstarted || InvalidToolCalls>0;
     internal bool CanKeepDocumentReply => DeliverableVersion > 0 && !HasVerificationScope && Reports.OnlyZeroExits;
     internal CommandReports Reports { get; } = new();
     // Only set after launching a process with older evidence in scope.
@@ -275,23 +277,25 @@ public sealed partial class WorkspaceTools
     internal Task<string> RunCommandToolAsync(string command, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null) =>
         ExecuteAsync(command, timeoutMs, null, true, new(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths, Roles:checkRoles));
 
-    public Task<string> RunProcessAsync(string executable, string[] arguments, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null, ProgressContract? progress = null, bool build=false, string? artifact=null,bool reuseBuild=false)
+    public Task<string> RunProcessAsync(string executable, string[] arguments, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null, ProgressContract? progress = null,
+        [Description("dotnet build: require checkId, scope, checkPaths; omit expectedChecks, expectedStdout, baseline and progress.")] bool build=false,
+        string? artifact=null,bool reuseBuild=false)
     {
         var display = "RunProcess " + JsonSerializer.Serialize(new { executable, arguments });
-        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths, Roles:checkRoles);
-        if (build || artifact!=null || reuseBuild)
+        var declaration = new CheckDeclaration(expectedStdout, checkId, scope, expectedChecks, baseline, checkPaths,
+            Roles:checkRoles,Progress:progress);
+        if (BuildEvidence.Options(declaration,build,artifact,reuseBuild) is { } error)
+            return RejectCommandAsync("RunProcess",error);
+        if (build)
         {
-            if (!build || progress!=null || arguments==null || arguments.Any(a=>string.IsNullOrEmpty(a)))
+            if (arguments==null || arguments.Any(a=>string.IsNullOrEmpty(a)))
                 return RejectCommandAsync("RunProcess build",BuildEvidence.Help);
             return BuildAsync(executable,arguments,display,declaration,artifact,reuseBuild,timeoutMs);
         }
         if (progress!=null)
         {
-            if (!progress.Valid || !CheckResult.Valid(progress.Case) || checkId==null || scope==null ||
-                expectedChecks!=null || expectedStdout!=null)
-                return RejectCommandAsync(display,"Use progress with checkId + scope and no other assertion. "+CheckResult.ProgressHelp);
             display+=" · "+JsonSerializer.Serialize(progress);
-            declaration=declaration with { Count=1, Progress=progress };
+            declaration=declaration with { Count=1 };
         }
         if (string.IsNullOrWhiteSpace(executable) || arguments is null || arguments.Any(arg => arg is null))
             return RejectCommandAsync(display, "Invalid executable or arguments.", declaration);
@@ -307,7 +311,17 @@ public sealed partial class WorkspaceTools
         }
         var start = ProcessStart(executable);
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
-        return ExecuteAsync(display, timeoutMs, start, true, declaration);
+        CheckResult? producer=null;
+        if (declaration!=default && DirectArtifact(executable,arguments) is { } path)
+        {
+            producer=Checks.Producer(path);
+            if (producer==null)
+                return RejectCommandAsync(display,"Unverified workspace DLL: first rebuild with build=true, artifact and source checkPaths. For observation only, omit assertions.",declaration);
+            if (checkPaths==null)
+                return RejectCommandAsync(display,"checkPaths: list the test, source and fixture inputs for this artifact. Build inputs: "+producer.Paths,declaration);
+            declaration=IncludeBuildInputs(declaration,producer);
+        }
+        return ExecuteAsync(display, timeoutMs, start, true, declaration,producer:producer);
     }
 
     public Task<string> RunScriptAsync(string shell, string script, int? timeoutMs = null, string? expectedStdout = null, string? checkId = null, string? scope = null, int? expectedChecks = null, string? baseline = null, string[]? checkPaths = null, string[]? checkRoles = null)
@@ -385,6 +399,18 @@ public sealed partial class WorkspaceTools
         RecheckAfterBatch = false;
         if (!Checks.HasCases) return;
         var pass = new VerificationInputs(_request.Workspace, _cancellationToken) { WhileReading = whileReading };
+        // A stale source stamp alone cannot distinguish deletion, access
+        // denial, and edits. Only a stable observation of absence retires it.
+        foreach (var target in Checks.NewTargets())
+        {
+            var project=await pass.SampleAsync([target.Build!.Project]);
+            if (!project.Missing || project.Stamp?.Workspace!=target.Stamp!.Workspace) continue;
+            var removal=new InputDrift(target.Stamp,VerificationLedger.RemovedProject,BuildRun:target.Run);
+            if (Checks.Retire(removal))
+                await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,NewOperation()+":drift",
+                    CheckResult.Server,"InputDrift",JsonSerializer.Serialize(removal),CommandExecutionStatus.Completed,
+                    $"{target.Id}/{target.Scope} · {removal.Reason}，原构建不计通过"),settles:false);
+        }
         foreach (var result in Checks.ToRecheck())
         {
             var sample = await pass.SampleAsync(result.Inputs);
@@ -393,9 +419,11 @@ public sealed partial class WorkspaceTools
             InputDrift change;
             if (stamp==current)
             {
-                if (result.Build is not { Output:not null, Artifact:not null } b || result.Run==null) continue;
-                var output=await pass.SampleAsync([b.Artifact]);
-                if (output.Stamp==b.Output) continue;
+                var path=result.Artifact?.Path ?? result.Build?.Artifact;
+                var expected=result.Artifact?.Output ?? result.Build?.Output;
+                if (path==null || expected==null || result.Run==null) continue;
+                var output=await pass.SampleAsync([path]);
+                if (output.Stamp==expected) continue;
                 // Two checks may share the very same sources. Losing the binary
                 // invalidates only its build, never the independent source check.
                 change=new(stamp,output.Stamp==null ? "无法核对产物" : "产物变化或缺失",
@@ -446,7 +474,7 @@ public sealed partial class WorkspaceTools
     internal Func<System.Diagnostics.ProcessStartInfo, System.Diagnostics.Process?> StartProcess { get; init; } = System.Diagnostics.Process.Start;
 
     private async Task<string> ExecuteAsync(string command, int? timeoutMs, System.Diagnostics.ProcessStartInfo? direct, bool structured,
-        CheckDeclaration declaration = default, Action<string>? completedOutput = null)
+        CheckDeclaration declaration = default, Action<string>? completedOutput = null, CheckResult? producer = null)
     {
         if (declaration.Error is { } invalid) return await RejectCommandAsync(command, invalid);
         if (_request.Mode.Name == "coding" && _request.WorkMode is { AllowRunCommand: false })
@@ -459,6 +487,18 @@ public sealed partial class WorkspaceTools
         var outerOnly = direct is null || command.StartsWith("RunScript ", StringComparison.Ordinal) ||
             CommandEnvironment.IsShell(direct.FileName);
         Task Unverified(string stage="未启动") => RecordCheckAsync(operation, declaration.Evaluate(command, Checks.Version) is { } pending ? pending with { Execution = stage } : null);
+        async Task<string> StaleArtifact()
+        {
+            RecheckAfterBatch=true;
+            Reports.NotStarted++;
+            _toolOutcome=ToolOutcome.Unverified;
+            const string reason="Not executed: build inputs or artifact changed or unverified. Check checkPaths, rebuild the same target with build=true and artifact, then retry the original checkId/scope.";
+            await _emit(new CommandExecutionEvent(_request.ThreadId,_request.TurnId,itemId,command,CommandExecutionStatus.Unknown,reason));
+            return reason;
+        }
+        // Don't request consent for known stale output. Consent can take time,
+        // so it never replaces the pre-launch and post-execution observations.
+        if (producer!=null && (producer.Run==null || !await CurrentBuildAsync(producer))) return await StaleArtifact();
         var ctx = new ApprovalContext(
             ApprovalKind.RunCommand,
             command,
@@ -486,6 +526,15 @@ public sealed partial class WorkspaceTools
         var native=declaration.Native;
         if (native!=null && !await CurrentBuildAsync(native.Build))
             return await RejectCommandAsync(command,"Build changed during approval.",declaration);
+        if (producer!=null && (before?.Stamp==null || !await CurrentBuildAsync(producer))) return await StaleArtifact();
+        async Task<CheckResult> BindAsync(CheckResult raw)
+        {
+            var bound=raw.Bind(before,await SampleAsync(declaration.Inputs,raw.Id,raw.Scope));
+            if (producer==null) return bound;
+            if (!await CurrentBuildAsync(producer))
+                return bound with { Complete=false,Passed=[],Stamp=null,Problem=InputProblem.Changed,InputIssue="检查期间输入变化" };
+            return bound with { Artifact=new(producer.Run!,producer.Build!.Artifact!,producer.Build.Output!) };
+        }
         System.Diagnostics.Process? launched;
         try { launched = StartProcess(start); }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
@@ -619,8 +668,16 @@ public sealed partial class WorkspaceTools
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
                 });
             if (check==null) return json;
-            var fields = JsonSerializer.Serialize(new { native=check.Native, build=check.Build, buildRun=check.Build==null ? null : check.Run, stage = check.Execution ?? check.Manifest?.Issue,
-                observed = check.Observed?.Length, accepted = check.Passed.Length, failures = check.Failed.Length });
+            var recovery=check.Execution switch
+            {
+                "超时" when declaration.Desktop => "No complete verdict. Split the scenario, pump UI callbacks with WaitUntil, bound each action and check completion before the next input. Do not block the UI thread.",
+                "编译失败" => "The check did not launch. Check SDK/packages and the first error location: workspace project vs generated Program.cs. No behavior verdict.",
+                "构建失败" => "Check the first diagnostic, actual build target and included sources; a failed build does not prove other files compiled.",
+                "非零退出" when declaration.Desktop => "Check runner exited. Inspect stderr for the first exception; only explicit FAIL cases count as assertion failures.",
+                _ => null
+            };
+            var fields = JsonSerializer.Serialize(new { native=check.Native, build=check.Build, buildRun=check.Build==null ? null : check.Run, stage = check.Execution ?? check.Manifest?.Issue, recovery,
+                observed = check.Observed?.Length, accepted = Checks.Accepted(check), failures = check.Failed.Length });
             return json[..^1]+","+fields[1..];
         }
         async Task RecordInterruptedAsync()
@@ -633,7 +690,7 @@ public sealed partial class WorkspaceTools
             if (check == null) return;
             check = check with { Execution = _cancellationToken.IsCancellationRequested ? "取消" : "超时" };
             if (check.Failed.Length > 0 && !_cancellationToken.IsCancellationRequested)
-                check = check.Bind(before, await SampleAsync(declaration.Inputs, check.Id, check.Scope));
+                check = await BindAsync(check);
             verification = await RecordCheckAsync(operation, check);
         }
 
@@ -710,7 +767,7 @@ public sealed partial class WorkspaceTools
         Reports.Exited(process.ExitCode);
         var output = Truncate(finalRaw, _limits.CommandOutputChars);
         check = declaration.Evaluate(command, Checks.Version, captured, process.ExitCode == 0 && captureComplete);
-        if (check != null) check = check.Bind(before,await SampleAsync(declaration.Inputs,check.Id,check.Scope)) with
+        if (check != null) check = (await BindAsync(check)) with
         {
             Execution = process.ExitCode != 0
                 ? declaration.Desktop && !File.Exists(Path.Combine(start.Environment["JANUS_CHECK"]!,"run","JanusCheck.dll"))

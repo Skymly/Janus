@@ -136,8 +136,25 @@ internal sealed partial class VerificationLedger
         return samples.ToArray();
     }
 
+    // Only identify the same manifest, not two tests with similar names.
+    // Distinct scopes stay independent unless bound to the same executable.
+    private CheckResult? OtherIdentity(CheckResult run)
+    {
+        if (run is not { Observed.Length:>0, Stamp:not null, Probe:not null, Actions:null } ||
+            !run.Complete && run.Failed.Length==0) return null;
+        foreach (var prior in _cases.Values.Select(e=>e.Result))
+            if ((prior.Id!=run.Id || prior.Scope!=run.Scope) &&
+                (prior.Scope==run.Scope || run.Artifact!=null && prior.Artifact?.Path==run.Artifact.Path) &&
+                prior.Probe==run.Probe && prior.Stamp?.Workspace==run.Stamp.Workspace &&
+                prior.Stamp.Scope==run.Stamp.Scope && prior.Observed?.Length==run.Observed.Length &&
+                !run.Observed.Except(prior.Observed).Any()) return prior;
+        return null;
+    }
+
     internal string BlockedPasses(CheckResult result)
     {
+        if (OtherIdentity(result) is { } original)
+            return $" · 已有相同目标 {original.Id}/{original.Scope}，沿用原 checkId 和 scope 复测；更名不新增通过或消除失败。";
         foreach (var name in result.Passed)
             if (_cases.TryGetValue(FindCase(result,name),out var e) && e.State != "通过")
             {
@@ -149,6 +166,8 @@ internal sealed partial class VerificationLedger
 
     internal string RetestHint(CheckResult result)
     {
+        if (result.Artifact!=null) return result.Failed.Length==0 ? "" :
+            " · 保留原检查身份，修改源码后先重建。测试修订需完整复测并核对等价性，不能用 baseline 替代。";
         if (result.Native!=null || result.Build!=null || result.Visual != null || result.Id.StartsWith("vision-",StringComparison.Ordinal)) return "";
         foreach (var name in result.Failed.Concat(result.Passed))
             if (_cases.TryGetValue(new(result.Id,result.Scope,name),out var old) && old.State=="失败" &&
@@ -210,7 +229,8 @@ internal sealed partial class VerificationLedger
         {
             // The engine already reconciles suspended checks after draining
             // its jobs. Only an unresolved check needs a model reminder.
-            if (!Unresolved(e)) continue;
+            if (!Unresolved(e) || e.Blocked!=null && e.ValidThrough>=Version ||
+                e.Result.Execution is "未获授权" or "Hook 拦截，未执行") continue;
             var content = e.CurrentContent ?? e.Result.Stamp?.Content;
             var edit = e.ValidThrough < Version && e.CurrentContent == null ? LastEdit(e.Result) : 0;
             if (_reminded.Add((key.Id,key.Scope,key.Case,content,edit)) && cases.Count < 8)

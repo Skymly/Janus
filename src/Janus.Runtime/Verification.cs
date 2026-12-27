@@ -47,6 +47,8 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
     public VisualEvidence? Visual { get; init; }
     public NativeEvidence? Native { get; init; }
     public BuildEvidence? Build { get; init; }
+    public ArtifactUse? Artifact { get; init; }
+    public bool MissingInputs { get; init; }
     public int Deviation { get; init; }
     internal const string ProgressHelp = "progress:{case,end,maxIdle,minSamples,maxSamples}: one stdout line per step: running/paused/done/closed/cancelled/heartbeat + space + nondecreasing completed count. Repeat terminal sample. Declared trace only.";
     public ActionReceipt[]? Actions { get; init; }
@@ -162,7 +164,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         {
             var compared = Complete && before.Compared != null && after.Compared != null
                 ? before.Compared.Intersect(after.Compared).ToArray() : null;
-            return this with { Stamp = before.Stamp, Compared = compared,
+            return this with { Stamp = before.Stamp, Compared = compared, MissingInputs=before.Missing || after.Missing,
                 Digests = Inputs != null && before.Parts != null ? Inputs.Select(p=>before.Parts[p]).ToArray() : null };
         }
         // Preserve the actual limit even if it was hit on just one side. A
@@ -241,6 +243,9 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
                     c.Build.Artifact!=null && (!ValidInputs([c.Build.Artifact]) || VerificationInputs.PrivatePath(c.Build.Artifact)) ||
                     c.Build.Output is { Valid:false } || c.Build.Output!=null && c.Build.Artifact==null)
                 || c.Run!=null && !Guid.TryParseExact(c.Run,"N",out _)
+                || c.Artifact is { } a && (c.Build!=null || c.Native!=null || c.Visual!=null || c.Run==null ||
+                    !Guid.TryParseExact(a.BuildRun,"N",out _) || !ValidInputs([a.Path]) || VerificationInputs.PrivatePath(a.Path) ||
+                    a.Output is not {Valid:true} || c.Complete && c.Stamp?.Workspace!=a.Output.Workspace)
                 || !ValidRoles(c.Inputs,c.Roles)
                 || c.Digests!=null && (c.Digests.Length!=c.Inputs?.Length ||
                     c.Digests.Any(d=>d is not { Length:64 } || !d.All(char.IsAsciiHexDigit)))
@@ -393,9 +398,11 @@ internal sealed partial class VerificationLedger
     // at the completion boundary. An edit in a sibling module doesn't age it.
     private bool Earlier(Evidence x) => !Pending(x) &&
         (x.Drift!=null || x.Result.Version<Version && x.Result.Build==null);
-    internal bool HasCases => _cases.Count > 0;
+    internal bool HasCases => _cases.Count > 0 || _resolutions.Count>0;
     internal bool HasEarlierPasses => _cases.Values.Any(Earlier);
     internal int CurrentPasses => _cases.Values.Count(x => !Pending(x) && !Earlier(x));
+    internal int Accepted(CheckResult run) => run.Run==null ? 0 :
+        _cases.Values.Count(e=>e.Result.Run==run.Run && !Pending(e) && !Earlier(e));
     internal bool NeedsReview => _cases.Values.Any(Pending);
     internal bool Open => _deferred.Count != 0 || NeedsReview;
     internal void DeferVision(string id, string scope, string reason) => _deferred[(id, scope)] = reason;
@@ -412,14 +419,15 @@ internal sealed partial class VerificationLedger
 
     internal IEnumerable<CheckResult> ToRecheck() =>
         _cases.Values.Where(e => e.Result.Stamp != null && e.ValidThrough >= Version && e.Drift != "无法核对输入")
-            .Select(e => e.Result).DistinctBy(r=>(r.Stamp,BuildRun:r.Build?.Output==null ? null : r.Run)).ToArray();
+            .Select(e => e.Result).DistinctBy(r=>(r.Stamp,BuildRun:r.Build?.Output==null && r.Artifact==null ? null : r.Run))
+            .OrderBy(r=>r.Inputs==null).ToArray(); // A workspace scan must not starve explicit targets.
 
     internal bool Invalidate(InputDrift change)
     {
         bool changed = false;
         foreach (var (key,item) in _cases)
         {
-            if (change.BuildRun!=null && (item.Result.Build==null || item.Result.Run!=change.BuildRun)) continue;
+            if (change.BuildRun!=null && (item.Result.Build==null && item.Result.Artifact==null || item.Result.Run!=change.BuildRun)) continue;
             if (item.Result.Stamp != change.Stamp || item.ValidThrough < Version || item.Drift == change.Reason) continue;
             changed = true;
             var advisory = change.Reason == "文档变化";
@@ -433,6 +441,14 @@ internal sealed partial class VerificationLedger
     {
         if (result.Version != Version)
             result = result with { Complete = false, Passed = [], Actions=null, Version = Version };
+        TrackProducer(result);
+        if (OtherIdentity(result) is { } original)
+        {
+            // Preserve the raw Item under its supplied ID. Only carry negative
+            // evidence back to the owner; a renamed PASS cannot settle it.
+            if (result.Failed.Length==0) return "";
+            result=result with { Id=original.Id, Scope=original.Scope, Passed=[] };
+        }
         _latest[(result.Id,result.Scope)] = result;
         if (result.Visual != null) _deferred.Remove((result.Id, result.Scope));
         if (!result.Complete) _barriers[(result.Id,result.Scope)] = result;
@@ -442,10 +458,13 @@ internal sealed partial class VerificationLedger
         // next to named ones from an incomplete manifest.
         if (result.Complete || result.Failed.Length > 0) _cases.Remove(incomplete);
         else _cases[incomplete] = new(result, "未核实", result.Version);
-        if (!result.Complete)
+        // A narrower manifest cannot leave an omitted sibling green, even
+        // before the next disk checkpoint or when replaying the Turn offline.
+        if (!result.Complete || result.Observed!=null)
         {
             foreach (var (key,item) in _cases)
-                if (key.Id == result.Id && key.Scope == result.Scope && item.State == "通过")
+                if (key.Id == result.Id && key.Scope == result.Scope && item.State == "通过" &&
+                    (!result.Complete || item.Result.Probe==result.Probe && !result.Observed!.Contains(key.Case)))
                     _cases[key] = item with { ValidThrough = Version - 1 };
         }
         if (result.Failed.Length > 0 && result.Stamp != null) AnchorLegacyFailures(result);
@@ -549,7 +568,7 @@ internal sealed partial class VerificationLedger
         {
             var limits = _deferred.Count == 0 ? "" : "视觉效果尚未核实：\n" + string.Join("\n",
                 _deferred.Take(6).Select(entry => $"{entry.Key.Id}/{entry.Key.Scope} · {entry.Value}"));
-            if (_cases.Count == 0) return limits;
+            if (!HasCases) return limits;
             var earlier = _cases.Where(x => Earlier(x.Value)).ToArray();
             var pending = _cases.Where(x => Pending(x.Value))
                 .OrderBy(x => x.Value.State == "通过").ToArray();

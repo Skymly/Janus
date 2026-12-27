@@ -95,6 +95,7 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
                     {
                         fragment.Arguments.Append(data.ToString());
                         fragment.LastPart=AttemptCounter.Current?.Elapsed?.Invoke();
+                        AttemptCounter.Current?.OnArgumentDelta?.Invoke();
                     }
                 }
             }
@@ -208,6 +209,15 @@ internal static class ModelResponseGuard
                     corrections.Add(call.CallId,error);
                 continue;
             }
+            var checkedContract = function is not (null or McpFunction) && call.Exception==null &&
+                call.Arguments!=null && call.Name is "RunProcess" or "RunCommand" or "RunScript" or "RunTurnFile"
+                    or "RunAvaloniaCheck" or "CaptureAvalonia";
+            if (checkedContract && ToolArguments.Correction(call.Name,function!.JsonSchema,
+                JsonSerializer.SerializeToElement(call.Arguments,function.JsonSerializerOptions),function.JsonSerializerOptions) is { } issue)
+            {
+                corrections.Add(call.CallId,issue);
+                continue;
+            }
             // Unframed clients report unknown names and single MCP parse errors
             // as tool results without invoking a tool. Never split a parse failure.
             if (response.FinishReason is null && (calls.Length == 1 || function == null))
@@ -221,7 +231,7 @@ internal static class ModelResponseGuard
                 throw new IncompleteResponseException("请求了不可用的工具");
             var args = call.Arguments!;
             var schema = function.JsonSchema;
-            if (!ToolArguments.Matches(schema, JsonSerializer.SerializeToElement(args, function.JsonSerializerOptions)))
+            if (!checkedContract && !ToolArguments.Matches(schema, JsonSerializer.SerializeToElement(args, function.JsonSerializerOptions)))
                 throw new IncompleteResponseException("工具参数与声明的结构不符");
 
             // MEAI parses a JSON object first; converting each parameter normally

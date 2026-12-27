@@ -6,6 +6,33 @@ namespace Janus.Runtime;
 // or reopen an arbitrary file to satisfy a request for more output.
 internal sealed class CommandReports
 {
+    // Excerpts are diagnostics, not assertion evidence or an exit status.
+    internal static string? FirstError(string stream)
+    {
+        foreach (var line in stream.EnumerateLines())
+        {
+            var at=line.IndexOf("error",StringComparison.OrdinalIgnoreCase);
+            if (at<0) at=line.IndexOf("错误",StringComparison.Ordinal);
+            if (at<0) at=line.IndexOf("exception",StringComparison.OrdinalIgnoreCase);
+            if (at<0) continue;
+            var excerpt=line[Math.Max(0,at-48)..];
+            return excerpt[..Math.Min(240,excerpt.Length)].ToString();
+        }
+        return null;
+    }
+
+    internal static string? FailureKey(string text)
+    {
+        if (!text.StartsWith("{\"exitCode\":",StringComparison.Ordinal)) return null;
+        using var doc=JsonDocument.Parse(text);
+        var report=doc.RootElement;
+        if (report.GetProperty("exitCode") is not {ValueKind:JsonValueKind.Number} code || code.GetInt32()==0)
+            return null;
+        var diagnostic=FirstError(report.GetProperty("stderr").GetString() ?? "") ??
+            FirstError(report.GetProperty("stdout").GetString() ?? "");
+        return diagnostic==null ? null : CheckResult.ProbeId(code.GetRawText(),diagnostic);
+    }
+
     private sealed record Entry(string Id, string Text, string Stdout, string Stderr);
     private readonly Queue<Entry> _recent = new();
     private int _sequence;

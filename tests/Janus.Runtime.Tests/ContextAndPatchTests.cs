@@ -38,6 +38,24 @@ public class ContextAndPatchTests
     }
 
     [Fact]
+    public void HandoffAfterAtomicTrimKeepsOnlyTheCurrentDurableState()
+    {
+        var prompt=new ChatMessage(ChatRole.User,"deliver");
+        var old=new TurnContextRetention("deliver",["prior"]);
+        var current=old with { UnresolvedSteers=["prior","new constraint"] };
+        var plan=LoopCompaction.BuildHandoffPlan([
+            new(ChatRole.System,old.Render()),prompt,new(ChatRole.Assistant,"progress"),
+            new(ChatRole.Assistant,[new FunctionCallContent("recent","ReadFile")]),
+            new(ChatRole.Tool,[new FunctionResultContent("recent","read result")])],prompt,1,retention:current)!;
+        var messages=LoopCompaction.ApplyHandoffSummary(plan,"Progress\n\n"+current.Render());
+        var text=string.Join("\n",messages.Select(m=>m.Text));
+        Assert.Equal(2,text.Split("[Durable Turn State]").Length);
+        Assert.Contains("new constraint",text);
+        Assert.Contains("Progress",text);
+        Assert.Contains(prompt,messages);
+    }
+
+    [Fact]
     public void HandoffKeepsNewestCompleteBatch()
     {
         var prompt = new ChatMessage(ChatRole.User, "request");

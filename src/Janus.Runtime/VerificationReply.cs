@@ -22,6 +22,9 @@ internal static class VerificationReply
     private static readonly Regex Handoff = new(@"!?\[[^\]\r\n]*\]\([^\r\n)]+\)|(?:运行|启动|run|start)\s*[:：]\s*[^。\r\n]+", Options);
     private static readonly Regex Launch = new(
         @"^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+)?(?:\*\*)?(?:运行|启动|run|start)(?:方式|命令|方法)?(?:\*\*)?[ \t]*(?:[:：]|$)(?:\*\*)?[ \t]*(?:(`[^`\r\n]+`|[^。；\r\n]+)[。；]?)?", Options);
+    private static readonly Regex LaunchLead = new(@"^(?:也可以|也可|或者|或|可|请)?(?:先)?(?:构建后)?(?:运行|启动)(?:生成的程序|程序|应用)?[:：]$",Options);
+    private static readonly Regex DescribedFile = new(@"^[-*+]\s+\[[^\]]+\]\(([^)]+)\)\s*[:：—-]\s*.+$",Options);
+    private static readonly Regex FileHeading = new(@"^(?:\*\*|#{1,6}\s+)(?:主要文件|文件清单|交付物|Files|Deliverables)(?:[（(][^）)]*[）)])?(?:\*\*)?$",Options);
     private static int FenceLength(ReadOnlySpan<char> line)
     {
         if (line.IsEmpty || line[0] is not ('`' or '~')) return 0;
@@ -40,6 +43,7 @@ internal static class VerificationReply
         var start = 0;
         string? delimiter = null;
         var removedClause = false;
+        var dependentStart = -1;
         var depth = 0;
         for (var i = 0; i < text.Length; i++)
         {
@@ -82,9 +86,15 @@ internal static class VerificationReply
                 removedClause && ClaimContinuation.IsMatch(part) && !Caveat.IsMatch(part) && !Handoff.IsMatch(part);
             removedClause = remove && text[i]=='，';
             if (!remove)
+            {
+                dependentStart = part.EndsWith("后，",StringComparison.Ordinal) && !Caveat.IsMatch(part) &&
+                    !Handoff.IsMatch(part) && !part.Contains('`') ? kept.Length : -1;
                 kept.Append(part);
+            }
             else
             {
+                if (dependentStart>=0 && kept.Length>0 && kept[^1]=='，') kept.Length=dependentStart;
+                dependentStart=-1;
                 if (kept.Length > 0 && kept[^1] == '，') kept[^1] = '。';
                 foreach (Match m in Handoff.Matches(part.ToString()))
                 {
@@ -130,7 +140,7 @@ internal static class VerificationReply
             if (line.Length==0) continue;
             if (Fence(line)) { fenced=!fenced; nextLevel=7; continue; }
             if (fenced) continue;
-            var level = HeadingLevel(line);
+            var level = FileHeading.IsMatch(line) ? 6 : HeadingLevel(line);
             if (level == 0) nextLevel = 7;
             else if (nextLevel > level) nextLevel = level;
             else lines[i] = "";
@@ -148,6 +158,7 @@ internal static class VerificationReply
             lines.Add((tools.HasProcess ? "仅有命令输出或执行记录，" : "") + "未声明检查，功能未核实。" +
                 (tools.HasLocalPreviews || tools.PreviewUnavailable || checks.VisualGap ? " 目标外观未核实。" : ""));
         if (tools.Audit!=null) lines.Add(tools.Audit.Summary);
+        if (tools.InvalidToolCalls>0) lines.Add($"工具参数错误 {tools.InvalidToolCalls} 次，相关批次未执行，不计作检查。");
         if (tools.Reports.ExecutionSummary is { } execution) lines.Add(execution);
         if (tools.HasBackgroundLaunch) lines.Add("后台进程已启动；存活、自然退出或主动停止均不能证明交互成功。");
         if (tools.HasShell) lines.Add("命令或脚本仅记录外层退出码，管道上游未核实。");
@@ -254,7 +265,8 @@ internal static class VerificationReply
         previous=previous.ReplaceLineEndings("\n");
         var kept = new StringBuilder();
         var updatedLaunch = HasLaunch(latest);
-        var headings = latest.Split('\n').Select(s=>s.Trim())
+        var latestLines=latest.Split('\n');
+        var headings = latestLines.Select(s=>s.Trim())
             .Where(s=>HeadingLevel(s)>0 || s.StartsWith("**") && s.EndsWith("**"))
             .Select(s=>s.TrimStart('#').Trim().Trim('*').Split(['（','('],2)[0].Trim())
             .ToHashSet(StringComparer.Ordinal);
@@ -275,6 +287,11 @@ internal static class VerificationReply
             }
             if (!string.IsNullOrWhiteSpace(line))
             {
+                if (updatedLaunch && LaunchLead.IsMatch(line.Trim()) && FencedCommandEnd(lines,i)<0) continue;
+                if (DescribedFile.Match(line.Trim()) is { Success:true } described &&
+                    !Caveat.IsMatch(line) && !line.Contains('`') && line.IndexOf("](",StringComparison.Ordinal)==line.LastIndexOf("](",StringComparison.Ordinal) &&
+                    latestLines.Any(l=>DescribedFile.Match(l.Trim()) is {Success:true} newer &&
+                        newer.Groups[1].Value==described.Groups[1].Value)) continue;
                 if (updatedLaunch && Launch.Match(line) is { Success:true } launch)
                 {
                     // A heading followed by a fenced command forms one instruction.

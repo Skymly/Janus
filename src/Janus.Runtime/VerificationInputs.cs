@@ -19,7 +19,7 @@ internal sealed record InputDrift(InputStamp Stamp, string Reason, string? Curre
 internal enum InputProblem { Unsafe, Bytes, Entries, Time, Depth, Private, Access, Changed, Background }
 
 internal sealed record InputSample(InputStamp? Stamp, string? Workspace, InputProblem? Problem,
-    InputStamp[]? Compared = null, Dictionary<string,string>? Parts = null);
+    InputStamp[]? Compared = null, Dictionary<string,string>? Parts = null, bool Missing = false);
 
 /// <summary>One bounded sampling pass, shared by all dependencies at a checkpoint.</summary>
 internal sealed class VerificationInputs(string workspace, CancellationToken token, Func<ValueTask>? blockRead = null)
@@ -121,7 +121,7 @@ internal sealed class VerificationInputs(string workspace, CancellationToken tok
             var stamp = new InputStamp(workspaceId,Digest(key),
                 Convert.ToHexString(content.GetHashAndReset()),Convert.ToHexString(docs.GetHashAndReset()));
             if (!scan.Finish()) return new(null, workspaceId, InputProblem.Background);
-            return _cache[key] = new(stamp,workspaceId,null,Parts:parts);
+            return _cache[key] = new(stamp,workspaceId,null,Parts:parts,Missing:missing.Count!=0);
 
             async Task Walk(string relative,int depth)
             {

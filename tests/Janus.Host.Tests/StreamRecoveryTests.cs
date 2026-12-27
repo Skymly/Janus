@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Janus.Ahp;
@@ -6,8 +7,45 @@ using Xunit;
 
 namespace Janus.Host.Tests;
 
-public class StreamRecoveryTests
+public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
 {
+    [Fact]
+    public void StartupReplaysOnlyAdjacentAttemptSnapshotsAndPreservesItemOrderAndTimestamps()
+    {
+        using var files=new KnowledgeFixture();
+        var path=Path.Combine(files.Data,"rollout.jsonl");
+        using var store=new RolloutStore(path);
+        store.Append(Janus.Ahp.Action.NewThreadCreated("t","name",files.Workspace,"coding"));
+        store.Append(ActionMapper.StartTurn("t","u","task"));
+        for (var step=1;step<=119;step++)
+        {
+            for (var update=0;update<8;update++)
+            {
+                if (update==4)
+                    store.Append(Janus.Ahp.Action.NewItemUpserted("t","u",Item.NewAgentMessage($"a{step}","progress")));
+                var attempt=new ModelAttemptEvent("t","u",step,1,update==7 ? "Completed" : "Streaming",step*100+update)
+                    { ArgumentDeltas=new(update,0,update,1) };
+                store.Append(ActionMapper.FromEvent(attempt)!,update==7 ? null : attempt.LastActivityUtcMs);
+            }
+        }
+        store.Append(Janus.Ahp.Action.NewTurnCompleted("t","u"));
+
+        Session Replay(bool startup)
+        {
+            using var reader=File.OpenText(path);
+            var entries=startup ? store.ReadAllStamped() : RolloutStore.Decode(reader,strict:true,merge:false);
+            var start=GC.GetAllocatedBytesForCurrentThread();
+            var clock=Stopwatch.StartNew();
+            var result=HostResume.ReplayStamped(entries);
+            log.WriteLine($"Startup={startup}, elapsed={clock.ElapsedMilliseconds}ms, allocated={GC.GetAllocatedBytesForCurrentThread()-start}B");
+            return result;
+        }
+        var baseline=Replay(false);
+        Assert.Equal(baseline,Replay(true));
+        Assert.Equal(11906,baseline.Threads.Head.UpdatedAtUtc!.Value);
+        Assert.Equal(238,store.ReadAllStamped().Count(e=>e.Action is Janus.Ahp.Action.ItemUpserted { item:Item.ModelAttempt }));
+    }
+
     [Fact]
     public async Task AttemptLayersRoundTripAsOneTerminalItemWithoutReplayingTheRequest()
     {

@@ -7,7 +7,8 @@ public enum ApprovalKind
     McpTool,
     WriteMemory,
     RunHook,
-    SendImage
+    SendImage,
+    ConfirmRevision
 }
 
 public enum ApprovalOutcomeStatus

@@ -7,7 +7,7 @@ using Microsoft.Extensions.AI;
 namespace Janus.Runtime.Tests;
 
 /// <summary>Real OpenAI + MEAI parser, Turn loop, approval gate and workspace writes. Only HTTP is scripted.</summary>
-public sealed class ChatStreamIntegrityTests : IDisposable
+public sealed class ChatStreamIntegrityTests(Xunit.Abstractions.ITestOutputHelper log) : IDisposable
 {
     private readonly DirectoryInfo _workspace = Directory.CreateTempSubdirectory("janus-batch-");
     private readonly List<RuntimeEvent> _events = [];
@@ -100,6 +100,71 @@ public sealed class ChatStreamIntegrityTests : IDisposable
     }
 
     [Fact]
+    public async Task IncompleteCheckContractRejectsWholeBatchBeforeAnySideEffects()
+    {
+        var args=new { executable="dotnet",arguments=new[]{"--version"},checkId="sdk",expectedChecks=1 };
+        _http.Add(Call(0)+Frame(new { tool_calls=new[]{new {index=1,id="check",type="function",
+            function=new { name="RunProcess",arguments=JsonSerializer.Serialize(args) }}}},"tool_calls")+Done);
+        _http.Add(Text("全部测试通过。"));
+        await RunAsync(null,resultBytes:512);
+        AssertDispatches(0);
+        Assert.DoesNotContain(_events,e=>e is CommandExecutionEvent);
+        Assert.Contains("scope",_http.Requests[1]["messages"]!.AsArray().Last()!["content"]!.ToString());
+        var reply=_events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.DoesNotContain("全部测试通过",reply);
+        Assert.Contains("参数错误",reply);
+        Assert.Contains("未核实",reply);
+    }
+
+    [Fact]
+    public async Task InvalidDesktopTargetAndFrameworkRejectTheBatchBeforeAdjacentWrites()
+    {
+        string Check(string name,object args) => Call(0)+Frame(new { tool_calls=new[] {
+            new {index=1,id="check",type="function",function=new { name,arguments=JsonSerializer.Serialize(args) }}
+        }},"tool_calls")+Done;
+        _http.Add(Check("CaptureAvalonia",new { project="Example.csproj",framework="net11.0",avaloniaVersion="12.1.6",
+            appType="Sample.App",windowType="Sample.Window",target="not/unique",visualCheck="layout",scope="large",
+            purpose="fully visible",checkPaths=new[]{"src"} }));
+        _http.Add(Check("RunAvaloniaCheck",new { project="Example.csproj",framework="net7.0",avaloniaVersion="12.1.6",
+            checkId="ui",scope="large",expectedChecks=1,body="Check(\"visible\",true);",checkPaths=new[]{"src"} }));
+        _http.Add(Text("done"));
+        await RunAsync(null,resultBytes:512);
+        AssertDispatches(0);
+        Assert.DoesNotContain(_events,e=>e is CommandExecutionEvent);
+        Assert.Contains("target:",_http.Requests[1]["messages"]!.AsArray().Last()!["content"]!.ToString());
+        Assert.Contains("framework:",_http.Requests[2]["messages"]!.AsArray().Last()!["content"]!.ToString());
+    }
+
+    [Fact]
+    public async Task InvalidBuildOptionsRepairInBandBeforeAdjacentWriteAndExposeTheRealModes()
+    {
+        var args=new { executable="dotnet",arguments=new[]{"build","App.csproj"},build=true,
+            checkId="compile",scope="debug",checkPaths=new[]{"src"},expectedChecks=1 };
+        string Bad() => Frame(new { tool_calls=new[]{new {index=1,id="build",type="function",
+            function=new { name="RunProcess",arguments=JsonSerializer.Serialize(args) }}}},"tool_calls")+Done;
+        _http.Add(Call(0)+Bad());
+        _http.Add(Call(0)+Bad());
+        _http.Add(Call(0)+Frame(new {},"tool_calls")+Done);
+        _http.Add(Text("done"));
+        await RunAsync(null,resultBytes:512);
+        AssertDispatches(1);
+        Assert.DoesNotContain(_events,e=>e is CommandExecutionEvent or ToolCallEvent { Name:"Verification" });
+        var tools=_http.Requests[0]["tools"]!.AsArray().Select(t=>t!["function"]!).ToDictionary(t=>t["name"]!.ToString());
+        Assert.Contains("expectedChecks",tools["RunProcess"]["parameters"]!["properties"]!["build"]!["description"]!.ToString());
+        Assert.DoesNotContain("body",tools["RunAvaloniaCheck"]["parameters"]!["required"]!.AsArray().Select(r=>r!.ToString()));
+        Assert.Contains("inspect=false",tools["CaptureAvalonia"]["description"]!.ToString());
+        var definitions=_http.Requests[0]["tools"]!.ToJsonString();
+        var instructions=_http.Requests[0]["messages"]!.AsArray().First()!;
+        log.WriteLine($"Wire JSON: tools={Encoding.UTF8.GetByteCount(definitions)}B; first {instructions["role"]} message={Encoding.UTF8.GetByteCount(instructions.ToJsonString())}B");
+        Assert.Equal(definitions,_http.Requests[1]["tools"]!.ToJsonString());
+        Assert.Equal(instructions.ToJsonString(),_http.Requests[1]["messages"]![0]!.ToJsonString());
+        string Error(int i)=>_http.Requests[i]["messages"]!.AsArray().Last(r=>r!["role"]!.ToString()=="tool")!["content"]!.ToString();
+        Assert.Contains("omit expectedChecks",Error(1));
+        Assert.Contains("Repeated",Error(2));
+        Assert.Contains("\"build\":true",Error(2));
+    }
+
+    [Fact]
     public async Task StreamCountsWireFramesWithoutPublishingPrivateContentOrKeepalives()
     {
         _http.Add(": ping\n\n" + Frame(new { role = "assistant" }) +
@@ -163,7 +228,7 @@ public sealed class ChatStreamIntegrityTests : IDisposable
     [Fact]
     public async Task EmptyAndKeepaliveOnlyAttemptsStaySeparateAcrossRetryAndConcurrentTurns()
     {
-        using var other = new ChatStreamIntegrityTests();
+        using var other = new ChatStreamIntegrityTests(log);
         _http.Add("");
         _http.Add(": ping\n\n"+Done);
         _http.Add(Text("recovered"));
@@ -935,6 +1000,10 @@ public sealed class ChatStreamIntegrityTests : IDisposable
         await RunAsync(null,clock:_clock);
         AssertDispatches(1);
         var step=Assert.Single(_events.OfType<AttemptDetailEvent>(),e=>e.Snapshot.Step==1).Snapshot;
+        var waiting=JsonSerializer.SerializeToElement(_events.OfType<ModelAttemptEvent>().Last(e=>e.ElapsedMs==72000));
+        Assert.Equal(2,waiting.GetProperty("ArgumentDeltas").GetProperty("Count").GetInt64());
+        Assert.Equal(70,waiting.GetProperty("ArgumentDeltas").GetProperty("LastMs").GetInt64());
+        Assert.Equal(JsonValueKind.Null,waiting.GetProperty("ExecutableMs").ValueKind);
         Assert.Equal(70,step.ArgumentsMs);
         Assert.Equal(80000,step.ExecutableMs);
         Assert.Equal(80000,step.DispatchMs);

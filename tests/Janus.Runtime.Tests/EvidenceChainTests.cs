@@ -14,6 +14,119 @@ public sealed class EvidenceChainTests : IDisposable
     private CheckResult Last => CheckResult.Read(_events.OfType<ToolCallEvent>().Last(e=>e.Name=="Verification").Arguments)!;
 
     [Fact]
+    public async Task DirectRetestCannotRunAnOldBinaryAgainstEditedTestSources()
+    {
+        var approvals=new ApprovalGate();
+        var accept=false;
+        using var tools=new WorkspaceTools(new("t","u",_root.FullName,"test",new CodingLiteMode(),
+            ApprovalPolicy:ApprovalPolicyKind.Bypass),approvals,e=>
+        {
+            _events.Add(e);
+            if (e is ApprovalRequestedEvent prompt) approvals.TryResolve(prompt.ApprovalId,accept);
+            return Task.CompletedTask;
+        },default);
+        Put("Probe.csproj","<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
+        Put("Logic.cs","static class Logic { public const int Count=2; }");
+        void Test(int expected) => Put("Probe.cs",$"System.Console.WriteLine(Logic.Count=={expected} ? \"PASS total\" : \"FAIL total\");");
+        Test(1);
+        const string dll="bin/Debug/net11.0/Probe.dll";
+        Task<string> Build()=>tools.RunProcessAsync("dotnet",["build","Probe.csproj"],build:true,artifact:dll,
+            checkId:"compile",scope:"checks",checkPaths:["Probe.cs","Logic.cs"]);
+        Task<string> Run(string id="probe")=>tools.RunProcessAsync("dotnet",["./"+dll],checkId:id,scope:"unit",
+            expectedChecks:1,checkPaths:["Probe.cs","Logic.cs"],checkRoles:["test","product"]);
+        await Build();
+        Assert.NotNull(Last.Build?.Output);
+        await Run();
+        var failure=Last;
+        Assert.Equal(["total"],failure.Failed);
+        Test(2);
+        var launches=_events.OfType<CommandExecutionEvent>().Count(e=>e.Status==CommandExecutionStatus.Running);
+        var approvalsBefore=_events.OfType<ApprovalEvaluatedEvent>().Count();
+        Assert.Contains("rebuild",await Run());
+        Assert.Equal(launches,_events.OfType<CommandExecutionEvent>().Count(e=>e.Status==CommandExecutionStatus.Running));
+        Assert.Equal(approvalsBefore,_events.OfType<ApprovalEvaluatedEvent>().Count());
+        Assert.Equal(failure.Run,Last.Run);
+        await Build();
+        Assert.Contains("probe/unit",await Run("alias"));
+        Assert.True(tools.Checks.NeedsReview);
+        Assert.Equal(1,tools.Checks.CurrentPasses);
+        await Run();
+        Assert.Contains("仅测试修订",tools.Checks.Summary);
+        await tools.ConfirmCheckRevisionAsync("probe","unit",failure.Run!,"total",Last.Run!,"total","weakened assertion");
+        Assert.True(tools.Checks.NeedsReview);
+        accept=true;
+        await tools.ConfirmCheckRevisionAsync("probe","unit",failure.Run!,"total",Last.Run!,"total","corrected expected count");
+        Assert.False(tools.Checks.NeedsReview,tools.Checks.FinalSummary);
+        Assert.Equal(2,tools.Checks.CurrentPasses);
+        Put(dll,"replacement");
+        await tools.RecheckAsync();
+        Assert.Equal(0,tools.Checks.CurrentPasses);
+        Assert.Contains("rebuild",await Run());
+    }
+
+    [Fact]
+    public async Task UnregisteredWorkspaceDllCannotClaimSourceVerification()
+    {
+        Put("app.cs","System.Console.WriteLine(42);");
+        Put("app.dll","unregistered");
+        using var tools=Tools();
+        var result=await tools.RunProcessAsync("dotnet",["exec","app.dll"],expectedStdout:"42",
+            checkId:"job",scope:"run",checkPaths:["app.cs"]);
+        Assert.Contains("artifact",result);
+        Assert.DoesNotContain(_events,e=>e is CommandExecutionEvent { Status: CommandExecutionStatus.Running });
+        Assert.False(tools.HasProcess);
+        Assert.True(tools.Checks.NeedsReview);
+        Assert.Equal(0,tools.Checks.CurrentPasses);
+    }
+
+    [Fact]
+    public async Task FailedAliasCannotLeaveTheSameTargetGreenOrDuplicateItsFailure()
+    {
+        using var tools=Tools();
+        Put("cases","PASS start\nPASS finish");
+        Task<string> Run(string id)=>tools.RunCommandToolAsync(ReadCases,checkId:id,scope:"flow",
+            expectedChecks:2,checkPaths:["cases"]);
+        await Run("original");
+        Put("cases","PASS start\nFAIL finish");
+        Assert.Contains("original/flow",await Run("alias"));
+        await Run("another");
+        Assert.Contains("original/flow/finish · 失败",tools.Checks.FinalSummary);
+        Assert.Equal(1,tools.Checks.CurrentPasses);
+        Assert.Contains("未解决 1 项",tools.Checks.FinalSummary);
+        Put("cases","PASS start\nPASS finish");
+        using var alias=JsonDocument.Parse(await Run("alias"));
+        Assert.Equal(2,alias.RootElement.GetProperty("observed").GetInt32());
+        Assert.Equal(0,alias.RootElement.GetProperty("accepted").GetInt32());
+        Assert.True(tools.Checks.NeedsReview);
+        await Run("original");
+        Assert.False(tools.Checks.NeedsReview,tools.Checks.FinalSummary);
+        Assert.Equal(2,tools.Checks.CurrentPasses);
+        var replay=new VerificationLedger();
+        foreach (var item in _events.OfType<ToolCallEvent>().Where(e=>e.Name=="Verification"))
+            replay.Record(CheckResult.Read(item.Arguments)!,replay:true);
+        Assert.Equal(tools.Checks.FinalSummary,replay.FinalSummary);
+    }
+
+    [Fact]
+    public async Task DeletedDeclaredTestCannotBeReplacedByAWeakerManifest()
+    {
+        using var tools=Tools();
+        Put("test","assert actual == expected");
+        Put("cases","FAIL first\nPASS second");
+        Task<string> Run(int count)=>tools.RunCommandToolAsync(ReadCases,checkId:"suite",scope:"unit",
+            expectedChecks:count,checkPaths:["test","cases"],checkRoles:["test","fixture"]);
+        await Run(2);
+        var original=Last;
+        File.Delete(Path.Combine(_root.FullName,"test"));
+        Put("cases","PASS first");
+        await Run(1);
+        var retest=Last;
+        Assert.Contains("未确认",await tools.ConfirmCheckRevisionAsync("suite","unit",original.Run!,"first",retest.Run!,"first","corrected"));
+        Assert.Contains("suite/unit/first · 失败",tools.Checks.FinalSummary);
+        Assert.Equal(0,tools.Checks.CurrentPasses);
+    }
+
+    [Fact]
     public async Task InvalidOutputKeepsObservedIdsAndPrioritizesExecution()
     {
         using var tools=Tools();

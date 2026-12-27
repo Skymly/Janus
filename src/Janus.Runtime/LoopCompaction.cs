@@ -135,7 +135,7 @@ internal static class LoopCompaction
         prompt.AppendLine("3. Open errors, constraints, and immediate next steps");
         if (retention is { IsEmpty: false })
         {
-            prompt.AppendLine("4. Durable state that must be copied verbatim into the handoff");
+            prompt.AppendLine("Durable state for reference only. The Runtime retains it separately; do not repeat it.");
             prompt.AppendLine(retention.Render());
         }
         prompt.AppendLine();
@@ -157,12 +157,22 @@ internal static class LoopCompaction
         var text = "[In-Loop Handoff Summary]\n" + summary.Trim();
         if (!plan.Retention.IsEmpty)
         {
-            text += "\n\n" + plan.Retention.Render();
+            var state=plan.Retention.Render();
+            if (text.EndsWith("\n"+state,StringComparison.Ordinal))
+                text=text[..^state.Length].TrimEnd();
+            // An earlier deterministic trim may already own the system slot.
+            // Refresh that slot rather than appending a second, conflicting copy.
+            var slot=result.FindIndex(IsDurableState);
+            if (slot>=0) result[slot]=new ChatMessage(ChatRole.System,state);
+            else text+="\n\n"+state;
         }
         result.Add(new ChatMessage(ChatRole.Assistant, text));
         result.AddRange(plan.KeptSuffix);
         return result;
     }
+
+    private static bool IsDurableState(ChatMessage message) => message.Role==ChatRole.System &&
+        message.Text.StartsWith("[Durable Turn State]\n",StringComparison.Ordinal);
 
     private readonly record struct AtomicBlock(int Start, int End, bool IsCompleteToolBatch);
 
@@ -278,8 +288,7 @@ internal static class LoopCompaction
         if (retention is { IsEmpty: false })
         {
             // Charge exactly one current snapshot before choosing what can fit.
-            messages = messages.Where(m => !(m.Role == ChatRole.System &&
-                m.Text.StartsWith("[Durable Turn State]\n", StringComparison.Ordinal))).ToList();
+            messages = messages.Where(m => !IsDurableState(m)).ToList();
             var first = messages.FindIndex(m => m.Role != ChatRole.System);
             messages.Insert(first < 0 ? messages.Count : first, new ChatMessage(ChatRole.System, retention.Render()));
             costs = messages.Select(EstimateMessage).ToArray();

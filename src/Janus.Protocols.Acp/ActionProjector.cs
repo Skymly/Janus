@@ -243,7 +243,7 @@ public static class ActionProjector
 
     private static string ToolKind(string approvalKind) =>
         approvalKind.Contains("Command", StringComparison.OrdinalIgnoreCase) || approvalKind == "RunHook" ? "execute"
-            : approvalKind.Contains("Mcp", StringComparison.OrdinalIgnoreCase) ? "other" : "edit";
+            : approvalKind == "ConfirmRevision" || approvalKind.Contains("Mcp", StringComparison.OrdinalIgnoreCase) ? "other" : "edit";
 
     private static string MapFileStatus(string status) => status switch
     {

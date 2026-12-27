@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Janus.Runtime;
 
@@ -17,8 +16,8 @@ internal sealed record FrameEvidence(string Target, string Scope, string CaseNam
 
 public sealed partial class WorkspaceTools
 {
-    internal const string FrameHelp =
-        "For distinct checkpoints supply stateId (scope becomes scope.stateId), optional width+height, visible Control.Name[] and controlled actions as RunAvaloniaCheck. Repeat for another state. " +
+    internal string FrameHelp => (_request.Vision==null ? "Independent vision unavailable: set inspect=false (local only). " : "") +
+        "stateId required with width+height (1..4096), visible (1..8 unique Control.Name) or actions (as RunAvaloniaCheck); scope becomes scope.stateId. " +
         "Capture the actual initial Avalonia rendered frame, not desktop pixels. Same project/framework/avaloniaVersion/checkPaths as RunAvaloniaCheck. " +
         "Use fully qualified public appType and windowType with default constructors, target=unique Control.Name or $window. " +
         "Stable visualCheck (1-57 ID chars) + scope, purpose (single line 1-240). Local inspection only by default. retain=true requests local history; inspect=true requests independent vision with separate per-image consent. " +
@@ -29,27 +28,39 @@ public sealed partial class WorkspaceTools
     private readonly List<string> _frames = [];
     internal IEnumerable<string> FrameSummaries => _frames.TakeLast(6);
 
+    internal static string? CheckpointError(string? stateId,string scope,int? width,int? height,string[]? visible,
+        string app,string type,DesktopAction[]? actions)
+    {
+        if (stateId==null && width==null && height==null && visible==null && actions==null) return null;
+        if (!CheckResult.Valid(stateId) || !CheckResult.Valid(scope+"."+stateId))
+            return "stateId: required with dimensions, visible or actions. Example: stateId=initial, width=800, height=600. scope.stateId max 64.";
+        if ((width==null)!=(height==null) || width is <1 or >4096 || height is <1 or >4096)
+            return "width/height: supply both (1..4096) or neither.";
+        if (visible!=null && (visible.Length is <1 or >8 || visible.Any(n=>!CheckResult.Valid(n)) || visible.Distinct().Count()!=visible.Length))
+            return "visible: provide 1..8 unique Control.Name values.";
+        return actions==null ? null : DesktopAction.Error(app,type,actions);
+    }
+
+    internal static string? FrameError(string appType,string windowType,string target,string visualCheck,
+        string scope,string purpose,string? stateId,int? width,int? height,string[]? visible,DesktopAction[]? actions)
+    {
+        return !DesktopAction.Identifier(appType) || !DesktopAction.Identifier(windowType) ?
+            "appType/windowType: fully qualified public types" :
+            target!="$window" && !CheckResult.Valid(target) ? "target: $window or a unique Control.Name" :
+            !CheckResult.Valid(visualCheck) || visualCheck.Length>57 ? "visualCheck: ID up to 57 characters" :
+            !CheckResult.Valid(scope) ? "scope: "+CheckResult.IdFormat :
+            string.IsNullOrWhiteSpace(purpose) || purpose.Length>240 || purpose.Any(char.IsControl) ? "purpose: one nonblank line, max 240" :
+            CheckpointError(stateId,scope,width,height,visible,appType,windowType,actions);
+    }
+
     internal Task<string> CaptureAvaloniaAsync(string project, string framework, string avaloniaVersion,
         string appType, string windowType, string target, string visualCheck, string scope, string purpose,
         string[] checkPaths, bool retain = false, bool inspect = false, string? headlessVersion = null, int? timeoutMs = null,
         string? stateId=null,int? width=null,int? height=null,string[]? visible=null,DesktopAction[]? actions=null)
     {
-        static bool TypeName(string? s) => s is { Length: > 0 and <= 200 } &&
-            Regex.IsMatch(s, @"\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\z", RegexOptions.NonBacktracking);
-        if (!TypeName(appType) || !TypeName(windowType) || target != "$window" && !CheckResult.Valid(target) ||
-            !CheckResult.Valid(visualCheck) || visualCheck.Length>57 || !CheckResult.Valid(scope) ||
-            string.IsNullOrWhiteSpace(purpose) || purpose.Length > 240 || purpose.Any(char.IsControl))
-            return RejectCommandAsync("CaptureAvalonia", FrameHelp);
-
-        if (stateId!=null || width!=null || height!=null || actions!=null || visible!=null)
-        {
-            if (!CheckResult.Valid(stateId) || !CheckResult.Valid(scope+"."+stateId) ||
-                (width==null)!=(height==null) || width is <1 or >4096 || height is <1 or >4096 ||
-                visible!=null && (visible.Length is <1 or >8 || visible.Any(n=>!CheckResult.Valid(n)) || visible.Distinct().Count()!=visible.Length) ||
-                actions!=null && DesktopAction.Program(appType,windowType,actions)==null)
-                return RejectCommandAsync("CaptureAvalonia",FrameHelp);
-            scope+="."+stateId;
-        }
+        if (FrameError(appType,windowType,target,visualCheck,scope,purpose,stateId,width,height,visible,actions) is { } invalid)
+            return RejectCommandAsync("CaptureAvalonia",invalid);
+        if (stateId!=null) scope+="."+stateId;
         var resize=width==null ? "" : $"window.Width={width};window.Height={height};";
         var steps=actions==null ? "" : string.Join("\n",actions.Select(a=>a.Invoke("window")+
             $" if (result.ToString().Trim()!=\"PASS {a.Case}\") throw new InvalidOperationException(\"Action {a.Case} incomplete\"); result.GetStringBuilder().Clear();"));
