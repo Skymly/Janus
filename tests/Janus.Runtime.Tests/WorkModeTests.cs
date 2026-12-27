@@ -75,6 +75,13 @@ public class WorkModeTests
             planClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Contains("Coding work mode: Plan (read-only planning)", planClient.Instructions, StringComparison.Ordinal);
 
+        foreach (var forbidden in new[] { "EditFile", "WriteFile", "RunCommand", "RunProcess", "RunScript", "RunAvaloniaCheck" })
+        {
+            Assert.DoesNotContain(forbidden,askClient.Instructions);
+            Assert.DoesNotContain(forbidden,planClient.Instructions);
+        }
+        Assert.DoesNotContain("TaskCreate",askClient.Instructions);
+        Assert.Contains("UpdatePlan",planClient.Instructions);
         var coworkClient = new CapturingChatClient();
         await using (var coworkEngine = new CodingLiteTurnEngine(coworkClient, new CoWorkMode(), new EchoMcpClient("env")))
         {

@@ -366,7 +366,24 @@ public sealed record ProviderCatalog(
         string pilotId,
         string? defaultModel,
         IReadOnlyDictionary<string, ProviderModel>? models,
-        string? path = null)
+        string? path = null) =>
+        SavePilotCatalogCore(pilotId,defaultModel,models,path,null);
+
+    public static void SavePilotWithKey(string pilotId, string defaultModel, IReadOnlyDictionary<string, ProviderModel> models,
+        string path, string key) => SavePilotWithKey(pilotId,defaultModel,models,path,key,PilotKeyStore.RootDirectory);
+
+    internal static void SavePilotWithKey(string pilotId, string defaultModel, IReadOnlyDictionary<string, ProviderModel> models,
+        string path, string key, string keyRoot)
+    {
+        if (!PilotKeyStore.IsValidKey(key)) throw new ArgumentException("Invalid provider key.");
+        SavePilotCatalogCore(pilotId,defaultModel,models,path,() =>
+        {
+            if (!PilotKeyStore.TrySave(keyRoot,pilotId,key,out var error)) throw new IOException(error);
+        });
+    }
+
+    private static void SavePilotCatalogCore(string pilotId, string? defaultModel,
+        IReadOnlyDictionary<string, ProviderModel>? models, string? path, Action? saveKey)
     {
         if (!ProviderPilots.TryGet(pilotId, out var pilot) || pilot is null)
         {
@@ -468,7 +485,7 @@ public sealed record ProviderCatalog(
             }
 
             return true;
-        });
+        }, saveKey);
     }
 
     public static void SavePilotUsage(
@@ -621,7 +638,7 @@ public sealed record ProviderCatalog(
         return entry;
     }
 
-    private static void EditCatalog(string? path, Func<JsonObject, bool> edit)
+    private static void EditCatalog(string? path, Func<JsonObject, bool> edit, Action? afterWrite = null)
     {
         var fullPath = Path.GetFullPath(path ?? ResolvePath());
         var lockPath = OperatingSystem.IsWindows() ? fullPath.ToUpperInvariant() : fullPath;
@@ -648,6 +665,7 @@ public sealed record ProviderCatalog(
                 : new JsonObject();
             if (!edit(root))
             {
+                afterWrite?.Invoke();
                 return;
             }
 
@@ -657,13 +675,28 @@ public sealed record ProviderCatalog(
             try
             {
                 File.WriteAllText(tempPath, root.ToJsonString(WriteOptions) + Environment.NewLine);
-                if (exists)
+                var backup = exists && afterWrite != null ? tempPath + ".previous" : null;
+                if (exists) File.Replace(tempPath, fullPath, backup);
+                else File.Move(tempPath, fullPath);
+                // Retain the original bytes until the protected key has been atomically replaced.
+                try { afterWrite?.Invoke(); }
+                catch
                 {
-                    File.Replace(tempPath, fullPath, destinationBackupFileName: null);
+                    try
+                    {
+                        if (backup != null) File.Move(backup, fullPath, overwrite: true);
+                        else File.Delete(fullPath);
+                    }
+                    catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
+                    {
+                        throw new PilotCatalogRollbackException(rollback);
+                    }
+                    throw;
                 }
-                else
+                if (backup != null)
                 {
-                    File.Move(tempPath, fullPath);
+                    try { File.Delete(backup); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
             }
             finally
@@ -1379,3 +1412,6 @@ public sealed record ProviderResolution(
     }
 }
 
+
+public sealed class PilotCatalogRollbackException(Exception cause)
+    : IOException("Key unchanged. The model catalog may have changed.", cause);

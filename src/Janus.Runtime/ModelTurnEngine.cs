@@ -4,7 +4,7 @@ namespace Janus.Runtime;
 
 internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? defaultSettings = null) : ITurnEngine, IAsyncDisposable
 {
-    private readonly ScriptedTurnEngine _scripted = new(compact);
+    internal const string MissingModel = "No model configured. Select a model or configure a provider before sending a request.";
     private readonly Lazy<IReadOnlyList<IMcpClient>> _mcp = new(ChatClientFactory.CreateMcpClients);
     public bool SupportsImageInput(ModelSettings model, string wireModel) => true;
 
@@ -17,16 +17,8 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
         var chosen = request.Model ?? defaultSettings;
         if (chosen is null)
         {
-            if (request.ImagePrompt != null)
-            {
-                yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "No image input model configured.");
-                yield break;
-            }
-            await foreach (var ev in _scripted.RunAsync(request, approvals, mailbox, cancellationToken).ConfigureAwait(false))
-            {
-                yield return ev;
-            }
-
+            yield return new TurnFailedEvent(request.ThreadId, request.TurnId,
+                request.ImagePrompt is null ? MissingModel : "No image input model configured.");
             yield break;
         }
 

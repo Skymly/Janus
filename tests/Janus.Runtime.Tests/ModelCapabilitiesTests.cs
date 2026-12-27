@@ -583,6 +583,29 @@ public class ModelCapabilitiesTests
     }
 
     [Fact]
+    public async Task ThinkingWithToolsCarriesOldRepliesAsContextWithoutRawReasoning()
+    {
+        const string response = """
+            {"id":"c","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}
+            """;
+        var handler = new RecordingHandler(response);
+        using var http = new HttpClient(handler);
+        var settings = new ModelSettings("test", "deepseek-v4.1-flash", "https://api.deepseek.com/v1", "custom");
+        var caps = ModelCapabilityRegistry.Resolve(settings.ProviderId, settings.Model, null, settings.BaseUrl);
+        using var client = ChatClientFactory.CreateChatClient(settings, "t", ModelCapabilityRegistry.ResolveEffective(new ModelOptions("high"), caps), http);
+        var prior = ModelContext.PrefixMessages(new TurnRequest("t", "b", "ws", "next", new CodingLiteMode(),
+            [HistoryItem.User("a", "question"), HistoryItem.Agent("a", "previous answer")]));
+        prior.Add(new ChatMessage(ChatRole.User, "next"));
+        await client.GetResponseAsync(prior, new ChatOptions { Tools = [AIFunctionFactory.Create(() => "ok", "Check")] });
+        var body = JsonNode.Parse(handler.Bodies.Single())!;
+        Assert.NotEmpty(body["tools"]!.AsArray());
+        var history = body["messages"]![1]!;
+        Assert.Equal("user", history["role"]!.GetValue<string>());
+        Assert.Contains("previous answer", history["content"]!.ToString());
+        Assert.Null(history["reasoning_content"]);
+    }
+
+    [Fact]
     public async Task ThinkingReplaysPlainReplyOnlyWhenItRemainsInContext()
     {
         const string response = """

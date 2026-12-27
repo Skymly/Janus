@@ -121,80 +121,99 @@ public static class ProviderModelDiscovery
             for (var index = 0; index < candidates.Count; index++)
             {
                 var endpoint = candidates[index];
-                timeout.Token.ThrowIfCancellationRequested();
-                using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-                request.Headers.UserAgent.ParseAdd(JanusProduct.UserAgent);
-                if (!string.IsNullOrEmpty(key))
+                var cursors = new HashSet<string>(StringComparer.Ordinal);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var models = new List<ProviderModel>();
+                var excludedMiniMaxFlash = false;
+                while (true)
                 {
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                }
-
-                if (IsService(endpoint, "api.anthropic.com"))
-                {
-                    request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
-                }
-
-                if (headers is { Count: > 0 })
-                {
-                    foreach (var (name, value) in headers)
+                    timeout.Token.ThrowIfCancellationRequested();
+                    using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                    request.Headers.UserAgent.ParseAdd(JanusProduct.UserAgent);
+                    if (!string.IsNullOrEmpty(key))
                     {
-                        if (ProviderCatalog.IsValidHeaderName(name) && ProviderCatalog.IsValidHeaderValue(value))
+                        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                    }
+
+                    if (IsService(endpoint, "api.anthropic.com"))
+                    {
+                        request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                    }
+
+                    if (headers is { Count: > 0 })
+                    {
+                        foreach (var (name, value) in headers)
                         {
-                            request.Headers.Remove(name);
-                            request.Headers.TryAddWithoutValidation(name, value);
+                            if (ProviderCatalog.IsValidHeaderName(name) && ProviderCatalog.IsValidHeaderValue(value))
+                            {
+                                request.Headers.Remove(name);
+                                request.Headers.TryAddWithoutValidation(name, value);
+                            }
                         }
                     }
-                }
 
-                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                {
-                    if ((response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
-                        && index + 1 < candidates.Count)
+                    using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode)
                     {
+                        if ((response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+                            && index + 1 < candidates.Count && cursors.Count == 0)
+                        {
+                            break;
+                        }
+
+                        return Failure(ResponseError(response.StatusCode));
+                    }
+
+                    await response.Content.LoadIntoBufferAsync(MaxResponseBytes, timeout.Token).ConfigureAwait(false);
+                    await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                    using var json = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);
+                    if (json.RootElement.ValueKind != JsonValueKind.Object)
+                    {
+                        return Failure(InvalidModelList);
+                    }
+
+                    JsonElement listElement;
+                    bool isModelsCatalog;
+                    if (json.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+                    {
+                        listElement = data;
+                        isModelsCatalog = false;
+                    }
+                    else if (json.RootElement.TryGetProperty("models", out var modelsProp) && modelsProp.ValueKind == JsonValueKind.Array)
+                    {
+                        listElement = modelsProp;
+                        isModelsCatalog = true;
+                    }
+                    else
+                    {
+                        return Failure(InvalidModelList);
+                    }
+
+                    var (page, excluded) = ParseModels(
+                        listElement,
+                        endpoint,
+                        baseUrl,
+                        ModelCapabilityRegistry.IsDirectMiniMaxEndpoint(baseUrl),
+                        isModelsCatalog);
+                    excludedMiniMaxFlash |= excluded;
+                    models.AddRange(page.Where(model => seen.Add(model.Id)));
+                    if (json.RootElement.TryGetProperty("has_more", out var more) && more.ValueKind == JsonValueKind.True)
+                    {
+                        var cursor = Text(json.RootElement, "last_id");
+                        if (string.IsNullOrWhiteSpace(cursor) || !cursors.Add(cursor) || cursors.Count >= 100)
+                            return Failure("模型列表分页异常，未能获取完整列表。");
+                        var keyName = IsService(endpoint, "api.anthropic.com") ? "after_id" : "after";
+                        endpoint = new UriBuilder(candidates[index]) { Query = keyName + "=" + Uri.EscapeDataString(cursor) }.Uri;
                         continue;
                     }
 
-                    return Failure(ResponseError(response.StatusCode));
+                    var message = models.Count == 0
+                        ? "模型列表接口可访问，未返回适用于对话的模型。"
+                        : $"模型列表接口可访问，找到 {models.Count} 个候选模型。";
+                    var excludedNotice = excludedMiniMaxFlash ? "MiniMax-M3.1-Flash 需要多轮思考回传支持，暂不提供自动导入。" : null;
+                    return new ProviderModelDiscoveryResult(true, message + excludedNotice, models) { ExcludedModelNotice = excludedNotice };
                 }
-
-                await response.Content.LoadIntoBufferAsync(MaxResponseBytes, timeout.Token).ConfigureAwait(false);
-                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-                using var json = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);
-                if (json.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    return Failure(InvalidModelList);
-                }
-
-                JsonElement listElement;
-                bool isModelsCatalog;
-                if (json.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
-                {
-                    listElement = data;
-                    isModelsCatalog = false;
-                }
-                else if (json.RootElement.TryGetProperty("models", out var modelsProp) && modelsProp.ValueKind == JsonValueKind.Array)
-                {
-                    listElement = modelsProp;
-                    isModelsCatalog = true;
-                }
-                else
-                {
-                    return Failure(InvalidModelList);
-                }
-
-                var (models, excludedMiniMaxFlash) = ParseModels(
-                    listElement,
-                    endpoint,
-                    baseUrl,
-                    ModelCapabilityRegistry.IsDirectMiniMaxEndpoint(baseUrl),
-                    isModelsCatalog);
-                var message = models.Count == 0
-                    ? "模型列表接口可访问，未返回适用于对话的模型。"
-                    : $"模型列表接口可访问，找到 {models.Count} 个候选模型。";
-                var excludedNotice = excludedMiniMaxFlash ? "MiniMax-M3.1-Flash 需要多轮思考回传支持，暂不提供自动导入。" : null;
-                return new ProviderModelDiscoveryResult(true, message + excludedNotice, models) { ExcludedModelNotice = excludedNotice };
             }
 
             return Failure(InvalidModelList);

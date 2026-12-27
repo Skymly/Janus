@@ -186,7 +186,8 @@ public static class ProviderPilots
     public static async Task<PilotCheckResult> CheckAsync(
         string id,
         string? enteredKey,
-        CancellationToken token)
+        CancellationToken token,
+        string? selectedModel = null)
     {
         ProviderResolution resolution;
         try
@@ -198,7 +199,7 @@ public static class ProviderPilots
             return await Task.FromResult(PilotCheckResult.Failure("无法读取 providers.json；请修正后重新打开。"));
         }
 
-        return await CheckAsync(http: null, id, enteredKey, resolution, token).ConfigureAwait(false);
+        return await CheckAsync(http: null, id, enteredKey, resolution, token, selectedModel).ConfigureAwait(false);
     }
 
     internal static async Task<PilotCheckResult> CheckAsync(
@@ -206,7 +207,8 @@ public static class ProviderPilots
         string id,
         string? enteredKey,
         ProviderResolution resolution,
-        CancellationToken token)
+        CancellationToken token,
+        string? selectedModel = null)
     {
         if (!TryGet(id, out var pilot) || pilot is null)
         {
@@ -244,7 +246,9 @@ public static class ProviderPilots
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(ProbeTimeout);
-            using var request = new HttpRequestMessage(HttpMethod.Get, pilot.ProbeUrl);
+            var selected = string.IsNullOrWhiteSpace(selectedModel) ? DefaultModel(resolution, pilot) : selectedModel;
+            var url = pilot.Id == "openai" ? pilot.BaseUrl + "/models/" + Uri.EscapeDataString(selected) : pilot.ProbeUrl;
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             request.Headers.UserAgent.ParseAdd(JanusProduct.UserAgent);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
@@ -277,7 +281,7 @@ public static class ProviderPilots
 
             return pilot.Id switch
             {
-                "openai" => ValidateOpenAi(pilot, payload),
+                "openai" => ValidateOpenAi(selected, payload),
                 "deepseek" => ValidateDeepSeek(payload),
                 "opencode-go" => ValidateOpenCodeGo(payload),
                 _ => PilotCheckResult.Failure("未知的内置模型提供商。")
@@ -352,10 +356,10 @@ public static class ProviderPilots
         }
     }
 
-    private static PilotCheckResult ValidateOpenAi(ProviderPilot pilot, JsonObject payload)
+    private static PilotCheckResult ValidateOpenAi(string selected, JsonObject payload)
     {
         var id = payload["id"] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
-        return string.Equals(id, pilot.Model, StringComparison.Ordinal)
+        return string.Equals(id, selected, StringComparison.Ordinal)
             ? PilotCheckResult.Success("凭证可访问所选模型。")
             : PilotCheckResult.Failure("凭证已通过连接检查，但所选模型不可用。");
     }

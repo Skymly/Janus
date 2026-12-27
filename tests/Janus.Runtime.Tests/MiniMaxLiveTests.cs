@@ -19,10 +19,23 @@ public sealed class MiniMaxFactAttribute : FactAttribute
 
 public class MiniMaxLiveTests
 {
+    internal static ModelSettings ResolveLiveModel(Func<string, string?> env)
+    {
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?>
+        {
+            ["MiniMax"] = string.IsNullOrWhiteSpace(env("MiniMax")) ? env("MINIMAX") : env("MiniMax")
+        });
+        var settings = ChatClientFactory.Resolve(resolution);
+        Assert.NotNull(settings);
+        Assert.Equal(ChatClientFactory.MiniMaxModel, settings.Model);
+        Assert.Equal(ChatClientFactory.MiniMaxBaseUrl, settings.BaseUrl);
+        return settings;
+    }
+
     [MiniMaxFact]
     public void FactoryReadsMiniMaxEnvironment()
     {
-        var settings = ChatClientFactory.Resolve(ProviderResolution.FromProcess(ProviderCatalog.Empty));
+        var settings = ResolveLiveModel(Environment.GetEnvironmentVariable);
         Assert.NotNull(settings);
         Assert.False(string.IsNullOrWhiteSpace(settings.ApiKey));
         Assert.Equal(ChatClientFactory.MiniMaxModel, settings.Model);
@@ -32,40 +45,10 @@ public class MiniMaxLiveTests
     [MiniMaxFact]
     public async Task MiniMaxCanWriteReadmeAfterApproval()
     {
-        var settings = ChatClientFactory.Resolve(ProviderResolution.FromProcess(ProviderCatalog.Empty));
+        var settings = ResolveLiveModel(Environment.GetEnvironmentVariable);
         Assert.NotNull(settings);
 
-        var workspace = Path.Combine(Path.GetTempPath(), "janus-minimax-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workspace);
-        File.WriteAllText(Path.Combine(workspace, "README.md"), "Janus 0.1 workspace" + Environment.NewLine);
-
-        var approvals = new ApprovalGate();
-        var engine = new CodingLiteTurnEngine(ChatClientFactory.CreateChatClient(settings), new CodingLiteMode());
-        var request = new TurnRequest(
-            "t-minimax",
-            "turn-minimax",
-            workspace,
-            "Append the exact line janus-0.1 to README.md using the write tool. Do not ask questions.",
-            new CodingLiteMode());
-
-        var events = new List<RuntimeEvent>();
-        var run = Task.Run(async () =>
-        {
-            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
-            {
-                events.Add(ev);
-                if (ev is ApprovalRequestedEvent requested)
-                {
-                    approvals.TryResolve(requested.ApprovalId, true);
-                }
-            }
-        });
-
-        var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromMinutes(2)));
-        Assert.True(completed == run, "MiniMax turn timed out.");
-        await run;
-
-        Assert.Contains(events, e => e is TurnCompletedEvent);
-        Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
+        await using var engine = new CodingLiteTurnEngine(ChatClientFactory.CreateChatClient(settings), new CodingLiteMode());
+        await LiveWriteProbe.RunAsync(engine, TimeSpan.FromMinutes(2), "janus-0.1");
     }
 }

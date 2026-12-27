@@ -85,38 +85,8 @@ public class LmStudioLiveTests
     public async Task LocalModelCanWriteReadmeAfterApproval()
     {
         var settings = ResolveLive();
-        var workspace = Path.Combine(Path.GetTempPath(), "janus-lmstudio-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workspace);
-        File.WriteAllText(Path.Combine(workspace, "README.md"), "Janus workspace" + Environment.NewLine);
-
-        var approvals = new ApprovalGate();
-        var engine = new CodingLiteTurnEngine(ChatClientFactory.CreateChatClient(settings), new CodingLiteMode());
-        var request = new TurnRequest(
-            "t-lmstudio",
-            "turn-lmstudio",
-            workspace,
-            "Append the exact line janus-lmstudio to README.md using the write tool. Do not ask questions.",
-            new CodingLiteMode());
-
-        var events = new List<RuntimeEvent>();
-        var run = Task.Run(async () =>
-        {
-            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
-            {
-                events.Add(ev);
-                if (ev is ApprovalRequestedEvent requested)
-                {
-                    approvals.TryResolve(requested.ApprovalId, true);
-                }
-            }
-        });
-
-        var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromMinutes(3)));
-        Assert.True(completed == run, "LM Studio turn timed out.");
-        await run;
-
-        Assert.Contains(events, e => e is TurnCompletedEvent);
-        Assert.Contains("janus-lmstudio", File.ReadAllText(Path.Combine(workspace, "README.md")));
+        await using var engine = new CodingLiteTurnEngine(ChatClientFactory.CreateChatClient(settings), new CodingLiteMode());
+        await LiveWriteProbe.RunAsync(engine, TimeSpan.FromMinutes(3), "janus-lmstudio");
     }
 
     private static ModelSettings ResolveLive()

@@ -479,7 +479,7 @@ public static class ChatClientFactory
             }
         }
 
-        return new ScriptedTurnEngine(compact);
+        return forceFake ? new ScriptedTurnEngine(compact) : new ConfigErrorTurnEngine(ModelTurnEngine.MissingModel);
     }
 
     public static IMcpClient? CreateMcpClient() =>

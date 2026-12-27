@@ -6,6 +6,42 @@ namespace Janus.Runtime.Tests;
 public class ProviderModelDiscoveryTests
 {
     [Theory]
+    [InlineData("api.openai.com", "after")]
+    [InlineData("api.anthropic.com", "after_id")]
+    public async Task FollowsAndEscapesProviderCursors(string host, string parameter)
+    {
+        var urls = new List<Uri>();
+        using var http = new HttpClient(new ProbeHandler((r, _) =>
+        {
+            urls.Add(r.RequestUri!);
+            return Task.FromResult(Json(urls.Count == 1
+                ? """{"data":[{"id":"one"}],"has_more":true,"last_id":"one/1"}"""
+                : """{"data":[{"id":"one"},{"id":"two"}],"has_more":false}"""));
+        }));
+        var result = await ProviderModelDiscovery.ListAsync($"https://{host}/v1", "fixture", http, CancellationToken.None);
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(["one","two"], result.Models.Select(m => m.Id).ToArray());
+        Assert.Equal("?" + parameter + "=one%2F1", urls[1].Query);
+    }
+
+    [Fact]
+    public async Task ProbeUsesConfiguredOpenAiModelInsteadOfFactoryDefault()
+    {
+        var catalog = ProviderCatalog.Empty with
+        {
+            PilotCatalogs = new Dictionary<string, PilotModelCatalog> {
+                ["openai"] = new("test-model", new Dictionary<string, ProviderModel> { ["test-model"] = new("test-model", null) }) }
+        };
+        var resolution = ProviderResolution.Isolated(new Dictionary<string, string?>(), catalog);
+        using var http = new HttpClient(new ProbeHandler((r, _) =>
+        {
+            Assert.Equal("/v1/models/test-model", r.RequestUri!.AbsolutePath);
+            return Task.FromResult(Json("""{"id":"test-model"}"""));
+        }));
+        Assert.True((await ProviderPilots.CheckAsync(http, "openai", "test", resolution, CancellationToken.None)).Ok);
+    }
+
+    [Theory]
     [InlineData("https://api.example.test/provider/v1/", "https://api.example.test/provider/v1/models")]
     [InlineData("http://127.0.0.1:1234/v1", "http://127.0.0.1:1234/v1/models")]
     [InlineData("http://[::1]:11434/v1", "http://[::1]:11434/v1/models")]

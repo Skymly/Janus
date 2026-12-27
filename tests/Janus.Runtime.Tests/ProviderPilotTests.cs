@@ -904,6 +904,8 @@ public class ProviderPilotTests
         Assert.Contains("Requested model ID: org/model:tag", clean);
         Assert.DoesNotContain("sentinel-host", clean);
 
+        Assert.Equal("local/eyes@2026",TurnInstructions.Label("local/eyes@2026", "private"));
+        Assert.Null(TurnInstructions.Label("local/eyes@2026", "eyes@2026"));
         var newline = Route(new ModelSettings("key", "evil\nmodel", null, "acme"));
         Assert.Contains("Requested model ID: unknown", newline);
 

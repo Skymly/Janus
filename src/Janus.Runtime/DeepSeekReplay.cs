@@ -32,6 +32,19 @@ internal sealed class DeepSeekReplay
         if (assistants.Length != reasoning.Length)
             throw new InvalidOperationException("Could not match the assistant messages for reasoning replay.");
         for (int i = 0; i < assistants.Length; i++)
-            if (reasoning[i] is { } value) assistants[i]["reasoning_content"] = value;
+        {
+            var assistant = assistants[i];
+            if (reasoning[i] is { } value)
+                assistant["reasoning_content"] = value;
+            else if (body["tools"] is JsonArray { Count: > 0 })
+            {
+                // A prior Turn or a summary has no replay identity. Carry its text
+                // as quoted history, never as a fabricated reasoning/tool exchange.
+                if (assistant["tool_calls"] is JsonArray { Count: > 0 })
+                    throw new InvalidOperationException("Missing reasoning for an active tool exchange.");
+                assistant["role"] = "user";
+                assistant["content"] = "[Quoted prior assistant context]\n" + assistant["content"]?.ToString();
+            }
+        }
     }
 }

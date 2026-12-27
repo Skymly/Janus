@@ -3,7 +3,10 @@ using Janus.Runtime;
 
 namespace Janus.Host;
 
-public sealed record HostModels(string[] Models, ModelDescriptor[] Descriptors, ModelRoutes? Routes);
+public sealed record HostModels(string[] Models, ModelDescriptor[] Descriptors, ModelRoutes? Routes)
+{
+    public string? CatalogPath { get; init; }
+}
 
 internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
 {
@@ -37,7 +40,7 @@ internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
         catalog = resolution is null ? new([], [], null) : new(
             ChatClientFactory.ListModelIds(resolution).ToArray(),
             ChatClientFactory.ListModelDescriptors(resolution).ToArray(),
-            resolution.Catalog.ModelRoutes);
+            resolution.Catalog.ModelRoutes) { CatalogPath = resolution.CatalogPath is { } path ? Path.GetFullPath(path) : null };
         return ok;
     }
 
