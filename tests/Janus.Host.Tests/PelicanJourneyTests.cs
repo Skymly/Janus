@@ -11,6 +11,7 @@ using Decision = Janus.Runtime.ApprovalDecision;
 
 namespace Janus.Host.Tests;
 
+[Collection("Host recovery")]
 public sealed class PelicanJourneyTests(ITestOutputHelper output)
 {
     private static int Port()
@@ -91,7 +92,13 @@ public sealed class PelicanJourneyTests(ITestOutputHelper output)
                 Assert.Single(expected.Items.OfType<Item.ModelAttempt>(),a => a.phase == "Recovered");
                 var summary = expected.Items.OfType<Item.AgentMessage>().Last().text;
                 Assert.Contains("bell",summary);
-                if (isolated) Assert.DoesNotContain("/foot",summary);
+                if (isolated)
+                {
+                    var drift = expected.Items.OfType<Item.ToolCall>().Where(t => t.name == "InputDrift").ToArray();
+                    foreach (var change in drift) output.WriteLine(change.output);
+                    Assert.Empty(drift);
+                    Assert.DoesNotContain("/foot",summary);
+                }
                 else Assert.Contains("修改后待复测",summary);
                 Assert.Contains("closeup",summary);
                 Assert.Equal(isolated ? 1 : 9,expected.Items.OfType<Item.FileChange>().Count(f => f.status.IsApplied));

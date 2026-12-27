@@ -8,6 +8,12 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Host.Tests;
 
+// These journeys verify real disk snapshots under the production sampling
+// deadline. Keep unrelated file and child-process fixtures off the same worker.
+[CollectionDefinition("Host recovery", DisableParallelization = true)]
+public sealed class HostRecoveryCollection;
+
+[Collection("Host recovery")]
 public sealed class RecoveryTests
 {
     private const string Goal = "Build an offline reader with search and selectable fonts";
@@ -32,11 +38,30 @@ public sealed class RecoveryTests
 
         public async Task Finish(IAhpClient client, RuntimeEvent end)
         {
-            Events.Writer.TryWrite(end);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            while (client.FindThread(end.ThreadId)?.Turns.LastOrDefault() is not { } last ||
-                   last.Id != end.TurnId || last.Status.IsInProgress)
-                await Task.Delay(10, timeout.Token);
+            var finished = new TaskCompletionSource<Janus.Ahp.TurnStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Observe(object? sender, EventArgs args)
+            {
+                var last = client.FindThread(end.ThreadId)?.Turns.LastOrDefault();
+                if (last?.Id == end.TurnId && !last.Status.IsInProgress)
+                    finished.TrySetResult(last.Status);
+            }
+
+            // Subscribe before releasing the engine. Wait for the actual client
+            // snapshot, including when it arrives over the WebSocket.
+            client.SnapshotChanged += Observe;
+            try
+            {
+                Assert.True(Events.Writer.TryWrite(end));
+                var status = await finished.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.Equal(end switch
+                {
+                    TurnCompletedEvent => Janus.Ahp.TurnStatus.Completed,
+                    TurnFailedEvent => Janus.Ahp.TurnStatus.Failed,
+                    TurnAbortedEvent => Janus.Ahp.TurnStatus.Aborted,
+                    _ => throw new ArgumentException("Expected a terminal event.", nameof(end))
+                }, status);
+            }
+            finally { client.SnapshotChanged -= Observe; }
         }
     }
 
