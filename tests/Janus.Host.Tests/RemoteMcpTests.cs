@@ -104,6 +104,7 @@ public class RemoteMcpTests
         var calls = server.Requests.Where(item => item.Rpc == "tools/call").ToArray();
         Assert.Equal(new[] { "first", "second" }, calls.Select(item => item.Arguments!["text"]!.GetValue<string>()));
         Assert.Equal(new[] { "mcp-1", "mcp-2" }, calls.Select(item => item.Session));
+        Assert.Equal(new[] { "", "" }, server.Requests.Where(item => item.Rpc == "initialize").Select(item => item.Session));
     }
 
     [Fact]

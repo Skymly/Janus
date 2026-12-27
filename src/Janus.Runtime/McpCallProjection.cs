@@ -152,6 +152,10 @@ internal sealed class McpCallProjection
         {
             secrets.Add(secret);
         }
+        else if (hidden && value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
+        {
+            secrets.Add(value.GetRawText());
+        }
     }
 
     private static bool ContainsVisibleSecret(JsonElement value, HashSet<string> secrets)
@@ -170,7 +174,7 @@ internal sealed class McpCallProjection
             foreach (var item in value.EnumerateArray())
                 if (ContainsVisibleSecret(item, secrets)) return true;
         }
-        else if (value.ValueKind == JsonValueKind.String && Contains(value.GetString()!))
+        else if (value.ValueKind == JsonValueKind.String ? Contains(value.GetString()!) : Contains(value.GetRawText()))
         {
             return true;
         }

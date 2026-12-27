@@ -38,6 +38,16 @@ internal static class ToolArguments
             if (rule.TryGetProperty("oneOf", out var one) &&
                 one.EnumerateArray().Count(item => Check(item, value, depth + 1)) != 1) return false;
 
+            if (value.ValueKind == JsonValueKind.Number)
+            {
+                int Compare(JsonElement bound) => value.TryGetDecimal(out var n) && bound.TryGetDecimal(out var b)
+                    ? n.CompareTo(b) : value.GetDouble().CompareTo(bound.GetDouble());
+                if (rule.TryGetProperty("minimum", out var lower) && Compare(lower) < 0 ||
+                    rule.TryGetProperty("maximum", out var upper) && Compare(upper) > 0 ||
+                    rule.TryGetProperty("exclusiveMinimum", out lower) && lower.ValueKind == JsonValueKind.Number && Compare(lower) <= 0 ||
+                    rule.TryGetProperty("exclusiveMaximum", out upper) && upper.ValueKind == JsonValueKind.Number && Compare(upper) >= 0)
+                    return false;
+            }
             if (value.ValueKind == JsonValueKind.Array)
             {
                 if (rule.TryGetProperty("minItems", out var min) && value.GetArrayLength() < min.GetInt32()) return false;

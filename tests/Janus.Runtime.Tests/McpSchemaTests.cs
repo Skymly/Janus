@@ -38,6 +38,9 @@ public class McpSchemaTests
             events.Add(ev);
         }
 
+        var claims = events.OfType<ToolClaimedEvent>().ToArray();
+        Assert.NotEmpty(claims);
+        Assert.All(claims, claim => Assert.Equal("[redacted]", claim.Arguments));
         Assert.Equal(4, chat.Results.Count);
         Assert.True(JsonNode.DeepEquals(
             JsonNode.Parse("""{"payload":{"items":[1,2,3],"extra":{"ExactKey":null}},"flag":true,"note":null}"""),

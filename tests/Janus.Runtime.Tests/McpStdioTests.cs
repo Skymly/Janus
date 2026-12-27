@@ -8,6 +8,38 @@ namespace Janus.Runtime.Tests;
 public class McpStdioTests
 {
     [Fact]
+    public async Task UnsupportedStdioVersionStopsBeforeToolDiscovery()
+    {
+        await using var client = McpStdioClient.Start(FixtureCommand(),FixtureArgs(),"version",
+            new Dictionary<string,string> { ["JANUS_TEST_RPC"]="unsupported" });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.ListToolsAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task SameIdReversePingDoesNotSettleListAndNextCursorIsFollowed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var client = McpStdioClient.Start(FixtureCommand(), FixtureArgs(), "pages",
+            new Dictionary<string, string> { ["JANUS_TEST_RPC"] = "pages" });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var tools = await client.ListToolsAsync(timeout.Token);
+        Assert.Equal(["first", "second"], tools.Select(tool => tool.Name).ToArray());
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(3, true)]
+    public void NumericBoundsDisambiguateOneOf(int value, bool accepted)
+    {
+        using var schema = System.Text.Json.JsonDocument.Parse(
+            """{"oneOf":[{"type":"integer","maximum":0},{"type":"integer","exclusiveMinimum":1}]}""");
+        Assert.Equal(accepted, ToolArguments.Matches(schema.RootElement, System.Text.Json.JsonSerializer.SerializeToElement(value)));
+    }
+
+    [Fact]
     public async Task NonEchoCommandListsAndCallsFixtureProcess()
     {
         await McpTestEnv.Gate.WaitAsync();
@@ -73,74 +105,38 @@ public class McpStdioTests
     [Fact]
     public async Task CancelEndsInFlightCall()
     {
-        await McpTestEnv.Gate.WaitAsync();
-        var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
-        var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
-        Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", FixtureCommand());
-        Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", FixtureArgs());
-        IReadOnlyList<IMcpClient> clients = [];
-        try
-        {
-            clients = ChatClientFactory.CreateMcpClients();
-            var client = Assert.Single(clients);
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                client.CallAsync("echo", "SLEEP", cts.Token));
-        }
-        finally
-        {
-            foreach (var client in clients)
-            {
-                await client.DisposeAsync();
-            }
-
-            Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
-            Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", oldArgs);
-            McpTestEnv.Gate.Release();
-        }
+        using var dir = new TempWorkspace();
+        var signal = Path.Combine(dir.FullName, "entered");
+        await using var client = McpStdioClient.Start(FixtureCommand(), FixtureArgs(), "env",
+            new Dictionary<string, string> { ["JANUS_SLEEP_SIGNAL"] = signal });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var call = ((IMcpClient)client).CallAsync("echo", "SLEEP", cts.Token);
+        while (!File.Exists(signal) && !call.IsCompleted)
+            await Task.Delay(20, cts.Token);
+        Assert.True(File.Exists(signal));
+        Assert.False(call.IsCompleted);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(4)));
     }
 
     [Fact]
     public async Task StdioProcessToolCallEmitsEvent()
     {
-        await McpTestEnv.Gate.WaitAsync();
-        var oldCommand = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
-        var oldArgs = Environment.GetEnvironmentVariable("JANUS_MCP_ARGS");
-        Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", FixtureCommand());
-        Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", FixtureArgs());
-        IReadOnlyList<IMcpClient> clients = [];
-        try
-        {
-            clients = ChatClientFactory.CreateMcpClients();
-            var workspace = Path.Combine(Path.GetTempPath(), "janus-stdio-mcp-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(workspace);
-            var approvals = new ApprovalGate();
-            approvals.Grant("t1", ApprovalKind.McpTool);
-            var engine = new CodingLiteTurnEngine(new StdioEchoChatClient(), new CodingLiteMode(), clients);
-            var request = new TurnRequest("t1", "turn1", workspace, "echo janus-0.31", new CodingLiteMode());
-            var events = new List<RuntimeEvent>();
-            await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
-            {
-                events.Add(ev);
-            }
+        await using var client = McpStdioClient.Start(FixtureCommand(), FixtureArgs(), "env");
+        using var workspace = new TempWorkspace();
+        var approvals = new ApprovalGate();
+        approvals.Grant("t1", ApprovalKind.McpTool);
+        await using var engine = new CodingLiteTurnEngine(new StdioEchoChatClient(), new CodingLiteMode(), [client]);
+        var request = new TurnRequest("t1", "turn1", workspace.FullName, "echo janus-0.31", new CodingLiteMode());
+        var events = new List<RuntimeEvent>();
+        await foreach (var ev in engine.RunAsync(request, approvals, new SteerMailbox(), CancellationToken.None))
+            events.Add(ev);
 
-            var call = Assert.Single(events.OfType<ToolCallEvent>());
-            Assert.Equal("env", call.Server);
-            Assert.Equal("echo", call.Name);
-            Assert.Equal("janus-0.31", call.Arguments);
-            Assert.Equal("stdio:janus-0.31", call.Output);
-        }
-        finally
-        {
-            foreach (var client in clients)
-            {
-                await client.DisposeAsync();
-            }
-
-            Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND", oldCommand);
-            Environment.SetEnvironmentVariable("JANUS_MCP_ARGS", oldArgs);
-            McpTestEnv.Gate.Release();
-        }
+        var call = Assert.Single(events.OfType<ToolCallEvent>());
+        Assert.Equal("env", call.Server);
+        Assert.Equal("echo", call.Name);
+        Assert.Equal("janus-0.31", call.Arguments);
+        Assert.Equal("stdio:janus-0.31", call.Output);
     }
 
     private static string FixtureCommand() =>

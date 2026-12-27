@@ -10,6 +10,8 @@ public sealed class McpStdioClient : IMcpClient
 {
     private readonly Process _process;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+    internal bool Closed => _readerEnded || Volatile.Read(ref _disposed) != 0;
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _reader;
@@ -59,8 +61,23 @@ public sealed class McpStdioClient : IMcpClient
 
     public async Task<IReadOnlyList<McpTool>> ListToolsAsync(CancellationToken cancellationToken)
     {
-        var result = await SendAsync("tools/list", null, cancellationToken).ConfigureAwait(false);
         var tools = new List<McpTool>();
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
+        JsonNode? parameters = null;
+        while (true)
+        {
+            var result = await SendAsync("tools/list", parameters, cancellationToken).ConfigureAwait(false);
+            AddPage(result, tools);
+            if (result?["nextCursor"] is not { } next) return tools;
+            if (next is not JsonValue node || !node.TryGetValue<string>(out var cursor) ||
+                string.IsNullOrEmpty(cursor) || !cursors.Add(cursor) || cursors.Count >= 256)
+                throw new InvalidOperationException("Invalid or excessive MCP tools/list pagination.");
+            parameters = new JsonObject { ["cursor"] = cursor };
+        }
+    }
+
+    private void AddPage(JsonNode? result, List<McpTool> tools)
+    {
         JsonArray array;
         try
         {
@@ -105,7 +122,6 @@ public sealed class McpStdioClient : IMcpClient
             }
         }
 
-        return tools;
     }
 
     public async Task<string> CallAsync(string name, JsonElement arguments, CancellationToken cancellationToken) =>
@@ -229,7 +245,7 @@ public sealed class McpStdioClient : IMcpClient
                 return;
             }
 
-            await RpcLockedAsync(
+            var result = await RpcLockedAsync(
                 "initialize",
                 new JsonObject
                 {
@@ -238,6 +254,8 @@ public sealed class McpStdioClient : IMcpClient
                     ["clientInfo"] = new JsonObject { ["name"] = "janus", ["version"] = JanusProduct.Version }
                 },
                 cancellationToken).ConfigureAwait(false);
+            if (result is not JsonObject obj || obj["protocolVersion"]?.ToString() != "2024-11-05")
+                throw new InvalidDataException("Unsupported MCP protocol version.");
             await WriteAsync(
                 new JsonObject
                 {
@@ -306,8 +324,13 @@ public sealed class McpStdioClient : IMcpClient
             throw new InvalidOperationException("MCP JSON-RPC messages must not contain embedded newlines.");
         }
 
-        await _process.StandardInput.WriteLineAsync(json.AsMemory(), cancellationToken).ConfigureAwait(false);
-        await _process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _process.StandardInput.WriteLineAsync(json.AsMemory(), cancellationToken).ConfigureAwait(false);
+            await _process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally { _writeGate.Release(); }
     }
 
     private async Task ReadLoopAsync(CancellationToken cancellationToken)
@@ -340,8 +363,21 @@ public sealed class McpStdioClient : IMcpClient
                 using (document)
                 {
                     var response = document.RootElement;
-                    if (response.ValueKind != JsonValueKind.Object ||
-                        !response.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.Number ||
+                    if (response.ValueKind != JsonValueKind.Object || !response.TryGetProperty("id", out var idValue))
+                        continue;
+                    // IDs belong to the sender. A reverse request can reuse our pending ID.
+                    if (response.TryGetProperty("method", out var method))
+                    {
+                        if (idValue.ValueKind is not (JsonValueKind.Number or JsonValueKind.String)) continue;
+                        var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = JsonSerializer.SerializeToNode(idValue) };
+                        if (method.ValueKind == JsonValueKind.String && method.GetString() == "ping")
+                            reply["result"] = new JsonObject();
+                        else
+                            reply["error"] = new JsonObject { ["code"] = -32601, ["message"] = "Method not found" };
+                        await WriteAsync(reply, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (idValue.ValueKind != JsonValueKind.Number ||
                         !idValue.TryGetInt32(out var id) || !_pending.TryRemove(id, out var waiter))
                     {
                         continue;

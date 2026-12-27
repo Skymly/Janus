@@ -20,14 +20,14 @@ internal sealed class RemoteMcpFixture : IAsyncDisposable
     private readonly Channel<JsonObject> _events = Channel.CreateUnbounded<JsonObject>();
     private readonly CancellationTokenSource _sessionEnded = new();
     private int _session;
-    private volatile bool _expire;
+    private volatile string? _expired;
 
     internal record Request(string Method, string Rpc, string Authorization, string Session, string Version, JsonNode? Arguments);
     internal ConcurrentQueue<Request> Requests { get; } = new();
     internal string? ClientVersion { get; private set; }
     internal TaskCompletionSource HeldCallCanceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Uri Url(string path = "/mcp") => new(_app.Urls.Single() + path);
-    internal void ExpireNextCall() => _expire = true;
+    internal void ExpireNextCall() => _expired = "mcp-" + _session;
 
     private RemoteMcpFixture(bool streamResponses, Uri? otherOrigin)
     {
@@ -85,9 +85,9 @@ internal sealed class RemoteMcpFixture : IAsyncDisposable
             return;
         }
 
-        if (method == "tools/call" && _expire)
+        var session = context.Request.Headers["Mcp-Session-Id"].ToString();
+        if (session == _expired || method == "initialize" && session.Length != 0)
         {
-            _expire = false;
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }

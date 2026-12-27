@@ -14,8 +14,13 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
     private Connection Get(McpDefinition definition, string workspace, ResolvedMcpCredentials credentials)
     {
         var key = (definition.PoolId, definition.Info.ConfigHash, workspace, credentials.Fingerprint);
-        if (!_connections.TryGetValue(key, out var connection))
+        if (!_connections.TryGetValue(key, out var connection) || connection.TransportClosed)
         {
+            if (connection is not null)
+            {
+                _connections.Remove(key);
+                _cleanup.Add(connection.Retire(revoke: false));
+            }
             connection = new Connection(definition, workspace, credentials, start);
             _connections.Add(key, connection);
             _owned.Add(connection);
@@ -104,13 +109,14 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
         internal string? ThreadId => definition.ThreadId;
         internal bool FileEnabled => definition.Info.Enabled;
         internal Task Completion => _completion.Task;
+        internal bool TransportClosed { get { lock (_gate) return _inner is McpStdioClient { Closed: true }; } }
         internal bool IsRevoked { get { lock (_gate) return _revoked; } }
         internal string Redact(string text) => credentials.Redact(text);
         internal bool ContainsSecret(string text) => credentials.ContainsSecret(text);
         internal Task ImmediateCleanup { get { lock (_gate) return _disposing ? Completion : Task.CompletedTask; } }
         internal McpConnectionState State
         {
-            get { lock (_gate) return _failed ? McpConnectionState.Failed : _inner is null || _disposing ? McpConnectionState.Disconnected : McpConnectionState.Connected; }
+            get { lock (_gate) return _failed || _inner is McpStdioClient { Closed: true } ? McpConnectionState.Failed : _inner is null || _disposing ? McpConnectionState.Disconnected : McpConnectionState.Connected; }
         }
 
         internal IMcpClient Lease()
