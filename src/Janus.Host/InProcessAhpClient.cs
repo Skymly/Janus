@@ -16,6 +16,7 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
         _host = host;
     }
 
+    public string DefaultCoworkWorkspace => _host.DefaultCoworkWorkspace;
     public Session Snapshot => _snapshot;
     public JanusBuild HostBuild => _host.HostBuild;
 
@@ -123,6 +124,9 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
 
     public bool DeleteThread(string threadId, out string? error) =>
         _host.DeleteThread(threadId, out error);
+
+    public bool CloseThread(string threadId, out string? error) =>
+        _host.CloseThread(threadId, out error);
 
     public bool CompactThread(string threadId, out string? error) =>
         _host.CompactThread(threadId, out error);

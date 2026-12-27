@@ -64,27 +64,29 @@ public class HostFanoutTests
             using var b = host.Subscribe();
             var threadId = a.CreateThread("Demo", workspace);
 
-            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            var startA = Task.Run(() =>
+            using var insideStart = new ManualResetEventSlim();
+            System.Threading.Thread? contender = null;
+            var overlap = false;
+            // Hold the host gate inside the first start until the other client is actually
+            // waiting for it. Two sequential attempts against an open approval are insufficient.
+            host.ActionApplied += (_, action) =>
             {
-                started.TrySetResult();
-                release.Task.GetAwaiter().GetResult();
-                return a.TryStartTurn(threadId, "from-a", out var error) ? (true, error) : (false, error);
-            });
-            var startB = Task.Run(() =>
+                if (!action.IsTurnStartedWithIntent || insideStart.IsSet) return;
+                insideStart.Set();
+                overlap = SpinWait.SpinUntil(() =>
+                    Volatile.Read(ref contender)?.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin) == true,
+                    TimeSpan.FromSeconds(10));
+            };
+            var startB = Task.Factory.StartNew(() =>
             {
-                started.Task.GetAwaiter().GetResult();
-                release.Task.GetAwaiter().GetResult();
-                return b.TryStartTurn(threadId, "from-b", out var error) ? (true, error) : (false, error);
-            });
-
-            await started.Task;
-            await Task.Delay(20);
-            release.TrySetResult();
+                Assert.True(insideStart.Wait(TimeSpan.FromSeconds(10)));
+                Volatile.Write(ref contender, System.Threading.Thread.CurrentThread);
+                return (b.TryStartTurn(threadId, "from-b", out var error), error);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var startA = Task.Run(() => (a.TryStartTurn(threadId, "from-a", out var error), error));
 
             var results = await Task.WhenAll(startA, startB);
+            Assert.True(overlap, "The second client did not contend for the host gate.");
             Assert.Equal(1, results.Count(result => result.Item1));
             Assert.Equal(1, results.Count(result => !result.Item1));
             Assert.Contains("progress", results.Single(result => !result.Item1).Item2, StringComparison.OrdinalIgnoreCase);

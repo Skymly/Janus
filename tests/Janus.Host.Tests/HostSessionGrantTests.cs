@@ -26,12 +26,15 @@ public class HostSessionGrantTests
 
         Assert.Equal(new[] { "WriteFile" }, GrantedKinds(host, threadId));
 
+        var readme = Path.Combine(workspace, "README.md");
+        var firstWrite = File.ReadAllText(readme);
+        Assert.Equal("janus-0.1" + Environment.NewLine, firstWrite);
         Assert.True(host.TryStartTurn(threadId, "edit readme again", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write") || HasApprovalKind(host, threadId, "RunCommand"));
 
         Assert.False(HasApprovalKind(host, threadId, "Write"));
         Assert.True(HasApprovalKind(host, threadId, "RunCommand"));
-        Assert.Contains("janus-0.1", File.ReadAllText(Path.Combine(workspace, "README.md")));
+        Assert.Equal(firstWrite + "janus-0.1" + Environment.NewLine, File.ReadAllText(readme));
     }
 
     [Fact]

@@ -17,8 +17,9 @@ internal static class ActionMapper
 {
     private static readonly FSharpOption<JanusBuild> HostBuild = FSharpOption<JanusBuild>.Some(JanusBuildInfo.Current);
 
-    public static AhpAction StartTurn(string threadId, string turnId, string text, string intent = "new") =>
-        AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent, HostBuild);
+    public static AhpAction StartTurn(string threadId, string turnId, string text, string intent = "new", string? inputId = null) =>
+        inputId == null ? AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent, HostBuild)
+            : AhpAction.NewTurnStartedFromInput(threadId, turnId, text, intent, HostBuild, inputId);
 
     public static AhpAction? FromEvent(RuntimeEvent ev) => ev switch
     {

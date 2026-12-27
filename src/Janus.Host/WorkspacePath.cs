@@ -4,6 +4,12 @@ public static class WorkspacePath
 {
     public const string MissingFolder = "Choose an existing workspace folder first.";
 
+    // Scope implicit and legacy CoWork paths to this Host, including isolated test hosts.
+    internal static string Resolve(string dataDirectory, string mode, string workspace) =>
+        string.IsNullOrWhiteSpace(workspace) && mode.Equals("cowork", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(Path.GetFullPath(dataDirectory), "cowork")
+            : workspace;
+
     public static bool TryAccept(string mode, string? path, out string accepted, out string? error)
     {
         var trimmed = (path ?? "").Trim();
@@ -15,7 +21,9 @@ public static class WorkspacePath
             return true;
         }
 
-        if (string.IsNullOrWhiteSpace(trimmed) || !Directory.Exists(trimmed))
+        if (string.IsNullOrWhiteSpace(trimmed) ||
+            (OperatingSystem.IsWindows() && Path.IsPathRooted(trimmed) && !Path.IsPathFullyQualified(trimmed)) ||
+            !Directory.Exists(trimmed))
         {
             accepted = "";
             error = MissingFolder;

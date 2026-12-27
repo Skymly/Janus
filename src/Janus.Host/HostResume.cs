@@ -46,6 +46,11 @@ internal static class HostResume
                         CommandStatus.Unknown,
                         "Tool claim was recovered without a settlement event.")));
             }
+            foreach (var command in active.Items.OfType<Item.CommandExecution>().Where(item => item.status.IsRunning))
+            {
+                extras.Add(AhpAction.NewItemUpserted(thread.Id, active.Id,
+                    Item.NewCommandExecution(command.id, command.command, CommandStatus.Unknown, command.output)));
+            }
             extras.Add(AhpAction.NewTurnAborted(thread.Id, active.Id, "leftover"));
         }
 

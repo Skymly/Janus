@@ -27,6 +27,9 @@ internal static class AhpJson
             Params = @params
         }, Options);
 
+    public static string Failure(object? id, int code, string message) =>
+        JsonSerializer.Serialize(new { jsonrpc = "2.0", id, error = new { code, message } });
+
     public static string Response(object? id, object result) =>
         JsonSerializer.Serialize(new JsonRpcResponse
         {
@@ -84,6 +87,8 @@ internal sealed class InitializeResult
     public string ProtocolVersion { get; set; } = AhpJson.ProtocolVersion;
     public string SessionId { get; set; } = "";
     public bool ImagePrompts { get; set; }
+    public bool Scripted { get; init; }
+    public string? DefaultCoworkWorkspace { get; init; }
     public JanusBuild? HostBuild { get; init; }
 }
 

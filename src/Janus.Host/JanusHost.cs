@@ -17,6 +17,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly TurnDirector _turns;
     private readonly WorkspaceReviews _reviews;
+    internal int TrackedSubagentCount => _turns.TrackedSubagentCount;
     private readonly ThreadMcpDefinitions _mcpDefinitions;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly HookRegistry _hooks;
@@ -50,6 +51,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
     internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<McpStartRequest, IMcpClient?> startMcp, HarnessRuntimeSettings? harnessSettings = null)
     {
+        IsScripted = engine is ScriptedTurnEngine or CompositeTurnEngine { IsScripted: true };
         _dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
@@ -86,9 +88,15 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         {
             Apply(action);
         }
-        _turns.ResumePendingInputs();
+        // Use the same gate as a live submission. A synchronous engine may
+        // complete before startup has registered the recovered Turn.
+        _gate.Wait();
+        try { _turns.ResumePendingInputs(); }
+        finally { _gate.Release(); }
     }
 
+    internal bool IsScripted { get; }
+    public string DefaultCoworkWorkspace => WorkspacePath.Resolve(_dataDirectory, "cowork", "");
     public Session Snapshot => _session;
     public JanusBuild HostBuild => JanusBuildInfo.Current;
 
@@ -151,8 +159,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            var pack = Modes.Resolve(resolvedMode);
-            var resolvedWorkspace = string.IsNullOrWhiteSpace(accepted) ? pack.DefaultWorkspace : accepted;
+            var resolvedWorkspace = WorkspacePath.Resolve(_dataDirectory, resolvedMode, accepted);
             threadId = Guid.NewGuid().ToString("N");
             Apply(AhpAction.NewThreadCreated(threadId, title, resolvedWorkspace, resolvedMode));
             error = null;
@@ -216,7 +223,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         var recorded = snapshot.RecordedChangesFor(threadId).Where(c => c.Item1?.Value == thread.Workspace).SelectMany(c => c.Item2.Files)
             .Where(f => f.Status.IsApplied).Select(f => f.Path);
         if (existingOnly) return new WorkspaceReview(false, true, WorkspaceReviews.CountExisting(thread.Workspace, recorded), []);
-        return _reviews.Review(threadId, thread.Workspace, recorded);
+        return _reviews.Review(threadId, thread.Workspace, recorded, thread.Turns.FirstOrDefault()?.Id);
     }
 
     /// <summary>Pure projection shared with attach clients, including legacy verification recovery.</summary>
@@ -313,6 +320,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             }
 
             Apply(rolledBack);
+            if (_session.TryThreadOrNull(threadId)!.Turns.IsEmpty) _reviews.Forget(threadId);
             error = null;
             return true;
         }
@@ -498,7 +506,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return null;
 
             var target = Reducer.canSwitchModeInPlace(source) ? threadId : Guid.NewGuid().ToString("N");
-            var root = accepted.Length == 0 ? Modes.Resolve(mode).DefaultWorkspace : accepted;
+            var root = WorkspacePath.Resolve(_dataDirectory, mode, accepted);
             var workMode = mode == "coding" ? FSharpOption<string>.Some(choice) : null;
             var action = AhpAction.NewThreadModeSwitched(threadId, target, title, root, mode, workMode);
             if (!TryCommitThreadUpdate(action, out error))
@@ -665,6 +673,23 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             _gate.Release();
             FinishMcpCleanup(doomed);
         }
+    }
+
+    public bool CloseThread(string threadId, out string? error)
+    {
+        IReadOnlyList<Task> cleanup;
+        _gate.Wait();
+        try
+        {
+            var thread = _session.TryThreadOrNull(threadId);
+            if (thread == null) { error = "Thread not found."; return false; }
+            if (thread.ActiveTurnOrNull != null) { error = "A turn is in progress."; return false; }
+            cleanup = _scopedMcp.RemoveThread(threadId, revoke: false);
+            error = null;
+        }
+        finally { _gate.Release(); }
+        FinishMcpCleanup(cleanup);
+        return true;
     }
 
     public bool DeleteThread(string threadId, out string? error)
@@ -1011,12 +1036,20 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
             _hooks.ChangeCredential(CustomizationsWorkspace(thread), definitionId, configHash, variable, secret, out failure), out error);
 
-    private static string CustomizationsWorkspace(AhpThread thread) =>
-        string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
+    private string CustomizationsWorkspace(AhpThread thread) =>
+        WorkspacePath.Resolve(_dataDirectory, thread.Mode, thread.Workspace);
 
-    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error)
+    {
+        var binding = FindThread(threadId)?.McpBindings.FirstOrDefault(b => b.DefinitionId == definitionId);
+        if (binding is not null)
+        {
+            if (configHash != definitionId) { error = "MCP definition changed. Review it again."; return false; }
+            return SetThreadMcpTrust(threadId, binding.Name, definitionId, trusted, out error);
+        }
+        return ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
             _scopedMcp.SetTrust(thread, definitionId, configHash, trusted, out failure), out error);
+    }
 
     public bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error) =>
         ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
@@ -1376,7 +1409,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
             // Revoke pooled handles under the Host gate; perform transport teardown outside it.
             // Dispose sessions and processes after release — session teardown posts through OnRuntimeEventAsync which needs _gate.
-            _turns.ClearImageQueues();
+            _turns.BeginShutdown();
             doomed = _scopedMcp.RevokeAll();
         }
         finally

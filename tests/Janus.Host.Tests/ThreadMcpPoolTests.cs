@@ -7,6 +7,43 @@ namespace Janus.Host.Tests;
 
 public class ThreadMcpPoolTests
 {
+    [Fact]
+    public async Task NextLeaseReplacesAnExitedStdioServer()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var starts = 0;
+        McpStdioClient? first = null;
+        await using var pool = new McpConnectionPool(request =>
+        {
+            if (++starts == 1)
+                return first = McpStdioClient.Start(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0", "ended");
+            return new McpSpy(request);
+        });
+        var definition = new McpDefinition(new("fixture", McpDefinitionSource.Global, "", McpDefinitionStatus.Trusted, true),
+            new McpLaunch("fixture", ""), []);
+        await using var old = pool.Acquire(definition, "", ResolvedMcpCredentials.Empty);
+        await Assert.ThrowsAnyAsync<IOException>(() => old.ListToolsAsync(CancellationToken.None));
+        await McpPhase1Files.WaitFor(() => first!.Closed);
+        await using var fresh = pool.Acquire(definition, "", ResolvedMcpCredentials.Empty);
+        await fresh.ListToolsAsync(CancellationToken.None);
+        Assert.Equal(2, starts);
+    }
+
+    [Fact]
+    public async Task DefinitionRevocationAlsoRevokesTheActualThreadBinding()
+    {
+        using var files = new McpPhase1Files();
+        var clients = new List<McpSpy>();
+        await using var host = files.Host(new McpHeldEngine(), clients);
+        var id = host.CreateThread("test", files.Workspace);
+        AttachTrusted(host, id, "before");
+        var binding = Assert.Single(host.FindThread(id)!.McpBindings);
+        Assert.False(host.SetMcpDefinitionTrust(id, binding.DefinitionId, "stale", false, out _));
+        Assert.True(host.SetMcpDefinitionTrust(id, binding.DefinitionId, binding.DefinitionId, false, out var error), error);
+        Assert.Equal(McpTrust.Pending, Assert.Single(host.FindThread(id)!.McpBindings).Trust);
+        await McpPhase1Files.WaitFor(() => clients[0].Disposed);
+    }
+
     [Theory]
     [InlineData("coding")]
     [InlineData("cowork")]

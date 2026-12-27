@@ -24,13 +24,19 @@ internal static class ThreadHistory
                     case Item.UserMessage user: history.Add(HistoryItem.User(turn.Id, user.text)); break;
                     case Item.AgentMessage agent: history.Add(HistoryItem.Agent(turn.Id, agent.text)); break;
                     case Item.Compaction compact:
-                        history.Clear();
-                        files.Clear();
-                        commands.Clear();
-                        tools.Clear();
-                        checks.Clear();
-                        plan = null;
-                        history.Add(HistoryItem.Compaction(turn.Id, compact.summary, compact.compactedThroughTurnId));
+                        // A trim notification has no replacement content. A summary
+                        // covers earlier Turns, never the current user's request.
+                        if (compact.compactedThroughTurnId == turn.Id && LoopCompaction.IsTrimNotice(compact.summary))
+                            break;
+                        var through = compact.compactedThroughTurnId;
+                        var last = through == turn.Id
+                            ? history.FindLastIndex(entry => entry.TurnId != turn.Id)
+                            : history.FindLastIndex(entry => entry.TurnId == through);
+                        if (last >= 0) history.RemoveRange(0, last + 1);
+                        // Replace the prior boundary, including when two summaries
+                        // cover the same prefix or a second one arrives in this Turn.
+                        if (history.FirstOrDefault() is CompactionHistory) history.RemoveAt(0);
+                        history.Insert(0, HistoryItem.Compaction(turn.Id, compact.summary, through));
                         break;
                     case Item.FileChange change when change.status.IsApplied:
                         files[change.path] = change.path;

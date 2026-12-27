@@ -15,7 +15,6 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     private readonly McpCredentialStore _credentials = new(dataDirectory);
     private readonly List<Task> _cleanup = [];
     private RegistryState? _state;
-    private bool _stateUnreadable;
 
     internal McpDiscoveryResult Discover(AhpThread thread, IReadOnlyList<PluginPackage>? packages = null)
     {
@@ -51,7 +50,7 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
                 }
                 var preference = state.Definitions.GetValueOrDefault(info.DefinitionId);
                 var enabled = preference?.Enabled ?? info.Enabled;
-                var trusted = preference?.TrustedHash == info.ConfigHash || !_stateUnreadable && info.Source == McpDefinitionSource.Environment && preference is null;
+                var trusted = preference?.TrustedHash == info.ConfigHash || !state.RequireExplicitTrust && info.Source == McpDefinitionSource.Environment && preference is null;
                 var over = GetOverride(state, thread.Id, info.Name);
                 var modes = definitions[info.DefinitionId].Modes;
                 var credentials = _credentials.Describe(definitions[info.DefinitionId]);
@@ -72,8 +71,8 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
                     Connection = _pool.State(info.DefinitionId, info.ConfigHash, workspace)
                 };
             }).ToImmutableArray(),
-            Diagnostics = _stateUnreadable
-                ? scan.View.Diagnostics.Add(new(McpDefinitionSource.Global, "customizations/mcp-state.json", "MCP decisions are unreadable; trust must be confirmed again."))
+            Diagnostics = state.RequireExplicitTrust
+                ? scan.View.Diagnostics.Add(new(McpDefinitionSource.Global, "customizations/mcp-state.json", "MCP decisions could not be recovered. Confirm each definition explicitly."))
                 : scan.View.Diagnostics
         };
     }
@@ -120,6 +119,7 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     {
         // Re-read and compare the exact reviewed configuration before saving a decision.
         var found = Find(thread, id, hash, out var definition, out error);
+        if (definition?.ThreadId is not null) { error = "Use the Thread binding controls for this definition."; return false; }
         lock (_gate)
         {
             var state = State();
@@ -189,8 +189,7 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
-            _stateUnreadable = true;
-            _state = new([], []);
+            _state = new([], [], RequireExplicitTrust: true);
         }
         return _state;
     }
@@ -205,7 +204,6 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
             File.WriteAllText(temporary, JsonSerializer.Serialize(state));
             File.Move(temporary, _statePath, overwrite: true);
             _state = state;
-            _stateUnreadable = false;
             error = null;
             return true;
         }
@@ -224,7 +222,7 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     private static McpOverride GetOverride(RegistryState state, string threadId, string name) =>
         state.Overrides.GetValueOrDefault(threadId)?.GetValueOrDefault(name) ?? McpOverride.Inherit;
 
-    private static string Workspace(AhpThread thread) => string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
+    private string Workspace(AhpThread thread) => WorkspacePath.Resolve(dataDirectory, thread.Mode, thread.Workspace);
 
     private McpScan Scan(AhpThread thread, IReadOnlyList<PluginPackage>? packages = null)
     {
@@ -297,5 +295,5 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     }
 
     private sealed record Preference(string? TrustedHash, bool? Enabled);
-    private sealed record RegistryState(Dictionary<string, Preference> Definitions, Dictionary<string, Dictionary<string, McpOverride>> Overrides);
+    private sealed record RegistryState(Dictionary<string, Preference> Definitions, Dictionary<string, Dictionary<string, McpOverride>> Overrides, bool RequireExplicitTrust = false);
 }

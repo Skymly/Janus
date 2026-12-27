@@ -298,6 +298,7 @@ public class LocalAhpWebSocketTests
         Assert.True(client.SetModelRoute("approval", "local/judge", out error), error);
         Assert.False(client.SetModelRoute("main", "local/missing", out _));
         Assert.True(client.TryGetModelCatalog(out var catalog, out error), error);
+        Assert.Equal(Path.GetFullPath(path), catalog.CatalogPath);
         Assert.Equal(new ModelRoutes("local/chat", "local/summary", "local/judge"), catalog.Routes);
         Assert.Equal(catalog.Routes, ProviderCatalog.Load(path).ModelRoutes);
         Assert.Null(catalog.Routes!.Vision);
@@ -680,11 +681,33 @@ public class LocalAhpWebSocketTests
         var buffer = new byte[4096];
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var received = await socket.ReceiveAsync(buffer, cts.Token);
+        var invalid = System.Text.Json.Nodes.JsonNode.Parse(buffer.AsSpan(0, received.Count))!;
+        Assert.Equal(-32700, invalid["error"]!["code"]!.GetValue<int>());
+        Assert.True(invalid.AsObject().ContainsKey("id"));
+        Assert.Null(invalid["id"]);
+        received = await socket.ReceiveAsync(buffer, cts.Token);
         var response = System.Text.Encoding.UTF8.GetString(buffer, 0, received.Count);
         Assert.Equal(System.Net.WebSockets.WebSocketState.Open, socket.State);
         Assert.Contains("\"id\":7", response, StringComparison.Ordinal);
         Assert.Contains("sessionId", response, StringComparison.Ordinal);
         Assert.DoesNotContain(token, response, StringComparison.Ordinal);
+        var missing = System.Text.Json.Nodes.JsonNode.Parse(await SendTextAsync(socket, AhpJson.Request(8,"unknown",new {})))!;
+        Assert.Equal(8, missing["id"]!.GetValue<int>());
+        Assert.Equal(-32601, missing["error"]!["code"]!.GetValue<int>());
+        Assert.False(missing.AsObject().ContainsKey("result"));
+    }
+
+    [Fact]
+    public async Task EncodedOversizeFailsLocallyAndAttachedClientRemainsUsable()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-size");
+        await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        await using var client = await WebSocketAhpClient.ConnectAsync(port, data, CancellationToken.None);
+        var thread = client.CreateThread("Size",workspace);
+        Assert.False(client.TryStartTurn(thread,new string('中',700_000),out var error));
+        Assert.Contains("4 MiB",error);
+        Assert.True(client.SetThreadTitle(thread,"After",out error),error);
+        Assert.Empty(hostSide.Client.FindThread(thread)!.Turns);
     }
 
     [Fact]

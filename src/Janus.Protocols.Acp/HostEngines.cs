@@ -14,7 +14,7 @@ public static class HostEngines
             : new ExternalAcpTurnEngine((workspace, token) => AcpProcess.ConnectAsync(command, args, workspace, token), compact);
         return new CompositeTurnEngine(
             fake ? new ScriptedTurnEngine(compact) : ChatClientFactory.CreateModelTurnEngine(compact),
-            external);
+            external) { IsScripted = fake };
     }
 
     public static Task<LocalAhpSession> ListenOrAttachAsync(

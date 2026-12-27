@@ -39,6 +39,7 @@ internal static class AhpMethods
     public const string ThreadSetArchived = "thread/set-archived";
     public const string ThreadSetWorkspace = "thread/set-workspace";
     public const string ThreadDelete = "thread/delete";
+    public const string ThreadClose = "thread/close";
     public const string ThreadCompact = "thread/compact";
     public const string ThreadMcpAttach = "thread/mcp-attach";
     public const string ThreadMcpReconcile = "thread/mcp-reconcile";
@@ -95,6 +96,7 @@ internal static class AhpMethods
         ThreadSetArchived,
         ThreadSetWorkspace,
         ThreadDelete,
+        ThreadClose,
         ThreadCompact,
         ThreadMcpAttach,
         ThreadMcpReconcile,
@@ -219,6 +221,9 @@ internal static class AhpMethods
             ThreadDelete => host.DeleteThread(ReadString(@params, "threadId"), out var deleteError)
                 ? OkResult.Success()
                 : OkResult.Fail(deleteError),
+            ThreadClose => host.CloseThread(ReadString(@params, "threadId"), out var closeError)
+                ? OkResult.Success()
+                : OkResult.Fail(closeError),
             ThreadCompact => host.CompactThread(ReadString(@params, "threadId"), out var compactError)
                 ? OkResult.Success()
                 : OkResult.Fail(compactError),
@@ -293,7 +298,7 @@ internal static class AhpMethods
             ThreadGrantForget => host.ForgetGrantKind(ReadString(@params, "threadId"), ReadString(@params, "kind"), out var forgetError)
                 ? OkResult.Success()
                 : OkResult.Fail(forgetError),
-            _ => OkResult.Fail("Unknown method: " + method)
+            _ => OkResult.Fail("Unknown method: " + method, "method_not_found")
         };
 
     private static OkResult ReconcileMcp(IAhpClient host, JsonNode? parameters)
@@ -470,7 +475,7 @@ internal static class AhpMethods
             return OkResult.Fail(catalogError);
         }
 
-        return new { Ok = true, catalog.Models, catalog.Descriptors, catalog.Routes };
+        return new { Ok = true, catalog.Models, catalog.Descriptors, catalog.Routes, catalog.CatalogPath };
     }
 
     private static OkResult SetModelOptions(IAhpClient host, JsonNode? @params)

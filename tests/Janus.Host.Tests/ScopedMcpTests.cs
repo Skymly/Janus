@@ -9,6 +9,7 @@ using Janus.Tests.Shared;
 
 namespace Janus.Host.Tests;
 
+[Collection("MCP environment")]
 public class ScopedMcpTests
 {
     [Fact]
@@ -295,6 +296,35 @@ public class ScopedMcpTests
             Assert.Equal(McpOverride.Disable, definition.Override);
         }
         Assert.Empty(clients);
+    }
+
+    [Fact]
+    public async Task UnrelatedOverrideDoesNotRestoreDefaultEnvironmentTrust()
+    {
+        using var files = new Files();
+        files.Define(true, "desk", "echo");
+        Directory.CreateDirectory(Path.Combine(files.Data,"customizations"));
+        File.WriteAllText(Path.Combine(files.Data,"customizations","mcp-state.json"), "{bad");
+        await McpTestEnv.Gate.WaitAsync();
+        var previous = Environment.GetEnvironmentVariable("JANUS_MCP_COMMAND");
+        try
+        {
+            Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND","echo");
+            string thread;
+            await using (var host = files.Host(new HeldEngine(), []))
+            {
+                thread = host.CreateThread("Repair",files.Workspace);
+                Assert.True(host.SetMcpOverride(thread,"desk",McpOverride.Disable,out var error),error);
+                Assert.False(Discover(host,thread).Definitions.Single(d => d.Name == "env").Trusted);
+            }
+            await using var replay = files.Host(new HeldEngine(), []);
+            Assert.False(Discover(replay,thread).Definitions.Single(d => d.Name == "env").Trusted);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("JANUS_MCP_COMMAND",previous);
+            McpTestEnv.Gate.Release();
+        }
     }
 
     [Fact]

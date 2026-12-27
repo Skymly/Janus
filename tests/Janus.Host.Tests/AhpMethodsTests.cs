@@ -102,6 +102,7 @@ public class AhpMethodsTests
                 AhpMethods.ThreadSetArchived,
                 AhpMethods.ThreadSetWorkspace,
                 AhpMethods.ThreadDelete,
+                AhpMethods.ThreadClose,
                 AhpMethods.ThreadCompact,
                 AhpMethods.ThreadMcpAttach,
                 AhpMethods.ThreadMcpReconcile,

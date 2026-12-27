@@ -38,7 +38,8 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     public static async Task<WebSocketAhpClient> ConnectAsync(
         int port,
         string dataDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireScripted = false)
     {
         var token = AhpToken.Read(dataDirectory);
         var socket = new ClientWebSocket();
@@ -70,6 +71,10 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
                     string.IsNullOrWhiteSpace(error) ? "AHP token rejected." : error);
             }
 
+            if (requireScripted && initialized?["scripted"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException("The existing Host has not confirmed scripted mode. Stop it before starting Janus with --fake.");
+
+            client.DefaultCoworkWorkspace = initialized?["defaultCoworkWorkspace"]?.GetValue<string>() ?? client.DefaultCoworkWorkspace;
             client.SupportsImagePrompts = initialized?["imagePrompts"]?.GetValue<bool>() == true;
             client.HostBuild = initialized?["hostBuild"]?.Deserialize<JanusBuild>(AhpJson.Options);
             await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
@@ -82,6 +87,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
     }
 
+    public string DefaultCoworkWorkspace { get; private set; } = Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
     public Session Snapshot
     {
         get
@@ -226,7 +232,8 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         catalog = ok ? new(
             result?["models"]?.Deserialize<string[]>(AhpJson.Options) ?? [],
             result?["descriptors"]?.Deserialize<Janus.Runtime.ModelDescriptor[]>(AhpJson.Options) ?? [],
-            result?["routes"]?.Deserialize<Janus.Runtime.ModelRoutes>(AhpJson.Options)) : new([], [], null);
+            result?["routes"]?.Deserialize<Janus.Runtime.ModelRoutes>(AhpJson.Options))
+            { CatalogPath = result?["catalogPath"]?.GetValue<string>() } : new([], [], null);
         return ok;
     }
 
@@ -295,6 +302,9 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
 
     public bool DeleteThread(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadDelete, new { threadId }), out error);
+
+    public bool CloseThread(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.ThreadClose, new { threadId }), out error);
 
     public bool CompactThread(string threadId, out string? error) =>
         ReadOk(SendRequest(AhpMethods.ThreadCompact, new { threadId }), out error);
@@ -444,11 +454,14 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private async Task<JsonNode?> SendRequestAsync(string method, object? @params, CancellationToken cancellationToken)
     {
         var id = Interlocked.Increment(ref _nextId);
+        var payload = AhpJson.Request(id, method, @params);
+        if (Encoding.UTF8.GetByteCount(payload) > AhpWebSocketServer.Connection.MaxMessageBytes)
+            return JsonSerializer.SerializeToNode(OkResult.Fail("AHP request exceeds 4 MiB after JSON encoding.", "request_too_large"), AhpJson.Options);
         var tcs = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
         try
         {
-            await SendRawAsync(AhpJson.Request(id, method, @params), cancellationToken).ConfigureAwait(false);
+            await SendRawAsync(payload, cancellationToken).ConfigureAwait(false);
             using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
             return await tcs.Task.ConfigureAwait(false);
         }
@@ -541,7 +554,10 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         var idNode = message["id"];
         if (idNode is JsonValue idValue && idValue.TryGetValue<long>(out var id) && _pending.TryGetValue(id, out var tcs))
         {
-            tcs.TrySetResult(message["result"]);
+            if (message["error"] is JsonObject error)
+                tcs.TrySetResult(JsonSerializer.SerializeToNode(OkResult.Fail(error["message"]?.ToString() ?? "AHP protocol error.",
+                    error["code"]?.ToString() ?? "protocol_error"), AhpJson.Options));
+            else tcs.TrySetResult(message["result"]);
         }
     }
 

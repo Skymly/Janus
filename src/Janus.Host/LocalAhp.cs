@@ -30,7 +30,7 @@ public static class LocalAhp
             return HostAsync(dataDirectory, engine, listener, port, providers);
         }
 
-        return AttachAsync(dataDirectory, port, cancellationToken);
+        return AttachAsync(dataDirectory, port, cancellationToken, engine is CompositeTurnEngine { IsScripted: true });
     }
 
     public static Task<LocalAhpSession> ListenAsync(
@@ -129,7 +129,8 @@ public static class LocalAhp
     private static async Task<LocalAhpSession> AttachAsync(
         string dataDirectory,
         int port,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireScripted)
     {
         const int attempts = 20;
         Exception? last = null;
@@ -137,7 +138,7 @@ public static class LocalAhp
         {
             try
             {
-                var client = await WebSocketAhpClient.ConnectAsync(port, dataDirectory, cancellationToken)
+                var client = await WebSocketAhpClient.ConnectAsync(port, dataDirectory, cancellationToken, requireScripted)
                     .ConfigureAwait(false);
                 return new LocalAhpSession(client, host: null, ownsHost: false, server: null, port);
             }

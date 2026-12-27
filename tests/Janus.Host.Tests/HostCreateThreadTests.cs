@@ -14,16 +14,24 @@ public class HostCreateThreadTests
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         var missing = Path.Combine(data, "missing-workspace");
 
+        var before = host.Snapshot.Threads.Select(t => t.Id).ToArray();
+        var log = Path.Combine(data,"rollout.jsonl");
+        var bytes = File.Exists(log) ? File.ReadAllBytes(log) : [];
+        void AssertUnchanged()
+        {
+            Assert.Equal(before,host.Snapshot.Threads.Select(t => t.Id));
+            Assert.Equal(bytes, File.Exists(log) ? File.ReadAllBytes(log) : Array.Empty<byte>());
+        }
         var missingResult = Create(host, missing, "coding");
         Assert.False(missingResult.Ok);
         Assert.Equal(WorkspacePath.MissingFolder, missingResult.Error);
         Assert.True(string.IsNullOrEmpty(missingResult.ThreadId));
-        Assert.Null(host.FindThread("missing"));
+        AssertUnchanged();
 
         var emptyResult = Create(host, "", "coding");
         Assert.False(emptyResult.Ok);
         Assert.Equal(WorkspacePath.MissingFolder, emptyResult.Error);
-        Assert.Null(host.FindThread(emptyResult.ThreadId ?? ""));
+        AssertUnchanged();
 
         var folder = Path.Combine(data, "ws");
         Directory.CreateDirectory(folder);
@@ -35,7 +43,7 @@ public class HostCreateThreadTests
         var cowork = Create(host, "", "cowork");
         Assert.True(cowork.Ok);
         Assert.False(string.IsNullOrWhiteSpace(cowork.ThreadId));
-        Assert.NotNull(host.FindThread(cowork.ThreadId!));
+        Assert.Equal(Path.Combine(data, "cowork"), host.FindThread(cowork.ThreadId!)!.Workspace);
     }
 
     private static ThreadIdResult Create(JanusHost host, string workspace, string mode)

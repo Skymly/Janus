@@ -29,6 +29,7 @@ public class Slice4ParallelSubagentHostTests
 
             await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
 
+            await WaitForAsync(() => host.TrackedSubagentCount == 0);
             Assert.True(client.BothRanConcurrently, "researcher and verifier should overlap in execution");
 
             var subagents = host.Snapshot.SubagentsFor(parentId);
@@ -241,21 +242,13 @@ public class Slice4ParallelSubagentHostTests
 
         private async Task<bool> WaitForPeerAsync(CancellationToken cancellationToken)
         {
-            if (Interlocked.Increment(ref _arrived) >= 2)
-            {
-                _bothArrived.TrySetResult(true);
-                return true;
-            }
-
             try
             {
+                if (Interlocked.Increment(ref _arrived) == 2) _bothArrived.TrySetResult(true);
                 await _bothArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
                 return true;
             }
-            catch (TimeoutException)
-            {
-                return false;
-            }
+            finally { Interlocked.Decrement(ref _arrived); }
         }
 
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>

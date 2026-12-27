@@ -548,6 +548,7 @@ module ThreadDeleteInteractionTests =
             member _.SetThreadArchived(threadId, archived, error) = inner.SetThreadArchived(threadId, archived, &error)
             member _.SetThreadWorkspace(threadId, workspace, error) = inner.SetThreadWorkspace(threadId, workspace, &error)
             member _.DeleteThread(threadId, error) = inner.DeleteThread(threadId, &error)
+            member _.CloseThread(threadId, error) = inner.CloseThread(threadId, &error)
             member _.CompactThread(threadId, error) = inner.CompactThread(threadId, &error)
             member _.AttachThreadMcp(threadId, name, command, arguments, error) = inner.AttachThreadMcp(threadId, name, command, arguments, &error)
             member _.ReconcileThreadMcp(threadId, declarations, error) = inner.ReconcileThreadMcp(threadId, declarations, &error)

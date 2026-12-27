@@ -38,6 +38,7 @@ public interface IAhpPromptClient : IAhpClient
 public interface IAhpClient
 {
     Session Snapshot { get; }
+    string DefaultCoworkWorkspace => Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
 
     JanusBuild? HostBuild => null;
 
@@ -113,6 +114,7 @@ public interface IAhpClient
     bool SetThreadWorkspace(string threadId, string workspace, out string? error);
 
     bool DeleteThread(string threadId, out string? error);
+    bool CloseThread(string threadId, out string? error);
 
     bool CompactThread(string threadId, out string? error);
 

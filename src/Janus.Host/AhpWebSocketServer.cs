@@ -169,15 +169,20 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
             catch (System.Text.Json.JsonException)
             {
+                await connection.SendAsync(AhpJson.Failure(null,-32700,"Parse error"), cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            var method = message?["method"]?.GetValue<string>();
-            var id = AhpJson.ReadId(message);
-            if (string.IsNullOrEmpty(method) || id is null)
+            var request = message as JsonObject;
+            var id = AhpJson.ReadId(request);
+            if (request?["jsonrpc"]?.ToString() != "2.0" || request["method"] is not JsonValue name ||
+                !name.TryGetValue<string>(out var method) || string.IsNullOrWhiteSpace(method) ||
+                (id == null && request.ContainsKey("id")))
             {
+                await connection.SendAsync(AhpJson.Failure(id,-32600,"Invalid Request"), cancellationToken).ConfigureAwait(false);
                 continue;
             }
+            if (id == null) continue;
 
             object result;
             try
@@ -189,7 +194,10 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 result = OkResult.Fail(method == AhpMethods.TurnPrompt ? "Unable to submit prompt." : ex.Message);
             }
 
-            await connection.SendAsync(AhpJson.Response(id, result), cancellationToken).ConfigureAwait(false);
+            var reply = result is OkResult { Code: "method_not_found" }
+                ? AhpJson.Failure(id,-32601,"Method not found")
+                : AhpJson.Response(id, result);
+            await connection.SendAsync(reply, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -209,6 +217,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             {
                 SessionId = _host.Snapshot.Id,
                 ImagePrompts = _host.SupportsImagePrompts,
+                Scripted = _host.IsScripted,
+                DefaultCoworkWorkspace = _host.DefaultCoworkWorkspace,
                 HostBuild = _host.HostBuild
             };
         }

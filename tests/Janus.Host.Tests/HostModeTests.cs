@@ -32,6 +32,7 @@ public class HostModeTests
         Assert.All(coworkWaits, wait => Assert.Equal("cowork", wait.ModeName));
         Assert.True(coworkWaits[0].CompletedSynchronously);
         Assert.True(coworkWaits[1].CompletedSynchronously);
+        Assert.All(coworkWaits, wait => Assert.Equal(Janus.Runtime.ApprovalDecision.Accept, wait.Decision));
 
         Assert.True(host.TryStartTurn(coding, "edit readme", out _));
         await WaitFor(() => engine.Waits.Any(wait => wait.ThreadId == coding));
@@ -189,7 +190,7 @@ public class HostModeTests
                 }
 
                 // TurnSession awaits the Host projection before resuming this iterator.
-                Waits.Enqueue(new WriteWait(request.ThreadId, request.Mode.Name, completedSynchronously));
+                Waits.Enqueue(new WriteWait(request.ThreadId, request.Mode.Name, completedSynchronously, completedSynchronously ? await pending : null));
                 await pending;
             }
 
@@ -197,5 +198,5 @@ public class HostModeTests
         }
     }
 
-    private readonly record struct WriteWait(string ThreadId, string ModeName, bool CompletedSynchronously);
+    private readonly record struct WriteWait(string ThreadId, string ModeName, bool CompletedSynchronously, Janus.Runtime.ApprovalDecision? Decision);
 }

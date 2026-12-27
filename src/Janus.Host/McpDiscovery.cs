@@ -64,7 +64,7 @@ internal static class McpDiscovery
         var candidates = new List<McpDefinitionInfo>();
         var definitions = new List<McpDefinition>();
         var diagnostics = new List<McpDiscoveryDiagnostic>();
-        var workspace = string.IsNullOrWhiteSpace(thread.Workspace) ? Modes.Resolve(thread.Mode).DefaultWorkspace : thread.Workspace;
+        var workspace = WorkspacePath.Resolve(dataDirectory, thread.Mode, thread.Workspace);
         ReadDirectory(dataDirectory, "customizations/mcp", McpDefinitionSource.Global);
         if (!string.IsNullOrWhiteSpace(workspace))
         {
