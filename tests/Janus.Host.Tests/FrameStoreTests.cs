@@ -11,10 +11,10 @@ namespace Janus.Host.Tests;
 
 public class FrameStoreTests
 {
-    private static byte[] Pixels()
+    private static byte[] Pixels(bool alternate = false)
     {
         using var bitmap = new SKBitmap(10,20);
-        bitmap.Erase(SKColors.Red);
+        bitmap.Erase(alternate ? SKColors.Blue : SKColors.Red);
         using var data = bitmap.Encode(SKEncodedImageFormat.Png,100);
         return data.ToArray();
     }
@@ -45,6 +45,10 @@ public class FrameStoreTests
         Assert.Null(reader.Read("t","u",frame with { Width=11 }));
         Assert.Null(reader.Read("t","u",frame with { CapturedUtcMs=1 }));
         var path = Directory.GetFiles(files.Data,ids[0]+".png",SearchOption.AllDirectories).Single();
+        var alternate = Pixels(true);
+        File.WriteAllBytes(path,alternate);
+        Assert.Equal(alternate,reader.Read("t","u",Frame(alternate) with { ArtifactId=ids[0] }));
+        Assert.Null(reader.Read("t","u",frame));
         File.WriteAllBytes(path,bytes[..^2]);
         Assert.Null(reader.Read("t","u",frame));
         File.SetLastWriteTimeUtc(path,DateTime.UtcNow.AddDays(-31));

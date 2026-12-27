@@ -543,6 +543,19 @@ public sealed partial class WorkspaceTools
                     stderr = Truncate(stderr.ToString(), _limits.CommandOutputChars)
                 });
         }
+        async Task RecordInterruptedAsync()
+        {
+            string captured;
+            lock (bufferLock) captured = stdout.ToString(0, Math.Min(stdout.Length, _limits.CommandOutputChars));
+            // Terminating a process can manufacture EOF in the middle of an ID.
+            captured = captured[..(captured.AsSpan().LastIndexOfAny('\r','\n') + 1)];
+            check = declaration.Evaluate(command, Checks.Version, captured, complete: false);
+            if (check == null) return;
+            if (check.Failed.Length > 0 && !_cancellationToken.IsCancellationRequested)
+                check = check.Bind(before, await SampleAsync(declaration.Inputs, check.Id, check.Scope));
+            verification = await RecordCheckAsync(operation, check);
+        }
+
         var stdoutTask = PumpStreamAsync(process.StandardOutput, stdout);
         var stderrTask = PumpStreamAsync(process.StandardError, stderr);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
@@ -564,7 +577,7 @@ public sealed partial class WorkspaceTools
                 + (timedOut.Length == 0 ? " [等待期间无输出]" : " [已收到输出]" + Environment.NewLine + timedOut);
             await _emit(new CommandExecutionEvent(
                 _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, message));
-            await Unverified();
+            await RecordInterruptedAsync();
             return structured ? Report(null, true) : message;
         }
         catch (OperationCanceledException)
@@ -573,7 +586,7 @@ public sealed partial class WorkspaceTools
             await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
             await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Aborted, "[已取消]"));
-            await Unverified();
+            await RecordInterruptedAsync();
             throw;
         }
 

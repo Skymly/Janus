@@ -7,6 +7,23 @@ namespace Janus.Host.Tests;
 public class WorkspaceReviewTests
 {
     [Fact]
+    public void BaselineFollowsFirstTurnAndTruncatedEndingsArePartial()
+    {
+        using var files = new KnowledgeFixture();
+        var path = Path.Combine(files.Workspace, "lines.txt");
+        var reviews = new WorkspaceReviews(files.Data);
+        File.WriteAllText(path, string.Concat(Enumerable.Repeat("a\r\n", 8000)));
+        reviews.Start("t",files.Workspace,"first");
+        File.WriteAllText(path, string.Concat(Enumerable.Repeat("a\n", 8000)));
+        var live = reviews.Review("t",files.Workspace,[],"first");
+        Assert.True(live.Partial);
+        Assert.Contains("diff truncated", Assert.Single(live.Changes).Patch);
+        Assert.False(new WorkspaceReviews(files.Data).Review("t",files.Workspace,[],"second").BaselineKnown);
+        reviews.Start("t","relative-path","second");
+        Assert.False(new WorkspaceReviews(files.Data).Review("t",files.Workspace,[],"first").BaselineKnown);
+    }
+
+    [Fact]
     public void PreviouslyOmittedEntriesStayUnknownAfterRestart()
     {
         using var fixture = new KnowledgeFixture();

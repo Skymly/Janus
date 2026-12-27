@@ -288,10 +288,11 @@ public sealed partial class WorkspaceTools
             var existingIndex = _taskBoard.FindIndex(t => string.Equals(t.Id, resolvedId, StringComparison.OrdinalIgnoreCase));
             if (existingIndex >= 0)
             {
-                if (SameTask(_taskBoard[existingIndex], created))
-                    return UnchangedTask(_taskBoard[existingIndex]);
-                RememberOpenScope();
-                _taskBoard[existingIndex] = created;
+                var existing = _taskBoard[existingIndex];
+                if (existing.Label == created.Label)
+                    return UnchangedTask(existing);
+                _toolOutcome = ToolOutcome.Failed;
+                return "Task ID already exists. Use TaskUpdate to modify the existing task.";
             }
             else
             {

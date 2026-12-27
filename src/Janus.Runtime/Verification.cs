@@ -378,6 +378,10 @@ internal sealed partial class VerificationLedger
                 // An unrelated command cannot take ownership of a known failure.
                 var prior = old.Result;
                 if (DifferentCheck(prior,result)) continue;
+                // A narrower failing retry cannot replace the original dependency
+                // evidence until the original scope has a demonstrable change.
+                if (prior.Stamp != null && prior.Stamp.Scope != result.Stamp?.Scope &&
+                    CorrectionBlocker(old, result) != null) continue;
                 // A retry refreshes the sample, not the correction chain. Keep
                 // this per case and leave the recorded invocation unchanged.
                 if (prior.Version == result.Version && prior.Probe == result.Probe && prior.Basis != null)

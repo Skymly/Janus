@@ -67,6 +67,55 @@ public sealed class VerificationRetestTests : IDisposable
     }
 
     [Theory]
+    [InlineData("~~~")]
+    [InlineData("```")]
+    public void DeliveryPreservesFencedSourceAndFiltersSurroundingClaims(string fence)
+    {
+        var source = $"{fence}python\nclass Event(Exception):\n    pass\n{fence}";
+        var body = VerificationReply.Compose(source + "\nTests passed.", "unverified", "");
+        Assert.Contains(source,body);
+        Assert.DoesNotContain("Tests passed",body);
+    }
+
+    [Fact]
+    public async Task TimeoutOnlyRetainsTerminatedFailureIds()
+    {
+        var events = new List<RuntimeEvent>();
+        using var tools = new WorkspaceTools(new("t","u",_root.FullName,"check",new CodingLiteMode(),
+            ApprovalPolicy:ApprovalPolicyKind.Bypass),new ApprovalGate(),e=> { events.Add(e); return Task.CompletedTask; },default);
+        var windows = OperatingSystem.IsWindows();
+        var json = await tools.RunProcessAsync(windows ? "powershell.exe" : "sh",
+            windows ? ["-NoProfile","-NonInteractive","-Command",
+                "[Console]::WriteLine('FAIL x'); [Console]::WriteLine('PASS y'); [Console]::Write('FAIL par'); [Console]::Out.Flush(); Start-Sleep 15"]
+                : ["-c","printf 'FAIL x\\nPASS y\\nFAIL par'; sleep 15"],
+            timeoutMs:2500,checkId:"suite",scope:"desktop",expectedChecks:3);
+        Assert.True(JsonSerializer.Deserialize<JsonElement>(json).GetProperty("timedOut").GetBoolean());
+        var check = CheckResult.Read(Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="Verification").Arguments)!;
+        Assert.Equal(["x"],check.Failed);
+        Assert.Empty(check.Passed);
+        Assert.False(check.Complete);
+        tools.Checks.Record(Pass with { Version=0, Passed=["y"] });
+        Assert.True(tools.Checks.NeedsReview);
+    }
+
+    [Fact]
+    public void FailureOnDifferentInputsDoesNotEraseOriginalScope()
+    {
+        var ledger = new VerificationLedger();
+        ledger.Edited("src");
+        var other = Source with { Scope=new('E',64) };
+        var fail = Pass with { Passed=[], Failed=["callback"] };
+        ledger.Record(RoundTrip(fail));
+        ledger.Record(RoundTrip(fail with { Inputs=["other"], Stamp=other, Compared=[Source] }));
+        var retry = Pass with { Inputs=["other"], Stamp=other with { Content=new('F',64) }, Compared=[Source] };
+        ledger.Record(RoundTrip(retry));
+        Assert.True(ledger.NeedsReview);
+        Assert.Contains("未确认原输入有修改",ledger.Summary);
+        ledger.Record(RoundTrip(retry with { Compared=[Source with { Content=new('F',64) }] }));
+        Assert.False(ledger.Open);
+    }
+
+    [Theory]
     [InlineData(512)]
     [InlineData(WorkspaceToolLimits.DefaultCommandOutputChars)]
     public async Task TruncatedManifestKeepsWholeFailuresOnlyAndConvergesOnRetest(int limit)

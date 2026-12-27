@@ -250,6 +250,7 @@ public sealed partial class WorkspaceTools
 
         IEnumerable<string> files;
         bool limited = false;
+        int oversized = 0, unreadable = 0, binary = 0;
         if (File.Exists(target))
         {
             files = [target];
@@ -284,20 +285,10 @@ public sealed partial class WorkspaceTools
             try
             {
                 info = new FileInfo(file);
-                if (!info.Exists || info.Length > MaxGrepFileBytes)
-                {
-                    continue;
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                continue;
-            }
-
-            try
-            {
+                if (!info.Exists) { unreadable++; continue; }
+                if (info.Length > MaxGrepFileBytes) { oversized++; continue; }
                 var slice = WorkspaceText.Read(file, MaxGrepFileBytes, token: _cancellationToken);
-                if (slice.Binary) continue;
+                if (slice.Binary) { binary++; continue; }
                 using var reader = new StringReader(slice.Text);
                 var lineNo = 0;
                 string? line;
@@ -325,6 +316,7 @@ public sealed partial class WorkspaceTools
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RegexMatchTimeoutException)
             {
+                unreadable++;
                 continue;
             }
 
@@ -335,7 +327,12 @@ public sealed partial class WorkspaceTools
         }
 
         if (limited) sb.AppendLine(ScanLimit);
-        if (matches == 0 && !limited)
+        if (oversized + unreadable + binary > 0)
+        {
+            sb.AppendLine($"(incomplete search: {oversized} files over {MaxGrepFileBytes} bytes, {unreadable} unavailable or timed out, {binary} binary)");
+            if (File.Exists(target)) _toolOutcome = ToolOutcome.Failed;
+        }
+        else if (matches == 0 && !limited)
         {
             return Task.FromResult("(no matches found)");
         }

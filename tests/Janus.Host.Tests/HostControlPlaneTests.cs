@@ -177,10 +177,13 @@ public class HostControlPlaneTests
         Assert.True(host.TryStartTurn(threadId, "sleep", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "RunCommand"));
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), true));
-        // Publish the marker only after the command has closed its write handle.
-        await WaitFor(() => File.Exists(pidPath) && int.TryParse(File.ReadAllText(pidPath).Trim(), out _));
-
-        var pid = int.Parse(File.ReadAllText(pidPath).Trim());
+        // File publication and release of the rename handle can be observed separately on Windows.
+        var pid = 0;
+        await WaitFor(() =>
+        {
+            try { return File.Exists(pidPath) && int.TryParse(File.ReadAllText(pidPath).Trim(), out pid) && pid > 0; }
+            catch (IOException) { return false; }
+        });
         Assert.True(ProcessIsRunning(pid));
         Assert.True(host.Interrupt(threadId, out _));
         await WaitFor(() => host.FindThread(threadId)!.Turns[0].Status.IsAborted);

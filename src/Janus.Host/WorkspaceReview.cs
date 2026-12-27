@@ -37,7 +37,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
         HashSet<string> Omitted,
         Dictionary<string, string>? Versions = null,
         bool DigestsOnly = false, bool Recovered = false, HashSet<string>? OmittedDigests = null,
-        string? RootIdentity = null);
+        string? RootIdentity = null, string? FirstTurnId = null);
 
     private static string PathDigest(string path) =>
         Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path)));
@@ -69,13 +69,13 @@ internal sealed class WorkspaceReviews(string dataDirectory)
         }
     }
 
-    internal void Start(string id, string workspace)
+    internal void Start(string id, string workspace, string? firstTurnId = null)
     {
-        var snapshot = Capture(workspace);
+        Forget(id);
+        if (Capture(workspace) is not { } captured) return;
+        var snapshot = captured with { FirstTurnId = firstTurnId };
         lock (_starts)
         {
-            _starts.Remove(id);
-            if (snapshot is null) return;
             if (_starts.Count >= SnapshotCountLimit) _starts.Remove(_starts.Keys.First());
             _starts.Add(id, snapshot);
         }
@@ -165,7 +165,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
         catch (Exception ex) when (Inaccessible(ex)) { return null; }
     }
 
-    public WorkspaceReview Review(string id, string workspace, IEnumerable<string> recorded)
+    public WorkspaceReview Review(string id, string workspace, IEnumerable<string> recorded, string? firstTurnId = null)
     {
         var existing = CountExisting(workspace, recorded);
         Snapshot? start;
@@ -178,7 +178,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
                 _starts[id] = start;
             }
         }
-        if (start is null || Capture(workspace) is not { } current || !Paths.Equals(start.Root, current.Root) ||
+        if (start is null || start.FirstTurnId != firstTurnId || Capture(workspace) is not { } current || !Paths.Equals(start.Root, current.Root) ||
             start.RootIdentity != null && start.RootIdentity != current.RootIdentity)
             return new(false, true, existing, []);
 
@@ -210,7 +210,7 @@ internal sealed class WorkspaceReviews(string dataDirectory)
             var patch = diff.Patch;
             if (after is null && patch.Length > 0)
                 patch = patch.Replace("+++ b/" + label + "\n", "+++ /dev/null\n", StringComparison.Ordinal);
-            if (patch.Length == 0 || patch.EndsWith("(diff truncated)\n",StringComparison.Ordinal)) partial = true;
+            if (patch.Length == 0 || diff.Truncated) partial = true;
             chars += patch.Length;
             changes.Add(new WorkspaceDelta(
                 label,

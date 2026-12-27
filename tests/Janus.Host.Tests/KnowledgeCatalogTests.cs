@@ -10,6 +10,21 @@ namespace Janus.Host.Tests;
 public class KnowledgeCatalogTests
 {
     [Fact]
+    public void FullMemoryDirectoryCanBeUpdatedButCannotBeMadeInvisibleByCreatingANote()
+    {
+        using var f = new KnowledgeFixture();
+        for (int i = 0; i < 127; i++) f.Local($"memory/n{i}.md", "existing");
+        var access = f.Build().Snapshot.Access!;
+        access.WriteMemory("workspace", "last", "created", null, CancellationToken.None);
+        Assert.Throws<InvalidOperationException>(() => access.WriteMemory("workspace", "excess", "no", null, CancellationToken.None));
+        access.WriteMemory("workspace", "last", "updated", null, CancellationToken.None);
+        var next = f.Build().Snapshot.Access!;
+        Assert.Equal("updated", next.ReadMemory("workspace/last").Text);
+        Assert.Equal("existing", next.ReadMemory("workspace/n0").Text);
+        Assert.False(File.Exists(Path.Combine(f.Workspace, ".janus/memory/excess.md")));
+    }
+
+    [Fact]
     public void IndexContainsOnlyMetadataAndResolvesWorkspaceSkillNamesFirst()
     {
         using var f = new KnowledgeFixture();
@@ -26,9 +41,17 @@ public class KnowledgeCatalogTests
         Assert.Contains("Workspace review", snapshot.IndexText);
         Assert.DoesNotContain("Other mode", snapshot.IndexText);
         Assert.DoesNotContain("BODY", snapshot.IndexText);
-        var wire = JsonSerializer.Serialize(discovery);
-        Assert.DoesNotContain("BODY", wire);
-        Assert.DoesNotContain(f.Root, wire);
+        static IEnumerable<string> Fields(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.Object => value.EnumerateObject().SelectMany(p => Fields(p.Value).Prepend(p.Name)),
+            JsonValueKind.Array => value.EnumerateArray().SelectMany(Fields),
+            JsonValueKind.String => [value.GetString()!],
+            _ => []
+        };
+        var fields = Fields(JsonSerializer.SerializeToElement(discovery)).ToArray();
+        Assert.Contains(Fields(JsonSerializer.SerializeToElement(new { path = f.Data })), p => p.Contains(f.Root));
+        Assert.Contains(fields, p => p.Contains("Global review"));
+        Assert.DoesNotContain(fields, p => p.Contains("BODY") || p.Contains(f.Root, StringComparison.OrdinalIgnoreCase));
         Assert.Equal("LOCAL-BODY", snapshot.Access!.LoadSkill("review").Text);
         Assert.Equal("GLOBAL-BODY", snapshot.Access.LoadSkill("global/review").Text);
         Assert.Throws<InvalidOperationException>(() => snapshot.Access.LoadSkill("cowork"));

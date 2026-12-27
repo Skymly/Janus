@@ -567,6 +567,11 @@ public sealed class PelicanTests : IAsyncLifetime
             Assert.Null(tools.LocalPreviewNotice);
             Assert.True(tools.Checks.NeedsReview);
             Assert.Contains("PASS", await tools.ViewImageAsync("private.svg","frame","desktop-free-light","check bounds"));
+            var requests = _events.OfType<ApprovalRequestedEvent>().ToArray();
+            Assert.Equal(2,requests.Length);
+            Assert.All(requests, a => Assert.True(a.SingleUse && a.Kind == ApprovalKind.SendImage));
+            Assert.NotEqual(requests[0].ApprovalId,requests[1].ApprovalId);
+            Assert.Equal(requests.Select(a=>a.ApprovalId),_events.OfType<ApprovalResolvedEvent>().Where(a=>a.Accepted).Select(a=>a.ApprovalId));
             Assert.Contains("portrait-close-dark",tools.Checks.Summary);
             Assert.DoesNotContain("desktop-free-light",tools.Checks.Summary);
         }
@@ -583,6 +588,13 @@ public sealed class PelicanTests : IAsyncLifetime
                 "timeout" => "TIMEOUT", _ => "UNAVAILABLE"
             }, skipped.Arguments);
             Assert.Contains("portrait-close-dark",tools.Checks.Summary);
+        }
+        if (mode == "deny")
+        {
+            var requestId = Assert.Single(_events.OfType<ApprovalRequestedEvent>()).ApprovalId;
+            var rejected = Assert.Single(_events.OfType<ApprovalResolvedEvent>());
+            Assert.Equal(requestId,rejected.ApprovalId);
+            Assert.False(rejected.Accepted);
         }
         Assert.Equal(calls,client.Calls);
         Assert.All(client.Sent, m =>

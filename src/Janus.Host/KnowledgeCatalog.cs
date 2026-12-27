@@ -266,10 +266,15 @@ internal static class MemoryFiles
         directory = Janus.Runtime.WorkspacePath.Resolve(root, relative);
         var filename = name + ".md";
         var target = Janus.Runtime.WorkspacePath.Resolve(directory, filename);
-        var lockPath = Janus.Runtime.WorkspacePath.Resolve(directory, "." + filename + ".lock");
+        // Capacity is shared by all names. Serialize the count and rename across writers.
+        var lockPath = Janus.Runtime.WorkspacePath.Resolve(directory, ".memory.lock");
         using var writeLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var current = File.Exists(target) ? CustomizationText.Hash(CustomizationFiles.Read(directory, filename)) : null;
         if (current != expectedVersion) throw new InvalidOperationException("Memory changed since this Turn's snapshot; read the latest version in a new Turn before replacing it.");
+        if (current is null && Directory.EnumerateFiles(directory)
+            .Where(path => path.EndsWith(".md", StringComparison.Ordinal))
+            .Skip(CustomizationFiles.MaxEntries - 1).Any())
+            throw new InvalidOperationException($"Memory directory is full ({CustomizationFiles.MaxEntries} entries). Update an existing note.");
         var temporary = Janus.Runtime.WorkspacePath.Resolve(directory, "." + name + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {

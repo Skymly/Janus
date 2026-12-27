@@ -22,27 +22,45 @@ internal static class VerificationReply
     private static readonly Regex Handoff = new(@"!?\[[^\]\r\n]*\]\([^\r\n)]+\)|(?:运行|启动|run|start)\s*[:：]\s*[^。\r\n]+", Options);
     private static readonly Regex Launch = new(
         @"^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+)?(?:\*\*)?(?:运行|启动|run|start)(?:方式|命令|方法)?(?:\*\*)?[ \t]*(?:[:：]|$)(?:\*\*)?[ \t]*(?:(`[^`\r\n]+`|[^。；\r\n]+)[。；]?)?", Options);
-    private static readonly Regex CommandOption = new(@"(?:^|\s)--?\w[\w.-]*(?:[ \t]+|=)[a-z0-9_./-]+", Options);
-    private static bool Fence(ReadOnlySpan<char> line) => line.TrimStart().StartsWith("```",StringComparison.Ordinal);
-
-    private static bool ContainsClaim(ReadOnlySpan<char> part, bool fenced)
+    private static int FenceLength(ReadOnlySpan<char> line)
     {
-        if (!Verdict.IsMatch(part)) return false;
-        // A CLI option such as "--mode pass" is part of the command. Keep
-        // filtering other assertions, including claims inside a code fence.
-        var prose = fenced ? CommandOption.Replace(part.ToString(),"") : part.ToString();
-        return Verdict.IsMatch(Limitation.Replace(prose,""));
+        if (line.IsEmpty || line[0] is not ('`' or '~')) return 0;
+        var end = line.IndexOfAnyExcept(line[0]);
+        return end < 0 ? line.Length : end;
     }
+
+    private static bool Fence(ReadOnlySpan<char> line) => FenceLength(line.TrimStart()) >= 3;
+
+    private static bool ContainsClaim(ReadOnlySpan<char> part) =>
+        Verdict.IsMatch(part) && Verdict.IsMatch(Limitation.Replace(part.ToString(), ""));
 
     private static string FilterClaims(string text)
     {
         var kept = new StringBuilder();
         var start = 0;
-        var fenced = false;
+        string? delimiter = null;
         var removedClause = false;
         var depth = 0;
         for (var i = 0; i < text.Length; i++)
         {
+            if (i == start && (i == 0 || text[i - 1] == '\n'))
+            {
+                var end = text.IndexOf('\n', i);
+                if (end < 0) end = text.Length;
+                var line = text.AsSpan(i, end - i).Trim();
+                if (delimiter != null || Fence(line))
+                {
+                    if (delimiter == null)
+                        delimiter = line[..FenceLength(line)].ToString();
+                    else if (line.StartsWith(delimiter, StringComparison.Ordinal) && line.IndexOfAnyExcept(delimiter[0]) < 0)
+                        delimiter = null;
+                    start = Math.Min(text.Length, end + 1);
+                    kept.Append(text.AsSpan(i, start - i));
+                    i = end;
+                    removedClause = false;
+                    continue;
+                }
+            }
             if (text[i] is '(' or '（') depth++;
             if (text[i] is ')' or '）' && depth>0) depth--;
             if (depth>0 && text[i]=='，' && i+1<text.Length) continue;
@@ -50,10 +68,9 @@ internal static class VerificationReply
                 !(text[i] is '.' or '!' or '?' or ';' && char.IsWhiteSpace(text[i + 1]))) continue;
             depth=0;
             var part = text.AsSpan(start, i + 1 - start);
-            if ((start == 0 || text[start-1] == '\n') && Fence(part)) fenced = !fenced;
             // Only discard an explicit continuation of the claim. The next
             // clause can be an independent change, limitation or instruction.
-            var remove = ContainsClaim(part,fenced) ||
+            var remove = ContainsClaim(part) ||
                 removedClause && ClaimContinuation.IsMatch(part) && !Caveat.IsMatch(part) && !Handoff.IsMatch(part);
             removedClause = remove && text[i]=='，';
             if (!remove)
@@ -167,7 +184,6 @@ internal static class VerificationReply
         if (latest.Length == 0) return previous;
         if (previous.Length == 0 || previous == latest) return latest;
         if (latest.Contains(previous, StringComparison.Ordinal)) return latest;
-        if (previous.Contains(latest, StringComparison.Ordinal)) return previous;
 
         // A newer launch instruction supersedes the old one. A heading and
         // link alone cannot supersede facts unique to the previous draft.

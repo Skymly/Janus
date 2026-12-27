@@ -121,19 +121,27 @@ public sealed class RecoveryTests
                 "ReviewNeeded","",CommandExecutionStatus.Failed,"存在失败或待复测项"));
             await engine.Finish(host,new TurnCompletedEvent(id,turn));
         }
-        await using var restarted = new JanusHost(files.Data,engine);
-        var thread = restarted.FindThread(id)!;
-        Assert.True(JanusHost.CanContinue(thread));
-        Assert.False(engine.Received.Reader.TryRead(out _));
-        Assert.True(restarted.TryRecoverTurn(id,turn,false,out var error),error);
-        var continuation = await engine.Next();
-        var ledger = Assert.IsType<VerificationLedger>(continuation.InitialChecks);
-        Assert.True(ledger.NeedsReview,ledger.FinalSummary);
-        Assert.Contains("Avalonia:Footer",ledger.FinalSummary);
-        Assert.DoesNotContain("Avalonia:Header",ledger.FinalSummary);
-        ledger.Record(Inspect("Footer",true));
-        Assert.False(ledger.NeedsReview,ledger.FinalSummary);
-        await engine.Finish(restarted,new TurnCompletedEvent(id,continuation.TurnId));
+        await using (var restarted = new JanusHost(files.Data,engine))
+        {
+            var thread = restarted.FindThread(id)!;
+            Assert.True(JanusHost.CanContinue(thread));
+            Assert.False(engine.Received.Reader.TryRead(out _));
+            Assert.True(restarted.TryRecoverTurn(id,turn,false,out var error),error);
+            var continuation = await engine.Next();
+            var ledger = Assert.IsType<VerificationLedger>(continuation.InitialChecks);
+            Assert.True(ledger.NeedsReview,ledger.FinalSummary);
+            Assert.Contains("Avalonia:Footer",ledger.FinalSummary);
+            Assert.DoesNotContain("Avalonia:Header",ledger.FinalSummary);
+            var passed = Inspect("Footer",true);
+            engine.Events.Writer.TryWrite(new ToolCallEvent(id,continuation.TurnId,WorkspaceTools.NewOperation()+":check",
+                CheckResult.Server,"Verification",JsonSerializer.Serialize(passed),CommandExecutionStatus.Completed,passed.Summary));
+            await engine.Finish(restarted,new TurnCompletedEvent(id,continuation.TurnId));
+        }
+        await using var final = new JanusHost(files.Data,engine);
+        var restored = final.FindThread(id)!;
+        var checks = TurnRecovery.Checks(restored);
+        Assert.False(checks.NeedsReview,checks.FinalSummary);
+        Assert.False(JanusHost.CanContinue(restored));
     }
 
     [Theory]

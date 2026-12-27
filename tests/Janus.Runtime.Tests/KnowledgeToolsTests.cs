@@ -170,7 +170,7 @@ public class KnowledgeToolsTests
         var unboundKey = "sk-proj-" + new string('a', 40);
         Assert.Contains("isError", await tools.WriteMemoryAsync("workspace", unboundKey, "safe"));
         Assert.Equal(0, f.Access.Writes);
-        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent);
+        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent or ApprovalEvaluatedEvent);
         Assert.All(events.OfType<CustomizationEvent>(), ev => Assert.DoesNotContain("private-key", ev.Metadata + ev.Summary));
         Assert.All(events.OfType<CustomizationEvent>(), ev => Assert.DoesNotContain(unboundKey, ev.Metadata + ev.Summary));
     }
@@ -185,7 +185,7 @@ public class KnowledgeToolsTests
         var tools = f.Tools(f.Request with { ApprovalPolicy = ApprovalPolicyKind.Bypass }, emit: ev => { events.Add(ev); return Task.CompletedTask; });
         Assert.Contains("before retrying", await tools.WriteFileAsync("a.txt", "AFTER"));
         Assert.Equal("BEFORE", File.ReadAllText(Path.Combine(f.Root, "a.txt")));
-        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent or FileChangeEvent);
+        Assert.DoesNotContain(events, ev => ev is ApprovalRequestedEvent or ApprovalEvaluatedEvent or FileChangeEvent);
         Assert.Contains("PATH-RULE", tools.ActiveCustomizationText);
         await tools.WriteFileAsync("a.txt", "AFTER");
         Assert.Equal("AFTER", File.ReadAllText(Path.Combine(f.Root, "a.txt")));

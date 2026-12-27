@@ -52,7 +52,7 @@ Customizations 不把 6 项做成平级执行机制，而是分为三层：
   1. **工作区定义信任**：用户显式批准具体工作区定义后，才允许连接、启动进程或执行工具发现；当命令、参数或凭据引用哈希变更时须重新确认；显式撤销信任须立即阻止新调用并断开对应连接。历史 Thread 级 MCP 绑定不自动继承为永久工作区信任。
   2. **启用状态与模式过滤**：服务器或扩展本身处于启用状态，且满足当前 `Mode` 与 `WorkMode`（`Ask`/`Plan` 仍通过工具目录排除写文件、命令执行与 MCP 工具）。
   3. **单次工具调用审批**：运行时调用仍须经过 `ApprovalGate`（受 `ApprovalPolicyKind` 治理）。
-* **审批规则现状边界**：提示词 **Rules** 与 `ApprovalRules.cs` 严格解耦。`ApprovalRules.IsCatastrophic` 当前服务于 `Auto`/`Assist` 策略（将高风险动作降级为 `Ask`），在 `Bypass` 或已有 `AcceptForSession` 授权下不额外拦截；本 ADR **保持现有审批语义不变**，同时规定任何 Rule、Skill 或 Plugin 均不得放宽 `ApprovalRules` 判定或突破 `WorkMode` 只读约束。
+* **审批规则现状边界**（按[现行恢复与审批规则](../recovery-and-review.md)更新）。默认、自动和辅助审批均须逐次确认高风险操作。已有 Turn 或 Thread 授权不能替代这次确认。显式完全访问（Bypass）允许跳过一般高风险确认，传图等要求明确同意的操作仍须逐次确认。提示词 Rules 与 `ApprovalRules.cs` 解耦。任何 Rule、Skill 或 Plugin 均不得放宽审批或突破 WorkMode 只读约束。
 * **优先级与三态覆盖**：
   * 优先级顺序为：`Built-in (Mode / WorkMode)` ＜ `Global (%AppData%\Janus)` ＜ `Workspace (.janus & AGENTS.md)` ＜ `ENV (JANUS_MCP_*)` ＜ `Thread Override`。
   * Rules、Skills、Memory 默认按优先级叠加合并（受字符/Token 预算限制）；同名 MCP Server 与同名 Hook 按高优先级覆盖低优先级。

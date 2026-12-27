@@ -198,7 +198,7 @@ public sealed partial class WorkspaceTools
 
             lines.Add(currentLine);
             lastScanned = idx;
-            idx += needle.Length;
+            idx++; // Overlapping starts are ambiguous too (aa in aaa).
         }
 
         return lines;

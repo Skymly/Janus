@@ -213,13 +213,38 @@ public class WorkspaceToolsTests
     [Fact]
     public async Task CommandTimeoutKillsProcessAndFails()
     {
-        var (_, request, approvals, events, _) = Create();
+        var (workspace, request, approvals, events, _) = Create();
         approvals.Grant("t1", ApprovalKind.RunCommand);
-        var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, limits: new WorkspaceToolLimits(400, 32 * 1024, 256 * 1024));
+        var signal = Path.Combine(workspace, "pids");
         var started = DateTime.UtcNow;
-        var output = await tools.RunCommandAsync(OperatingSystem.IsWindows() ? "ping -n 20 127.0.0.1" : "sleep 20");
+        using var tools = new WorkspaceTools(request, approvals, async ev =>
+        {
+            events.Add(ev);
+            if (ev is not CommandExecutionEvent { Status: CommandExecutionStatus.Running }) return;
+            // The execution clock starts after publishing Running. Synchronize fixture startup here.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (!File.Exists(signal)) await Task.Delay(20,deadline.Token);
+            started = DateTime.UtcNow;
+        }, CancellationToken.None, limits: new WorkspaceToolLimits(600, 32 * 1024, 256 * 1024));
+        var output = OperatingSystem.IsWindows()
+            ? await tools.RunProcessAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+                "$p=Start-Process ping.exe -ArgumentList '-n 25 127.0.0.1' -WindowStyle Hidden -PassThru; Set-Content -Path pids -Value ($PID,$p.Id); $p.WaitForExit()"])
+            : await tools.RunProcessAsync("/bin/sh", ["-c", "sleep 25 & echo $$ > pids; echo $! >> pids; wait"]);
+        var pids = File.ReadAllLines(Path.Combine(workspace, "pids")).Select(int.Parse).ToArray();
+        Assert.Equal(2, pids.Length);
+        foreach (int pid in pids)
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                Assert.True(process.WaitForExit(1500), $"Process {pid} survived timeout");
+            }
+            catch (ArgumentException) { } // Already reaped.
+        }
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(8));
-        Assert.Contains("timed out", output, StringComparison.OrdinalIgnoreCase);
+        using var result = JsonDocument.Parse(output);
+        Assert.True(result.RootElement.GetProperty("timedOut").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("exitCode").ValueKind);
         Assert.Contains(events, e => e is CommandExecutionEvent cmd && cmd.Status == CommandExecutionStatus.Failed);
     }
 

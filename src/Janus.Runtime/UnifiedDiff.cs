@@ -6,9 +6,10 @@ internal static class UnifiedDiff
 {
     private const int ContextLines = 3;
     private const int MaxLcsMatrixCells = 2_000_000;
-    private const int MaxPatchChars = 64 * 1024;
+    internal const int MaxPatchChars = 64 * 1024;
 
-    internal sealed record DiffResult(string Patch, int Added, int Removed);
+    private const string Truncation = "\n... (diff truncated)\n";
+    internal sealed record DiffResult(string Patch, int Added, int Removed, bool Truncated = false);
 
     internal static DiffResult Build(string path, string? before, string after)
     {
@@ -31,6 +32,15 @@ internal static class UnifiedDiff
         }
 
         var sb = new StringBuilder();
+        DiffResult Truncate()
+        {
+            var length = Math.Min(sb.Length, MaxPatchChars - Truncation.Length);
+            if (length > 0 && char.IsHighSurrogate(sb[length - 1])) length--;
+            sb.Length = length;
+            if (length > 0 && sb[length - 1] == '\n') sb.Length--;
+            return new(sb.Append(Truncation).ToString(), added, removed, true);
+        }
+
         sb.Append("--- ").Append(before is null ? "/dev/null" : "a/" + normalizedPath).Append('\n');
         sb.Append("+++ b/").Append(normalizedPath).Append('\n');
 
@@ -43,23 +53,24 @@ internal static class UnifiedDiff
             }
         }
 
-        if (changeIndices.Count == 0)
+        if (sb.Length > MaxPatchChars) return Truncate();
+        if (before != null)
         {
-            // File creation and line-ending-only changes have no normalized line edits.
-            if (before != null)
+            // Report physical endings separately even if normalized text changed too.
+            var count = 0;
+            foreach (var (i, line) in Endings(before).Zip(Endings(after)).Index())
             {
-                sb.Append("Line endings:\n");
-                foreach (var (i, line) in Endings(before).Zip(Endings(after)).Index())
-                {
-                    if (line.First == line.Second) continue;
-                    sb.Append(i + 1).Append(": ").Append(line.First).Append(" → ").Append(line.Second).Append('\n');
-                    if (sb.Length < MaxPatchChars) continue;
-                    sb.Append("... (diff truncated)\n");
-                    break;
-                }
+                if (line.First == line.Second) continue;
+                if (count++ == 0) sb.Append("Line endings:\n");
+                // Keep space for the text hunks in a mixed edit.
+                if (changeIndices.Count > 0 && count > 16) continue;
+                sb.Append(i + 1).Append(": ").Append(line.First).Append(" → ").Append(line.Second).Append('\n');
+                if (sb.Length > MaxPatchChars) return Truncate();
             }
-            return new DiffResult(sb.ToString().TrimEnd('\n'), 0, 0);
+            if (changeIndices.Count > 0 && count > 16)
+                sb.Append("... ").Append(count - 16).Append(" more line ending changes\n");
         }
+        if (changeIndices.Count == 0) return new(sb.ToString().TrimEnd('\n'), 0, 0);
 
         var hunkRanges = new List<(int Start, int End)>();
         var currentStart = Math.Max(0, changeIndices[0] - ContextLines);
@@ -127,13 +138,17 @@ internal static class UnifiedDiff
                     EditKind.Insert => '+',
                     EditKind.Delete => '-',
                     _ => ' '
-                }).Append(edit.Line).Append('\n');
-
-                if (sb.Length >= MaxPatchChars)
+                });
+                var room = MaxPatchChars - sb.Length;
+                if (edit.Line.Length > room)
                 {
-                    sb.Append("... (diff truncated)\n");
-                    return new DiffResult(sb.ToString(), added, removed);
+                    if (room > 0) sb.Append(edit.Line.AsSpan(0, room));
+                    return Truncate();
                 }
+                sb.Append(edit.Line);
+                if (!edit.Line.EndsWith('\n')) sb.Append("\n\\ No newline at end of file\n");
+
+                if (sb.Length > MaxPatchChars) return Truncate();
             }
         }
 
@@ -163,7 +178,11 @@ internal static class UnifiedDiff
     private static string[] SplitLines(string text)
     {
         if (text.Length == 0) return Array.Empty<string>();
-        return text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        var lines = new List<string>();
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } line) lines.Add(line + "\n");
+        if (text[^1] is not ('\n' or '\r')) lines[^1] = lines[^1][..^1];
+        return lines.ToArray();
     }
 
     private static List<EditOp> ComputeEdits(string[] oldLines, string[] newLines)
