@@ -427,8 +427,18 @@ let codecRoundtripsPlanAndMissingStepsReplayEmpty () =
         Assert.Equal(PlanStepStatus.Pending, decoded.Tail.Head.Status)
     | other -> failwithf "expected Plan, got %A" other
 
-    Assert.Empty((Reducer.replay [ ThreadCreated("t1", "First", "ws", "coding") ]).Changesets)
-    Assert.Empty((Reducer.replay [ ThreadCreated("t1", "First", "ws", "coding") ]).Terminals)
+    let dto = Codec.toDto (ItemUpserted("t1", "turn1", Plan("p1", "Do 0.4", steps)))
+    let legacy = Codec.ofDto { dto with Steps = Unchecked.defaultof<string>; StepsJson = null }
+    let replay = Reducer.replay [ ThreadCreated("t1","First","ws","coding"); TurnStarted("t1","turn1","run")
+                                  legacy; TurnCompleted("t1","turn1") ]
+    let turn = replay.Threads.Head.Turns.Head
+    Assert.Equal(TurnStatus.Completed, turn.Status)
+    match turn.Items.Tail with
+    | [ Plan("p1", "Do 0.4", []) ] -> ()
+    | items -> failwithf "Missing legacy plan %A" items
+    Assert.Empty(replay.Changesets)
+    Assert.Empty(replay.Terminals)
+
 [<Fact>]
 let toolCallUpsertsAndForkRemapsId () =
     let call = ToolCall("tc1", "env", "echo", "janus-0.5", CommandStatus.Completed, "janus-0.5")
@@ -928,6 +938,12 @@ let pelicanTemporaryGrantNeverRevivesRevokedAuthorization () =
     let apply s a = unwrap (Reducer.reduce s a)
     let s = apply (pendingWrite Session.empty) (ApprovalResolved("t1","turn1","ap1", AcceptForSession))
     let s = apply s (TurnCompleted("t1","turn1"))
+    let forked = apply s (ThreadForked("fresh","t1","turn1"))
+    Assert.Equal<string list>(["WriteFile"], ThreadGrants.effective (Option.get (forked.TryThread "t1")))
+    Assert.Empty(ThreadGrants.effective (Option.get (forked.TryThread "fresh")))
+    let again = apply forked (TurnStarted("fresh","turn2","next"))
+    let rolled = apply (apply again (TurnCompleted("fresh","turn2"))) (ThreadRolledBack("fresh",1))
+    Assert.Empty(ThreadGrants.effective (Option.get (rolled.TryThread "fresh")))
     let s = apply s (ThreadGrantRevoked("t1","WriteFile"))
     let s = apply s (TurnStarted("t1","turn2","again"))
     let s = apply s (ItemUpserted("t1","turn2",Approval("x","x","WriteFile","ok",ApprovalStatus.Pending)))

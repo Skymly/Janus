@@ -60,7 +60,13 @@ module PlanStep =
           Owner = None
           Note = None }
 
-    let normalize (step: PlanStep) : PlanStep =
+    let hasMetadata (step: PlanStep) =
+        not step.BlockedBy.IsEmpty || step.Owner.IsSome || step.Note.IsSome
+        || step.Status = PlanStepStatus.Blocked || step.Status = PlanStepStatus.Failed
+        || step.Label.IndexOfAny([| '\t'; '\n'; '\r' |]) >= 0
+        || step.Id.IndexOfAny([| '\t'; '\n'; '\r' |]) >= 0
+
+    let normalizeWithStatus explicitStatus (step: PlanStep) : PlanStep =
         let raw = step.Label.Trim()
         let mutable s = raw
         if s.StartsWith("- ", System.StringComparison.Ordinal) || s.StartsWith("* ", System.StringComparison.Ordinal) || s.StartsWith("+ ", System.StringComparison.Ordinal) then
@@ -80,13 +86,16 @@ module PlanStep =
             match parsed with
             | Some status ->
                 let cleaned = s.Substring(3).Trim()
-                let nextStatus = if step.Status = PlanStepStatus.Pending then status else step.Status
+                let nextStatus = if explicitStatus then step.Status else status
                 { step with
                     Label = if System.String.IsNullOrWhiteSpace cleaned then step.Label else cleaned
                     Status = nextStatus }
             | None -> step
         else
             step
+
+    let normalize (step: PlanStep) =
+        normalizeWithStatus (hasMetadata step || step.Status <> PlanStepStatus.Pending) step
 
 /// A Janus build, independent of the Thread's workspace revision.
 type JanusBuild =
@@ -454,6 +463,7 @@ type Action =
     | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
     | SubagentThreadCreated of threadId: string * title: string * workspace: string * mode: string * parent: SubagentRef
     | TurnStartedWithIntent of threadId: string * turnId: string * userText: string * intent: string * build: JanusBuild option
+    | TurnStartedFromInput of threadId: string * turnId: string * userText: string * intent: string * build: JanusBuild option * inputId: string
     | TurnStarted of threadId: string * turnId: string * userText: string
     | ItemUpserted of threadId: string * turnId: string * item: Item
     | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision

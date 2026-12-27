@@ -212,6 +212,11 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                   ForgottenKinds = [] }
             Ok { session with Threads = session.Threads @ [ thread ] }
 
+    | TurnStartedFromInput(threadId, turnId, userText, intent, build, inputId) ->
+        // One durable frame ties the input to its Turn even if the Host stops here.
+        reduceAt timestampUtc session (ThreadInputDelivered(threadId, inputId))
+        |> Result.bind (fun next -> reduceAt timestampUtc next (TurnStartedWithIntent(threadId, turnId, userText, intent, build)))
+
     | TurnStartedWithIntent(threadId, turnId, userText, _, _)
     | TurnStarted(threadId, turnId, userText) ->
         requireThread session threadId

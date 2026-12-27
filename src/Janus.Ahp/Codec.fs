@@ -181,22 +181,13 @@ let private encodeSteps (steps: PlanStep list) =
     |> List.map (fun step -> sprintf "%s\t%s\t%s" step.Id step.Label (string step.Status))
     |> String.concat "\n"
 
-let private hasRichStepMetadata (steps: PlanStep list) =
-    steps
-    |> List.exists (fun step ->
-        not step.BlockedBy.IsEmpty
-        || step.Owner.IsSome
-        || step.Note.IsSome
-        || step.Status = PlanStepStatus.Blocked
-        || step.Label.Contains("\t") || step.Label.Contains("\n")
-        || step.Status = PlanStepStatus.Failed)
-
 let private encodeStepsJson (steps: PlanStep list) : string | null =
-    if steps.IsEmpty || not (hasRichStepMetadata steps) then
+    if steps.IsEmpty || not (List.exists PlanStep.hasMetadata steps) then
         null
     else
         let dtos =
             steps
+            |> List.map PlanStep.normalize
             |> List.map (fun step ->
                 { Id = step.Id
                   Label = step.Label
@@ -270,9 +261,7 @@ let private decodeSteps (stepsText: string) (stepsJson: string | null) =
                               Note = note }
                         // Structured status wins, including an explicit Pending. Old TSV used
                         // Pending as the fallback for an unparsed Markdown checkbox.
-                        let normalized = PlanStep.normalize step
-                        if String.IsNullOrWhiteSpace dto.Status then Some normalized
-                        else Some { normalized with Status = step.Status })
+                        Some (PlanStep.normalizeWithStatus (not (String.IsNullOrWhiteSpace dto.Status)) step))
                 |> Array.toList
         with _ ->
             decodeStepsLegacy stepsText
@@ -447,6 +436,9 @@ let toDto action =
                   ParentTurnId = parent.ParentTurnId
                   TaskId = Option.toObj parent.TaskId
                   Role = parent.Role } }
+    | TurnStartedFromInput(threadId, turnId, userText, intent, build, inputId) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText
+                        Intent = intent; JanusBuild = Option.toObj build; InputId = inputId }
     | TurnStartedWithIntent(threadId, turnId, userText, intent, build) ->
         { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText
                         Intent = intent; JanusBuild = Option.toObj build }
@@ -605,6 +597,8 @@ let ofDto dto =
                   TaskId = Option.ofObj p.TaskId
                   Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
         SubagentThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode, parent)
+    | "TurnStarted" when not (String.IsNullOrWhiteSpace dto.InputId) ->
+        TurnStartedFromInput(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text, textOrEmpty dto.Intent, Option.ofObj dto.JanusBuild, dto.InputId)
     | "TurnStarted" ->
         match dto.Intent, dto.JanusBuild with
         | (null | ""), null -> TurnStarted(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text)
@@ -891,17 +885,9 @@ let private threadToDto (thread: Thread) : ThreadDto =
 let private threadFromDto (dto: ThreadDto) : Thread =
     let legacyQueue = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
     let inputs : ThreadInput array =
-        match dto.Inputs with
-        | null ->
-            legacyQueue
-            |> List.mapi (fun index text ->
-                ({ Id = dto.Id + ":legacy-queue:" + string index
-                   Kind = ThreadInputKind.Queue
-                   Text = text
-                   Status = ThreadInputStatus.Pending
-                   MediaId = None } : ThreadInput))
-            |> List.toArray
-        | rows when rows.Length = 0 && not legacyQueue.IsEmpty ->
+        // Older snapshots may omit Inputs or encode an empty array.
+        match arr dto.Inputs with
+        | [||] ->
             legacyQueue
             |> List.mapi (fun index text ->
                 ({ Id = dto.Id + ":legacy-queue:" + string index

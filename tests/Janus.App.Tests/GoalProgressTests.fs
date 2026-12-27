@@ -193,6 +193,14 @@ let checkboxSemanticsSurviveInlineHistoryTsvAndStructuredMetadata () =
     Assert.Equal("check",normalized.Label)
     Assert.Equal(Some "me",normalized.Owner)
     Assert.Equal(normalized, PlanStep.normalize normalized)
+    let rich = { a with Label="- [x] check"; Owner=Some "me" }
+    let mixed = Plan("p","Title",[rich;old])
+    let reloaded = mixed |> Codec.itemToDto |> Codec.itemFromDto
+    let progress item = replay [ItemUpserted("t","1",item);finish] |> GoalProgress.current
+    Assert.Equal(normalized, (ItemView.block mixed false).PlanSteps.Head)
+    Assert.Equal<PlanStep list>((ItemView.block mixed false).PlanSteps,(ItemView.block reloaded false).PlanSteps)
+    Assert.True((progress mixed).CanContinue)
+    Assert.True((progress reloaded).CanContinue)
 
 [<Fact>]
 let usageAndErrorsDoNotInventStepsOrDiscloseSecrets () =

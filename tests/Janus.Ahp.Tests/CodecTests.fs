@@ -130,6 +130,13 @@ let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
                      McpBindings = [||]
                      ForgottenKinds = [||]
                      Turns = [||] } |] }
+    for rows in [ [||]; Unchecked.defaultof<Codec.ThreadInputDto array> ] do
+        let legacy = { legacyDto.Threads[0] with Inputs=rows; QueuedText="next" }
+        let restored = Codec.sessionFromDto { legacyDto with Threads=[|legacy|] }
+        let input = Assert.Single(restored.Threads.Head.Inputs)
+        Assert.Equal("next", input.Text)
+        Assert.Equal(ThreadInputStatus.Pending, input.Status)
+        Assert.Equal(ThreadInputKind.Queue, input.Kind)
     let legacySession = Codec.sessionFromDto legacyDto
     Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).WorkMode)
     Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ApprovalPolicy)
@@ -312,3 +319,10 @@ let subagentThreadRefRoundtripsKeepsParentFocusAndDeletesWithParent () =
         | Error err -> failwithf "delete failed: %A" err
     Assert.Empty(afterDelete.Threads)
 
+
+[<Fact>]
+let planIdsWithSeparatorsKeepLabelAndStatus () =
+    for id in ["a\tb"; "a\nb"; "a\rb"] do
+        let step = PlanStep.create id "keep this" PlanStepStatus.Completed
+        let action = ItemUpserted("t","u",Plan("plan","title",[step]))
+        Assert.Equal<Janus.Ahp.Action>(action, Codec.ofDto (Codec.toDto action))
