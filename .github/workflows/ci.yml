@@ -22,4 +22,4 @@ jobs:
           "{`"sdk`":{`"version`":`"$version`",`"rollForward`":`"disable`"}}" | Set-Content -Path global.json -Encoding ascii
           dotnet --version
       - run: dotnet restore Janus.slnx
-      - run: 'dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"'
+      - run: 'dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMaxLiveTests&FullyQualifiedName!~LmStudioLiveTests"'

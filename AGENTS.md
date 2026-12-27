@@ -6,7 +6,7 @@ General-purpose desktop agent (`net11.0`, F# + C#, `Janus.slnx`) supporting Codi
 
 ```powershell
 # CI-equivalent test command (excludes local live-model suites):
-dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+dotnet test Janus.slnx --nologo --filter "FullyQualifiedName!~MiniMaxLiveTests&FullyQualifiedName!~LmStudioLiveTests"
 ```
 
 - Live `MiniMax` and `LmStudio` tests stay on the developer machine; never run them in CI (`windows-latest`).

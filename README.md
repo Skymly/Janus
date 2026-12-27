@@ -13,9 +13,10 @@ First instance becomes Host and binds `127.0.0.1` (`JANUS_AHP_PORT`, default 874
 Fake model (UI and approval flow):
 
 ```powershell
-$env:JANUS_FAKE = "1"
-dotnet run --project src/Janus.App -- C:\path\to\workspace
+dotnet run --project src/Janus.App -- --fake C:\path\to\disposable-workspace
 ```
+
+Use a disposable folder and check the active Thread workspace before sending a prompt. The demo writes to README.md when granted write access. A new CoWork Thread can default to `%AppData%\Janus\cowork` and grants writes automatically. A client requesting fake mode refuses to attach unless the running Host confirms scripted mode. Close the demo Host and clear any persistent JANUS_FAKE override before a real run. Normal model requests fail when no model is configured.
 
 Open **设置** at the bottom of the rail (or press `Ctrl+,`) for General, Sidebar, Models, Providers, Customizations, and Shortcuts. Theme, default mode for new Threads, and Enter-to-send behavior are saved in `%AppData%\Janus\ui-settings.json`; rail layout remains in `ui-rail.json`. With Enter-to-send off, Enter inserts a line, Ctrl+Enter sends or steers, and Ctrl+Shift+Enter queues the next Turn. Provider credentials are never written to the UI settings file.
 
@@ -37,7 +38,7 @@ Provider settings live in `%AppData%\Janus\providers.json` or the path set by `J
 }
 ```
 
-`JANUS_PROVIDER=lmstudio` selects that block even if `MiniMax` is set. Loopback (`127.0.0.1` / `localhost`) does not need a key. See [docs/testing-local.md](docs/testing-local.md).
+A Thread selection takes priority over the saved `modelRoutes.main`, which takes priority over automatic provider selection. Check the selected model and endpoint before sending local test data. In automatic selection, `JANUS_PROVIDER=lmstudio` selects that block even if `MiniMax` is set. Loopback (`127.0.0.1` / `localhost`) does not need a key. See [docs/testing-local.md](docs/testing-local.md).
 
 ## Static rules
 
@@ -81,11 +82,12 @@ Three curated providers are built in; no `providers.json` needed:
 
 In the desktop app, open **模型提供商** (rail bottom, or the composer model menu) to verify and save a key. On Windows the key is encrypted with DPAPI (CurrentUser) into `%LOCALAPPDATA%\Janus\credentials\<id>.bin` — never `providers.json`, never the rollout, never sent over AHP. Other platforms use the environment variables above. Verification performs a single fixed GET probe (no chat is generated). Saving a key does not switch any Thread: pick `openai/gpt-5.4-mini` etc. in the composer model menu. Two same-user desktop processes share the saved store; the Host re-reads it for each model list and Turn.
 
-Precedence: a custom `providers.json` entry with the same ID (case-insensitive) shadows the whole built-in pilot, including its catalog entry and authentication, so a paid key is never sent to a custom URL. Explicit `JANUS_PROVIDER=deepseek` binds that pilot only and never falls through to unrelated credentials. `opencode-go` defaults to `deepseek-v4.1-flash`; the legacy `hy3` remains selectable as `opencode-go/hy3` for explicitly pinned Threads (neither rewrites existing Threads). `opencode-go` targets the OpenCode **Go subscription** endpoint (`https://opencode.ai/inference/go/openai/v1`) intended for coding use, not pay-as-you-go; requests carry a stable per-Thread `x-opencode-session` header. A Go subscription is not a guarantee of zero charges: keep **Extra Usage** disabled in the OpenCode Console to avoid credit spillover. DeepSeek Flash and supported V4 routes default to thinking off. Choose a thinking level in the composer model menu to override it for the current Thread. See [docs/testing-local.md](docs/testing-local.md) for details.
+Precedence: a custom `providers.json` entry with the same ID (case-insensitive) shadows the whole built-in pilot, including its catalog entry and authentication, so a paid key is never sent to a custom URL. During automatic selection, `JANUS_PROVIDER=deepseek` binds that pilot only and never falls through to unrelated credentials. `opencode-go` defaults to `deepseek-v4.1-flash`; the legacy `hy3` remains selectable as `opencode-go/hy3` for explicitly pinned Threads (neither rewrites existing Threads). `opencode-go` targets the OpenCode **Go subscription** endpoint (`https://opencode.ai/inference/go/openai/v1`) intended for coding use, not pay-as-you-go; requests carry a stable per-Thread `x-opencode-session` header. A Go subscription is not a guarantee of zero charges: keep **Extra Usage** disabled in the OpenCode Console to avoid credit spillover. DeepSeek Flash and supported V4 routes default to thinking off. Choose a thinking level in the composer model menu to override it for the current Thread. See [docs/testing-local.md](docs/testing-local.md) for details.
 
 Real model (your acceptance). MiniMax Token Plan is picked up from the `MiniMax` env var automatically when no custom provider is selected. Or set an OpenAI-compatible key:
 
 ```powershell
+Remove-Item Env:JANUS_FAKE -ErrorAction SilentlyContinue
 $env:JANUS_API_KEY = "<key>"
 $env:JANUS_MODEL = "gpt-4.1-mini"
 $env:JANUS_BASE_URL = "https://api.openai.com/v1"
@@ -111,7 +113,7 @@ Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the run
 ## Test
 
 ```powershell
-dotnet test Janus.slnx --filter "FullyQualifiedName!~MiniMax&FullyQualifiedName!~LmStudio"
+dotnet test Janus.slnx --filter "FullyQualifiedName!~MiniMaxLiveTests&FullyQualifiedName!~LmStudioLiveTests"
 ```
 
 ## Local live model

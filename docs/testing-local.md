@@ -34,7 +34,9 @@ The editor recognizes the official DeepSeek, OpenCode Go, and OpenRouter usage A
 
 Also accepted: `activeProvider` / `model_provider`, `base_url` / `options.baseURL` / `settings.baseURL`, `env_key`, `{env:NAME}` in `apiKey`, and a providers array with `id`.
 
-Resolution, first match:
+The Host uses the Thread's explicit model first, then the saved `modelRoutes.main`. An invalid pinned route fails instead of falling back. Neither of these catalog selections applies generic model or endpoint overrides. Before local evaluation, select the local model explicitly and check its endpoint.
+
+With neither selection, automatic resolution uses the first match below.
 
 1. `JANUS_PROVIDER` + catalog
 2. Catalog `model` (`provider/model`) or `activeProvider`
@@ -43,7 +45,7 @@ Resolution, first match:
 5. `MiniMax` / `MINIMAX`
 6. The only catalog provider
 
-`JANUS_MODEL` and `JANUS_BASE_URL` override the selected provider. A selected remote provider with no key does not fall through to MiniMax.
+`JANUS_MODEL` and `JANUS_BASE_URL` can override automatically chosen custom providers. Built-in pilots keep their own endpoint and model selection. A selected remote provider with no key does not fall through to MiniMax.
 
 ## First-party provider pilots
 
@@ -110,7 +112,7 @@ $env:JANUS_PROVIDERS_PATH = "$env:APPDATA\Janus\providers.json"
 dotnet run --project src/Janus.App
 ```
 
-`ChatClientFactory` picks `MiniMax` when that env var is set and no custom provider is selected. Use `--fake` to force the scripted engine.
+`ChatClientFactory` picks `MiniMax` when that env var is set and no custom provider is selected. Use `--fake` for the scripted engine. Attachment requires confirmation of scripted mode by the existing Host. The demo can write README.md, so use an isolated test workspace.
 
 ## MCP fixture
 
