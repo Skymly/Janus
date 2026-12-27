@@ -12,9 +12,17 @@ let fakeFlagDoesNotBecomeWorkspace () =
     Assert.Equal("C:\\work", workspace)
 
 [<Fact>]
-let missingPathUsesAppDataWorkspace () =
-    let fake, workspace = ProgramArgs.parse [| "--fake" |]
-    Assert.True(fake)
-    Assert.Contains(Path.Combine("Janus", "workspace"), workspace)
-    Assert.True(Directory.Exists workspace)
-    Assert.True(File.Exists(Path.Combine(workspace, "README.md")))
+let missingPathCreatesWorkspaceUnderSuppliedAppDataAndPreservesExistingReadme () =
+    let root = Directory.CreateTempSubdirectory("janus-args-")
+    try
+        let expected = Path.Combine(root.FullName, "Janus", "workspace")
+        let fake, workspace = ProgramArgs.parseIn root.FullName [| "--fake" |]
+        Assert.True(fake)
+        Assert.Equal(expected, workspace)
+        let readme = Path.Combine(workspace, "README.md")
+        Assert.Equal("Janus 0.1 workspace" + Environment.NewLine, File.ReadAllText readme)
+        File.WriteAllText(readme, "existing")
+        ProgramArgs.parseIn root.FullName [||] |> ignore
+        Assert.Equal("existing", File.ReadAllText readme)
+    finally
+        root.Delete(true)

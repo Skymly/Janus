@@ -41,4 +41,7 @@
     <None Include="..\Shared\McpCredentialFixture.ps1" Link="McpCredentialFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
     <None Update="ExternalAcpFixture.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/IsolateMcp.cs" Link="IsolateMcp.cs" />
+  </ItemGroup>
 </Project>
