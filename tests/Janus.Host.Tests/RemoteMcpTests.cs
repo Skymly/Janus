@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Janus.Host;
 using Janus.Runtime;
+using Janus.Tests.Shared;
 
 namespace Janus.Host.Tests;
 
@@ -15,7 +16,7 @@ public class RemoteMcpTests
     public async Task TrustedRemoteToolsUseHostLeasesAcrossThreads(string transport, bool streamResponses)
     {
         await using var server = await RemoteMcpFixture.StartAsync(streamResponses);
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         const string key = "JANUS_TEST_MCP_REMOTE_AUTH";
         const string secret = "fixture-remote-bearer";
         var previous = Environment.GetEnvironmentVariable(key);
@@ -86,7 +87,7 @@ public class RemoteMcpTests
     public async Task ExpiredHttpSessionReopensWithoutReplayingAToolCall()
     {
         await using var server = await RemoteMcpFixture.StartAsync();
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         files.Define("desk", new { transport = "http", url = server.Url() });
         var engine = new ProbeEngine(async (request, token) =>
         {
@@ -111,7 +112,7 @@ public class RemoteMcpTests
     public async Task RevokingTrustClosesAnInFlightHttpRequestAndInvalidatesItsLease()
     {
         await using var server = await RemoteMcpFixture.StartAsync();
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         files.Define("desk", new { transport = "http", url = server.Url() });
         var engine = new ProbeEngine(async (request, token) =>
         {
@@ -141,7 +142,7 @@ public class RemoteMcpTests
     {
         await using var other = await RemoteMcpFixture.StartAsync();
         await using var server = await RemoteMcpFixture.StartAsync(otherOrigin: other.Url());
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         const string key = "JANUS_TEST_MCP_ORIGIN_AUTH";
         var previous = Environment.GetEnvironmentVariable(key);
         Environment.SetEnvironmentVariable(key, "fixture-origin-secret");
@@ -202,7 +203,7 @@ public class RemoteMcpTests
     }
 }
 
-internal sealed class McpTestFiles : IDisposable
+internal sealed class McpTestFiles : IAsyncDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("janus-remote-mcp-");
     internal string Data => Path.Combine(_root.FullName, "data");
@@ -227,5 +228,5 @@ internal sealed class McpTestFiles : IDisposable
         return definition;
     }
 
-    public void Dispose() => _root.Delete(recursive: true);
+    public ValueTask DisposeAsync() => new(McpTestDirectory.DeleteAsync(_root.FullName));
 }

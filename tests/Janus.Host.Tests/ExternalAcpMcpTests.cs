@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
@@ -21,12 +22,14 @@ public class ExternalAcpMcpTests
     [Fact]
     public async Task ConfiguredExternalProcessCallsALocalStdioToolThroughTheHost()
     {
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         var powershell = OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe")
             : "pwsh";
         string[] Args(string fixture) => ["-NoProfile", "-NonInteractive", "-File", Path.Combine(AppContext.BaseDirectory, fixture)];
-        files.Define("local", new { command = powershell, args = Args("McpSchemaFixture.ps1") });
+        var pidFile = Path.Combine(files.Workspace, "mcp.pid");
+        string[] localArgs = [.. Args("McpSchemaFixture.ps1"), "-PidFile", pidFile];
+        files.Define("local", new { command = powershell, args = localArgs });
         var environment = new Dictionary<string, string>
         {
             ["JANUS_ACP_CLIENT_COMMAND"] = powershell,
@@ -34,9 +37,21 @@ public class ExternalAcpMcpTests
             ["JANUS_TEST_ACP_HOST_ONLY"] = "fixture-host-only-value"
         };
         var previous = environment.Keys.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        Process? local = null;
         try
         {
             foreach (var (name, value) in environment) Environment.SetEnvironmentVariable(name, value);
+            await RunTurnAsync();
+            Assert.True(local!.HasExited, "The stdio MCP fixture survived Host disposal.");
+        }
+        finally
+        {
+            local?.Dispose();
+            foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value);
+        }
+
+        async Task RunTurnAsync()
+        {
             await using var host = new JanusHost(files.Data, HostEngines.Create(fake: false));
             var thread = host.CreateThread("External process", files.Workspace, "external");
             files.Trust(host, thread, "local");
@@ -45,6 +60,8 @@ public class ExternalAcpMcpTests
             var diagnostic = Path.Combine(files.Workspace, "acp-fixture-error.txt");
             Assert.True(HostTurns.HasKind(host, thread, "McpTool"),
                 File.Exists(diagnostic) ? File.ReadAllText(diagnostic) : host.FindThread(thread)!.Turns.Last().Error?.Value);
+            local = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(pidFile));
+            Assert.False(local.HasExited);
             Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "McpTool"), ApprovalDecision.Accept));
             await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
 
@@ -58,7 +75,6 @@ public class ExternalAcpMcpTests
             Assert.StartsWith("ACP fixture pid ", message);
             Assert.False(McpHangCommand.IsAlive(int.Parse(message["ACP fixture pid ".Length..])));
         }
-        finally { foreach (var (name, value) in previous) Environment.SetEnvironmentVariable(name, value); }
     }
 
     [Theory]
@@ -67,7 +83,7 @@ public class ExternalAcpMcpTests
     public async Task ForwardsTrustedToolsThroughTheNegotiatedTransportAndHostApproval(string transport)
     {
         await using var upstream = await RemoteMcpFixture.StartAsync();
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         const string key = "JANUS_TEST_EXTERNAL_MCP_AUTH";
         const string secret = "fixture-upstream-only-key";
         var previous = Environment.GetEnvironmentVariable(key);
@@ -144,7 +160,7 @@ public class ExternalAcpMcpTests
     public async Task DoesNotCallTheUpstreamAfterDeclineRevocationOrInterruption(string outcome)
     {
         await using var upstream = await RemoteMcpFixture.StartAsync();
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         files.Define("desk", new { transport = "http", url = upstream.Url() });
         await using var agent = new Agent("http");
         await using var host = new JanusHost(files.Data, new ExternalAcpTurnEngine(agent.ConnectAsync));
@@ -182,7 +198,7 @@ public class ExternalAcpMcpTests
     public async Task SendsAnEmptyMcpListWhenTheAgentHasNoCompatibleTransport()
     {
         await using var upstream = await RemoteMcpFixture.StartAsync();
-        using var files = new McpTestFiles();
+        await using var files = new McpTestFiles();
         files.Define("desk", new { transport = "http", url = upstream.Url() });
         await using var agent = new Agent(transport: null);
         await using var host = new JanusHost(files.Data, new ExternalAcpTurnEngine(agent.ConnectAsync));
