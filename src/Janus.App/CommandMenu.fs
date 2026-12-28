@@ -82,16 +82,16 @@ let isCommandMenu (key: Key) (modifiers: KeyModifiers) =
 let isSettings (key: Key) (modifiers: KeyModifiers) =
     key = Key.OemComma && modifiers = KeyModifiers.Control
 
-let isNewThread (key: Key) (modifiers: KeyModifiers) =
+let isNewSession (key: Key) (modifiers: KeyModifiers) =
     key = Key.N && modifiers = KeyModifiers.Control
 
-let isSearchThreads (key: Key) (modifiers: KeyModifiers) =
+let isSearchSessions (key: Key) (modifiers: KeyModifiers) =
     key = Key.F && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift)
 
-let isNextThread (key: Key) (modifiers: KeyModifiers) =
+let isNextSession (key: Key) (modifiers: KeyModifiers) =
     key = Key.Tab && modifiers = KeyModifiers.Control
 
-let isPrevThread (key: Key) (modifiers: KeyModifiers) =
+let isPrevSession (key: Key) (modifiers: KeyModifiers) =
     key = Key.Tab && modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift)
 
 let isToggleBottom (key: Key) (modifiers: KeyModifiers) =

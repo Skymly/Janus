@@ -15,7 +15,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         using var files=new KnowledgeFixture();
         var path=Path.Combine(files.Data,"rollout.jsonl");
         using var store=new RolloutStore(path);
-        store.Append(Janus.Ahp.Action.NewThreadCreated("t","name",files.Workspace,"coding"));
+        store.Append(Janus.Ahp.Action.NewSessionCreated("t","name",files.Workspace,"coding"));
         store.Append(ActionMapper.StartTurn("t","u","task"));
         for (var step=1;step<=119;step++)
         {
@@ -30,7 +30,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         }
         store.Append(Janus.Ahp.Action.NewTurnCompleted("t","u"));
 
-        Session Replay(bool startup)
+        HostState Replay(bool startup)
         {
             using var reader=File.OpenText(path);
             var entries=startup ? store.ReadAllStamped() : RolloutStore.Decode(reader,strict:true,merge:false);
@@ -42,7 +42,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         }
         var baseline=Replay(false);
         Assert.Equal(baseline,Replay(true));
-        Assert.Equal(11906,baseline.Threads.Head.UpdatedAtUtc!.Value);
+        Assert.Equal(11906,baseline.Sessions.Head.UpdatedAtUtc!.Value);
         Assert.Equal(238,store.ReadAllStamped().Count(e=>e.Action is Janus.Ahp.Action.ItemUpserted { item:Item.ModelAttempt }));
     }
 
@@ -52,7 +52,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         using var files = new KnowledgeFixture();
         using var store = new RolloutStore(Path.Combine(files.Data,"rollout.jsonl"));
         var attempt = new ModelAttemptEvent("t","u",1,1,"Waiting",1000);
-        store.Append(Janus.Ahp.Action.NewThreadCreated("t","name",files.Workspace,"coding"));
+        store.Append(Janus.Ahp.Action.NewSessionCreated("t","name",files.Workspace,"coding"));
         store.Append(ActionMapper.StartTurn("t","u","task"));
         store.Append(ActionMapper.FromEvent(attempt)!);
         store.Append(ActionMapper.FromEvent(attempt with
@@ -62,7 +62,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         })!);
         store.Append(Janus.Ahp.Action.NewTurnCompleted("t","u"));
         await using var host = new JanusHost(files.Data,new ScriptedTurnEngine());
-        var item = Assert.Single(host.FindThread("t")!.Turns.Single().Items.OfType<Item.ModelAttempt>());
+        var item = Assert.Single(host.FindSession("t")!.Turns.Single().Items.OfType<Item.ModelAttempt>());
         var data = JsonSerializer.Deserialize<JsonElement>(item.metadata);
         Assert.Equal("Completed",item.phase);
         Assert.Equal(97641,data.GetProperty("Sse").GetProperty("MaxGapMs").GetInt64());
@@ -94,14 +94,14 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
             Assert.Equal(4, File.ReadLines(target).Count());
             Assert.Throws<IOException>(() => RolloutArchive.Export(old, target));
             await using var recovered = new JanusHost(compact, new ScriptedTurnEngine());
-            Assert.Equal("abc", recovered.Snapshot.Threads.Head.Turns.Head.Items.OfType<Item.Reasoning>().Single().text);
+            Assert.Equal("abc", recovered.Snapshot.Sessions.Head.Turns.Head.Items.OfType<Item.Reasoning>().Single().text);
             File.AppendAllText(old, "{");
             Assert.ThrowsAny<Exception>(() => RolloutArchive.Export(old, target + ".bad"));
             Assert.False(File.Exists(target + ".bad"));
             await using (var host = new JanusHost(root.FullName, new ScriptedTurnEngine()))
-                host.CreateThread("after", root.FullName);
+                host.CreateSession("after", root.FullName);
             await using var again = new JanusHost(root.FullName, new ScriptedTurnEngine());
-            Assert.Equal(2, again.Snapshot.Threads.Length);
+            Assert.Equal(2, again.Snapshot.Sessions.Length);
         }
         finally { root.Delete(true); }
     }
@@ -114,10 +114,10 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         {
             var engine = new Streams();
             string id;
-            Session expected;
+            HostState expected;
             await using (var host = new JanusHost(root.FullName, engine))
             {
-                id = host.CreateThread("streams", root.CreateSubdirectory("ws").FullName, "coding");
+                id = host.CreateSession("streams", root.CreateSubdirectory("ws").FullName, "coding");
                 var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 host.ActionApplied += (_, a) => { if (a.IsTurnCompleted) done.TrySetResult(); };
                 Assert.True(host.TryStartTurn(id, "draw", out _));
@@ -129,7 +129,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
             Assert.True(size < 600_000, $"Stored {size} bytes for 48 KiB of stream content");
             await using var resumed = new JanusHost(root.FullName, engine);
             Assert.Equal(expected, resumed.Snapshot);
-            var items = resumed.FindThread(id)!.Turns.Single().Items;
+            var items = resumed.FindSession(id)!.Turns.Single().Items;
             Assert.Equal(new string('x', 16384), items.OfType<Item.Reasoning>().Single().text);
             Assert.Equal("done", items.OfType<Item.AgentMessage>().Single().text);
             Assert.Equal(new string('x', 16384), items.OfType<Item.CommandExecution>().Single().output);
@@ -145,7 +145,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         {
             var live = Path.Combine(root.FullName, "live.jsonl");
             using var store = new RolloutStore(live);
-            store.Append(Janus.Ahp.Action.NewThreadCreated("t", "idle", root.FullName, "coding"));
+            store.Append(Janus.Ahp.Action.NewSessionCreated("t", "idle", root.FullName, "coding"));
             store.Append(Janus.Ahp.Action.NewTurnStarted("t", "u", "go"));
             store.Append(Janus.Ahp.Action.NewItemUpserted("t", "u", Item.NewAgentMessage("a", "start")));
             store.Append(Janus.Ahp.Action.NewItemUpserted("t", "u", Item.NewAgentMessage("a", "start 🐦")));
@@ -160,7 +160,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
             var crash = root.CreateSubdirectory("crash").FullName;
             File.WriteAllText(Path.Combine(crash, "rollout.jsonl"), snapshot + "{\"type\":\"StreamDelta\"");
             await using var resumed = new JanusHost(crash, new ScriptedTurnEngine());
-            var turn = resumed.FindThread("t")!.Turns.Head;
+            var turn = resumed.FindSession("t")!.Turns.Head;
             Assert.True(turn.Status.IsAborted);
             Assert.Equal("start 🐦", turn.Items.OfType<Item.AgentMessage>().Single().text);
         }
@@ -176,7 +176,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
             var engine = new EvidenceEngine();
             await using var host = new JanusHost(root.FullName, engine);
             var workspace = root.CreateSubdirectory("ws").FullName;
-            string id = host.CreateThread("draw", workspace, "coding");
+            string id = host.CreateSession("draw", workspace, "coding");
             foreach (var prompt in new[] { "blue bike", "make it red" })
             {
                 var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -191,8 +191,8 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
                 Assert.Contains(term, input);
             foreach (var term in new[] { "private", ".inspect.py", "stale", "RenderSvg", "script-body", "raw-patch" })
                 Assert.DoesNotContain(term, input);
-            Assert.Single(host.FindThread(id)!.Turns.Head.Items.OfType<Item.Reasoning>());
-            Assert.Equal(3, host.FindThread(id)!.Turns.Head.Items.OfType<Item.FileChange>().Count());
+            Assert.Single(host.FindSession(id)!.Turns.Head.Items.OfType<Item.Reasoning>());
+            Assert.Equal(3, host.FindSession(id)!.Turns.Head.Items.OfType<Item.FileChange>().Count());
         }
         finally { root.Delete(true); }
     }
@@ -204,7 +204,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
             SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Last = request;
-            var (t, u) = (request.ThreadId, request.TurnId);
+            var (t, u) = (request.SessionId, request.TurnId);
             yield return new TurnStartedEvent(t, u, request.UserText);
             await Task.Yield();
             yield return new ReasoningEvent(t, u, "r", "private");
@@ -224,7 +224,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals,
             SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            var (t, u) = (request.ThreadId, request.TurnId);
+            var (t, u) = (request.SessionId, request.TurnId);
             yield return new TurnStartedEvent(t, u, request.UserText);
             await Task.Yield();
             for (int i = 1; i <= 512; i++)

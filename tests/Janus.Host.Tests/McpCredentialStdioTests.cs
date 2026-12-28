@@ -43,7 +43,7 @@ public class McpCredentialStdioTests
                 return client;
             }))
             {
-                var thread = host.CreateThread("Real credentials", files.Workspace);
+                var thread = host.CreateSession("Real credentials", files.Workspace);
                 var definition = files.Trust(host, thread, "secure");
                 var expected = OperatingSystem.IsWindows() ? secret : "fallback-private-sentinel";
                 if (OperatingSystem.IsWindows())
@@ -61,7 +61,7 @@ public class McpCredentialStdioTests
                 }
                 Assert.True(host.ResolveApproval(thread, approval.approvalId, true));
                 await McpPhase1Files.WaitFor(() => !host.IsTurnActive(thread));
-                var call = host.FindThread(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().Single();
+                var call = host.FindSession(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().Single();
                 if (revokeBeforeApproval)
                 {
                     Assert.True(call.status.IsFailed);
@@ -82,7 +82,7 @@ public class McpCredentialStdioTests
                         Assert.Equal(3, output.RootElement.GetProperty("payload").GetProperty("items").GetArrayLength());
                     }
                 }
-                var snapshot = JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot));
+                var snapshot = JsonSerializer.Serialize(Codec.hostStateToDto(host.Snapshot));
                 var rollout = File.ReadAllText(Path.Combine(files.Data, "rollout.jsonl"));
                 // Check every persisted frame, including the initial Running claim.
                 Assert.DoesNotContain("test-only-nested-key", rollout);

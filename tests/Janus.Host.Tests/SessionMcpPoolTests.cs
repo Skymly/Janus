@@ -5,7 +5,7 @@ using Janus.Runtime;
 
 namespace Janus.Host.Tests;
 
-public class ThreadMcpPoolTests
+public class SessionMcpPoolTests
 {
     [Fact]
     public async Task NextLeaseReplacesAnExitedStdioServer()
@@ -30,17 +30,17 @@ public class ThreadMcpPoolTests
     }
 
     [Fact]
-    public async Task DefinitionRevocationAlsoRevokesTheActualThreadBinding()
+    public async Task DefinitionRevocationAlsoRevokesTheActualSessionBinding()
     {
         using var files = new McpPhase1Files();
         var clients = new List<McpSpy>();
         await using var host = files.Host(new McpHeldEngine(), clients);
-        var id = host.CreateThread("test", files.Workspace);
+        var id = host.CreateSession("test", files.Workspace);
         AttachTrusted(host, id, "before");
-        var binding = Assert.Single(host.FindThread(id)!.McpBindings);
+        var binding = Assert.Single(host.FindSession(id)!.McpBindings);
         Assert.False(host.SetMcpDefinitionTrust(id, binding.DefinitionId, "stale", false, out _));
         Assert.True(host.SetMcpDefinitionTrust(id, binding.DefinitionId, binding.DefinitionId, false, out var error), error);
-        Assert.Equal(McpTrust.Pending, Assert.Single(host.FindThread(id)!.McpBindings).Trust);
+        Assert.Equal(McpTrust.Pending, Assert.Single(host.FindSession(id)!.McpBindings).Trust);
         await McpPhase1Files.WaitFor(() => clients[0].Disposed);
     }
 
@@ -53,19 +53,19 @@ public class ThreadMcpPoolTests
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Replace", files.Workspace, mode);
+        var thread = host.CreateSession("Replace", files.Workspace, mode);
         AttachTrusted(host, thread, "before");
         Assert.True(host.TryStartTurn(thread, "held", out var error), error);
         var old = engine.Requests[thread].Extra.Single();
         var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         clients[0].Pending = pending;
         var call = old.CallAsync("echo", "x", CancellationToken.None);
-        Assert.True(host.AttachThreadMcp(thread, "desk", "after", null, out error), error);
-        var binding = host.FindThread(thread)!.McpBindings.Single();
+        Assert.True(host.AttachSessionMcp(thread, "desk", "after", null, out error), error);
+        var binding = host.FindSession(thread)!.McpBindings.Single();
         Assert.Equal(McpTrust.Pending, binding.Trust);
         var row = files.Row(host, thread, "desk");
         Assert.True(row.CanRevokeTrust);
-        Assert.True(host.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
+        Assert.True(host.SetSessionMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
         Assert.Equal(2, clients.Count);
         Assert.False(clients[0].Disposed);
         await engine.Finish(host, thread);
@@ -89,22 +89,22 @@ public class ThreadMcpPoolTests
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Revoke", files.Workspace);
+        var thread = host.CreateSession("Revoke", files.Workspace);
         AttachTrusted(host, thread, "before");
         Assert.True(host.TryStartTurn(thread, "old snapshot", out var error), error);
         var request = engine.Requests[thread];
         var old = request.Extra.Single();
-        Assert.True(host.AttachThreadMcp(thread, "desk", "after", null, out error), error);
-        var current = host.FindThread(thread)!.McpBindings.Single();
-        Assert.True(host.SetThreadMcpTrust(thread, current.Name, current.DefinitionId, true, out error), error);
+        Assert.True(host.AttachSessionMcp(thread, "desk", "after", null, out error), error);
+        var current = host.FindSession(thread)!.McpBindings.Single();
+        Assert.True(host.SetSessionMcpTrust(thread, current.Name, current.DefinitionId, true, out error), error);
         var approvals = new ApprovalGate();
         var events = new List<RuntimeEvent>();
         var tools = new WorkspaceTools(request, approvals, ev => { events.Add(ev); return Task.CompletedTask; }, CancellationToken.None, request.Extra);
         var pending = tools.CallMcpAsync("desk", "echo", "wait for approval");
         var approval = events.OfType<ApprovalRequestedEvent>().Single();
-        Assert.True(host.SetThreadMcpTrust(thread, current.Name, current.DefinitionId, false, out error), error);
+        Assert.True(host.SetSessionMcpTrust(thread, current.Name, current.DefinitionId, false, out error), error);
         Assert.All(clients, client => Assert.True(client.Disposed));
-        Assert.True(host.SetThreadMcpTrust(thread, current.Name, current.DefinitionId, true, out error), error);
+        Assert.True(host.SetSessionMcpTrust(thread, current.Name, current.DefinitionId, true, out error), error);
         Assert.Equal(3, clients.Count);
         Assert.True(approvals.TryResolve(approval.ApprovalId, true));
         using var result = JsonDocument.Parse(await pending);
@@ -115,31 +115,31 @@ public class ThreadMcpPoolTests
     }
 
     [Fact]
-    public async Task IdenticalThreadDefinitionsHaveIndependentTrustAndRevocationScopes()
+    public async Task IdenticalSessionDefinitionsHaveIndependentTrustAndRevocationScopes()
     {
         using var files = new McpPhase1Files();
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
         var binding = AttachTrusted(host, one, "same");
-        Assert.True(host.AttachThreadMcp(two, "desk", "same", null, out var error), error);
-        Assert.Equal(binding.DefinitionId, host.FindThread(two)!.McpBindings.Single().DefinitionId);
+        Assert.True(host.AttachSessionMcp(two, "desk", "same", null, out var error), error);
+        Assert.Equal(binding.DefinitionId, host.FindSession(two)!.McpBindings.Single().DefinitionId);
         Assert.True(host.TryStartTurn(two, "untrusted", out error), error);
         Assert.Empty(engine.Requests[two].Extra);
         await engine.Finish(host, two);
-        Assert.True(host.SetThreadMcpTrust(two, "desk", binding.DefinitionId, true, out error), error);
+        Assert.True(host.SetSessionMcpTrust(two, "desk", binding.DefinitionId, true, out error), error);
         foreach (var thread in new[] { one, two }) Assert.True(host.TryStartTurn(thread, "held", out error), error);
         var other = engine.Requests[two].Extra.Single();
-        Assert.True(host.SetThreadMcpTrust(one, "desk", binding.DefinitionId, false, out error), error);
+        Assert.True(host.SetSessionMcpTrust(one, "desk", binding.DefinitionId, false, out error), error);
         Assert.True(clients[0].Disposed);
         Assert.False(clients[1].Disposed);
         Assert.Equal("same", await other.CallAsync("echo", "x", CancellationToken.None));
-        Assert.True(host.ReconcileThreadMcp(two, [], out error), error);
+        Assert.True(host.ReconcileSessionMcp(two, [], out error), error);
         Assert.True(clients[1].Disposed);
         await Assert.ThrowsAsync<InvalidOperationException>(() => other.CallAsync("echo", "x", CancellationToken.None));
-        Assert.Equal(McpTrust.Pending, host.FindThread(two)!.McpBindings.Single().Trust);
+        Assert.Equal(McpTrust.Pending, host.FindSession(two)!.McpBindings.Single().Trust);
     }
 
     [Theory]
@@ -152,12 +152,12 @@ public class ThreadMcpPoolTests
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Detach", files.Workspace);
+        var thread = host.CreateSession("Detach", files.Workspace);
         files.Trust(host, thread, "desk");
         AttachTrusted(host, thread, "thread-specific");
         Assert.True(host.TryStartTurn(thread, "old", out var error), error);
         var old = engine.Requests[thread].Extra.Single();
-        Assert.True(clear ? host.ClearThreadMcp(thread, out error) : host.DetachThreadMcp(thread, "desk", out error), error);
+        Assert.True(clear ? host.ClearSessionMcp(thread, out error) : host.DetachSessionMcp(thread, "desk", out error), error);
         Assert.False(clients[0].Disposed);
         Assert.Equal("thread-specific", await old.CallAsync("echo", "x", CancellationToken.None));
         await engine.Finish(host, thread);
@@ -170,24 +170,24 @@ public class ThreadMcpPoolTests
     [Theory]
     [InlineData("ask")]
     [InlineData("plan")]
-    public async Task TrustedThreadBindingsAreExcludedFromReadOnlyTurnSnapshots(string workMode)
+    public async Task TrustedSessionBindingsAreExcludedFromReadOnlyTurnSnapshots(string workMode)
     {
         using var files = new McpPhase1Files();
         var engine = new McpHeldEngine();
         await using var host = files.Host(engine, []);
-        var thread = host.CreateThread("Read only", files.Workspace);
+        var thread = host.CreateSession("Read only", files.Workspace);
         AttachTrusted(host, thread, "echo");
-        Assert.True(host.SetThreadWorkMode(thread, workMode, out var error), error);
+        Assert.True(host.SetSessionWorkMode(thread, workMode, out var error), error);
         Assert.True(host.TryStartTurn(thread, "read only", out error), error);
         Assert.Empty(engine.Requests[thread].Extra);
         Assert.Equal(McpAvailability.ReadOnlyWorkMode, files.Row(host, thread, "desk").Reason);
     }
 
-    private static ThreadMcpBinding AttachTrusted(IAhpClient client, string thread, string command)
+    private static SessionMcpBinding AttachTrusted(IAhpClient client, string thread, string command)
     {
-        Assert.True(client.AttachThreadMcp(thread, "desk", command, null, out var error), error);
-        var binding = client.FindThread(thread)!.McpBindings.Single();
-        Assert.True(client.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
+        Assert.True(client.AttachSessionMcp(thread, "desk", command, null, out var error), error);
+        var binding = client.FindSession(thread)!.McpBindings.Single();
+        Assert.True(client.SetSessionMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
         return binding;
     }
 }

@@ -23,11 +23,11 @@ public class Slice4ParallelSubagentHostTests
             await using var engine = new CodingLiteTurnEngine(client, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Parallel Fan-out", workspace, "coding");
-            Assert.True(host.SetThreadApprovalPolicy(parentId, "bypass", out var apErr), apErr);
+            var parentId = host.CreateSession("Parallel Fan-out", workspace, "coding");
+            Assert.True(host.SetSessionApprovalPolicy(parentId, "bypass", out var apErr), apErr);
             Assert.True(host.TryStartTurn(parentId, "research and verify in parallel", out var err), err);
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
 
             await WaitForAsync(() => host.TrackedSubagentCount == 0);
             Assert.True(client.BothRanConcurrently, "researcher and verifier should overlap in execution");
@@ -58,7 +58,7 @@ public class Slice4ParallelSubagentHostTests
             Assert.Contains("CHECK_PASSED_100", client.WaitSummaryJson);
 
             // Task board automatically recorded both subagent summaries into Notes.
-            var parentTurn = host.Snapshot.TryThreadOrNull(parentId)!.Turns[0];
+            var parentTurn = host.Snapshot.TrySessionOrNull(parentId)!.Turns[0];
             var latestPlan = parentTurn.Items.OfType<Item.Plan>().Last();
             var t1 = Assert.Single(latestPlan.steps, s => s.Id == "t1");
             var t2 = Assert.Single(latestPlan.steps, s => s.Id == "t2");
@@ -91,10 +91,10 @@ public class Slice4ParallelSubagentHostTests
             await using var engine = new CodingLiteTurnEngine(client, new CodingLiteMode(), harness: settings);
             await using var host = new JanusHost(dataDir, engine, settings);
 
-            var parentId = host.CreateThread("Bounded Fan-out", workspace, "coding");
+            var parentId = host.CreateSession("Bounded Fan-out", workspace, "coding");
             Assert.True(host.TryStartTurn(parentId, "fan out 4 researchers with cap 2", out var err), err);
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted, timeoutSeconds: 20);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted, timeoutSeconds: 20);
 
             Assert.Equal(2, client.PeakConcurrentChildren);
             Assert.Equal(4, client.CompletedChildrenCount);
@@ -133,11 +133,11 @@ public class Slice4ParallelSubagentHostTests
             await using var engine = new CodingLiteTurnEngine(client, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Scoped Workers", workspace, "coding");
-            Assert.True(host.SetThreadApprovalPolicy(parentId, "bypass", out var apErr), apErr);
+            var parentId = host.CreateSession("Scoped Workers", workspace, "coding");
+            Assert.True(host.SetSessionApprovalPolicy(parentId, "bypass", out var apErr), apErr);
             Assert.True(host.TryStartTurn(parentId, "run isolated and shared workers", out var err), err);
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
 
             Assert.Equal("A_OK", File.ReadAllText(Path.Combine(workspace, "dirA", "outA.txt")));
             Assert.Equal("B_OK", File.ReadAllText(Path.Combine(workspace, "dirB", "outB.txt")));
@@ -180,7 +180,7 @@ public class Slice4ParallelSubagentHostTests
             await using var engine = new CodingLiteTurnEngine(client, new CodingLiteMode(), harness: settings);
             await using var host = new JanusHost(dataDir, engine, settings);
 
-            var parentId = host.CreateThread("Parent Cascade Cancel", workspace, "coding");
+            var parentId = host.CreateSession("Parent Cascade Cancel", workspace, "coding");
             Assert.True(host.TryStartTurn(parentId, "spawn 4 blocking subagents", out var err), err);
 
             await twoRunning.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -188,7 +188,7 @@ public class Slice4ParallelSubagentHostTests
 
             await WaitForAsync(() =>
             {
-                var parentTurn = host.Snapshot.TryThreadOrNull(parentId)?.Turns.FirstOrDefault();
+                var parentTurn = host.Snapshot.TrySessionOrNull(parentId)?.Turns.FirstOrDefault();
                 var children = host.Snapshot.SubagentsFor(parentId);
                 return parentTurn is not null
                     && parentTurn.Status.IsAborted

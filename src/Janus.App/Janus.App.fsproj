@@ -11,7 +11,7 @@
     <Compile Include="Design\Styles.fs" />
     <Compile Include="Copy\Strings.fs" />
     <Compile Include="ProgramArgs.fs" />
-    <Compile Include="ThreadLabel.fs" />
+    <Compile Include="SessionLabel.fs" />
     <Compile Include="TurnRow.fs" />
     <Compile Include="HostCommand.fs" />
     <Compile Include="ConversationViewport.fs" />
@@ -23,7 +23,7 @@
     <Compile Include="Conversation.fs" />
     <Compile Include="ConversationTimeline.fs" />
     <Compile Include="ComposerBar.fs" />
-    <Compile Include="ThreadRail.fs" />
+    <Compile Include="SessionRail.fs" />
     <Compile Include="RailState.fs" />
     <Compile Include="UserPreferences.fs" />
     <Compile Include="Inspector.fs" />
@@ -46,7 +46,7 @@
     <Compile Include="State\ShellQueries.fs" />
     <Compile Include="State\WorkbenchActions.fs" />
     <Compile Include="State\ShellInit.fs" />
-    <Compile Include="State\ThreadActions.fs" />
+    <Compile Include="State\SessionActions.fs" />
     <Compile Include="State\CustomizationActions.fs" />
     <Compile Include="State\ChromeActions.fs" />
     <Compile Include="State\RailActions.fs" />
@@ -64,7 +64,7 @@
     <Compile Include="Views\ConversationView.fs" />
     <Compile Include="Views\ComposerView.fs" />
     <Compile Include="Views\ChangeReviewView.fs" />
-    <Compile Include="Views\ThreadInspectorView.fs" />
+    <Compile Include="Views\SessionInspectorView.fs" />
     <Compile Include="Views\SidebarRowsView.fs" />
     <Compile Include="Views\SidebarOptionsView.fs" />
     <Compile Include="Views\SidebarView.fs" />

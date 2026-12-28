@@ -1,7 +1,6 @@
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
-using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host.Tests;
@@ -16,20 +15,20 @@ public class HostForkRollbackTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         await CompleteTurn(host, threadId, "first");
         await CompleteTurn(host, threadId, "second");
 
-        var before = Snapshot(host.FindThread(threadId)!);
-        var sourceTurnId = host.FindThread(threadId)!.Turns[0].Id;
-        var forkedId = host.ForkThread(threadId, sourceTurnId, out var error);
+        var before = Snapshot(host.FindSession(threadId)!);
+        var sourceTurnId = host.FindSession(threadId)!.Turns[0].Id;
+        var forkedId = host.ForkSession(threadId, sourceTurnId, out var error);
 
         Assert.Null(error);
         Assert.False(string.IsNullOrWhiteSpace(forkedId));
         Assert.NotEqual(threadId, forkedId);
 
-        var source = host.FindThread(threadId)!;
-        var forked = host.FindThread(forkedId!)!;
+        var source = host.FindSession(threadId)!;
+        var forked = host.FindSession(forkedId!)!;
         Assert.Equal(before, Snapshot(source));
         Assert.Equal(threadId, forked.ForkedFromOrNull);
         Assert.Null(source.ForkedFromOrNull);
@@ -39,14 +38,14 @@ public class HostForkRollbackTests
         Assert.Empty(Ids(source).Intersect(Ids(forked)));
 
         await CompleteTurn(host, forkedId!, "only on fork");
-        Assert.Equal(before, Snapshot(host.FindThread(threadId)!));
-        Assert.Equal(2, host.FindThread(forkedId!)!.Turns.Length);
+        Assert.Equal(before, Snapshot(host.FindSession(threadId)!));
+        Assert.Equal(2, host.FindSession(forkedId!)!.Turns.Length);
 
         await using var resumed = new JanusHost(data, new ImmediateReplyEngine());
-        var resumedFork = resumed.FindThread(forkedId!)!;
+        var resumedFork = resumed.FindSession(forkedId!)!;
         Assert.Equal(threadId, resumedFork.ForkedFromOrNull);
-        Assert.Equal(ItemShapes(host.FindThread(forkedId!)!), ItemShapes(resumedFork));
-        Assert.Empty(Ids(resumed.FindThread(threadId)!).Intersect(Ids(resumedFork)));
+        Assert.Equal(ItemShapes(host.FindSession(forkedId!)!), ItemShapes(resumedFork));
+        Assert.Empty(Ids(resumed.FindSession(threadId)!).Intersect(Ids(resumedFork)));
     }
 
     [Fact]
@@ -58,16 +57,16 @@ public class HostForkRollbackTests
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
         using var pair = new DualClient(host);
-        var threadId = pair.A.CreateThread("Demo", workspace);
+        var threadId = pair.A.CreateSession("Demo", workspace);
         await CompleteTurn(host, threadId, "first");
-        var sourceTurnId = pair.A.FindThread(threadId)!.Turns[0].Id;
-        var forkedId = pair.A.ForkThread(threadId, sourceTurnId, out _);
+        var sourceTurnId = pair.A.FindSession(threadId)!.Turns[0].Id;
+        var forkedId = pair.A.ForkSession(threadId, sourceTurnId, out _);
 
-        Assert.Equal(threadId, pair.A.FindThread(forkedId!)!.ForkedFromOrNull);
+        Assert.Equal(threadId, pair.A.FindSession(forkedId!)!.ForkedFromOrNull);
         pair.AssertSame(forkedId!, thread => thread.ForkedFromOrNull);
         pair.AssertSame(forkedId!, thread => thread.Title);
         pair.AssertSame(threadId, thread => thread.ForkedFromOrNull);
-        Assert.Null(pair.A.FindThread(threadId)!.ForkedFromOrNull);
+        Assert.Null(pair.A.FindSession(threadId)!.ForkedFromOrNull);
     }
 
     [Fact]
@@ -83,15 +82,15 @@ public class HostForkRollbackTests
         string before;
         await using (var host = new JanusHost(data, new ImmediateReplyEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             await CompleteTurn(host, threadId, "first");
             await CompleteTurn(host, threadId, "second");
             before = File.ReadAllText(rollout);
 
-            Assert.True(host.RollbackThread(threadId, 1, out var error));
+            Assert.True(host.RollbackSession(threadId, 1, out var error));
             Assert.Null(error);
-            Assert.Equal(1, host.FindThread(threadId)!.Turns.Length);
-            expected = ItemShapes(host.FindThread(threadId)!);
+            Assert.Equal(1, host.FindSession(threadId)!.Turns.Length);
+            expected = ItemShapes(host.FindSession(threadId)!);
 
             var after = File.ReadAllText(rollout);
             Assert.StartsWith(before, after);
@@ -101,7 +100,7 @@ public class HostForkRollbackTests
         }
 
         await using var resumed = new JanusHost(data, new ImmediateReplyEngine());
-        var thread = resumed.FindThread(threadId)!;
+        var thread = resumed.FindSession(threadId)!;
         Assert.Equal(1, thread.Turns.Length);
         Assert.Equal(expected, ItemShapes(thread));
         Assert.Equal("first", FirstUserText(thread.Turns[0]));
@@ -115,38 +114,38 @@ public class HostForkRollbackTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new HangEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "hang", out _));
         await WaitFor(() => host.FindActiveTurn(threadId) is not null);
 
         var turnId = host.FindActiveTurn(threadId)!.Id;
-        Assert.Null(host.ForkThread(threadId, turnId, out var forkError));
+        Assert.Null(host.ForkSession(threadId, turnId, out var forkError));
         Assert.Contains("progress", forkError, StringComparison.OrdinalIgnoreCase);
-        Assert.False(host.RollbackThread(threadId, 1, out var rollbackError));
+        Assert.False(host.RollbackSession(threadId, 1, out var rollbackError));
         Assert.Contains("progress", rollbackError, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(1, host.FindThread(threadId)!.Turns.Length);
-        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsInProgress);
+        Assert.Equal(1, host.FindSession(threadId)!.Turns.Length);
+        Assert.True(host.FindSession(threadId)!.Turns[0].Status.IsInProgress);
     }
 
     [Fact]
-    public async Task ForkRequiresExistingFinishedTurnAndRollbackStopsAtThreadStart()
+    public async Task ForkRequiresExistingFinishedTurnAndRollbackStopsAtSessionStart()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-bounds-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
 
-        Assert.Null(host.ForkThread(threadId, "missing", out var missingTurn));
+        Assert.Null(host.ForkSession(threadId, "missing", out var missingTurn));
         Assert.False(string.IsNullOrWhiteSpace(missingTurn));
-        Assert.False(host.RollbackThread(threadId, 1, out var pastStart));
+        Assert.False(host.RollbackSession(threadId, 1, out var pastStart));
         Assert.Contains("start", pastStart, StringComparison.OrdinalIgnoreCase);
 
         await CompleteTurn(host, threadId, "only");
-        Assert.True(host.RollbackThread(threadId, 1, out _));
-        Assert.Equal(0, host.FindThread(threadId)!.Turns.Length);
-        Assert.False(host.RollbackThread(threadId, 1, out var emptyRollback));
+        Assert.True(host.RollbackSession(threadId, 1, out _));
+        Assert.Equal(0, host.FindSession(threadId)!.Turns.Length);
+        Assert.False(host.RollbackSession(threadId, 1, out var emptyRollback));
         Assert.Contains("start", emptyRollback, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -156,10 +155,10 @@ public class HostForkRollbackTests
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
     }
 
-    private static string Snapshot(AhpThread thread) =>
+    private static string Snapshot(Session thread) =>
         thread.Id + "|" + string.Join("||", thread.Turns.Select(turn => turn.Id + ":" + string.Join("|", ItemShapes(turn))));
 
-    private static string[] ItemShapes(AhpThread thread) =>
+    private static string[] ItemShapes(Session thread) =>
         [.. thread.Turns.SelectMany(ItemShapes)];
 
     private static string[] ItemShapes(AhpTurn turn) =>
@@ -174,7 +173,7 @@ public class HostForkRollbackTests
             _ => item.ToString()
         })];
 
-    private static IEnumerable<string> Ids(AhpThread thread)
+    private static IEnumerable<string> Ids(Session thread)
     {
         yield return thread.Id;
         foreach (var turn in thread.Turns)
@@ -234,13 +233,13 @@ public class HostForkRollbackTests
             _ = approvals;
             _ = mailbox;
             _ = cancellationToken;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             yield return new AgentMessageEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 request.TurnId + ":agent",
                 "ok: " + request.UserText);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             await Task.CompletedTask;
         }
     }
@@ -255,7 +254,7 @@ public class HostForkRollbackTests
         {
             _ = approvals;
             _ = mailbox;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             try
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken);
@@ -264,7 +263,7 @@ public class HostForkRollbackTests
             {
             }
 
-            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnAbortedEvent(request.SessionId, request.TurnId);
         }
     }
 }

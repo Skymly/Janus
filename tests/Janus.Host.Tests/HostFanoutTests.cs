@@ -14,7 +14,7 @@ public class HostFanoutTests
         {
             using var a = host.Subscribe();
             using var b = host.Subscribe();
-            var threadId = a.CreateThread("Demo", workspace);
+            var threadId = a.CreateSession("Demo", workspace);
 
             Assert.True(a.TryStartTurn(threadId, "edit readme", out _));
 
@@ -23,7 +23,7 @@ public class HostFanoutTests
             Assert.NotNull(turnA);
             Assert.NotNull(turnB);
             Assert.Equal(turnA.Id, turnB.Id);
-            Assert.Equal(turnA.Id, b.FindThread(threadId)!.Turns[0].Id);
+            Assert.Equal(turnA.Id, b.FindSession(threadId)!.Turns[0].Id);
         }
     }
 
@@ -35,7 +35,7 @@ public class HostFanoutTests
         {
             using var a = host.Subscribe();
             using var b = host.Subscribe();
-            var threadId = a.CreateThread("Demo", workspace);
+            var threadId = a.CreateSession("Demo", workspace);
             Assert.True(a.TryStartTurn(threadId, "edit readme", out _));
             await WaitFor(() => HasApprovalKind(b, threadId, "Write"));
 
@@ -55,14 +55,14 @@ public class HostFanoutTests
     }
 
     [Fact]
-    public async Task ConcurrentStartTurnOnSameThreadOneFails()
+    public async Task ConcurrentStartTurnOnSameSessionOneFails()
     {
         var (host, workspace) = CreateHost("fanout-race-start");
         await using (host)
         {
             using var a = host.Subscribe();
             using var b = host.Subscribe();
-            var threadId = a.CreateThread("Demo", workspace);
+            var threadId = a.CreateSession("Demo", workspace);
 
             using var insideStart = new ManualResetEventSlim();
             System.Threading.Thread? contender = null;
@@ -96,8 +96,8 @@ public class HostFanoutTests
             Assert.NotNull(turnA);
             Assert.NotNull(turnB);
             Assert.Equal(turnA.Id, turnB.Id);
-            Assert.Equal(1, a.FindThread(threadId)!.Turns.Length);
-            Assert.Equal(1, b.FindThread(threadId)!.Turns.Length);
+            Assert.Equal(1, a.FindSession(threadId)!.Turns.Length);
+            Assert.Equal(1, b.FindSession(threadId)!.Turns.Length);
         }
     }
 
@@ -109,30 +109,30 @@ public class HostFanoutTests
         {
             using var a = host.Subscribe();
             using var b = host.Subscribe();
-            var threadId = a.CreateThread("Demo", workspace);
+            var threadId = a.CreateSession("Demo", workspace);
             Assert.True(a.TryStartTurn(threadId, "edit readme", out _));
             await WaitFor(() => HasApprovalKind(b, threadId, "Write"));
 
             Assert.False(b.TryStartTurn(threadId, "another turn", out var startError));
             Assert.Contains("progress", startError, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(1, a.FindThread(threadId)!.Turns.Length);
-            Assert.Equal(1, b.FindThread(threadId)!.Turns.Length);
+            Assert.Equal(1, a.FindSession(threadId)!.Turns.Length);
+            Assert.Equal(1, b.FindSession(threadId)!.Turns.Length);
 
             var approvalId = FindApproval(b, threadId, "Write");
             Assert.True(a.Interrupt(threadId, out _));
             await WaitFor(() =>
             {
-                var thread = b.FindThread(threadId);
+                var thread = b.FindSession(threadId);
                 return thread is not null
                     && thread.Turns.Length == 1
                     && thread.Turns[0].Status.IsAborted;
             });
 
-            var before = SnapshotItems(b.FindThread(threadId)!);
+            var before = SnapshotItems(b.FindSession(threadId)!);
             Assert.False(a.ResolveApproval(threadId, approvalId, true));
-            Assert.Equal(before, SnapshotItems(a.FindThread(threadId)!));
-            Assert.Equal(before, SnapshotItems(b.FindThread(threadId)!));
-            Assert.True(b.FindThread(threadId)!.Turns[0].Status.IsAborted);
+            Assert.Equal(before, SnapshotItems(a.FindSession(threadId)!));
+            Assert.Equal(before, SnapshotItems(b.FindSession(threadId)!));
+            Assert.True(b.FindSession(threadId)!.Turns[0].Status.IsAborted);
             Assert.Null(b.FindActiveTurn(threadId));
         }
     }
@@ -145,12 +145,12 @@ public class HostFanoutTests
         return (new JanusHost(data, new ScriptedTurnEngine()), workspace);
     }
 
-    private static string SnapshotItems(Janus.Ahp.Thread thread) =>
+    private static string SnapshotItems(Janus.Ahp.Session thread) =>
         string.Join("|", thread.Turns.SelectMany(turn => turn.Items.Select(item => item.ToString())));
 
     private static ApprovalStatus ApprovalItemStatus(IAhpClient client, string threadId, string approvalId)
     {
-        var thread = client.FindThread(threadId) ?? throw new InvalidOperationException("Thread missing.");
+        var thread = client.FindSession(threadId) ?? throw new InvalidOperationException("Thread missing.");
         foreach (var turn in thread.Turns)
         {
             foreach (var item in turn.Items)

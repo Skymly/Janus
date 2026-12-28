@@ -16,7 +16,7 @@ public class HostControlPlaneTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
 
         Assert.False(host.Steer(threadId, "follow up", out var steerError));
         Assert.False(string.IsNullOrWhiteSpace(steerError));
@@ -33,7 +33,7 @@ public class HostControlPlaneTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
 
@@ -43,7 +43,7 @@ public class HostControlPlaneTests
 
         Assert.True(host.Steer(threadId, "change CHANGELOG instead", out _));
 
-        var thread = host.FindThread(threadId)!;
+        var thread = host.FindSession(threadId)!;
         Assert.Equal(1, thread.Turns.Length);
         var turn = thread.Turns[0];
         Assert.Equal(turnId, turn.Id);
@@ -61,7 +61,7 @@ public class HostControlPlaneTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         var approvalId = FindApproval(host, threadId, "Write");
@@ -69,18 +69,18 @@ public class HostControlPlaneTests
         Assert.True(host.Interrupt(threadId, out _));
         await WaitFor(() =>
         {
-            var current = host.FindThread(threadId);
+            var current = host.FindSession(threadId);
             return current is not null
                 && current.Turns.Length == 1
                 && current.Turns[0].Status.IsAborted;
         });
 
-        var before = SnapshotItems(host.FindThread(threadId)!.Turns[0]);
+        var before = SnapshotItems(host.FindSession(threadId)!.Turns[0]);
         Assert.False(host.ResolveApproval(threadId, approvalId, true));
         Assert.Contains(approvalId, host.DiscardedApprovals);
-        Assert.Equal(before, SnapshotItems(host.FindThread(threadId)!.Turns[0]));
-        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsAborted);
-        Assert.Equal("interrupted", host.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal(before, SnapshotItems(host.FindSession(threadId)!.Turns[0]));
+        Assert.True(host.FindSession(threadId)!.Turns[0].Status.IsAborted);
+        Assert.Equal("interrupted", host.FindSession(threadId)!.Turns[0].ErrorOrNull);
         Assert.Null(host.FindActiveTurn(threadId));
     }
 
@@ -94,20 +94,20 @@ public class HostControlPlaneTests
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         using var a = host.Subscribe();
         using var b = host.Subscribe();
-        var threadId = a.CreateThread("Demo", workspace);
+        var threadId = a.CreateSession("Demo", workspace);
         Assert.True(a.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         Assert.True(a.Interrupt(threadId, out _));
         await WaitFor(() =>
         {
-            var current = a.FindThread(threadId);
+            var current = a.FindSession(threadId);
             return current is not null
                 && current.Turns.Length == 1
                 && current.Turns[0].Status.IsAborted;
         });
 
-        Assert.Equal("interrupted", a.FindThread(threadId)!.Turns[0].ErrorOrNull);
-        Assert.Equal(a.FindThread(threadId)!.Turns[0].ErrorOrNull, b.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal("interrupted", a.FindSession(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal(a.FindSession(threadId)!.Turns[0].ErrorOrNull, b.FindSession(threadId)!.Turns[0].ErrorOrNull);
         Assert.Null(a.FindActiveTurn(threadId));
         Assert.Null(b.FindActiveTurn(threadId));
     }
@@ -129,12 +129,12 @@ public class HostControlPlaneTests
                 abortedApplied = true;
             }
         };
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
 
         Assert.True(host.TryStartTurn(threadId, "first", out _));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
-        var firstTurnId = host.FindThread(threadId)!.Turns[0].Id;
-        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsCompleted);
+        var firstTurnId = host.FindSession(threadId)!.Turns[0].Id;
+        Assert.True(host.FindSession(threadId)!.Turns[0].Status.IsCompleted);
 
         Assert.True(host.TryStartTurn(threadId, "second", out _));
         await WaitFor(() => host.FindActiveTurn(threadId) is not null);
@@ -144,7 +144,7 @@ public class HostControlPlaneTests
         engine.ReleaseLateTerminal.TrySetResult();
         await engine.LateTerminalObserved.Task.WaitAsync(TimeSpan.FromSeconds(8));
 
-        var thread = host.FindThread(threadId)!;
+        var thread = host.FindSession(threadId)!;
         Assert.Equal(2, thread.Turns.Length);
         Assert.True(thread.Turns[0].Status.IsCompleted);
         Assert.Equal(firstTurnId, thread.Turns[0].Id);
@@ -159,8 +159,8 @@ public class HostControlPlaneTests
         await WaitFor(() => abortedApplied);
 
         Assert.Null(host.FindActiveTurn(threadId));
-        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsCompleted);
-        Assert.True(host.FindThread(threadId)!.Turns[1].Status.IsAborted);
+        Assert.True(host.FindSession(threadId)!.Turns[0].Status.IsCompleted);
+        Assert.True(host.FindSession(threadId)!.Turns[1].Status.IsAborted);
         Assert.True(abortedApplied);
     }
 
@@ -173,7 +173,7 @@ public class HostControlPlaneTests
         var pidPath = Path.Combine(workspace, "pid.txt");
 
         await using var host = new JanusHost(data, new CodingLiteTurnEngine(new SleepCommandChatClient()));
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "sleep", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "RunCommand"));
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), true));
@@ -186,7 +186,7 @@ public class HostControlPlaneTests
         });
         Assert.True(ProcessIsRunning(pid));
         Assert.True(host.Interrupt(threadId, out _));
-        await WaitFor(() => host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        await WaitFor(() => host.FindSession(threadId)!.Turns[0].Status.IsAborted);
         await WaitFor(() => !ProcessIsRunning(pid));
     }
 
@@ -296,18 +296,18 @@ public class HostControlPlaneTests
             if (_previousTurnId is null)
             {
                 _previousTurnId = request.TurnId;
-                yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+                yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
                 yield return new AgentMessageEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     request.TurnId + ":agent",
                     "ok: " + request.UserText);
-                yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
                 yield break;
             }
 
             await ReleaseLateTerminal.Task.WaitAsync(cancellationToken);
-            yield return new TurnCompletedEvent(request.ThreadId, _previousTurnId);
+            yield return new TurnCompletedEvent(request.SessionId, _previousTurnId);
             LateTerminalObserved.TrySetResult();
 
             try
@@ -318,7 +318,7 @@ public class HostControlPlaneTests
             {
             }
 
-            yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnAbortedEvent(request.SessionId, request.TurnId);
         }
     }
 

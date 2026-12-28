@@ -50,8 +50,8 @@ let selectSkill id (text: string) =
         else text
     "/skill " + id + "\n" + prompt
 
-let effectiveWorkMode (thread: Thread) =
-    match thread.WorkMode with
+let effectiveWorkMode (session: Session) =
+    match session.WorkMode with
     | None -> defaultWorkMode
     | Some id ->
         workModeChoices
@@ -62,9 +62,9 @@ let private coworkChoice = { Id = "cowork"; Label = "CoWork"; Description = "处
 
 let composerModes = [ defaultWorkMode; workModeChoices[2]; workModeChoices[1]; coworkChoice ]
 
-let currentComposerMode (thread: Thread) =
-    match thread.Mode.ToLowerInvariant() with
-    | "coding" -> Some(effectiveWorkMode thread)
+let currentComposerMode (session: Session) =
+    match session.Mode.ToLowerInvariant() with
+    | "coding" -> Some(effectiveWorkMode session)
     | "cowork" -> Some coworkChoice
     | _ -> None
 
@@ -91,8 +91,8 @@ let approvalPolicyChoices =
 
 let private defaultApprovalPolicy = List.head approvalPolicyChoices
 
-let effectiveApprovalPolicy (thread: Thread) =
-    match thread.ApprovalPolicy with
+let effectiveApprovalPolicy (session: Session) =
+    match session.ApprovalPolicy with
     | None -> defaultApprovalPolicy
     | Some id ->
         approvalPolicyChoices
@@ -128,9 +128,9 @@ let emptyModelControlState =
       EffectiveFast = false
       FastHint = None }
 
-let modelControlState (thread: Thread) (descriptors: ModelDescriptor list) =
+let modelControlState (session: Session) (descriptors: ModelDescriptor list) =
     let activeDescriptor =
-        match thread.Model with
+        match session.Model with
         | Some id ->
             descriptors
             |> List.tryFind (fun d -> String.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
@@ -143,9 +143,9 @@ let modelControlState (thread: Thread) (descriptors: ModelDescriptor list) =
         let caps = desc.Capabilities
         let requested =
             ModelOptions(
-                Option.toObj thread.ThinkingLevel,
-                Option.toNullable thread.ContextWindowTokens,
-                Option.toNullable thread.FastMode)
+                Option.toObj session.ThinkingLevel,
+                Option.toNullable session.ContextWindowTokens,
+                Option.toNullable session.FastMode)
         let effective = ModelCapabilityRegistry.ResolveEffective(requested, caps)
         let contextOptions = Array.toList caps.ContextWindows
         let effectiveContext =
@@ -200,8 +200,8 @@ type PrimaryAction =
     | StopActiveTurn
     | DisabledSend
 
-let primaryAction (thread: Thread option) (composerText: string) : PrimaryAction =
-    match thread with
+let primaryAction (session: Session option) (composerText: string) : PrimaryAction =
+    match session with
     | None -> DisabledSend
     | Some t when t.ActiveTurn.IsSome ->
         if String.IsNullOrWhiteSpace composerText then StopActiveTurn
@@ -210,8 +210,8 @@ let primaryAction (thread: Thread option) (composerText: string) : PrimaryAction
         if String.IsNullOrWhiteSpace composerText then DisabledSend
         else SendPrompt
 
-let unifiedModelLabel (thread: Thread) (descriptors: ModelDescriptor list) (catalog: string list) : string * string =
-    let current, _ = modelChoices thread.Model catalog
+let unifiedModelLabel (session: Session) (descriptors: ModelDescriptor list) (catalog: string list) : string * string =
+    let current, _ = modelChoices session.Model catalog
     let defaultModel = descriptors |> List.tryFind (fun d -> d.IsDefault)
     let baseName, detail =
         match current.Id, defaultModel with
@@ -228,7 +228,7 @@ let unifiedModelLabel (thread: Thread) (descriptors: ModelDescriptor list) (cata
             display, id
         | _ ->
             modelChoiceLabel descriptors current, defaultArg current.Id "默认"
-    let controls = modelControlState thread descriptors
+    let controls = modelControlState session descriptors
     let parts =
         [ yield baseName
           match controls.ThinkingLevels, controls.EffectiveThinking with
@@ -238,8 +238,8 @@ let unifiedModelLabel (thread: Thread) (descriptors: ModelDescriptor list) (cata
               yield "Fast" ]
     String.concat " · " parts, detail
 
-let primary (thread: Thread option) =
-    match thread with
+let primary (session: Session option) =
+    match session with
     | None -> Disabled
     | Some t when t.ActiveTurn.IsSome -> Steer
     | Some _ -> Send
@@ -254,8 +254,8 @@ let sendEnabled primary =
     | Disabled -> false
     | _ -> true
 
-let canQueue (thread: Thread option) composer =
-    match thread with
+let canQueue (session: Session option) composer =
+    match session with
     | Some t -> t.ActiveTurn.IsSome && not (String.IsNullOrWhiteSpace composer)
     | None -> false
 
@@ -273,13 +273,13 @@ let keyAction enterToSend canQueue (key: Key) (modifiers: KeyModifiers) =
         elif modifiers = (KeyModifiers.Control ||| KeyModifiers.Shift) && canQueue then Some QueueNext
         else None
 
-let canStop (thread: Thread option) =
-    match thread with
+let canStop (session: Session option) =
+    match session with
     | Some t -> t.ActiveTurn.IsSome
     | None -> false
 
-let queued (thread: Thread option) =
-    match thread with
+let queued (session: Session option) =
+    match session with
     | Some t -> t.QueuedText
     | None -> []
 
@@ -292,11 +292,11 @@ let restore (composer: string) (history: string list) =
     if String.IsNullOrWhiteSpace composer then List.tryHead history
     else None
 
-let placeholder (thread: Thread option) =
-    if canStop thread then
+let placeholder (session: Session option) =
+    if canStop session then
         "追加到当前轮次，或按 Ctrl+Enter 排队…"
     else
-        match thread with
+        match session with
         | Some t when String.Equals(t.Mode, "coding", StringComparison.OrdinalIgnoreCase) ->
             match (effectiveWorkMode t).Id with
             | "ask" -> "Ask a question about the workspace (read-only)…"
@@ -304,8 +304,8 @@ let placeholder (thread: Thread option) =
             | _ -> "Ask Janus to edit, debug, or inspect the workspace…"
         | _ -> "Ask Janus to edit, debug, or inspect the workspace…"
 
-let canImplementPlan (thread: Thread option) =
-    match thread with
+let canImplementPlan (session: Session option) =
+    match session with
     | Some t when String.Equals(t.Mode, "coding", StringComparison.OrdinalIgnoreCase) && t.ActiveTurn.IsNone ->
         if (effectiveWorkMode t).Id <> "plan" then
             false
@@ -324,9 +324,9 @@ let queueShortcut enterToSend = if enterToSend then "Ctrl+Enter" else "Ctrl+Shif
 
 let steerHint enterToSend = "追加到当前轮次 / " + queueShortcut enterToSend + " 排队"
 
-let inputHint enterToSend (thread: Thread option) =
+let inputHint enterToSend (session: Session option) =
     let send = if enterToSend then "Enter 发送" else "Ctrl+Enter 发送"
-    match thread with
+    match session with
     | None -> "创建对话后即可输入任务"
     | Some t when t.ActiveTurn.IsSome ->
         "追加到当前轮次，" + queueShortcut enterToSend + " 排队下一条…"

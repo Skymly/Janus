@@ -14,17 +14,17 @@ open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
 
-let private dispatchWithFiles onFile (p: Theme.Palette) (expandedItems: Set<string>) threadId dispatch (block: ItemView.Block) =
+let private dispatchWithFiles onFile (p: Theme.Palette) (expandedItems: Set<string>) sessionId dispatch (block: ItemView.Block) =
     let expanded = Set.contains block.Surface.Id expandedItems
-    ItemView.viewStyledWithFiles onFile (fun id -> dispatch (AcceptForTurn(threadId, id)))
+    ItemView.viewStyledWithFiles onFile (fun id -> dispatch (AcceptForTurn(sessionId, id)))
         p
         expanded
         (fun itemId -> dispatch (ToggleActivityItem itemId))
         (fun text -> dispatch (CopyText text))
         block
-        (fun id -> dispatch (Approve(threadId, id, true)))
-        (fun id -> dispatch (Approve(threadId, id, false)))
-        (fun id -> dispatch (AcceptForThread(threadId, id)))
+        (fun id -> dispatch (Approve(sessionId, id, true)))
+        (fun id -> dispatch (Approve(sessionId, id, false)))
+        (fun id -> dispatch (AcceptForSession(sessionId, id)))
     |> iview
 
 let itemDispatch = dispatchWithFiles None
@@ -40,7 +40,7 @@ let modePillSelector (p: Theme.Palette) (currentMode: string) dispatch =
             Grid.create [
                 Grid.columnDefinitions "*,*,*"
                 Grid.children (
-                    ThreadRail.modes
+                    SessionRail.modes
                     |> List.mapi (fun idx m ->
                         let active = String.Equals(currentMode, m.Id, StringComparison.OrdinalIgnoreCase)
                         navRowButton active ("模式 · " + m.Label) [
@@ -60,14 +60,14 @@ let modePillSelector (p: Theme.Palette) (currentMode: string) dispatch =
         )
     ]
 
-let emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option) =
-    let currentMode = thread |> Option.map (fun t -> t.Mode) |> Option.defaultValue model.Preferences.Mode
+let emptyState (model: Model) (p: Theme.Palette) dispatch (session: Session option) =
+    let currentMode = session |> Option.map (fun t -> t.Mode) |> Option.defaultValue model.Preferences.Mode
     let headlineText =
-        match thread with
+        match session with
         | None -> "从哪里开始工作？"
         | Some _ -> "想在这个工作区完成什么？"
     let hintText =
-        match thread with
+        match session with
         | None -> "选择工作区和模式，创建第一条对话。"
         | Some _ when model.Preferences.EnterToSend -> "描述要完成的任务，按 Enter 发送，Shift+Enter 换行。"
         | Some _ -> "描述要完成的任务，按 Ctrl+Enter 发送，Enter 换行。"
@@ -132,7 +132,7 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option
                           TextBlock.textWrapping TextWrapping.Wrap
                       ]
                       |> iview ]
-                    @ (match thread with
+                    @ (match session with
                        | None ->
                            [ StackPanel.create [
                                  StackPanel.spacing 10.
@@ -140,7 +140,7 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option
                                  StackPanel.maxWidth 280.
                                  StackPanel.children [
                                      Button.create [
-                                         Button.content ("工作区 · " + ThreadRail.workspaceName model.Workspace model.Preferences.Mode)
+                                         Button.content ("工作区 · " + SessionRail.workspaceName model.Workspace model.Preferences.Mode)
                                          Button.classes [ "btn-ghost" ]
                                          Button.fontSize Theme.typeScaleCaption.Size
                                          Button.horizontalAlignment HorizontalAlignment.Center
@@ -152,7 +152,7 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (thread: Thread option
                                          Button.content "新建对话"
                                          Button.horizontalAlignment HorizontalAlignment.Center
                                          Button.padding (Thickness(18., 9.))
-                                         Button.onClick (fun _ -> dispatch NewThread)
+                                         Button.onClick (fun _ -> dispatch NewSession)
                                      ]
                                      |> iview
                                  ]
@@ -220,7 +220,7 @@ let renderActivityBeat
     (p: Theme.Palette)
     (model: Model)
     dispatch
-    (threadId: string)
+    (sessionId: string)
     (turn: Turn)
     (beat: ConversationTimeline.ActivityBeat)
     =
@@ -241,7 +241,7 @@ let renderActivityBeat
         | _, true -> ConversationTimeline.phaseHeadline phases + " · " + ConversationTimeline.liveBeatLabel beat elapsedMs
         | _, false -> ConversationTimeline.phaseHeadline phases
     let details () =
-        let row = itemDispatch p model.Timeline.ExpandedItems threadId dispatch
+        let row = itemDispatch p model.Timeline.ExpandedItems sessionId dispatch
         if phases.IsEmpty then beat.Blocks |> List.map row
         else
             phases |> List.collect (fun phase ->
@@ -333,18 +333,18 @@ let renderActivityBeat
     |> View.withKey beat.Id
     |> iview
 
-let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread) (section: Conversation.TurnSection) =
+let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (session: Session) (section: Conversation.TurnSection) =
     let turn = section.Turn
-    let anchoredPlan = TaskBoardCard.anchoredPlanId model.Client.Snapshot thread
+    let anchoredPlan = TaskBoardCard.anchoredPlanId model.Client.Snapshot session
     let visibleBlocks =
         match anchoredPlan with
         | Some planId ->
             section.Blocks
             |> List.filter (fun block ->
                 not (block.Surface.Role = PlanView && block.Surface.Id = planId &&
-                     (Inspector.latestPlan thread |> Option.exists (fun plan -> thread.Turns[plan.TurnNumber-1].Id = turn.Id))))
+                     (Inspector.latestPlan session |> Option.exists (fun plan -> session.Turns[plan.TurnNumber-1].Id = turn.Id))))
         | None -> section.Blocks
-    let segments = ConversationTimeline.segmentIn (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace) turn.Id visibleBlocks
+    let segments = ConversationTimeline.segmentIn (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue session.Workspace) turn.Id visibleBlocks
     let hasRunningBeat =
         segments
         |> List.exists (function
@@ -356,8 +356,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
 
     let statusBanner =
         match turn.Status with
-        | Completed when section.CanContinue -> TurnOutcome.review p thread
-        | Completed when section.CanRetry -> TurnOutcome.reconciliation p thread
+        | Completed when section.CanContinue -> TurnOutcome.review p session
+        | Completed when section.CanRetry -> TurnOutcome.reconciliation p session
         | Completed -> []
         | InProgress when hasRunningBeat -> []
         | InProgress ->
@@ -376,9 +376,9 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                   ]
               ]
               |> iview ]
-        | Failed | Aborted -> [ TurnOutcome.interrupted model p dispatch thread turn ]
+        | Failed | Aborted -> [ TurnOutcome.interrupted model p dispatch session turn ]
 
-    let actionClass = if (List.last thread.Turns).Id=turn.Id then "reply-last" else "reply-action"
+    let actionClass = if (List.last session.Turns).Id=turn.Id then "reply-last" else "reply-action"
     let footerActions =
         let replyText = Conversation.lastAgentText turn
         let build = turn.JanusBuild |> Option.filter (fun _ -> turn.Status <> InProgress)
@@ -399,7 +399,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.padding (Thickness(10., 3.))
                               Design.Controls.automationName<Button> "继续执行"
                               Control.tip "基于当前工作区与任务板进度继续推进未完成任务"
-                              Button.onClick ((fun _ -> dispatch (ContinueTurn(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
+                              Button.onClick ((fun _ -> dispatch (ContinueTurn(session.Id, turn.Id))), SubPatchOptions.OnChangeOf (session.Id, turn.Id))
                           ]
                           |> iview
                       match replyText with
@@ -421,7 +421,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.padding (Thickness 5.)
                               Design.Controls.automationName<Button> "从此处 Fork"
                               Control.tip "从本轮创建分支对话"
-                              Button.onClick ((fun _ -> dispatch (Fork(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
+                              Button.onClick ((fun _ -> dispatch (Fork(session.Id, turn.Id))), SubPatchOptions.OnChangeOf (session.Id, turn.Id))
                           ]
                           |> iview
                       if reattach then
@@ -437,7 +437,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                               Button.padding (Thickness 5.)
                               Design.Controls.automationName<Button> "重试当前轮次"
                               Control.tip "重试原始请求，不继承任务板或追加输入"
-                              Button.onClick ((fun _ -> dispatch (RetryTurn(thread.Id, turn.Id))), SubPatchOptions.OnChangeOf (thread.Id, turn.Id))
+                              Button.onClick ((fun _ -> dispatch (RetryTurn(session.Id, turn.Id))), SubPatchOptions.OnChangeOf (session.Id, turn.Id))
                           ]
                           |> iview
                       match build with
@@ -464,11 +464,11 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
               ]
               |> iview ]
 
-    let currentRoot = isNull turn.PreviousWorkspaceOrNull || turn.PreviousWorkspaceOrNull = thread.Workspace
-    let navigate path = dispatch (OpenArtifact(thread.Id, thread.Workspace, path))
+    let currentRoot = isNull turn.PreviousWorkspaceOrNull || turn.PreviousWorkspaceOrNull = session.Workspace
+    let navigate path = dispatch (OpenArtifact(session.Id, session.Workspace, path))
     let artifact =
         if not currentRoot || turn.Status <> TurnStatus.Completed ||
-           (thread.Turns |> List.tryLast |> Option.map _.Id) <> Some turn.Id then None
+           (session.Turns |> List.tryLast |> Option.map _.Id) <> Some turn.Id then None
         else
             let lastReply = turn.Items |> List.rev |> List.tryPick (function AgentMessage(id,_) -> Some id | _ -> None)
             let image =
@@ -483,7 +483,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
     let renderSegment = function
         | ConversationTimeline.NarrativeAnchor block ->
             let onFile = if currentRoot then Some navigate else None
-            let content = dispatchWithFiles onFile p model.Timeline.ExpandedItems thread.Id dispatch block
+            let content = dispatchWithFiles onFile p model.Timeline.ExpandedItems session.Id dispatch block
             match artifact with
             | Some(id,path) when block.Surface.Id = id ->
                 let action (label:string) message =
@@ -492,22 +492,22 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                         Button.content label
                         Button.fontSize Theme.typeScaleCaption.Size
                         automationName<Button> label
-                        Button.onClick ((fun _ -> dispatch message), SubPatchOptions.OnChangeOf (thread.Id,thread.Workspace,path))
+                        Button.onClick ((fun _ -> dispatch message), SubPatchOptions.OnChangeOf (session.Id,session.Workspace,path))
                     ] |> iview
                 StackPanel.create [
                     StackPanel.spacing Theme.gap
                     StackPanel.children [
                         ViewBuilder.Create<WorkspaceFiles.Thumbnail> [
                             AttrBuilder<WorkspaceFiles.Thumbnail>.CreateProperty(
-                                WorkspaceFiles.Thumbnail.SourceFileProperty, Some(thread.Workspace,path,turn.Id), ValueNone)
+                                WorkspaceFiles.Thumbnail.SourceFileProperty, Some(session.Workspace,path,turn.Id), ValueNone)
                             automationName<WorkspaceFiles.Thumbnail> ("静态预览 " + path)
                         ] |> iview
                         WrapPanel.create [
                             WrapPanel.horizontalAlignment HorizontalAlignment.Center
                             WrapPanel.children [
-                                action "打开文件" (OpenArtifact(thread.Id,thread.Workspace,path))
-                                action "复制路径" (CopyText (IO.Path.Combine(thread.Workspace,path)))
-                                action "打开目录" (ShowArtifactFolder(thread.Id,thread.Workspace,path))
+                                action "打开文件" (OpenArtifact(session.Id,session.Workspace,path))
+                                action "复制路径" (CopyText (IO.Path.Combine(session.Workspace,path)))
+                                action "打开目录" (ShowArtifactFolder(session.Id,session.Workspace,path))
                                 action "查看变更" (SelectWorkspaceTab Chrome.Changes)
                             ]
                         ] |> iview
@@ -516,7 +516,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                 ] |> iview
             | _ when block.Surface.Role <> PlanView -> content
             | _ ->
-                let number = 1 + List.findIndex (fun (t:Turn) -> t.Id=turn.Id) thread.Turns
+                let number = 1 + List.findIndex (fun (t:Turn) -> t.Id=turn.Id) session.Turns
                 StackPanel.create [
                     StackPanel.spacing 4.
                     StackPanel.children [
@@ -529,7 +529,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                     ]
                 ] |> iview
         | ConversationTimeline.ActivityBeat beat ->
-            renderActivityBeat p model dispatch thread.Id turn beat
+            renderActivityBeat p model dispatch session.Id turn beat
 
     let segmentViews =
         segments
@@ -555,7 +555,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (thread: Thread
     |> iview
 
 
-let conversation (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) =
+let conversation (model: Model) (p: Theme.Palette) dispatch (selected: Session option) =
     match selected with
     | Some t when not t.Turns.IsEmpty ->
         StackPanel.create [
@@ -573,7 +573,7 @@ let conversation (model: Model) (p: Theme.Palette) dispatch (selected: Thread op
         ] |> iview
 
 
-let pendingOverlay (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) =
+let pendingOverlay (model: Model) (p: Theme.Palette) dispatch (selected: Session option) =
     let pendingApprovals =
         match selected with
         | Some t -> Conversation.pending t

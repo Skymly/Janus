@@ -206,7 +206,7 @@ public sealed partial class WorkspaceTools
 
     private Task Observe(string operation, object metadata, CommandExecutionStatus status, string summary) =>
         EmitCustomizationAsync(new CustomizationEvent(
-            _request.ThreadId,
+            _request.SessionId,
             _request.TurnId,
             Guid.NewGuid().ToString("N"),
             operation,

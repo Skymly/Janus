@@ -114,7 +114,7 @@ public sealed partial class WorkspaceTools
             {
                 _toolOutcome = ToolOutcome.Declined;
                 await _emit(new FileChangeEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":file", target, diff.Patch, FileChangeStatus.Declined)).ConfigureAwait(false);
+                    _request.SessionId, _request.TurnId, approvalId + ":file", target, diff.Patch, FileChangeStatus.Declined)).ConfigureAwait(false);
                 return denial ?? "User declined the edit.";
             }
 

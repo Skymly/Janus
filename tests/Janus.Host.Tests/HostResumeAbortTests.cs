@@ -18,7 +18,7 @@ public class HostResumeAbortTests
         string crashJsonl;
         await using (var host = new JanusHost(data, new HangingTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "hello", out _));
             Assert.NotNull(host.FindActiveTurn(threadId));
             crashJsonl = await File.ReadAllTextAsync(rollout);
@@ -26,14 +26,14 @@ public class HostResumeAbortTests
 
         await File.WriteAllTextAsync(rollout, crashJsonl);
         await using var resumed = new JanusHost(data, new CompletingTurnEngine());
-        var turn = resumed.FindThread(threadId)!.Turns[0];
+        var turn = resumed.FindSession(threadId)!.Turns[0];
         Assert.True(turn.Status.IsAborted);
         Assert.Equal("leftover", turn.ErrorOrNull);
         Assert.Null(resumed.FindActiveTurn(threadId));
         Assert.True(resumed.TryStartTurn(threadId, "again", out var error));
         Assert.True(string.IsNullOrWhiteSpace(error));
-        await WaitFor(() => resumed.FindThread(threadId)!.Turns.Length == 2);
-        Assert.Equal(2, resumed.FindThread(threadId)!.Turns.Length);
+        await WaitFor(() => resumed.FindSession(threadId)!.Turns.Length == 2);
+        Assert.Equal(2, resumed.FindSession(threadId)!.Turns.Length);
     }
 
     [Fact]
@@ -47,20 +47,20 @@ public class HostResumeAbortTests
         string crashJsonl;
         await using (var host = new JanusHost(data, new HangingTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "hello", out _));
             Assert.True(host.QueueTurn(threadId, "queued next", out _));
-            Assert.Equal("queued next", host.FindThread(threadId)!.QueuedTextOrNull);
+            Assert.Equal("queued next", host.FindSession(threadId)!.QueuedTextOrNull);
             crashJsonl = await File.ReadAllTextAsync(rollout);
         }
 
         await File.WriteAllTextAsync(rollout, crashJsonl);
         await using var resumed = new JanusHost(data, new CompletingTurnEngine());
-        Assert.True(resumed.FindThread(threadId)!.Turns[0].Status.IsAborted);
-        await WaitFor(() => resumed.FindThread(threadId)!.Turns.Length == 2);
-        Assert.Null(resumed.FindThread(threadId)!.QueuedTextOrNull);
+        Assert.True(resumed.FindSession(threadId)!.Turns[0].Status.IsAborted);
+        await WaitFor(() => resumed.FindSession(threadId)!.Turns.Length == 2);
+        Assert.Null(resumed.FindSession(threadId)!.QueuedTextOrNull);
         Assert.Contains(
-            resumed.FindThread(threadId)!.Turns[1].Items.OfType<Item.UserMessage>(),
+            resumed.FindSession(threadId)!.Turns[1].Items.OfType<Item.UserMessage>(),
             item => item.text == "queued next");
     }
 
@@ -75,7 +75,7 @@ public class HostResumeAbortTests
         string crashJsonl;
         await using (var host = new JanusHost(data, new HangingTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "hello", out _));
             crashJsonl = await File.ReadAllTextAsync(rollout);
         }
@@ -84,13 +84,13 @@ public class HostResumeAbortTests
         await using var resumed = new JanusHost(data, new CompletingTurnEngine());
         using var a = resumed.Subscribe();
         using var b = resumed.Subscribe();
-        Assert.True(a.FindThread(threadId)!.Turns[0].Status.IsAborted);
-        Assert.True(b.FindThread(threadId)!.Turns[0].Status.IsAborted);
-        Assert.Equal("leftover", a.FindThread(threadId)!.Turns[0].ErrorOrNull);
-        Assert.Equal(a.FindThread(threadId)!.Turns[0].ErrorOrNull, b.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.True(a.FindSession(threadId)!.Turns[0].Status.IsAborted);
+        Assert.True(b.FindSession(threadId)!.Turns[0].Status.IsAborted);
+        Assert.Equal("leftover", a.FindSession(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal(a.FindSession(threadId)!.Turns[0].ErrorOrNull, b.FindSession(threadId)!.Turns[0].ErrorOrNull);
         Assert.Null(a.FindActiveTurn(threadId));
         Assert.Null(b.FindActiveTurn(threadId));
-        Assert.Equal(a.FindThread(threadId)!.Turns[0].Id, b.FindThread(threadId)!.Turns[0].Id);
+        Assert.Equal(a.FindSession(threadId)!.Turns[0].Id, b.FindSession(threadId)!.Turns[0].Id);
     }
 
     private sealed class HangingTurnEngine : ITurnEngine
@@ -101,7 +101,7 @@ public class HostResumeAbortTests
             SteerMailbox mailbox,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
     }
@@ -114,8 +114,8 @@ public class HostResumeAbortTests
             SteerMailbox mailbox,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             await Task.CompletedTask;
         }
     }

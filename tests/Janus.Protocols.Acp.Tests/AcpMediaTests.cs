@@ -137,14 +137,14 @@ public sealed class AcpMediaTests : IDisposable
                 p => AssertImage(p, Blue),
                 p => Assert.Equal("ref (file:///README.md)", Assert.IsType<TextContent>(p).Text),
                 p => Assert.Equal("after", Assert.IsType<TextContent>(p).Text));
-            Assert.Single(pipe.Client.FindThread(id)!.Turns);
+            Assert.Single(pipe.Client.FindSession(id)!.Turns);
         }
         var log = File.ReadAllText(Path.Combine(_root.FullName, "rollout.jsonl"));
         AssertNoImages(log);
         Assert.DoesNotContain("private-source", log);
         Assert.DoesNotContain("embedded", log);
         await using var restarted = new JanusHost(_root.FullName, new CodingLiteTurnEngine(_model), Providers);
-        var turn = Assert.Single(restarted.FindThread(id)!.Turns);
+        var turn = Assert.Single(restarted.FindSession(id)!.Turns);
         Assert.False(restarted.TryRecoverTurn(id, turn.Id, true, out var error));
         Assert.Contains("图片", error);
         Assert.Single(_model.Inputs);
@@ -186,7 +186,7 @@ public sealed class AcpMediaTests : IDisposable
             Assert.Contains("-32602", ex.Message);
             Assert.Contains(message, ex.Message, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("private", ex.Message);
-            Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+            Assert.Empty(pipe.Client.FindSession(id)!.Turns);
             Assert.Empty(_model.Inputs);
         }
 
@@ -231,7 +231,7 @@ public sealed class AcpMediaTests : IDisposable
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Prompt(pipe, id, Text("before"), link));
         Assert.Contains("-32602", error.Message);
         Assert.DoesNotContain("private", error.Message);
-        Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+        Assert.Empty(pipe.Client.FindSession(id)!.Turns);
         Assert.Empty(_model.Inputs);
         AssertNoImages(File.ReadAllText(Path.Combine(_root.FullName,"rollout.jsonl")));
     }
@@ -252,7 +252,7 @@ public sealed class AcpMediaTests : IDisposable
         var message = await pipe.WaitForAsync(m => m["error"] != null);
         Assert.Equal(-32602, message["error"]!["code"]!.GetValue<int>());
         Assert.Equal("oversized", message["id"]?.GetValue<string>());
-        Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+        Assert.Empty(pipe.Client.FindSession(id)!.Turns);
         Assert.Equal("end_turn", (await Prompt(pipe, id, Text("ok")))["stopReason"]!.GetValue<string>());
         Assert.Single(_model.Inputs);
     }
@@ -293,7 +293,7 @@ public sealed class AcpMediaTests : IDisposable
         var id = created["sessionId"]!.GetValue<string>();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Prompt(pipe, id, Image(Red)));
         Assert.Contains("image", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+        Assert.Empty(pipe.Client.FindSession(id)!.Turns);
         Assert.Equal(0, pipe.PermissionCount);
     }
 
@@ -318,7 +318,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.Equal("second", ChatClientFactory.Resolve(Routes())!.Headers!["OpenAI-Project"]);
         var pending = Prompt(pipe, id, Image(Red));
         await pipe.RequestAsync("session/list", new { });
-        Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+        Assert.Empty(pipe.Client.FindSession(id)!.Turns);
         var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
         Assert.Contains("image input", rejected.Message);
         Assert.Equal(0, pipe.PermissionCount);
@@ -338,19 +338,19 @@ public sealed class AcpMediaTests : IDisposable
             { ["JANUS_BASE_URL"] = endpoint }, catalog);
         await using var pipe = AcpPipeFixture.Start(_root.FullName, new CodingLiteTurnEngine(_model), Routes);
         var id = await OpenAsync(pipe);
-        Assert.Null(pipe.Client.FindThread(id)!.ModelOrNull);
+        Assert.Null(pipe.Client.FindSession(id)!.ModelOrNull);
         Assert.Equal(endpoint, ChatClientFactory.Resolve(Routes())!.BaseUrl);
-        Assert.True(pipe.Client.SetThreadModelOptions(id, null, null, fast, out var error), error);
+        Assert.True(pipe.Client.SetSessionModelOptions(id, null, null, fast, out var error), error);
         var pending = Prompt(pipe, id, Image(Red));
         await pipe.RequestAsync("session/list", new { });
-        Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+        Assert.Empty(pipe.Client.FindSession(id)!.Turns);
         var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
         Assert.Contains("image input", rejected.Message);
         Assert.Equal(0, pipe.PermissionCount);
         Assert.Empty(_model.Inputs);
         // An explicit selection binds the approved catalog endpoint.
-        Assert.True(pipe.Client.SetThreadModel(id, "local/eyes", out error), error);
-        Assert.True(pipe.Client.SetThreadModelOptions(id, null, null, false, out error), error);
+        Assert.True(pipe.Client.SetSessionModel(id, "local/eyes", out error), error);
+        Assert.True(pipe.Client.SetSessionModelOptions(id, null, null, false, out error), error);
         Assert.Equal(1, await AllowUntilDoneAsync(pipe, Prompt(pipe, id, Image(Blue))));
         AssertImage(Assert.Single(Assert.Single(_model.Inputs)), Blue);
     }
@@ -360,14 +360,14 @@ public sealed class AcpMediaTests : IDisposable
     {
         await using var pipe = AcpPipeFixture.Start(_root.FullName, new CodingLiteTurnEngine(_model), Providers);
         var id = await OpenAsync(pipe);
-        Assert.True(pipe.Client.SetThreadModel(id, "local/text", out var error), error);
+        Assert.True(pipe.Client.SetSessionModel(id, "local/text", out var error), error);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Prompt(pipe, id, Text("private"), Image(Red)));
         Assert.Contains("image input", ex.Message);
-        Assert.True(pipe.Client.SetThreadModel(id, "local/eyes", out error), error);
-        Assert.True(pipe.Client.SetThreadModelOptions(id, null, null, true, out error), error);
+        Assert.True(pipe.Client.SetSessionModel(id, "local/eyes", out error), error);
+        Assert.True(pipe.Client.SetSessionModelOptions(id, null, null, true, out error), error);
         ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Prompt(pipe, id, Image(Blue)));
         Assert.Contains("image input", ex.Message);
-        Assert.Empty(pipe.Client.FindThread(id)!.Turns);
+        Assert.Empty(pipe.Client.FindSession(id)!.Turns);
         Assert.Empty(_model.Inputs);
     }
 
@@ -380,7 +380,7 @@ public sealed class AcpMediaTests : IDisposable
     {
         await using var pipe = AcpPipeFixture.Start(_root.FullName, new CodingLiteTurnEngine(_model), Providers);
         var id = await OpenAsync(pipe);
-        Assert.True(pipe.Client.SetThreadApprovalPolicy(id, policy, out var error), error);
+        Assert.True(pipe.Client.SetSessionApprovalPolicy(id, policy, out var error), error);
         var first = Prompt(pipe, id, Image(Red), Text("private"), Image(Blue));
         await AllowAsync(pipe, await pipe.WaitForAsync(IsPermission));
         var next = await pipe.WaitForAsync(IsPermission);
@@ -411,7 +411,7 @@ public sealed class AcpMediaTests : IDisposable
         var text = Prompt(pipe, id, Text("plain"));
         var last = Prompt(pipe, id, Image(Blue));
         await pipe.RequestAsync("session/list", new { }); // inbound barrier
-        var queued = owner.Client.FindThread(id)!.QueuedText;
+        var queued = owner.Client.FindSession(id)!.QueuedText;
         Assert.Equal(3, queued.Length);
         Assert.Equal(queued[0], queued[2]);
         Assert.Empty(_model.Inputs);
@@ -424,7 +424,7 @@ public sealed class AcpMediaTests : IDisposable
                 Assert.Equal("cancelled", (await pending)["stopReason"]!.GetValue<string>());
             await AllowAsync(pipe, gate); // stale reply must not grant a later transfer
             Assert.Empty(_model.Inputs);
-            Assert.Empty(owner.Client.FindThread(id)!.QueuedText);
+            Assert.Empty(owner.Client.FindSession(id)!.QueuedText);
             Assert.Equal(1, await AllowUntilDoneAsync(pipe, Prompt(pipe, id, Image(Red))));
             AssertImage(Assert.Single(Assert.Single(_model.Inputs)), Red);
             return;
@@ -435,7 +435,7 @@ public sealed class AcpMediaTests : IDisposable
             Assert.Equal("cancelled", (await second)["stopReason"]!.GetValue<string>());
         }
         if (action == "model-change")
-            Assert.True(owner.Client.SetThreadModel(id, "local/text", out var error), error);
+            Assert.True(owner.Client.SetSessionModel(id, "local/text", out var error), error);
         await AllowAsync(pipe, gate);
         Assert.Equal("end_turn", (await first)["stopReason"]!.GetValue<string>());
         if (action == "model-change")
@@ -466,7 +466,7 @@ public sealed class AcpMediaTests : IDisposable
         if (action == "consume") AssertImage(calls[1], Red);
         Assert.Equal("plain", Assert.IsType<TextContent>(calls[action == "consume" ? 2 : 1]).Text);
         if (action != "model-change") AssertImage(calls[^1], Blue);
-        Assert.Empty(owner.Client.FindThread(id)!.QueuedText);
+        Assert.Empty(owner.Client.FindSession(id)!.QueuedText);
     }
 
     [Fact]
@@ -483,12 +483,12 @@ public sealed class AcpMediaTests : IDisposable
         Assert.False(pipe.Client.QueueTurn(id, "   ", out _));
         var second = Prompt(pipe, id, Image(Red));
         await pipe.RequestAsync("session/list", new { });
-        Assert.Single(owner.Client.FindThread(id)!.QueuedText);
+        Assert.Single(owner.Client.FindSession(id)!.QueuedText);
         await AllowAsync(pipe, permission);
         Assert.Equal("end_turn", (await first)["stopReason"]!.GetValue<string>());
         Assert.Equal(1, await AllowUntilDoneAsync(pipe, second));
         AssertImage(Assert.Single(_model.Inputs[1]), Red);
-        Assert.Empty(owner.Client.FindThread(id)!.QueuedText);
+        Assert.Empty(owner.Client.FindSession(id)!.QueuedText);
     }
 
     [Fact]
@@ -543,7 +543,7 @@ public sealed class AcpMediaTests : IDisposable
         await pipe.WaitForAsync(IsPermission);
         var second = Prompt(pipe, id, Image(Blue));
         await pipe.RequestAsync("session/list", new { });
-        Assert.Single(owner.Client.FindThread(id)!.QueuedText);
+        Assert.Single(owner.Client.FindSession(id)!.QueuedText);
         await owner.DisposeAsync();
         foreach (var pending in new[] { first, second })
             Assert.Equal("cancelled", (await pending.WaitAsync(TimeSpan.FromSeconds(4)))["stopReason"]!.GetValue<string>());
@@ -560,8 +560,8 @@ public sealed class AcpMediaTests : IDisposable
         var workspace = _root.CreateSubdirectory("ws").FullName;
         var token = Guid.NewGuid().ToString("N");
         File.WriteAllText(Path.Combine(_root.FullName, "ahp-token"), token);
-        var created = Janus.Ahp.Action.NewThreadCreated("t", "test", workspace, "coding");
-        var snapshot = Janus.Ahp.Codec.sessionToDto(Janus.Ahp.Reducer.reduce(Janus.Ahp.SessionModule.empty, created).ResultValue);
+        var created = Janus.Ahp.Action.NewSessionCreated("t", "test", workspace, "coding");
+        var snapshot = Janus.Ahp.Codec.hostStateToDto(Janus.Ahp.Reducer.reduce(Janus.Ahp.HostStateModule.empty, created).ResultValue);
         var commands = new List<string>();
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { Args = [] });
         builder.WebHost.UseKestrelCore().ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -669,7 +669,7 @@ public sealed class AcpMediaTests : IDisposable
             await pipe.RequestAsync("session/list", new { });
             survivor = Prompt(next, id, Image(Blue));
             await next.RequestAsync("session/list", new { });
-            Assert.Equal(2, owner.Client.FindThread(id)!.QueuedText.Length);
+            Assert.Equal(2, owner.Client.FindSession(id)!.QueuedText.Length);
         }
         var gate = await next.WaitForAsync(IsPermission);
         Assert.Empty(_model.Inputs);
@@ -677,7 +677,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.Equal("end_turn", (await survivor)["stopReason"]!.GetValue<string>());
         AssertImage(Assert.Single(Assert.Single(_model.Inputs)), Blue);
         Assert.Equal(1, next.PermissionCount);
-        var thread = owner.Client.FindThread(id)!;
+        var thread = owner.Client.FindSession(id)!;
         Assert.Empty(thread.QueuedText);
         Assert.Collection(thread.Turns, t => Assert.True(t.Status.IsAborted), t => Assert.True(t.Status.IsCompleted));
     }
@@ -692,7 +692,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.True(pipe.Host.TryStartTurn(id, "parent", out var error), error);
         var child = await parent.CompletedChild.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(pipe.Host.IsTurnActive(id));
-        Assert.True(Assert.Single(pipe.Host.FindThread(child)!.Turns).Status.IsCompleted);
+        Assert.True(Assert.Single(pipe.Host.FindSession(child)!.Turns).Status.IsCompleted);
         var submission = Prompt(pipe, child, Image(Red));
         await pipe.RequestAsync("session/list", new { });
         Assert.False(pipe.Host.IsTurnActive(child));
@@ -740,7 +740,7 @@ public sealed class AcpMediaTests : IDisposable
         Assert.False(owner.Client.ResolveApproval(id, approvalId, true));
         var second = Prompt(b, id, Image(Blue));
         await b.RequestAsync("session/list", new { });
-        Assert.Single(owner.Client.FindThread(id)!.QueuedText);
+        Assert.Single(owner.Client.FindSession(id)!.QueuedText);
         Assert.Equal(0, b.PermissionCount);
         Assert.Empty(_model.Inputs);
         await AllowAsync(a, firstApproval, "reject_once");
@@ -807,10 +807,10 @@ public sealed class AcpMediaTests : IDisposable
         await pipe.WaitForAsync(IsPermission);
         var queue = Enumerable.Range(0, 6).Select(_ => Prompt(pipe, id, Image(Blue))).ToArray();
         await pipe.RequestAsync("session/list", new { });
-        Assert.Equal(6, pipe.Client.FindThread(id)!.QueuedText.Length);
+        Assert.Equal(6, pipe.Client.FindSession(id)!.QueuedText.Length);
         var full = Prompt(pipe, nextId, Image(Blue));
         await pipe.RequestAsync("session/list", new { });
-        Assert.Empty(pipe.Client.FindThread(nextId)!.QueuedText);
+        Assert.Empty(pipe.Client.FindSession(nextId)!.QueuedText);
         Assert.Contains("full", (await Assert.ThrowsAsync<InvalidOperationException>(() => full)).Message);
         await pipe.NotifyAsync("session/cancel", new { sessionId = id });
         await pipe.NotifyAsync("session/cancel", new { sessionId = nextId });
@@ -842,7 +842,7 @@ public sealed class AcpMediaTests : IDisposable
         await pipe.NotifyAsync("session/cancel", new { sessionId = id });
         Assert.Equal("cancelled", (await queued)["stopReason"]!.GetValue<string>());
         await using var restarted = new JanusHost(copy, new CodingLiteTurnEngine(_model), Providers);
-        var thread = restarted.FindThread(id)!;
+        var thread = restarted.FindSession(id)!;
         Assert.Empty(thread.QueuedText);
         Assert.True(Assert.Single(thread.Turns).Status.IsCompleted);
         Assert.False(restarted.TryRecoverTurn(id, live.Id, true, out var error));
@@ -928,7 +928,7 @@ public sealed class AcpMediaTests : IDisposable
             Assert.DoesNotContain("data:image", history);
             Assert.DoesNotContain("between", history);
         }
-        else Assert.Contains("400", pipe.Client.FindThread(id)!.Turns.Last().ErrorOrNull);
+        else Assert.Contains("400", pipe.Client.FindSession(id)!.Turns.Last().ErrorOrNull);
         var log = File.ReadAllText(Path.Combine(_root.FullName, "rollout.jsonl"));
         AssertNoImages(log);
         Assert.DoesNotContain("private-reasoning", log);

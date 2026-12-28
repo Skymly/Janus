@@ -4,7 +4,6 @@ using Janus.Runtime;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
 using ApprovalDecision = Janus.Runtime.ApprovalDecision;
-using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
@@ -18,12 +17,12 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     private readonly TurnDirector _turns;
     private readonly WorkspaceReviews _reviews;
     internal int TrackedSubagentCount => _turns.TrackedSubagentCount;
-    private readonly ThreadMcpDefinitions _mcpDefinitions;
+    private readonly SessionMcpDefinitions _mcpDefinitions;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly HookRegistry _hooks;
     private readonly PluginCatalog _plugins;
     private readonly List<InProcessAhpClient> _subscribers = [];
-    private Session _session;
+    private HostState _hostState;
     private int _disposed;
 
     internal static IMcpClient? StartMcp(McpStartRequest request) =>
@@ -54,35 +53,35 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         Directory.CreateDirectory(dataDirectory);
         _rollout = new RolloutStore(Path.Combine(dataDirectory, "rollout.jsonl"));
         _models = new HostModelCatalog(providers);
-        _mcpDefinitions = new ThreadMcpDefinitions(dataDirectory);
+        _mcpDefinitions = new SessionMcpDefinitions(dataDirectory);
         _plugins = new PluginCatalog(_dataDirectory);
         _scopedMcp = new ScopedMcpRegistry(_dataDirectory, _mcpDefinitions, startMcp, _plugins);
         _hooks = new HookRegistry(_dataDirectory, _plugins);
-        _session = HostResume.ReplayStamped(_rollout.ReadAllStamped(), action =>
+        _hostState = HostResume.ReplayStamped(_rollout.ReadAllStamped(), action =>
         {
-            if (action is AhpAction.ThreadMcpAttached attached)
+            if (action is AhpAction.SessionMcpAttached attached)
             {
                 _mcpDefinitions.RememberLegacy(attached.name, attached.command, attached.arguments);
             }
-            else if (action is AhpAction.ThreadMcpRegistered registered)
+            else if (action is AhpAction.SessionMcpRegistered registered)
             {
                 _mcpDefinitions.RememberProtected(registered.definitionId);
             }
         });
-        foreach (var thread in _session.Threads)
+        foreach (var session in _hostState.Sessions)
         {
-            foreach (var binding in thread.McpBindings)
+            foreach (var binding in session.McpBindings)
             {
                 if (_mcpDefinitions.Find(binding.Name, binding.DefinitionId) is null)
                 {
-                    var missing = AhpAction.NewThreadMcpTrustChanged(thread.Id, binding.Name, binding.DefinitionId, McpTrust.Missing);
-                    _session = Reducer.reduce(_session, missing).ResultValue;
+                    var missing = AhpAction.NewSessionMcpTrustChanged(session.Id, binding.Name, binding.DefinitionId, McpTrust.Missing);
+                    _hostState = Reducer.reduce(_hostState, missing).ResultValue;
                 }
             }
         }
         _reviews = new WorkspaceReviews(_dataDirectory);
-        _turns = new TurnDirector(_reviews, engine, _models, () => _session, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate, harnessSettings);
-        foreach (var action in HostResume.AbortLeftovers(_session))
+        _turns = new TurnDirector(_reviews, engine, _models, () => _hostState, Apply, OnRuntimeEventAsync, dataDirectory, _scopedMcp, _hooks, _plugins, _gate, harnessSettings);
+        foreach (var action in HostResume.AbortLeftovers(_hostState))
         {
             Apply(action);
         }
@@ -95,7 +94,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
     internal bool IsScripted { get; }
     public string DefaultCoworkWorkspace => WorkspacePath.Resolve(_dataDirectory, "cowork", "");
-    public Session Snapshot => _session;
+    public HostState Snapshot => _hostState;
     public JanusBuild HostBuild => JanusBuildInfo.Current;
 
     public event EventHandler? SnapshotChanged;
@@ -112,7 +111,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         try
         {
             var client = new InProcessAhpClient(this);
-            client.ReplaceSnapshot(_session);
+            client.ReplaceSnapshot(_hostState);
             _subscribers.Add(client);
             return client;
         }
@@ -135,17 +134,17 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public string CreateThread(string title, string workspace, string? mode = null)
+    public string CreateSession(string title, string workspace, string? mode = null)
     {
-        if (!TryCreateThread(title, workspace, mode, out var threadId, out var error))
+        if (!TryCreateSession(title, workspace, mode, out var sessionId, out var error))
         {
             throw new InvalidOperationException(error ?? WorkspacePath.MissingFolder);
         }
 
-        return threadId!;
+        return sessionId!;
     }
 
-    public bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error)
+    public bool TryCreateSession(string title, string workspace, string? mode, out string? sessionId, out string? error)
     {
         var resolvedMode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode;
         _gate.Wait();
@@ -153,13 +152,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         {
             if (!WorkspacePath.TryAccept(resolvedMode, workspace, out var accepted, out error))
             {
-                threadId = null;
+                sessionId = null;
                 return false;
             }
 
             var resolvedWorkspace = WorkspacePath.Resolve(_dataDirectory, resolvedMode, accepted);
-            threadId = Guid.NewGuid().ToString("N");
-            Apply(AhpAction.NewThreadCreated(threadId, title, resolvedWorkspace, resolvedMode));
+            sessionId = Guid.NewGuid().ToString("N");
+            Apply(AhpAction.NewSessionCreated(sessionId, title, resolvedWorkspace, resolvedMode));
             error = null;
             return true;
         }
@@ -169,12 +168,12 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool TryStartTurn(string threadId, string text, out string? error)
+    public bool TryStartTurn(string sessionId, string text, out string? error)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryStart(threadId, text, out error);
+            return _turns.TryStart(sessionId, text, out error);
         }
         finally
         {
@@ -184,21 +183,21 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
     public bool SupportsImagePrompts => _turns.SupportsImagePrompts;
 
-    public bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
+    public bool TrySubmitPrompt(string sessionId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
     {
         _gate.Wait();
         try
         {
             if (_disposed != 0) { error = "Host disposed."; return false; }
-            return _turns.TrySubmitPrompt(threadId, text, images, request, source, out error);
+            return _turns.TrySubmitPrompt(sessionId, text, images, request, source, out error);
         }
         finally { _gate.Release(); }
     }
 
-    public byte[]? ReadFrame(string threadId,string turnId,string artifactId)
+    public byte[]? ReadFrame(string sessionId,string turnId,string artifactId)
     {
         if (!Guid.TryParseExact(artifactId,"N",out _)) return null;
-        var turn = FindThread(threadId)?.Turns.FirstOrDefault(t=>t.Id==turnId);
+        var turn = FindSession(sessionId)?.Turns.FirstOrDefault(t=>t.Id==turnId);
         if (turn == null) return null;
         foreach (var item in turn.Items.OfType<Item.ToolCall>())
         {
@@ -207,35 +206,35 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             try
             {
                 if (JsonSerializer.Deserialize<FrameEvidence>(item.arguments) is { } frame && frame.ArtifactId==artifactId)
-                    return new FrameStore(_dataDirectory).Read(threadId,turnId,frame);
+                    return new FrameStore(_dataDirectory).Read(sessionId,turnId,frame);
             }
             catch (JsonException) { }
         }
         return null;
     }
 
-    public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false)
+    public WorkspaceReview ReviewWorkspace(string sessionId, bool existingOnly = false)
     {
         var snapshot = Snapshot;
-        if (snapshot.TryThreadOrNull(threadId) is not { } thread) return WorkspaceReview.Unavailable;
-        var recorded = snapshot.RecordedChangesFor(threadId).Where(c => c.Item1?.Value == thread.Workspace).SelectMany(c => c.Item2.Files)
+        if (snapshot.TrySessionOrNull(sessionId) is not { } session) return WorkspaceReview.Unavailable;
+        var recorded = snapshot.RecordedChangesFor(sessionId).Where(c => c.Item1?.Value == session.Workspace).SelectMany(c => c.Item2.Files)
             .Where(f => f.Status.IsApplied).Select(f => f.Path);
-        if (existingOnly) return new WorkspaceReview(false, true, WorkspaceReviews.CountExisting(thread.Workspace, recorded), []);
-        return _reviews.Review(threadId, thread.Workspace, recorded, thread.Turns.FirstOrDefault()?.Id);
+        if (existingOnly) return new WorkspaceReview(false, true, WorkspaceReviews.CountExisting(session.Workspace, recorded), []);
+        return _reviews.Review(sessionId, session.Workspace, recorded, session.Turns.FirstOrDefault()?.Id);
     }
 
     /// <summary>Pure projection shared with attach clients, including legacy verification recovery.</summary>
-    public static bool CanContinue(AhpThread thread) => TurnRecovery.CanContinue(thread);
+    public static bool CanContinue(Session session) => TurnRecovery.CanContinue(session);
 
     /// <summary>Explain a superseded historical verdict without rewriting the original Items.</summary>
-    public static string? VerificationReconciliation(AhpThread thread) => TurnRecovery.Reconciliation(thread);
+    public static string? VerificationReconciliation(Session session) => TurnRecovery.Reconciliation(session);
 
-    public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
+    public bool TryRecoverTurn(string sessionId, string expectedTurnId, bool retry, out string? error)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryRecover(threadId, expectedTurnId, retry, out error);
+            return _turns.TryRecover(sessionId, expectedTurnId, retry, out error);
         }
         finally
         {
@@ -243,15 +242,15 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool QueueTurn(string threadId, string text, out string? error) =>
-        QueueTurn(threadId, text, out error, null);
+    public bool QueueTurn(string sessionId, string text, out string? error) =>
+        QueueTurn(sessionId, text, out error, null);
 
-    public bool QueueTurn(string threadId, string text, out string? error, string? inputId)
+    public bool QueueTurn(string sessionId, string text, out string? error, string? inputId)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryQueue(threadId, text, out error, inputId: inputId);
+            return _turns.TryQueue(sessionId, text, out error, inputId: inputId);
         }
         finally
         {
@@ -259,15 +258,15 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool Steer(string threadId, string text, out string? error) =>
-        Steer(threadId, text, out error, null);
+    public bool Steer(string sessionId, string text, out string? error) =>
+        Steer(sessionId, text, out error, null);
 
-    public bool Steer(string threadId, string text, out string? error, string? inputId)
+    public bool Steer(string sessionId, string text, out string? error, string? inputId)
     {
         _gate.Wait();
         try
         {
-            return _turns.TrySteer(threadId, text, out error, inputId);
+            return _turns.TrySteer(sessionId, text, out error, inputId);
         }
         finally
         {
@@ -275,42 +274,42 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public string? ForkThread(string threadId, string turnId, out string? error)
+    public string? ForkSession(string sessionId, string turnId, out string? error)
     {
-        string? forkedThreadId = null;
+        string? forkedSessionId = null;
         _gate.Wait();
         try
         {
             var id = Guid.NewGuid().ToString("N");
-            var forked = AhpAction.NewThreadForked(id, threadId, turnId);
-            var reduced = Reducer.reduce(_session, forked);
+            var forked = AhpAction.NewSessionForked(id, sessionId, turnId);
+            var reduced = Reducer.reduce(_hostState, forked);
             if (reduced.IsError)
             {
                 error = Describe(reduced.ErrorValue);
                 return null;
             }
 
-            if (!_scopedMcp.ForkOverrides(threadId, id, out error)) return null;
-            if (!_hooks.ForkOverrides(threadId, id, out error)) return null;
+            if (!_scopedMcp.ForkOverrides(sessionId, id, out error)) return null;
+            if (!_hooks.ForkOverrides(sessionId, id, out error)) return null;
             Apply(forked);
             error = null;
-            forkedThreadId = id;
+            forkedSessionId = id;
         }
         finally
         {
             _gate.Release();
         }
 
-        return forkedThreadId;
+        return forkedSessionId;
     }
 
-    public bool RollbackThread(string threadId, int n, out string? error)
+    public bool RollbackSession(string sessionId, int n, out string? error)
     {
         _gate.Wait();
         try
         {
-            var rolledBack = AhpAction.NewThreadRolledBack(threadId, n);
-            var reduced = Reducer.reduce(_session, rolledBack);
+            var rolledBack = AhpAction.NewSessionRolledBack(sessionId, n);
+            var reduced = Reducer.reduce(_hostState, rolledBack);
             if (reduced.IsError)
             {
                 error = Describe(reduced.ErrorValue);
@@ -318,7 +317,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             }
 
             Apply(rolledBack);
-            if (_session.TryThreadOrNull(threadId)!.Turns.IsEmpty) _reviews.Forget(threadId);
+            if (_hostState.TrySessionOrNull(sessionId)!.Turns.IsEmpty) _reviews.Forget(sessionId);
             error = null;
             return true;
         }
@@ -328,13 +327,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool SetThreadTitle(string threadId, string title, out string? error)
+    public bool SetSessionTitle(string sessionId, string title, out string? error)
     {
         _gate.Wait();
         try
         {
-            var setTitle = AhpAction.NewThreadTitleSet(threadId, title);
-            var reduced = Reducer.reduce(_session, setTitle);
+            var setTitle = AhpAction.NewSessionTitleSet(sessionId, title);
+            var reduced = Reducer.reduce(_hostState, setTitle);
             if (reduced.IsError)
             {
                 error = Describe(reduced.ErrorValue);
@@ -351,18 +350,18 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
-        SetThreadMark(AhpAction.NewThreadPinnedSet(threadId, pinned), out error);
+    public bool SetSessionPinned(string sessionId, bool pinned, out string? error) =>
+        SetSessionMark(AhpAction.NewSessionPinnedSet(sessionId, pinned), out error);
 
-    public bool SetThreadArchived(string threadId, bool archived, out string? error) =>
-        SetThreadMark(AhpAction.NewThreadArchivedSet(threadId, archived), out error);
+    public bool SetSessionArchived(string sessionId, bool archived, out string? error) =>
+        SetSessionMark(AhpAction.NewSessionArchivedSet(sessionId, archived), out error);
 
-    private bool SetThreadMark(AhpAction action, out string? error)
+    private bool SetSessionMark(AhpAction action, out string? error)
     {
         _gate.Wait();
         try
         {
-            return TryCommitThreadUpdate(action, out error);
+            return TryCommitSessionUpdate(action, out error);
         }
         finally
         {
@@ -379,19 +378,19 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     public bool TryListModelDescriptors(out ModelDescriptor[] descriptors, out string? error) =>
         _models.TryListDescriptors(out descriptors, out error);
 
-    public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error)
+    public bool SetSessionModelOptions(string sessionId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error)
     {
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
             }
 
-            if (string.Equals(thread.Mode, "external", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(session.Mode, "external", StringComparison.OrdinalIgnoreCase))
             {
                 error = "External Threads manage model options in the external agent.";
                 return false;
@@ -425,8 +424,8 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 ? FSharpOption<bool>.Some(fm)
                 : FSharpOption<bool>.None;
 
-            return TryCommitThreadUpdate(
-                AhpAction.NewThreadModelOptionsSet(threadId, thinkingOpt, contextOpt, fastOpt),
+            return TryCommitSessionUpdate(
+                AhpAction.NewSessionModelOptionsSet(sessionId, thinkingOpt, contextOpt, fastOpt),
                 out error);
         }
         finally
@@ -435,13 +434,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool SetThreadModel(string threadId, string? modelId, out string? error)
+    public bool SetSessionModel(string sessionId, string? modelId, out string? error)
     {
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
@@ -449,7 +448,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
             if (modelId is not null)
             {
-                if (thread.Mode == "external")
+                if (session.Mode == "external")
                 {
                     error = "External Threads use the model selected by the external agent.";
                     return false;
@@ -468,7 +467,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             }
 
             var choice = modelId is null ? FSharpOption<string>.None : FSharpOption<string>.Some(modelId);
-            return TryCommitThreadUpdate(AhpAction.NewThreadModelSet(threadId, choice), out error);
+            return TryCommitSessionUpdate(AhpAction.NewSessionModelSet(sessionId, choice), out error);
         }
         finally
         {
@@ -476,13 +475,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error)
+    public string? SwitchSessionMode(string sessionId, string choice, string workspace, string title, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
-            var source = FindThread(threadId);
+            var source = FindSession(sessionId);
             if (source is null)
             {
                 error = "Thread not found.";
@@ -498,22 +497,22 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return null;
             }
 
-            // A blank draft keeps its selected project. A new CoWork Thread gets the personal workspace.
+            // A blank draft keeps its selected project. A new CoWork Session gets the personal workspace.
             var path = mode == "cowork" ? (Reducer.canSwitchModeInPlace(source) ? source.Workspace : "") : workspace;
             if (!WorkspacePath.TryAccept(mode, path, out var accepted, out error))
                 return null;
 
-            var target = Reducer.canSwitchModeInPlace(source) ? threadId : Guid.NewGuid().ToString("N");
+            var target = Reducer.canSwitchModeInPlace(source) ? sessionId : Guid.NewGuid().ToString("N");
             var root = WorkspacePath.Resolve(_dataDirectory, mode, accepted);
             var workMode = mode == "coding" ? FSharpOption<string>.Some(choice) : null;
-            var action = AhpAction.NewThreadModeSwitched(threadId, target, title, root, mode, workMode);
-            if (!TryCommitThreadUpdate(action, out error))
+            var action = AhpAction.NewSessionModeSwitched(sessionId, target, title, root, mode, workMode);
+            if (!TryCommitSessionUpdate(action, out error))
                 return null;
 
-            if (target == threadId)
+            if (target == sessionId)
             {
-                doomed = _scopedMcp.RemoveThread(threadId);
-                _reviews.Forget(threadId);
+                doomed = _scopedMcp.RemoveSession(sessionId);
+                _reviews.Forget(sessionId);
             }
             return target;
         }
@@ -524,19 +523,19 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool SetThreadWorkMode(string threadId, string? workMode, out string? error)
+    public bool SetSessionWorkMode(string sessionId, string? workMode, out string? error)
     {
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
             }
 
-            if (!string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(session.Mode, "coding", StringComparison.OrdinalIgnoreCase))
             {
                 error = "Work mode is only supported for coding Threads.";
                 return false;
@@ -557,7 +556,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            return TryCommitThreadUpdate(AhpAction.NewThreadWorkModeSet(threadId, choice), out error);
+            return TryCommitSessionUpdate(AhpAction.NewSessionWorkModeSet(sessionId, choice), out error);
         }
         finally
         {
@@ -565,19 +564,19 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error)
+    public bool SetSessionApprovalPolicy(string sessionId, string? approvalPolicy, out string? error)
     {
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
             }
 
-            if (string.Equals(thread.Mode, "external", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(session.Mode, "external", StringComparison.OrdinalIgnoreCase))
             {
                 error = "Approval policy is managed by the external agent.";
                 return false;
@@ -598,7 +597,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            return TryCommitThreadUpdate(AhpAction.NewThreadApprovalPolicySet(threadId, choice), out error);
+            return TryCommitSessionUpdate(AhpAction.NewSessionApprovalPolicySet(sessionId, choice), out error);
         }
         finally
         {
@@ -606,7 +605,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    private bool TryCommitThreadUpdate(AhpAction action, out string? error)
+    private bool TryCommitSessionUpdate(AhpAction action, out string? error)
     {
         if (_disposed != 0)
         {
@@ -615,14 +614,14 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var reduced = Reducer.reduceAt(FSharpOption<long>.Some(now), _session, action);
+        var reduced = Reducer.reduceAt(FSharpOption<long>.Some(now), _hostState, action);
         if (reduced.IsError)
         {
             error = Describe(reduced.ErrorValue);
             return false;
         }
 
-        if (!ReferenceEquals(_session, reduced.ResultValue))
+        if (!ReferenceEquals(_hostState, reduced.ResultValue))
         {
             Commit(action, reduced.ResultValue, now);
         }
@@ -631,36 +630,36 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         return true;
     }
 
-    public bool SetThreadWorkspace(string threadId, string workspace, out string? error)
+    public bool SetSessionWorkspace(string sessionId, string workspace, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
             }
 
-            if (!WorkspacePath.TryAccept(thread.Mode, workspace, out var accepted, out error))
+            if (!WorkspacePath.TryAccept(session.Mode, workspace, out var accepted, out error))
             {
                 return false;
             }
 
-            var setWorkspace = AhpAction.NewThreadWorkspaceSet(threadId, accepted);
-            var reduced = Reducer.reduce(_session, setWorkspace);
+            var setWorkspace = AhpAction.NewSessionWorkspaceSet(sessionId, accepted);
+            var reduced = Reducer.reduce(_hostState, setWorkspace);
             if (reduced.IsError)
             {
                 error = Describe(reduced.ErrorValue);
                 return false;
             }
 
-            if (accepted != thread.Workspace)
+            if (accepted != session.Workspace)
             {
-                doomed = _scopedMcp.RemoveThread(threadId);
-                _reviews.Forget(threadId);
+                doomed = _scopedMcp.RemoveSession(sessionId);
+                _reviews.Forget(sessionId);
             }
             Apply(setWorkspace);
             error = null;
@@ -673,16 +672,16 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool CloseThread(string threadId, out string? error)
+    public bool CloseSession(string sessionId, out string? error)
     {
         IReadOnlyList<Task> cleanup;
         _gate.Wait();
         try
         {
-            var thread = _session.TryThreadOrNull(threadId);
-            if (thread == null) { error = "Thread not found."; return false; }
-            if (thread.ActiveTurnOrNull != null) { error = "A turn is in progress."; return false; }
-            cleanup = _scopedMcp.RemoveThread(threadId, revoke: false);
+            var session = _hostState.TrySessionOrNull(sessionId);
+            if (session == null) { error = "Thread not found."; return false; }
+            if (session.ActiveTurnOrNull != null) { error = "A turn is in progress."; return false; }
+            cleanup = _scopedMcp.RemoveSession(sessionId, revoke: false);
             error = null;
         }
         finally { _gate.Release(); }
@@ -690,7 +689,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         return true;
     }
 
-    public bool DeleteThread(string threadId, out string? error)
+    public bool DeleteSession(string sessionId, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         var ok = false;
@@ -703,16 +702,16 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            var deleted = AhpAction.NewThreadDeleted(threadId);
-            var reduced = Reducer.reduce(_session, deleted);
+            var deleted = AhpAction.NewSessionDeleted(sessionId);
+            var reduced = Reducer.reduce(_hostState, deleted);
             if (reduced.IsError)
             {
                 error = Describe(reduced.ErrorValue);
                 return false;
             }
 
-            doomed = _scopedMcp.RemoveThread(threadId);
-            _reviews.Forget(threadId);
+            doomed = _scopedMcp.RemoveSession(sessionId);
+            _reviews.Forget(sessionId);
             Apply(deleted);
             _turns.ReleaseDeletedQueues();
             error = null;
@@ -727,31 +726,31 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         return ok;
     }
 
-    public bool CompactThread(string threadId, out string? error)
+    public bool CompactSession(string sessionId, out string? error)
     {
         _gate.Wait();
         try
         {
-            var thread = _session.TryThreadOrNull(threadId);
-            if (thread is null)
+            var session = _hostState.TrySessionOrNull(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
             }
 
-            if (thread.ActiveTurnOrNull is not null)
+            if (session.ActiveTurnOrNull is not null)
             {
                 error = "A turn is already in progress.";
                 return false;
             }
 
-            if (thread.Turns.Length == 0)
+            if (session.Turns.Length == 0)
             {
                 error = "Nothing to compact.";
                 return false;
             }
 
-            return _turns.TryStart(threadId, "Compact", forceCompact: true, out error);
+            return _turns.TryStart(sessionId, "Compact", forceCompact: true, out error);
         }
         finally
         {
@@ -759,12 +758,12 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool Interrupt(string threadId, out string? error)
+    public bool Interrupt(string sessionId, out string? error)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryInterrupt(threadId, out error);
+            return _turns.TryInterrupt(sessionId, out error);
         }
         finally
         {
@@ -772,12 +771,12 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool StopTurn(string threadId, out string? error)
+    public bool StopTurn(string sessionId, out string? error)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryStop(threadId, out error);
+            return _turns.TryStop(sessionId, out error);
         }
         finally
         {
@@ -785,13 +784,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool ClearQueue(string threadId, out string? error)
+    public bool ClearQueue(string sessionId, out string? error)
     {
         _gate.Wait();
         try
         {
             error = null;
-            _turns.ClearQueue(threadId);
+            _turns.ClearQueue(sessionId);
             return true;
         }
         finally
@@ -800,13 +799,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool DropQueue(string threadId, out string? error)
+    public bool DropQueue(string sessionId, out string? error)
     {
         _gate.Wait();
         try
         {
             error = null;
-            _turns.DropQueue(threadId);
+            _turns.DropQueue(sessionId);
             return true;
         }
         finally
@@ -815,18 +814,18 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
-        ResolveApproval(threadId, approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
+    public bool ResolveApproval(string sessionId, string approvalId, bool accept) =>
+        ResolveApproval(sessionId, approvalId, accept ? ApprovalDecision.Accept : ApprovalDecision.Decline);
 
-    public bool ResolveApproval(string threadId, string approvalId, ApprovalDecision decision) =>
-        ResolvePromptApproval(threadId, approvalId, decision, null);
+    public bool ResolveApproval(string sessionId, string approvalId, ApprovalDecision decision) =>
+        ResolvePromptApproval(sessionId, approvalId, decision, null);
 
-    public bool ResolvePromptApproval(string threadId, string approvalId, ApprovalDecision decision, PromptSource? source)
+    public bool ResolvePromptApproval(string sessionId, string approvalId, ApprovalDecision decision, PromptSource? source)
     {
         _gate.Wait();
         try
         {
-            return _turns.TryResolve(threadId, approvalId, decision, LogDiscard, source);
+            return _turns.TryResolve(sessionId, approvalId, decision, LogDiscard, source);
         }
         finally
         {
@@ -834,7 +833,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error)
+    public bool AttachSessionMcp(string sessionId, string name, string command, string? arguments, out string? error)
     {
         IReadOnlyList<Task> replaced = [];
         _gate.Wait();
@@ -845,7 +844,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 error = "Host disposed.";
                 return false;
             }
-            if (FindThread(threadId) is null)
+            if (FindSession(sessionId) is null)
             {
                 error = "Thread not found.";
                 return false;
@@ -862,8 +861,8 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            replaced = _scopedMcp.RemoveThread(threadId, name, revoke: false);
-            Apply(AhpAction.NewThreadMcpRegistered(threadId, name, id));
+            replaced = _scopedMcp.RemoveSession(sessionId, name, revoke: false);
+            Apply(AhpAction.NewSessionMcpRegistered(sessionId, name, id));
             error = null;
             return true;
         }
@@ -874,7 +873,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error)
+    public bool ReconcileSessionMcp(string sessionId, SessionMcpDeclaration[] declarations, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         _gate.Wait();
@@ -885,8 +884,8 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 error = "Host disposed.";
                 return false;
             }
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
@@ -899,14 +898,14 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _scopedMcp.RemoveThread(threadId);
+            doomed = _scopedMcp.RemoveSession(sessionId);
             if (declarations.Length == 0)
             {
-                foreach (var binding in thread.McpBindings)
+                foreach (var binding in session.McpBindings)
                 {
                     if (binding.Trust == McpTrust.Trusted)
                     {
-                        Apply(AhpAction.NewThreadMcpTrustChanged(threadId, binding.Name, binding.DefinitionId, McpTrust.Pending));
+                        Apply(AhpAction.NewSessionMcpTrustChanged(sessionId, binding.Name, binding.DefinitionId, McpTrust.Pending));
                     }
                 }
             }
@@ -921,16 +920,16 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                     staged.Add((name, id, available));
                 }
 
-                if (!thread.McpBindings.IsEmpty)
+                if (!session.McpBindings.IsEmpty)
                 {
-                    Apply(AhpAction.NewThreadMcpCleared(threadId));
+                    Apply(AhpAction.NewSessionMcpCleared(sessionId));
                 }
                 foreach (var (name, id, available) in staged)
                 {
-                    Apply(AhpAction.NewThreadMcpRegistered(threadId, name, id));
+                    Apply(AhpAction.NewSessionMcpRegistered(sessionId, name, id));
                     if (!available)
                     {
-                        Apply(AhpAction.NewThreadMcpTrustChanged(threadId, name, id, McpTrust.Missing));
+                        Apply(AhpAction.NewSessionMcpTrustChanged(sessionId, name, id, McpTrust.Missing));
                     }
                 }
             }
@@ -945,46 +944,46 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error)
+    public bool TryDiscoverSessionMcp(string sessionId, out McpDiscoveryResult discovery, out string? error)
     {
-        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
-        if (thread is null)
+        var session = Volatile.Read(ref _hostState).TrySessionOrNull(sessionId);
+        if (session is null)
         {
             discovery = McpDiscoveryResult.Empty;
             error = "Thread not found.";
             return false;
         }
-        discovery = _scopedMcp.Discover(thread);
+        discovery = _scopedMcp.Discover(session);
         error = null;
         return true;
     }
 
-    public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error)
+    public bool TryDescribeMcpDefinition(string sessionId, string definitionId, string configHash, out string preview, out string? error)
     {
         preview = "";
-        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
-        if (thread is null) { error = "Thread not found."; return false; }
-        return _scopedMcp.Describe(thread, definitionId, configHash, out preview, out error);
+        var session = Volatile.Read(ref _hostState).TrySessionOrNull(sessionId);
+        if (session is null) { error = "Thread not found."; return false; }
+        return _scopedMcp.Describe(session, definitionId, configHash, out preview, out error);
     }
 
-    public bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error)
+    public bool TryDiscoverKnowledge(string sessionId, out KnowledgeDiscovery discovery, out string? error)
     {
-        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
-        if (thread is null) { discovery = KnowledgeDiscovery.Empty; error = "Thread not found."; return false; }
-        var workspace = CustomizationsWorkspace(thread);
+        var session = Volatile.Read(ref _hostState).TrySessionOrNull(sessionId);
+        if (session is null) { discovery = KnowledgeDiscovery.Empty; error = "Thread not found."; return false; }
+        var workspace = CustomizationsWorkspace(session);
         var plugins = _plugins.Active(workspace);
-        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull, plugins).Discovery
-            with { Hooks = _hooks.Discover(thread, workspace, plugins) };
+        discovery = new KnowledgeCatalog(_dataDirectory).Build(workspace, session.Mode, session.WorkModeOrNull, plugins).Discovery
+            with { Hooks = _hooks.Discover(session, workspace, plugins) };
         error = null;
         return true;
     }
 
-    public bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error)
+    public bool TryDiscoverPlugins(string sessionId, out PluginDiscovery discovery, out string? error)
     {
-        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
-        if (thread is null) { discovery = PluginDiscovery.Empty; error = "Thread not found."; return false; }
+        var session = Volatile.Read(ref _hostState).TrySessionOrNull(sessionId);
+        if (session is null) { discovery = PluginDiscovery.Empty; error = "Thread not found."; return false; }
 
-        var workspace = CustomizationsWorkspace(thread);
+        var workspace = CustomizationsWorkspace(session);
         var scan = _plugins.Scan(workspace);
         discovery = scan.View(scan.Packages.IsEmpty ? [] : StandaloneMembers());
         error = null;
@@ -992,95 +991,95 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
         IEnumerable<PluginMember> StandaloneMembers()
         {
-            var knowledge = new KnowledgeCatalog(_dataDirectory).Build(workspace, thread.Mode, thread.WorkModeOrNull).Discovery;
+            var knowledge = new KnowledgeCatalog(_dataDirectory).Build(workspace, session.Mode, session.WorkModeOrNull).Discovery;
             foreach (var skill in knowledge.Skills) yield return new(PluginMemberKind.Skill, skill.Name, skill.Location);
-            foreach (var hook in _hooks.Discover(thread, workspace, []).Definitions) yield return new(PluginMemberKind.Hook, hook.Name, hook.Location);
-            foreach (var server in McpDiscovery.Read(_dataDirectory, thread).Definitions)
+            foreach (var hook in _hooks.Discover(session, workspace, []).Definitions) yield return new(PluginMemberKind.Hook, hook.Name, hook.Location);
+            foreach (var server in McpDiscovery.Read(_dataDirectory, session).Definitions)
             {
-                var location = server.Source == McpDefinitionSource.ThreadOverride ? "thread/" + server.Name : server.Location;
+                var location = server.Source == McpDefinitionSource.SessionOverride ? "thread/" + server.Name : server.Location;
                 yield return new(PluginMemberKind.McpServer, server.Name, location);
             }
         }
     }
 
-    public bool InstallPlugin(string threadId, KnowledgeScope scope, string sourceDirectory, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _plugins.Install(CustomizationsWorkspace(thread), scope, sourceDirectory, out failure), out error);
+    public bool InstallPlugin(string sessionId, KnowledgeScope scope, string sourceDirectory, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _plugins.Install(CustomizationsWorkspace(session), scope, sourceDirectory, out failure), out error);
 
-    public bool SetPluginEnabled(string threadId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+    public bool SetPluginEnabled(string sessionId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
         {
-            if (!_plugins.SetEnabled(CustomizationsWorkspace(thread), scope, id, revision, enabled, out var package, out failure)) return false;
+            if (!_plugins.SetEnabled(CustomizationsWorkspace(session), scope, id, revision, enabled, out var package, out failure)) return false;
             if (!enabled) _scopedMcp.RetirePlugin(package!);
             return true;
         }, out error);
 
-    public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error)
+    public bool TryDescribeHook(string sessionId, string definitionId, string configHash, out string preview, out string? error)
     {
-        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
-        if (thread is null) { preview = ""; error = "Thread not found."; return false; }
-        return _hooks.Describe(CustomizationsWorkspace(thread), definitionId, configHash, out preview, out error);
+        var session = Volatile.Read(ref _hostState).TrySessionOrNull(sessionId);
+        if (session is null) { preview = ""; error = "Thread not found."; return false; }
+        return _hooks.Describe(CustomizationsWorkspace(session), definitionId, configHash, out preview, out error);
     }
 
-    public bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _hooks.SetTrust(CustomizationsWorkspace(thread), definitionId, configHash, trusted, out failure), out error);
+    public bool SetHookTrust(string sessionId, string definitionId, string configHash, bool trusted, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _hooks.SetTrust(CustomizationsWorkspace(session), definitionId, configHash, trusted, out failure), out error);
 
-    public bool SetHookOverride(string threadId, string name, HookOverride value, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _hooks.SetOverride(thread.Id, CustomizationsWorkspace(thread), name, value, out failure), out error);
+    public bool SetHookOverride(string sessionId, string name, HookOverride value, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _hooks.SetOverride(session.Id, CustomizationsWorkspace(session), name, value, out failure), out error);
 
-    public bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _hooks.ChangeCredential(CustomizationsWorkspace(thread), definitionId, configHash, variable, secret, out failure), out error);
+    public bool ChangeHookCredential(string sessionId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _hooks.ChangeCredential(CustomizationsWorkspace(session), definitionId, configHash, variable, secret, out failure), out error);
 
-    private string CustomizationsWorkspace(AhpThread thread) =>
-        WorkspacePath.Resolve(_dataDirectory, thread.Mode, thread.Workspace);
+    private string CustomizationsWorkspace(Session session) =>
+        WorkspacePath.Resolve(_dataDirectory, session.Mode, session.Workspace);
 
-    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error)
+    public bool SetMcpDefinitionTrust(string sessionId, string definitionId, string configHash, bool trusted, out string? error)
     {
-        var binding = FindThread(threadId)?.McpBindings.FirstOrDefault(b => b.DefinitionId == definitionId);
+        var binding = FindSession(sessionId)?.McpBindings.FirstOrDefault(b => b.DefinitionId == definitionId);
         if (binding is not null)
         {
             if (configHash != definitionId) { error = "MCP definition changed. Review it again."; return false; }
-            return SetThreadMcpTrust(threadId, binding.Name, definitionId, trusted, out error);
+            return SetSessionMcpTrust(sessionId, binding.Name, definitionId, trusted, out error);
         }
-        return ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _scopedMcp.SetTrust(thread, definitionId, configHash, trusted, out failure), out error);
+        return ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _scopedMcp.SetTrust(session, definitionId, configHash, trusted, out failure), out error);
     }
 
-    public bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _scopedMcp.SetEnabled(thread, definitionId, configHash, enabled, out failure), out error);
+    public bool SetMcpDefinitionEnabled(string sessionId, string definitionId, string configHash, bool enabled, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _scopedMcp.SetEnabled(session, definitionId, configHash, enabled, out failure), out error);
 
-    public bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _scopedMcp.SaveCredential(thread, definitionId, configHash, variable, secret, out failure), out error);
+    public bool SaveMcpCredential(string sessionId, string definitionId, string configHash, string variable, string secret, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _scopedMcp.SaveCredential(session, definitionId, configHash, variable, secret, out failure), out error);
 
-    public bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
-            _scopedMcp.ForgetCredential(thread, definitionId, configHash, variable, out failure), out error);
+    public bool ForgetMcpCredential(string sessionId, string definitionId, string configHash, string variable, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
+            _scopedMcp.ForgetCredential(session, definitionId, configHash, variable, out failure), out error);
 
-    public bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) => _scopedMcp.SetOverride(thread, name, value, out failure), out error);
+    public bool SetMcpOverride(string sessionId, string name, McpOverride value, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) => _scopedMcp.SetOverride(session, name, value, out failure), out error);
 
-    public bool ReloadCustomizations(string threadId, out string? error) =>
-        ChangeCustomizations(threadId, (AhpThread thread, out string? failure) =>
+    public bool ReloadCustomizations(string sessionId, out string? error) =>
+        ChangeCustomizations(sessionId, (Session session, out string? failure) =>
         {
-            _scopedMcp.Discover(thread);
-            TryDiscoverKnowledge(thread.Id, out _, out _);
+            _scopedMcp.Discover(session);
+            TryDiscoverKnowledge(session.Id, out _, out _);
             failure = null;
             return true;
         }, out error);
 
-    public bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error)
+    public bool TryGetCustomizationsDirectory(string sessionId, bool workspace, out string path, out string? error)
     {
         path = "";
-        var thread = Volatile.Read(ref _session).TryThreadOrNull(threadId);
-        if (thread is null) { error = "Thread not found."; return false; }
+        var session = Volatile.Read(ref _hostState).TrySessionOrNull(sessionId);
+        if (session is null) { error = "Thread not found."; return false; }
         try
         {
-            var root = workspace ? CustomizationsWorkspace(thread) : _dataDirectory;
+            var root = workspace ? CustomizationsWorkspace(session) : _dataDirectory;
             var directory = Janus.Runtime.WorkspacePath.Resolve(root, workspace ? ".janus" : "customizations");
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "mcp"))));
             Directory.CreateDirectory(Janus.Runtime.WorkspacePath.Resolve(root, Path.GetRelativePath(root, Path.Combine(directory, "rules"))));
@@ -1099,17 +1098,17 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    private delegate bool CustomizationChange(AhpThread thread, out string? error);
+    private delegate bool CustomizationChange(Session session, out string? error);
 
-    private bool ChangeCustomizations(string threadId, CustomizationChange change, out string? error)
+    private bool ChangeCustomizations(string sessionId, CustomizationChange change, out string? error)
     {
         _gate.Wait();
         try
         {
             if (_disposed != 0) { error = "Host disposed."; return false; }
-            var thread = FindThread(threadId);
-            if (thread is null) { error = "Thread not found."; return false; }
-            if (!change(thread, out error)) return false;
+            var session = FindSession(sessionId);
+            if (session is null) { error = "Thread not found."; return false; }
+            if (!change(session, out error)) return false;
             Apply(AhpAction.CustomizationsChanged);
             return true;
         }
@@ -1120,18 +1119,18 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
+    public bool TryDescribeSessionMcp(string sessionId, string name, string definitionId, out string preview, out string? error)
     {
         preview = "";
         IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
-            if (!TryFindMcpBinding(threadId, name, definitionId, out var binding, out error)) return false;
+            if (!TryFindMcpBinding(sessionId, name, definitionId, out var binding, out error)) return false;
             var launch = _mcpDefinitions.Find(name, definitionId);
             if (launch is null)
             {
-                doomed = MarkMcpMissing(threadId, binding!);
+                doomed = MarkMcpMissing(sessionId, binding!);
                 error = "MCP definition is missing; register it again.";
                 return false;
             }
@@ -1147,20 +1146,20 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error)
+    public bool SetSessionMcpTrust(string sessionId, string name, string definitionId, bool trusted, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         _gate.Wait();
         try
         {
-            if (!TryFindMcpBinding(threadId, name, definitionId, out var binding, out error)) return false;
+            if (!TryFindMcpBinding(sessionId, name, definitionId, out var binding, out error)) return false;
             if (!trusted)
             {
-                doomed = _scopedMcp.RemoveThread(threadId, name);
+                doomed = _scopedMcp.RemoveSession(sessionId, name);
                 var state = binding!.Trust == McpTrust.Missing ? McpTrust.Missing : McpTrust.Pending;
                 if (binding.Trust != state)
                 {
-                    Apply(AhpAction.NewThreadMcpTrustChanged(threadId, name, definitionId, state));
+                    Apply(AhpAction.NewSessionMcpTrustChanged(sessionId, name, definitionId, state));
                 }
                 error = null;
                 return true;
@@ -1169,13 +1168,13 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             var launch = _mcpDefinitions.Find(name, definitionId);
             if (launch is null)
             {
-                doomed = MarkMcpMissing(threadId, binding!);
+                doomed = MarkMcpMissing(sessionId, binding!);
                 error = "MCP definition is missing; register it again.";
                 return false;
             }
 
-            if (!_scopedMcp.PrepareThread(FindThread(threadId)!, name, definitionId, out error)) return false;
-            Apply(AhpAction.NewThreadMcpTrustChanged(threadId, name, definitionId, McpTrust.Trusted));
+            if (!_scopedMcp.PrepareSession(FindSession(sessionId)!, name, definitionId, out error)) return false;
+            Apply(AhpAction.NewSessionMcpTrustChanged(sessionId, name, definitionId, McpTrust.Trusted));
             error = null;
             return true;
         }
@@ -1186,17 +1185,17 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    private IReadOnlyList<Task> MarkMcpMissing(string threadId, ThreadMcpBinding binding)
+    private IReadOnlyList<Task> MarkMcpMissing(string sessionId, SessionMcpBinding binding)
     {
-        var doomed = _scopedMcp.RemoveThread(threadId, binding.Name);
+        var doomed = _scopedMcp.RemoveSession(sessionId, binding.Name);
         if (binding.Trust != McpTrust.Missing)
         {
-            Apply(AhpAction.NewThreadMcpTrustChanged(threadId, binding.Name, binding.DefinitionId, McpTrust.Missing));
+            Apply(AhpAction.NewSessionMcpTrustChanged(sessionId, binding.Name, binding.DefinitionId, McpTrust.Missing));
         }
         return doomed;
     }
 
-    private bool TryFindMcpBinding(string threadId, string name, string definitionId, out ThreadMcpBinding? binding, out string? error)
+    private bool TryFindMcpBinding(string sessionId, string name, string definitionId, out SessionMcpBinding? binding, out string? error)
     {
         binding = null;
         if (_disposed != 0)
@@ -1204,15 +1203,15 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             error = "Host disposed.";
             return false;
         }
-        var thread = FindThread(threadId);
-        if (thread is null)
+        var session = FindSession(sessionId);
+        if (session is null)
         {
             error = "Thread not found.";
             return false;
         }
         if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(definitionId))
         {
-            binding = thread.McpBindings.FirstOrDefault(item => item.Name == name && item.DefinitionId == definitionId);
+            binding = session.McpBindings.FirstOrDefault(item => item.Name == name && item.DefinitionId == definitionId);
         }
         if (binding is null)
         {
@@ -1223,7 +1222,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         return true;
     }
 
-    public bool ClearThreadMcp(string threadId, out string? error)
+    public bool ClearSessionMcp(string sessionId, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         var ok = false;
@@ -1236,10 +1235,10 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _scopedMcp.RemoveThread(threadId, revoke: false);
-            if (FindThread(threadId) is not null)
+            doomed = _scopedMcp.RemoveSession(sessionId, revoke: false);
+            if (FindSession(sessionId) is not null)
             {
-                Apply(AhpAction.NewThreadMcpCleared(threadId));
+                Apply(AhpAction.NewSessionMcpCleared(sessionId));
             }
 
             error = null;
@@ -1254,7 +1253,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         return ok;
     }
 
-    public bool DetachThreadMcp(string threadId, string name, out string? error)
+    public bool DetachSessionMcp(string sessionId, string name, out string? error)
     {
         IReadOnlyList<Task> doomed = [];
         var ok = false;
@@ -1268,10 +1267,10 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 return false;
             }
 
-            doomed = _scopedMcp.RemoveThread(threadId, server, revoke: false);
-            if (FindThread(threadId) is not null)
+            doomed = _scopedMcp.RemoveSession(sessionId, server, revoke: false);
+            if (FindSession(sessionId) is not null)
             {
-                Apply(AhpAction.NewThreadMcpDetached(threadId, server));
+                Apply(AhpAction.NewSessionMcpDetached(sessionId, server));
             }
 
             error = null;
@@ -1286,22 +1285,22 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         return ok;
     }
 
-    public bool ForgetThreadGrant(string threadId, out string? error) =>
-        ForgetGrantKind(threadId, "", out error);
+    public bool ForgetSessionGrant(string sessionId, out string? error) =>
+        ForgetGrantKind(sessionId, "", out error);
 
-    public bool ForgetGrantKind(string threadId, string selected, out string? error)
+    public bool ForgetGrantKind(string sessionId, string selected, out string? error)
     {
         _gate.Wait();
         try
         {
-            var thread = FindThread(threadId);
-            if (thread is null)
+            var session = FindSession(sessionId);
+            if (session is null)
             {
                 error = "Thread not found.";
                 return false;
             }
 
-            var kinds = ThreadGrants.effective(thread).Where(k => selected.Length == 0 || selected == k).ToArray();
+            var kinds = SessionGrants.effective(session).Where(k => selected.Length == 0 || selected == k).ToArray();
             if (kinds.Length == 0)
             {
                 error = "Nothing to forget.";
@@ -1310,8 +1309,8 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
             foreach (var kind in kinds)
             {
-                var revoked = AhpAction.NewThreadGrantRevoked(threadId, kind);
-                var reduced = Reducer.reduce(_session, revoked);
+                var revoked = AhpAction.NewSessionGrantRevoked(sessionId, kind);
+                var reduced = Reducer.reduce(_hostState, revoked);
                 if (reduced.IsError)
                 {
                     error = Describe(reduced.ErrorValue);
@@ -1319,7 +1318,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
                 }
 
                 Apply(revoked);
-                _turns.RevokeGrant(threadId, kind);
+                _turns.RevokeGrant(sessionId, kind);
             }
 
             error = null;
@@ -1331,16 +1330,16 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    public bool IsTurnActive(string threadId) => FindThread(threadId)?.ActiveTurn is not null;
+    public bool IsTurnActive(string sessionId) => FindSession(sessionId)?.ActiveTurn is not null;
 
-    public AhpThread? FindThread(string threadId) => _session.TryThreadOrNull(threadId);
+    public Session? FindSession(string sessionId) => _hostState.TrySessionOrNull(sessionId);
 
-    public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+    public AhpTurn? FindActiveTurn(string sessionId) => FindSession(sessionId)?.ActiveTurnOrNull;
 
     private static string Describe(ReduceError error) => error switch
     {
         ReduceError.TurnAlreadyActive => "A turn is already in progress.",
-        ReduceError.ThreadNotFound => "Thread not found.",
+        ReduceError.SessionNotFound => "Thread not found.",
         ReduceError.TurnNotFound => "Turn not found.",
         ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
         ReduceError.EmptyTitle => "Title must not be blank.",
@@ -1368,7 +1367,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     private void Apply(AhpAction action)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var result = Reducer.reduceAt(FSharpOption<long>.Some(now), _session, action);
+        var result = Reducer.reduceAt(FSharpOption<long>.Some(now), _hostState, action);
         if (result.IsError)
         {
             throw new InvalidOperationException(result.ErrorValue.ToString());
@@ -1377,16 +1376,16 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         Commit(action, result.ResultValue, now);
     }
 
-    private void Commit(AhpAction action, Session session, long timestampUtc)
+    private void Commit(AhpAction action, HostState hostState, long timestampUtc)
     {
-        if (action is not AhpAction.ThreadMcpTrustChanged && !action.IsCustomizationsChanged)
+        if (action is not AhpAction.SessionMcpTrustChanged && !action.IsCustomizationsChanged)
         {
             _rollout.Append(action, timestampUtc);
         }
-        _session = session;
+        _hostState = hostState;
         foreach (var subscriber in _subscribers.ToArray())
         {
-            subscriber.Receive(action, _session);
+            subscriber.Receive(action, _hostState);
         }
 
         ActionAppliedStamped?.Invoke(this, (action, timestampUtc));
@@ -1406,7 +1405,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
             }
 
             // Revoke pooled handles under the Host gate; perform transport teardown outside it.
-            // Dispose sessions and processes after release — session teardown posts through OnRuntimeEventAsync which needs _gate.
+            // Dispose sessions and processes after release — hostState teardown posts through OnRuntimeEventAsync which needs _gate.
             _turns.BeginShutdown();
             doomed = _scopedMcp.RevokeAll();
         }

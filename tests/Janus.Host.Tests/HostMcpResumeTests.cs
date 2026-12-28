@@ -6,7 +6,7 @@ namespace Janus.Host.Tests;
 public class HostMcpResumeTests
 {
     [Fact]
-    public async Task ResumeSkipsDeadMcpBindingAndThreadStillStarts()
+    public async Task ResumeSkipsDeadMcpBindingAndSessionStillStarts()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-dead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
@@ -19,7 +19,7 @@ public class HostMcpResumeTests
             ]) + Environment.NewLine);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.NotNull(host.FindThread("t1"));
+        Assert.NotNull(host.FindSession("t1"));
         Assert.True(host.TryStartTurn("t1", "hello", out var error), error);
     }
 }

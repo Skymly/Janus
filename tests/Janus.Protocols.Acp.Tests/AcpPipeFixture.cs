@@ -57,7 +57,7 @@ internal sealed class AcpPipeFixture : IAsyncDisposable
 
     public JanusHost Host => _host ?? throw new InvalidOperationException("Attached ACP fixture has no local Host.");
     public IAhpClient Client => _client;
-    internal void Resync(Janus.Ahp.Session snapshot) => _agent.ReconcileSnapshot(snapshot);
+    internal void Resync(Janus.Ahp.HostState snapshot) => _agent.ReconcileSnapshot(snapshot);
     public bool OwnsHost => _attached is null;
     private int _permissions;
     public int PermissionCount => Volatile.Read(ref _permissions);

@@ -206,7 +206,7 @@ public class KnowledgeCatalogTests
     }
 
     [Fact]
-    public void MemoryWritesAreAtomicConflictCheckedAndVisibleAcrossThreadsAndLayers()
+    public void MemoryWritesAreAtomicConflictCheckedAndVisibleAcrossSessionsAndLayers()
     {
         using var f = new KnowledgeFixture();
         f.Local("memory/lesson.md", "BEFORE");

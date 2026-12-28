@@ -18,10 +18,10 @@ let rec update (msg: Msg) (model: Model) =
             |> TimelineActions.syncActiveTurnClocks nowMs
         WorkbenchActions.checkFiles (next, Cmd.none)
     | CustomizationsInvalidated -> scheduleDiscovery model
-    | CustomizationsLoaded(threadId, catalog, prior, review) ->
+    | CustomizationsLoaded(sessionId, catalog, prior, review) ->
         let idle = { model with Catalog.DiscoveryPending = false; Catalog.DiscoveryDirty = false }
         if not model.Overlay.SettingsOpen || model.Overlay.SettingsSection <> SettingsContract.Customizations then idle, Cmd.none
-        elif model.Catalog.DiscoveryDirty || model.SelectedThreadId <> threadId then scheduleDiscovery idle
+        elif model.Catalog.DiscoveryDirty || model.SelectedSessionId <> sessionId then scheduleDiscovery idle
         else
             { idle with
                 Catalog.Knowledge = catalog.Knowledge
@@ -35,36 +35,36 @@ let rec update (msg: Msg) (model: Model) =
     | ChooseSkill show ->
         let next = { model with Composer.ChoosingSkill = show }
         (if show then refreshKnowledge next else next), Cmd.none
-    | ComposerChanged text -> ThreadActions.composerChanged text model
-    | SelectThread id -> ThreadActions.selectThread id model |> WorkbenchActions.checkFiles
-    | TitleDraftChanged text -> ThreadActions.titleDraftChanged text model
+    | ComposerChanged text -> SessionActions.composerChanged text model
+    | SelectSession id -> SessionActions.selectSession id model |> WorkbenchActions.checkFiles
+    | TitleDraftChanged text -> SessionActions.titleDraftChanged text model
     | McpNameChanged text -> WorkbenchActions.mcpNameChanged text model
     | McpCommandChanged text -> WorkbenchActions.mcpCommandChanged text model
     | McpArgsChanged text -> WorkbenchActions.mcpArgsChanged text model
-    | InstallPluginFolder(threadId, workspace, scope, path) -> CustomizationActions.installPluginFolder threadId workspace scope path model
+    | InstallPluginFolder(sessionId, workspace, scope, path) -> CustomizationActions.installPluginFolder sessionId workspace scope path model
     | CustomizationAction action -> CustomizationActions.customizationAction action model
-    | ReviewThreadMcp(threadId, name, definitionId) -> CustomizationActions.reviewThreadMcp threadId name definitionId model
-    | SetThreadMcpTrust(threadId, name, definitionId, trusted) -> CustomizationActions.setThreadMcpTrust threadId name definitionId trusted model
+    | ReviewSessionMcp(sessionId, name, definitionId) -> CustomizationActions.reviewSessionMcp sessionId name definitionId model
+    | SetSessionMcpTrust(sessionId, name, definitionId, trusted) -> CustomizationActions.setSessionMcpTrust sessionId name definitionId trusted model
     | Attach -> CustomizationActions.attach model
     | ClearMcp -> CustomizationActions.clearMcp model
     | Detach -> CustomizationActions.detach model
     | DetachMcpByName name -> CustomizationActions.detachMcpByName name model
-    | SetTitle -> ThreadActions.setTitle model
-    | SetModel(threadId, modelId) -> ThreadActions.setModel threadId modelId model
-    | SetThinkingLevel(threadId, level) -> ThreadActions.setThinkingLevel threadId (Some level) model
-    | ResetThinkingLevel threadId -> ThreadActions.setThinkingLevel threadId None model
-    | SetContextWindow(threadId, tokens) -> ThreadActions.setContextWindow threadId tokens model
-    | ToggleFastMode threadId -> ThreadActions.toggleFastMode threadId model
-    | RefreshModelCatalog -> ThreadActions.refreshCatalog model
-    | SetModelRoute(role, id) -> ThreadActions.setModelRoute role id model
-    | SetWorkMode(threadId, workMode) -> ThreadActions.setWorkMode threadId workMode model
-    | SetApprovalPolicy(threadId, policy) -> ThreadActions.setApprovalPolicy threadId policy model
-    | CycleWorkMode -> ThreadActions.cycleWorkMode model
-    | ImplementPlan threadId -> ThreadActions.implementPlan threadId model
-    | SetWorkspace -> ThreadActions.setWorkspace model
+    | SetTitle -> SessionActions.setTitle model
+    | SetModel(sessionId, modelId) -> SessionActions.setModel sessionId modelId model
+    | SetThinkingLevel(sessionId, level) -> SessionActions.setThinkingLevel sessionId (Some level) model
+    | ResetThinkingLevel sessionId -> SessionActions.setThinkingLevel sessionId None model
+    | SetContextWindow(sessionId, tokens) -> SessionActions.setContextWindow sessionId tokens model
+    | ToggleFastMode sessionId -> SessionActions.toggleFastMode sessionId model
+    | RefreshModelCatalog -> SessionActions.refreshCatalog model
+    | SetModelRoute(role, id) -> SessionActions.setModelRoute role id model
+    | SetWorkMode(sessionId, workMode) -> SessionActions.setWorkMode sessionId workMode model
+    | SetApprovalPolicy(sessionId, policy) -> SessionActions.setApprovalPolicy sessionId policy model
+    | CycleWorkMode -> SessionActions.cycleWorkMode model
+    | ImplementPlan sessionId -> SessionActions.implementPlan sessionId model
+    | SetWorkspace -> SessionActions.setWorkspace model
     | ChooseDraftWorkspace(id, path, save) ->
-        match model.Client.Snapshot.TryThread id with
-        | Some thread when model.SelectedThreadId = Some id && Janus.Ahp.Reducer.canSwitchModeInPlace thread ->
+        match model.Client.Snapshot.TrySession id with
+        | Some session when model.SelectedSessionId = Some id && Janus.Ahp.Reducer.canSwitchModeInPlace session ->
             let ok, status = HostCommand.setWorkspace model.Client id path
             if not ok then notifyFailure status model, Cmd.none
             else
@@ -72,29 +72,29 @@ let rec update (msg: Msg) (model: Model) =
                 if save then RailActions.addWorkspaceFolder path next
                 else notify status next, Cmd.none
         | _ -> model, Cmd.none
-    | ApplyWorkspaceFolder path -> ThreadActions.applyWorkspaceFolder path model
-    | Delete threadId -> ThreadActions.delete threadId model
-    | ModeChanged mode -> ThreadActions.modeChanged mode model
-    | NewThread -> ThreadActions.newThread model
-    | NewThreadInWorkspace ws -> ThreadActions.newThreadInWorkspace ws model
-    | Send -> ThreadActions.send model
-    | Queue -> ThreadActions.queue model
-    | ClearQueue -> ThreadActions.clearQueue model
-    | DropQueue -> ThreadActions.dropQueue model
-    | StopTurn -> ThreadActions.stopTurn model
-    | RevokeKind(threadId, kind) -> ThreadActions.revokeKind threadId kind model
-    | AcceptForTurn(threadId, approvalId) -> ThreadActions.acceptForTurn threadId approvalId model
-    | ForgetGrant -> ThreadActions.forgetGrant model
-    | Cancel threadId -> ThreadActions.cancel threadId model
-    | Approve(threadId, approvalId, accepted) -> ThreadActions.approve threadId approvalId accepted model
-    | AcceptForThread(threadId, approvalId) -> ThreadActions.acceptForThread threadId approvalId model
-    | Fork(threadId, turnId) -> ThreadActions.fork threadId turnId model
-    | Rollback threadId -> ThreadActions.rollback threadId model
-    | RollbackTwo threadId -> ThreadActions.rollbackTwo threadId model
-    | Retry threadId -> ThreadActions.retry threadId model
-    | ContinueTurn(threadId, turnId) -> ThreadActions.recover threadId turnId false model
-    | RetryTurn(threadId, turnId) -> ThreadActions.recover threadId turnId true model
-    | Compact threadId -> ThreadActions.compact threadId model
+    | ApplyWorkspaceFolder path -> SessionActions.applyWorkspaceFolder path model
+    | Delete sessionId -> SessionActions.delete sessionId model
+    | ModeChanged mode -> SessionActions.modeChanged mode model
+    | NewSession -> SessionActions.newSession model
+    | NewSessionInWorkspace ws -> SessionActions.newSessionInWorkspace ws model
+    | Send -> SessionActions.send model
+    | Queue -> SessionActions.queue model
+    | ClearQueue -> SessionActions.clearQueue model
+    | DropQueue -> SessionActions.dropQueue model
+    | StopTurn -> SessionActions.stopTurn model
+    | RevokeKind(sessionId, kind) -> SessionActions.revokeKind sessionId kind model
+    | AcceptForTurn(sessionId, approvalId) -> SessionActions.acceptForTurn sessionId approvalId model
+    | ForgetGrant -> SessionActions.forgetGrant model
+    | Cancel sessionId -> SessionActions.cancel sessionId model
+    | Approve(sessionId, approvalId, accepted) -> SessionActions.approve sessionId approvalId accepted model
+    | AcceptForSession(sessionId, approvalId) -> SessionActions.acceptForSession sessionId approvalId model
+    | Fork(sessionId, turnId) -> SessionActions.fork sessionId turnId model
+    | Rollback sessionId -> SessionActions.rollback sessionId model
+    | RollbackTwo sessionId -> SessionActions.rollbackTwo sessionId model
+    | Retry sessionId -> SessionActions.retry sessionId model
+    | ContinueTurn(sessionId, turnId) -> SessionActions.recover sessionId turnId false model
+    | RetryTurn(sessionId, turnId) -> SessionActions.recover sessionId turnId true model
+    | Compact sessionId -> SessionActions.compact sessionId model
     | ToggleRail -> ChromeActions.toggleRail model
     | ToggleWorkspace -> ChromeActions.toggleWorkspace model
     | ConsoleSpaceChanged height -> ChromeActions.consoleSpaceChanged height model
@@ -103,7 +103,7 @@ let rec update (msg: Msg) (model: Model) =
     | SetRailWidth width -> ChromeActions.setRailWidth width model
     | SetWorkspaceWidth width -> ChromeActions.setWorkspaceWidth width model
     | RailFilterChanged text -> RailActions.railFilterChanged text model
-    | StartRename threadId -> RailActions.startRename threadId model
+    | StartRename sessionId -> RailActions.startRename sessionId model
     | CancelRename -> RailActions.cancelRename model
     | EditTitle -> RailActions.editTitle model
     | RestorePrompt -> ShellCommands.restorePrompt model
@@ -112,12 +112,12 @@ let rec update (msg: Msg) (model: Model) =
     | SetTraceFilter filter -> TimelineActions.setTraceFilter filter model
     | ToggleBeat beatId -> TimelineActions.toggleBeat beatId model
     | FilesCounted(key,count) ->
-        if model.SelectedThreadId = Some key.ThreadId && (model.Workbench.ExistingFiles |> Option.map fst) = Some key then
+        if model.SelectedSessionId = Some key.SessionId && (model.Workbench.ExistingFiles |> Option.map fst) = Some key then
             { model with Workbench.ExistingFiles = Some(key,count) }, Cmd.none
         else model, Cmd.none
     | ShowArtifactFolder(id, root, path) ->
-        match model.Client.Snapshot.TryThread id with
-        | Some t when model.SelectedThreadId = Some id && t.Workspace = root && MarkdownView.validWorkspacePath path ->
+        match model.Client.Snapshot.TrySession id with
+        | Some t when model.SelectedSessionId = Some id && t.Workspace = root && MarkdownView.validWorkspacePath path ->
             try
                 let full = Janus.Runtime.WorkspacePath.Resolve(root, path)
                 match System.IO.FileInfo(full).Directory with
@@ -128,8 +128,8 @@ let rec update (msg: Msg) (model: Model) =
             with _ -> notifyFailure "无法打开文件所在目录。" model, Cmd.none
         | _ -> model, Cmd.none
     | OpenArtifact(id, root, path) ->
-        match model.Client.Snapshot.TryThread id with
-        | Some t when model.SelectedThreadId = Some id && t.Workspace = root && MarkdownView.validWorkspacePath path ->
+        match model.Client.Snapshot.TrySession id with
+        | Some t when model.SelectedSessionId = Some id && t.Workspace = root && MarkdownView.validWorkspacePath path ->
             let next, cmd = ChromeActions.selectWorkspaceTab Chrome.Files model
             { next with Workbench.FileRequest = Some(id, root, path, System.Guid.NewGuid()) }, cmd
         | _ -> model, Cmd.none
@@ -138,21 +138,21 @@ let rec update (msg: Msg) (model: Model) =
     | OpenFrame(id, turn, artifact) -> WorkbenchActions.openFrame id turn artifact model
     | FrameLoaded(id, turn, png) -> WorkbenchActions.frameLoaded id turn png model
     | TogglePatch key -> WorkbenchActions.togglePatch key model
-    | DismissChangesetStrip(threadId, fingerprint) -> WorkbenchActions.dismissChangesetStrip threadId fingerprint model
+    | DismissChangesetStrip(sessionId, fingerprint) -> WorkbenchActions.dismissChangesetStrip sessionId fingerprint model
     | ExpandAllPatches keys -> WorkbenchActions.expandAllPatches keys model
     | CollapseAllPatches -> WorkbenchActions.collapseAllPatches model
     | OpenRenameMenu ->
-        ShellCommands.commandQueryChanged Strings.menuRenameThread { model with Overlay.CommandMenuOpen = true }
+        ShellCommands.commandQueryChanged Strings.menuRenameSession { model with Overlay.CommandMenuOpen = true }
     | ToggleCommandMenu -> ShellCommands.toggleCommandMenu model
     | CloseCommandMenu -> ShellCommands.closeCommandMenu model
     | CommandQueryChanged text -> ShellCommands.commandQueryChanged text model
     | MoveCommandSelection delta -> ShellCommands.moveCommandSelection delta model
     | ToggleBottom -> ChromeActions.toggleBottom model
-    | NextThread -> ShellCommands.nextThread update model
-    | PrevThread -> ShellCommands.prevThread update model
-    | TogglePin threadId -> ThreadActions.togglePin threadId update model
-    | SetPinned(threadId, pinned) -> ThreadActions.setPinned threadId pinned model
-    | SetArchived(threadId, archived) -> ThreadActions.setArchived threadId archived model
+    | NextSession -> ShellCommands.nextSession update model
+    | PrevSession -> ShellCommands.prevSession update model
+    | TogglePin sessionId -> SessionActions.togglePin sessionId update model
+    | SetPinned(sessionId, pinned) -> SessionActions.setPinned sessionId pinned model
+    | SetArchived(sessionId, archived) -> SessionActions.setArchived sessionId archived model
     | ToggleArchivedView -> RailActions.toggleArchivedView model
     | ToggleTheme -> ShellCommands.toggleTheme update model
     | SetTheme next -> ShellCommands.setTheme next model
@@ -188,11 +188,11 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleSearch -> RailActions.toggleSearch model
     | ToggleActivityItem itemId -> TimelineActions.toggleActivityItem itemId model
     | ToggleTurnActivity turnId -> TimelineActions.toggleTurnActivity turnId model
-    | ToggleTaskBoard threadId -> TimelineActions.toggleTaskBoard threadId model
+    | ToggleTaskBoard sessionId -> TimelineActions.toggleTaskBoard sessionId model
     | CopyText text -> ShellCommands.copyText text model
     | ClipboardWritten (Error error) -> ShellCommands.clipboardError error model
     | ClipboardWritten (Ok ()) -> ShellCommands.clipboardOk model
     | DismissFeedback id -> ShellCommands.dismissFeedback id model
     | ExpireFeedback id -> ShellCommands.expireFeedback id model
-    | JumpThread index -> ShellCommands.jumpThread index update model
+    | JumpSession index -> ShellCommands.jumpSession index update model
     | RunCommand id -> ShellCommands.runCommand id update model

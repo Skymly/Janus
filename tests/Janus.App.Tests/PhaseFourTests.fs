@@ -23,7 +23,7 @@ let private descendantsOfType<'T when 'T :> Control> (root: Control) =
     |> Seq.choose (function :? 'T as control -> Some control | _ -> None)
     |> Seq.toList
 
-let private makeThread id title workspace turns =
+let private makeSession id title workspace turns =
     { Id = id
       Title = title
       Workspace = workspace
@@ -48,10 +48,10 @@ let private makeThread id title workspace turns =
 
 [<Fact>]
 let primaryActionStateMachineCoversIdleRunningEmptyAndRunningWithInput () =
-    let idle = makeThread "t1" "Idle" "." []
+    let idle = makeSession "t1" "Idle" "." []
     let runningTurn =
         { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Origin = None; Items = [ UserMessage("u1", "go") ] }
-    let running = makeThread "t2" "Running" "." [ runningTurn ]
+    let running = makeSession "t2" "Running" "." [ runningTurn ]
 
     Assert.Equal(ComposerBar.DisabledSend, ComposerBar.primaryAction None "hello")
     Assert.Equal(ComposerBar.DisabledSend, ComposerBar.primaryAction (Some idle) "")
@@ -66,8 +66,8 @@ let changesetStripShowsCountsDismissesByFingerprintAndReappearsOnNewChange () =
     Assert.True((Inspector.changesetStrip [] None).IsNone)
 
     let firstFiles : Inspector.FileRow list =
-        [ { ThreadId = "t"; TurnId = "turn-1"; Path = "src/A.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n-old\n+new1\n+new2" }
-          { ThreadId = "t"; TurnId = "turn-1"; Path = "src/B.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n+added" } ]
+        [ { SessionId = "t"; TurnId = "turn-1"; Path = "src/A.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n-old\n+new1\n+new2" }
+          { SessionId = "t"; TurnId = "turn-1"; Path = "src/B.fs"; Status = "Applied"; Patch = "@@ -1 +1 @@\n+added" } ]
     let strip = Inspector.changesetStrip firstFiles None |> Option.get
     Assert.Equal(2, strip.FileCount)
     Assert.Equal(3, strip.Stats.Added)
@@ -79,7 +79,7 @@ let changesetStripShowsCountsDismissesByFingerprintAndReappearsOnNewChange () =
     // A new FileChange invalidates the dismissed fingerprint and automatically shows the strip again.
     let updatedFiles =
         firstFiles
-        @ [ { ThreadId = "t"; TurnId = "turn-2"; Path = "src/C.fs"; Status = "Applied"; Patch = "+more" } ]
+        @ [ { SessionId = "t"; TurnId = "turn-2"; Path = "src/C.fs"; Status = "Applied"; Patch = "+more" } ]
     let reappeared = Inspector.changesetStrip updatedFiles (Some strip.Fingerprint)
     Assert.True(reappeared.IsSome)
     Assert.Equal(3, reappeared.Value.FileCount)
@@ -105,7 +105,7 @@ let unifiedModelSelectorCombinesModelThinkingFastAndRemovesStaticContextBox () =
                 "优先速度")
         let desc = ModelDescriptor("demo/pro", "Demo Pro", "demo", caps, IsDefault = true)
         let thread =
-            { makeThread "t1" "Model" harness.Workspace [] with
+            { makeSession "t1" "Model" harness.Workspace [] with
                 Model = Some "demo/pro"
                 ThinkingLevel = Some "high"
                 FastMode = Some true }
@@ -202,18 +202,18 @@ let historyCopiesTheSelectedTurnsCommitAndShowsTheLatestBuildInTheRail () =
         let latest = { first with Version = "1.1.0"; Branch = ""; Commit = "" }
         let snapshot =
             Reducer.replay [
-                ThreadCreated("t", "Demo", harness.Workspace, "coding")
+                SessionCreated("t", "Demo", harness.Workspace, "coding")
                 TurnStarted("t", "legacy", "old")
                 TurnCompleted("t", "legacy")
                 TurnStartedWithIntent("t", "a", "first", "new", Some first)
                 TurnCompleted("t", "a")
                 TurnStartedWithIntent("t", "b", "second", "new", Some latest)
                 TurnCompleted("t", "b") ]
-        let thread = snapshot.Threads.Head
+        let thread = snapshot.Sessions.Head
         let palette = Theme.palette Theme.Dark
         onUiThread (fun () ->
             let messages = ResizeArray<Msg>()
-            let row = ThreadRail.row snapshot None thread
+            let row = SessionRail.row snapshot None thread
             let rail = SidebarRowsView.renderRailRow model palette messages.Add "" row |> VirtualDom.create
             let tip = string (ToolTip.GetTip rail)
             Assert.Contains("Janus 1.1.0", tip)
@@ -240,7 +240,7 @@ let latestArtifactRendersClickableCardAndRespectsPreviousWorkspace () =
               Items = [ UserMessage("u","draw")
                         FileChange("edit","bird.svg","<svg/>",FileChangeStatus.Applied)
                         AgentMessage("final","[成品](bird.svg)") ] }
-        let thread = makeThread "art" "Art" harness.Workspace [ turn ]
+        let thread = makeSession "art" "Art" harness.Workspace [ turn ]
         onUiThread (fun () ->
             let messages = ResizeArray<Msg>()
             let render t =
@@ -257,7 +257,7 @@ let latestArtifactRendersClickableCardAndRespectsPreviousWorkspace () =
     }
 
 [<Fact>]
-let deepSeekPickerOffersSupportedLevelsAndResetsTheCurrentThread () =
+let deepSeekPickerOffersSupportedLevelsAndResetsTheCurrentSession () =
     task {
         use harness = new Harness("janus-thinking-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
@@ -266,7 +266,7 @@ let deepSeekPickerOffersSupportedLevelsAndResetsTheCurrentThread () =
         let desc = ModelDescriptor(id, "DeepSeek V4.1 Flash", "opencode-go", caps, IsDefault = true)
         let model =
             { initial with Catalog = { initial.Catalog with ModelCatalog = [ id ]; ModelDescriptors = [ desc ] } }
-        let thread = { makeThread "t1" "Model" harness.Workspace [] with ThinkingLevel = Some "high" }
+        let thread = { makeSession "t1" "Model" harness.Workspace [] with ThinkingLevel = Some "high" }
         onUiThread (fun () ->
             let sent = ResizeArray<Msg>()
             let _, _, _, buttons = ComposerSelectors.pickers model (Theme.palette Theme.Dark) sent.Add (Some thread)
@@ -291,9 +291,9 @@ let circularPrimaryCtaSwitchesBetweenSendStopAndSteerAndDispatchesCorrectMsgs ()
         use harness = new Harness("janus-phase4-cta-", ScriptedTurnEngine())
         let baseModel, _ = init harness.Host harness.Workspace
         let palette = Theme.palette Theme.Dark
-        let idleThread = makeThread "t1" "Idle" harness.Workspace []
-        let runningThread =
-            makeThread "t2" "Running" harness.Workspace
+        let idleSession = makeSession "t1" "Idle" harness.Workspace []
+        let runningSession =
+            makeSession "t2" "Running" harness.Workspace
                 [ { Id = "turn-1"; Status = InProgress; Error = None; Usage = None; Origin = None; Items = [ UserMessage("u1", "hi") ] } ]
 
         onUiThread (fun () ->
@@ -306,25 +306,25 @@ let circularPrimaryCtaSwitchesBetweenSendStopAndSteerAndDispatchesCorrectMsgs ()
                     |> List.find (fun b -> b.Classes.Contains("btn-cta-circle"))
                 cta, messages
 
-            let emptySendBtn, emptyMsgs = renderCta { baseModel with Composer.Text = "" } idleThread
+            let emptySendBtn, emptyMsgs = renderCta { baseModel with Composer.Text = "" } idleSession
             Assert.Equal("发送", AutomationProperties.GetName(emptySendBtn))
             Assert.False(emptySendBtn.IsEnabled)
             Assert.Empty(emptyMsgs)
 
-            let sendBtn, sendMsgs = renderCta { baseModel with Composer.Text = "hello" } idleThread
+            let sendBtn, sendMsgs = renderCta { baseModel with Composer.Text = "hello" } idleSession
             Assert.Equal("发送", AutomationProperties.GetName(sendBtn))
             Assert.True(sendBtn.IsEnabled)
             sendBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             Assert.Equal<Msg list>([ Send ], List.ofSeq sendMsgs)
 
-            let stopBtn, stopMsgs = renderCta { baseModel with Composer.Text = "" } runningThread
+            let stopBtn, stopMsgs = renderCta { baseModel with Composer.Text = "" } runningSession
             Assert.Equal("停止当前轮次", AutomationProperties.GetName(stopBtn))
             Assert.True(stopBtn.IsEnabled)
             stopBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             Assert.Equal<Msg list>([ StopTurn ], List.ofSeq stopMsgs)
 
-            let steerBtn, steerMsgs = renderCta { baseModel with Composer.Text = "steer now" } runningThread
-            let alternate, _ = renderCta { baseModel with Composer.Text = "steer now"; Preferences.EnterToSend = false } runningThread
+            let steerBtn, steerMsgs = renderCta { baseModel with Composer.Text = "steer now" } runningSession
+            let alternate, _ = renderCta { baseModel with Composer.Text = "steer now"; Preferences.EnterToSend = false } runningSession
             Assert.Equal(ComposerBar.steerHint false, string (ToolTip.GetTip alternate))
             Assert.Equal("追加", AutomationProperties.GetName(steerBtn))
             Assert.True(steerBtn.IsEnabled)
@@ -337,8 +337,8 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
     task {
         use harness = new Harness("janus-phase4-strip-telemetry-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
-        let created, _ = update NewThread initial
-        let tid = Option.get created.SelectedThreadId
+        let created, _ = update NewSession initial
+        let tid = Option.get created.SelectedSessionId
 
         // Trigger a FileChange via ScriptedTurnEngine so Snapshot has a real Changeset.
         let withPrompt = { created with Composer.Text = "Add janus-0.1 to README and show git diff." }
@@ -353,7 +353,7 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
         for run in countCommand do run (fun message -> counted.TrySetResult message |> ignore)
         let! reply = counted.Task.WaitAsync(TimeSpan.FromSeconds 5.)
         let synced, _ = update reply waiting
-        let selected = synced.Client.Snapshot.TryThread tid
+        let selected = synced.Client.Snapshot.TrySession tid
 
         // Pure AHP micro-telemetry check (even when Usage is None).
         let activeTurn =
@@ -366,8 +366,8 @@ let composerRendersChangesetStripAndMicroTelemetryFooter () =
                 [ UserMessage("u1", "run")
                   CommandExecution("c1", "dotnet test", CommandStatus.Completed, "ok")
                   Reasoning("r1", "done") ] }
-        let liveThread = makeThread "t-live" "Live" harness.Workspace [ activeTurn ]
-        let liveLine = TaskBoardCard.telemetrySummaryWithElapsed liveThread (Some 1_000_000) (Some 12_000L)
+        let liveSession = makeSession "t-live" "Live" harness.Workspace [ activeTurn ]
+        let liveLine = TaskBoardCard.telemetrySummaryWithElapsed liveSession (Some 1_000_000) (Some 12_000L)
         Assert.Equal(Some "共 1 轮 · 2 项轨迹 · 耗时 12 秒 · 1.0M 上下文", liveLine)
 
         let palette = Theme.palette Theme.Dark

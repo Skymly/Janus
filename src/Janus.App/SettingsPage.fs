@@ -208,8 +208,8 @@ let private general (state: State) p dispatch =
       ]
       group p "新对话" "这些选项仅影响之后新建的对话；已有对话保持原样。" [
           settingRow p "默认模式" "新对话使用的初始模式，也可在侧栏切换；更改会保留到下次启动。" (
-              picker p "默认模式" (ThreadRail.modeLabel state.DefaultMode)
-                  [ for mode in ThreadRail.modes ->
+              picker p "默认模式" (SessionRail.modeLabel state.DefaultMode)
+                  [ for mode in SessionRail.modes ->
                       mode.Label, state.DefaultMode = mode.Id, SetDefaultMode mode.Id ] dispatch)
       ]
       group p "输入方式" "只改变本机输入框的键盘行为。" [
@@ -224,9 +224,9 @@ let private sidebar (state: State) p dispatch =
     let rail = state.Rail
     [ group p "排列" "选择对话在侧栏中的组织方式。" [
           settingRow p "排序" "决定工作区内对话的显示顺序。" (
-              picker p "排序" (ThreadRail.sortOrderLabel rail.SortOrder)
-                  [ for order in [ ThreadRail.UpdatedDesc; ThreadRail.CreatedDesc; ThreadRail.TitleAsc ] ->
-                      ThreadRail.sortOrderLabel order, rail.SortOrder = order, SetSortOrder order ] dispatch)
+              picker p "排序" (SessionRail.sortOrderLabel rail.SortOrder)
+                  [ for order in [ SessionRail.UpdatedDesc; SessionRail.CreatedDesc; SessionRail.TitleAsc ] ->
+                      SessionRail.sortOrderLabel order, rail.SortOrder = order, SetSortOrder order ] dispatch)
           settingRow p "按工作区分组" "将对话按工作区归类。" (
               switch "按工作区分组" rail.GroupByWorkspace true (fun () -> dispatch (SetWorkspaceGrouping (not rail.GroupByWorkspace))))
           settingRow p "紧凑视图" "在侧栏中展示更多对话。" (
@@ -239,7 +239,7 @@ let private sidebar (state: State) p dispatch =
               switch "显示 Fork 对话" rail.ShowForks true (fun () -> dispatch ToggleForks))
       ]
       group p "对话属性" "控制对话行里显示的辅助信息。" [
-          for prop, _, label in ThreadRail.properties do
+          for prop, _, label in SessionRail.properties do
               settingRow p label "" (
                   keyedSwitch label (rail.VisibleProperties.Contains prop) true rail.VisibleProperties (fun () ->
                       let next =
@@ -365,7 +365,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
         | McpAvailability.UnsupportedRuntime -> "当前模式不支持 MCP"
         | McpAvailability.ReadOnlyWorkMode -> "Ask / Plan 不提供 MCP 工具"
         | McpAvailability.ModeExcluded -> "不适用于当前模式"
-        | McpAvailability.DisabledForThread -> "已在当前对话禁用"
+        | McpAvailability.DisabledForSession -> "已在当前对话禁用"
         | McpAvailability.DisabledAtSource -> "已在来源中禁用"
         | McpAvailability.TrustRequired -> "等待信任确认"
         | McpAvailability.Missing -> "定义缺失，请重新绑定"
@@ -442,7 +442,7 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
                   text "尚未发现 MCP 定义。stdio 使用 command 和 args，HTTP / SSE 使用 transport 和 url。" p.Muted
               ]
           for row in discovery.Definitions do
-              let isBinding = row.Source = McpDefinitionSource.ThreadOverride
+              let isBinding = row.Source = McpDefinitionSource.SessionOverride
               let reviewed = state.CustomizationReview |> Option.filter (fun review -> review.DefinitionId = row.DefinitionId && review.ConfigHash = row.ConfigHash)
               let connection =
                   match row.Connection with

@@ -2,14 +2,14 @@ module Janus.App.Strings
 
 open System
 
-let placeholderThreadTitle = "Thread"
-let defaultThreadTitle = "新对话"
+let placeholderSessionTitle = "Thread"
+let defaultSessionTitle = "新对话"
 
-let displayThreadTitle (title: string) =
-    if String.IsNullOrWhiteSpace title || title.Trim() = placeholderThreadTitle then defaultThreadTitle else title
+let displaySessionTitle (title: string) =
+    if String.IsNullOrWhiteSpace title || title.Trim() = placeholderSessionTitle then defaultSessionTitle else title
 
-let threadCreated = "对话已创建"
-let threadDeleted = "对话已删除"
+let sessionCreated = "对话已创建"
+let sessionDeleted = "对话已删除"
 let titleUpdated = "对话标题已更新"
 let turnStarted = "已开始新一轮"
 let steered = "已追加到当前轮次"
@@ -20,15 +20,15 @@ let forked = "已创建 Fork"
 let copied = "已复制"
 let settingsApplied = "设置已应用"
 let settingsSaveFailed = "设置已应用，但保存失败；重新启动后可能还原。"
-let selectThreadFirst = "请先选择一个对话。"
+let selectSessionFirst = "请先选择一个对话。"
 let writePromptFirst = "请先输入提示词。"
-let createThreadFirst = "请先创建对话。"
+let createSessionFirst = "请先创建对话。"
 
-let menuRenameThread = "重命名对话"
-let menuDeleteThread = "删除对话"
+let menuRenameSession = "重命名对话"
+let menuDeleteSession = "删除对话"
 let menuDelete = "删除"
-let menuPinThread pinned = if pinned then "取消置顶" else "置顶"
-let menuArchiveThread archived = if archived then "取消归档" else "归档"
+let menuPinSession pinned = if pinned then "取消置顶" else "置顶"
+let menuArchiveSession archived = if archived then "取消归档" else "归档"
 let menuArchivedView showArchived = if showArchived then "默认" else "已归档"
 let menuForkLastTurn = "从最近完成的轮次 Fork"
 let menuRollbackOne = "回退最近一轮"
@@ -39,7 +39,7 @@ let menuMcpArguments = "MCP 参数"
 let menuRevokeGrant = "撤销授权"
 let menuPickWorkspace = "选择工作区文件夹…"
 let menuPinWorkspace pinned = if pinned then "取消置顶工作区" else "置顶工作区"
-let menuNewThreadInWorkspace = "在此新建对话"
+let menuNewSessionInWorkspace = "在此新建对话"
 let menuMoveWorkspaceUp = "上移工作区"
 let menuMoveWorkspaceDown = "下移工作区"
 let menuArchiveWorkspaceAll showingArchived = if showingArchived then "取消归档全部对话" else "归档全部对话"
@@ -81,13 +81,13 @@ let detachMcp name = "断开 MCP：" + name
 
 let hostStatus (status: string) =
     match status with
-    | "Thread created." -> threadCreated
+    | "Thread created." -> sessionCreated
     | "Title updated." -> titleUpdated
     | "Thread pinned." -> "对话已置顶"
     | "Thread unpinned." -> "对话已取消置顶"
     | "Thread archived." -> "对话已归档"
     | "Thread unarchived." -> "对话已取消归档"
-    | "Thread deleted." -> threadDeleted
+    | "Thread deleted." -> sessionDeleted
     | "Compact started." -> "已开始压缩上下文"
     | "Workspace added." -> "已添加工作区"
     | "Workspace removed from sidebar." -> "已从侧栏移除工作区"
@@ -113,7 +113,7 @@ let hostStatus (status: string) =
     | "Queue cleared." -> "队列已清空"
     | "Queue dropped." -> "队列已丢弃"
     | "Grant forgotten." -> "已清除授权"
-    | "Create a thread first." -> createThreadFirst
+    | "Create a thread first." -> createSessionFirst
     | "Write a prompt first." -> writePromptFirst
     | "Nothing to fork." -> "没有可 Fork 的已完成轮次。"
     | "Nothing to retry." -> "没有可重试的轮次。"

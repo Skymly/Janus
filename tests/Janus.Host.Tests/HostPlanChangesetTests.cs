@@ -14,7 +14,7 @@ public class HostPlanChangesetTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Write"), true));
@@ -22,14 +22,14 @@ public class HostPlanChangesetTests
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), true));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-        var thread = host.FindThread(threadId)!;
+        var thread = host.FindSession(threadId)!;
         var plan = thread.Turns[0].Items.OfType<Item.Plan>().Single();
         Assert.Equal("Edit README", plan.title);
         Assert.Equal(2, plan.steps.Length);
         Assert.True(plan.steps.Last().Status.IsCompleted);
 
         var changeset = Assert.Single(host.Snapshot.Changesets);
-        Assert.Equal(threadId, changeset.ThreadId);
+        Assert.Equal(threadId, changeset.SessionId);
         Assert.Equal("README.md", changeset.Files[0].Path);
         Assert.True(changeset.Files[0].Status.IsApplied);
     }
@@ -44,7 +44,7 @@ public class HostPlanChangesetTests
 
         await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
             await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
             Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Write"), true));
@@ -54,14 +54,14 @@ public class HostPlanChangesetTests
         }
 
         await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
-        var thread = resumed.FindThread(threadId)!;
+        var thread = resumed.FindSession(threadId)!;
         var plan = thread.Turns[0].Items.OfType<Item.Plan>().Single();
         Assert.Equal("Edit README", plan.title);
         Assert.Equal("Completed", plan.steps[0].Status.ToString());
         Assert.Equal("Completed", plan.steps[1].Status.ToString());
 
         var changeset = Assert.Single(resumed.Snapshot.Changesets);
-        Assert.Equal(threadId, changeset.ThreadId);
+        Assert.Equal(threadId, changeset.SessionId);
         Assert.Contains(changeset.Files, file => file.Path == "README.md");
     }
 
@@ -72,7 +72,7 @@ public class HostPlanChangesetTests
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         Assert.False(host.TryStartTurn(threadId, "again", out var error));

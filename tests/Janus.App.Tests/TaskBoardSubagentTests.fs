@@ -35,7 +35,7 @@ let private makeStep id label status blockedBy owner note : PlanStep =
       Owner = owner
       Note = note }
 
-let private makeThread id title workspace parent turns : Thread =
+let private makeSession id title workspace parent turns : Session =
     { Id = id
       Title = title
       Workspace = workspace
@@ -172,12 +172,12 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
             [ makeStep "t1" "梳理架构入口" PlanStepStatus.InProgress [] (Some "researcher:sub-r1") None
               makeStep "t2" "运行测试验证" PlanStepStatus.Completed [] (Some "verifier:sub-v1") None ])
     let parent =
-        makeThread "parent-1" "并发重构对话" "." None
+        makeSession "parent-1" "并发重构对话" "." None
             [ { Id = "pt-1"; Status = InProgress; Error = None; Usage = None; Origin = None; Items = [ parentPlan ] } ]
 
     let runningChild =
-        makeThread "sub-r1" "Subagent · researcher (t1)" "."
-            (Some { ParentThreadId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t1"; Role = "researcher" })
+        makeSession "sub-r1" "Subagent · researcher (t1)" "."
+            (Some { ParentSessionId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t1"; Role = "researcher" })
             [ { Id = "ct-1"
                 Status = InProgress
                 Error = None
@@ -189,8 +189,8 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
                       FileChange("declined", "x.txt", "+x", FileChangeStatus.Declined) ] } ]
 
     let completedChild =
-        makeThread "sub-v1" "Subagent · verifier (t2)" "."
-            (Some { ParentThreadId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t2"; Role = "verifier" })
+        makeSession "sub-v1" "Subagent · verifier (t2)" "."
+            (Some { ParentSessionId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t2"; Role = "verifier" })
             [ { Id = "ct-2"
                 Status = Completed
                 Error = None
@@ -204,23 +204,23 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
                       AgentMessage("a2", "全部 12 项并发用例通过。\n无冲突。") ] } ]
 
     let queuedChild =
-        makeThread "sub-q1" "Subagent · worker (t3)" "."
-            (Some { ParentThreadId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t3"; Role = "worker" })
+        makeSession "sub-q1" "Subagent · worker (t3)" "."
+            (Some { ParentSessionId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t3"; Role = "worker" })
             []
 
     let failedChild =
-        makeThread "sub-f1" "Subagent · verifier (t4)" "."
-            (Some { ParentThreadId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t4"; Role = "verifier" })
+        makeSession "sub-f1" "Subagent · verifier (t4)" "."
+            (Some { ParentSessionId = "parent-1"; ParentTurnId = "pt-1"; TaskId = Some "t4"; Role = "verifier" })
             [ { Id = "ct-4"; Status = Failed; Error = Some "Verification command failed"; Usage = None; Origin = None; Items = [] } ]
 
-    let session = { Session.empty with Threads = [ parent; runningChild; completedChild; queuedChild; failedChild ] }
+    let hostState = { HostState.empty with Sessions = [ parent; runningChild; completedChild; queuedChild; failedChild ] }
     let next = { parent.Turns.Head with Id = "pt-2"; Items = [ Plan("p2","next",[makeStep "t1" "新目标" PlanStepStatus.Pending [] None None]) ] }
     let historical = { parent with Turns = [ { parent.Turns.Head with Status = Completed }; next ] }
-    let later = { session with Threads = [ historical; runningChild ] }
+    let later = { hostState with Sessions = [ historical; runningChild ] }
     Assert.Equal(Some "梳理架构入口", Inspector.subagentParentTaskLabel later runningChild.Parent.Value)
-    let visible = ThreadRail.query later None "" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc
+    let visible = SessionRail.query later None "" false None SessionRail.AllStatus SessionRail.UpdatedDesc
     Assert.Equal(parent.Id, (Assert.Single visible).Id)
-    let rows = Inspector.subagents session "parent-1"
+    let rows = Inspector.subagents hostState "parent-1"
     Assert.Equal(4, rows.Length)
 
     let r1 = rows |> List.find (fun r -> r.Id = "sub-r1")
@@ -243,7 +243,7 @@ let inspectorProjectsLiveSubagentProgressAndOutputSummaries () =
     Assert.Equal(Some "Verification command failed", f1.OutputSummary)
 
     Assert.Equal("1/4 已完成 · 1 运行中 · 1 排队中 · 1 失败", TaskBoard.subagentSummaryLine rows)
-    Assert.Equal(Some "梳理架构入口", Inspector.subagentParentTaskLabel session (Option.get runningChild.Parent))
+    Assert.Equal(Some "梳理架构入口", Inspector.subagentParentTaskLabel hostState (Option.get runningChild.Parent))
 
 [<Fact>]
 let taskBoardCardAndTitleBarSupportSubagentDrillDownAndOneClickReturnToParent () =
@@ -253,8 +253,8 @@ let taskBoardCardAndTitleBarSupportSubagentDrillDownAndOneClickReturnToParent ()
         let engine = new Janus.Runtime.CodingLiteTurnEngine(client, Janus.Runtime.CodingLiteMode())
         use harness = new Harness("janus-subagent-ui-", engine)
         let initial, _ = init harness.Host harness.Workspace
-        let created, _ = update NewThread initial
-        let parentId = Option.get created.SelectedThreadId
+        let created, _ = update NewSession initial
+        let parentId = Option.get created.SelectedSessionId
 
         let sent, _ = update Send { created with Composer.Text = "orchestrate parallel researcher and verifier" }
         do! waitFor (TimeSpan.FromSeconds 10.0) (fun () ->
@@ -262,7 +262,7 @@ let taskBoardCardAndTitleBarSupportSubagentDrillDownAndOneClickReturnToParent ()
             let hasRunningResearcher = subs |> List.exists (fun s -> s.Role = "researcher" && s.Status = "Running" && s.ProgressText.Contains("分析"))
             let hasDoneVerifier = subs |> List.exists (fun s -> s.Role = "verifier" && s.Status = "Completed" && s.OutputSummary = Some "已验证全部测试通过")
             let planReady =
-                harness.Host.Snapshot.TryThread parentId
+                harness.Host.Snapshot.TrySession parentId
                 |> Option.bind Inspector.latestPlan
                 |> Option.map (fun p -> TaskBoard.readySteps p.Steps |> List.exists (fun st -> st.Id = "t3"))
                 |> Option.defaultValue false
@@ -271,19 +271,19 @@ let taskBoardCardAndTitleBarSupportSubagentDrillDownAndOneClickReturnToParent ()
         let synced, _ = update Snapshot sent
         let parentModel =
             { synced with
-                SelectedThreadId = Some parentId
+                SelectedSessionId = Some parentId
                 Chrome = { synced.Chrome with WorkspaceTab = Chrome.Plan } }
-        let parentThread = synced.Client.Snapshot.TryThread parentId |> Option.get
+        let parentSession = synced.Client.Snapshot.TrySession parentId |> Option.get
         let subs = Inspector.subagents synced.Client.Snapshot parentId
         let researcherSub = subs |> List.find (fun s -> s.Role = "researcher")
         let verifierSub = subs |> List.find (fun s -> s.Role = "verifier")
-        let researcherThread = synced.Client.Snapshot.TryThread researcherSub.Id |> Option.get
+        let researcherSession = synced.Client.Snapshot.TrySession researcherSub.Id |> Option.get
 
         onUiThread (fun () ->
             let palette = Theme.palette Theme.Dark
             // 1. Parent view renders ready badge, live subagent progress & output summary, and drills into child threads.
             let parentMsgs = ResizeArray<Msg>()
-            let cardViews = TaskBoardCard.view parentModel palette parentMsgs.Add (Some parentThread)
+            let cardViews = TaskBoardCard.view parentModel palette parentMsgs.Add (Some parentSession)
             let cardRoot = VirtualDom.create (Assert.Single(cardViews))
 
             let texts = descendantsOfType<TextBlock> cardRoot |> List.choose (fun tb -> Option.ofObj tb.Text)
@@ -295,30 +295,30 @@ let taskBoardCardAndTitleBarSupportSubagentDrillDownAndOneClickReturnToParent ()
                 descendantsOfType<Button> cardRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "任务子代理 · " + researcherSub.Id)
             inlineSubBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Contains(SelectThread researcherSub.Id, parentMsgs)
+            Assert.Contains(SelectSession researcherSub.Id, parentMsgs)
 
             let stripSubBtn =
                 descendantsOfType<Button> cardRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "查看子代理 · " + verifierSub.Id)
             stripSubBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Contains(SelectThread verifierSub.Id, parentMsgs)
+            Assert.Contains(SelectSession verifierSub.Id, parentMsgs)
 
             // Right workbench Plan tab also exposes ready indicator and drill-down into subagents.
             let planMsgs = ResizeArray<Msg>()
-            let planViews = ThreadInspectorView.inspectorChildren parentModel palette planMsgs.Add parentThread
+            let planViews = SessionInspectorView.inspectorChildren parentModel palette planMsgs.Add parentSession
             let planRoot = VirtualDom.create (StackPanel.create [ StackPanel.children planViews ])
             let planSubBtn =
                 descendantsOfType<Button> planRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "计划子代理 · " + researcherSub.Id)
             planSubBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Contains(SelectThread researcherSub.Id, planMsgs)
+            Assert.Contains(SelectSession researcherSub.Id, planMsgs)
 
             // 2. Child view displays parent task banner and top bar back button, both returning to parent in one click.
-            let childModel, _ = update (SelectThread researcherSub.Id) parentModel
-            Assert.Equal(Some researcherSub.Id, childModel.SelectedThreadId)
+            let childModel, _ = update (SelectSession researcherSub.Id) parentModel
+            Assert.Equal(Some researcherSub.Id, childModel.SelectedSessionId)
 
             let childMsgs = ResizeArray<Msg>()
-            let childCardViews = TaskBoardCard.view childModel palette childMsgs.Add (Some researcherThread)
+            let childCardViews = TaskBoardCard.view childModel palette childMsgs.Add (Some researcherSession)
             let childCardRoot = VirtualDom.create (Assert.Single(childCardViews))
             let childTexts = descendantsOfType<TextBlock> childCardRoot |> List.choose (fun tb -> Option.ofObj tb.Text)
             Assert.Contains(childTexts, fun t -> t.Contains("只读架构分析"))
@@ -327,18 +327,18 @@ let taskBoardCardAndTitleBarSupportSubagentDrillDownAndOneClickReturnToParent ()
                 descendantsOfType<Button> childCardRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "返回父对话")
             bannerBackBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Contains(SelectThread parentId, childMsgs)
+            Assert.Contains(SelectSession parentId, childMsgs)
 
             let headerMsgs = ResizeArray<Msg>()
-            let titleRoot = VirtualDom.create (TitleBarView.view childModel palette headerMsgs.Add (Some researcherThread) 0)
+            let titleRoot = VirtualDom.create (TitleBarView.view childModel palette headerMsgs.Add (Some researcherSession) 0)
             let topBackBtn =
                 descendantsOfType<Button> titleRoot
                 |> List.find (fun b -> AutomationProperties.GetName(b) = "顶栏返回父对话")
             topBackBtn.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
-            Assert.Contains(SelectThread parentId, headerMsgs)
+            Assert.Contains(SelectSession parentId, headerMsgs)
 
-            let returnedModel, _ = update (SelectThread parentId) childModel
-            Assert.Equal(Some parentId, returnedModel.SelectedThreadId))
+            let returnedModel, _ = update (SelectSession parentId) childModel
+            Assert.Equal(Some parentId, returnedModel.SelectedSessionId))
 
         releaseResearcher.TrySetResult(true) |> ignore
         do! waitFor (TimeSpan.FromSeconds 10.0) (fun () -> isNull (harness.Host.FindActiveTurn parentId))
@@ -369,7 +369,7 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
               Error = Some "Turn exceeded max iterations (100)."
               Origin = None
               Usage = None }
-        let thread = makeThread "th-chess" "中国象棋" harness.Workspace None [ failedTurn ]
+        let thread = makeSession "th-chess" "中国象棋" harness.Workspace None [ failedTurn ]
         let section = Conversation.section thread failedTurn
         Assert.True(section.CanContinue)
         Assert.True(section.CanRetry)
@@ -382,8 +382,8 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
         Assert.Equal(4, beat.FileStats.Added)
         Assert.Equal(0, beat.FileStats.Removed)
 
-        let session = { Session.empty with Threads = [ thread ] }
-        Assert.Equal(Some "plan-1", TaskBoardCard.anchoredPlanId session thread)
+        let hostState = { HostState.empty with Sessions = [ thread ] }
+        Assert.Equal(Some "plan-1", TaskBoardCard.anchoredPlanId hostState thread)
 
         onUiThread (fun () ->
             Assert.Equal(40., Theme.headerHeight)
@@ -398,7 +398,7 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
 
             // 2. ConversationView omits duplicate inline Plan card when anchored in TaskBoardCard and offers '继续执行'.
             let convMsgs = ResizeArray<Msg>()
-            let modelWithClient = { initialModel with SelectedThreadId = Some thread.Id }
+            let modelWithClient = { initialModel with SelectedSessionId = Some thread.Id }
             let sectionView = ConversationView.renderTurnSection modelWithClient palette convMsgs.Add thread section
             let sectionRoot = VirtualDom.create sectionView
             let sectionTexts = descendantsOfType<TextBlock> sectionRoot |> List.choose (fun tb -> Option.ofObj tb.Text)
@@ -418,7 +418,7 @@ let linearPlanAndFailedTurnFixTaskBoardDuplicationDiffStatsAndSidebarLayout () =
                 SidebarRowsView.railPropertyStrip
                     palette
                     false
-                    [ { Property = ThreadRail.Mode; Label = "模式"; Value = "Coding" } ]
+                    [ { Property = SessionRail.Mode; Label = "模式"; Value = "Coding" } ]
                 |> VirtualDom.create
             Assert.Equal(0, Grid.GetColumn(stripControl))
             Assert.Equal(1, Grid.GetRow(stripControl)))
@@ -443,7 +443,7 @@ let legacyMarkdownChecklistPlanNormalizesAndCompletedTurnWithOpenTasksCanContinu
               Error = None
               Origin = None
               Usage = None }
-        let thread = makeThread "th-legacy" "象棋" harness.Workspace None [ completedTurn ]
+        let thread = makeSession "th-legacy" "象棋" harness.Workspace None [ completedTurn ]
 
         let plan = Inspector.latestPlan thread |> Option.get
         Assert.Equal("象棋规则引擎", plan.Title)
@@ -459,18 +459,18 @@ let legacyMarkdownChecklistPlanNormalizesAndCompletedTurnWithOpenTasksCanContinu
 
         let cs1 =
             { Id = "cs1"
-              ThreadId = thread.Id
+              SessionId = thread.Id
               TurnId = "t1"
               Files = [ { Path = "js/xiangqi.js"; Patch = "+a"; Status = FileChangeStatus.Applied } ] }
         let cs2 =
             { Id = "cs2"
-              ThreadId = thread.Id
+              SessionId = thread.Id
               TurnId = "t2"
               Files =
                 [ { Path = "js/xiangqi.js"; Patch = "+b"; Status = FileChangeStatus.Applied }
                   { Path = "test/engine.test.js"; Patch = "+c"; Status = FileChangeStatus.Applied } ] }
-        let session = { Session.empty with Threads = [ thread ]; Changesets = [ cs1; cs2 ] }
-        Assert.Equal(2, Inspector.distinctFileCount session thread.Id)
+        let hostState = { HostState.empty with Sessions = [ thread ]; Changesets = [ cs1; cs2 ] }
+        Assert.Equal(2, Inspector.distinctFileCount hostState thread.Id)
 
         onUiThread (fun () ->
             let palette = Theme.palette Theme.Dark

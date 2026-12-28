@@ -6,11 +6,20 @@ using Janus.Runtime;
 
 namespace Janus.Host;
 
-public enum McpDefinitionSource { Global, Workspace, Environment, ThreadOverride }
+public enum McpDefinitionSource
+{
+    Global, Workspace, Environment,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("ThreadOverride")] SessionOverride
+}
 public enum McpDefinitionStatus { Discovered, Configured, Pending, Trusted, Missing }
 public enum McpOverride { Inherit, Disable, Enable }
 public enum McpConnectionState { Disconnected, Connected, Failed }
-public enum McpAvailability { Ready, Overridden, UnsupportedRuntime, ReadOnlyWorkMode, ModeExcluded, DisabledForThread, DisabledAtSource, TrustRequired, Missing, CredentialMissing }
+public enum McpAvailability
+{
+    Ready, Overridden, UnsupportedRuntime, ReadOnlyWorkMode, ModeExcluded,
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("DisabledForThread")] DisabledForSession,
+    DisabledAtSource, TrustRequired, Missing, CredentialMissing
+}
 public sealed record McpDefinitionInfo(string Name, McpDefinitionSource Source, string Location, McpDefinitionStatus Status, bool IsPreferred)
 {
     public string Transport { get; init; } = "stdio";
@@ -42,8 +51,8 @@ public sealed record McpDiscoveryResult(ImmutableArray<McpDefinitionInfo> Defini
 internal sealed record McpDefinition(McpDefinitionInfo Info, McpTarget Target, string[] Modes)
 {
     internal IReadOnlyDictionary<string, McpCredentialReference> Credentials { get; init; } = ImmutableDictionary<string, McpCredentialReference>.Empty;
-    internal string? ThreadId { get; init; }
-    internal string PoolId => ThreadId is null ? Info.DefinitionId : "thread:" + ThreadId + ":" + Info.Name;
+    internal string? SessionId { get; init; }
+    internal string PoolId => SessionId is null ? Info.DefinitionId : "thread:" + SessionId + ":" + Info.Name;
 }
 internal sealed record McpScan(McpDiscoveryResult View, IReadOnlyList<McpDefinition> Definitions);
 
@@ -57,14 +66,14 @@ internal static class McpDiscovery
         AllowDuplicateProperties = false
     };
 
-    internal static McpDiscoveryResult Read(string dataDirectory, Janus.Ahp.Thread thread) => Scan(dataDirectory, thread).View;
+    internal static McpDiscoveryResult Read(string dataDirectory, Janus.Ahp.Session session) => Scan(dataDirectory, session).View;
 
-    internal static McpScan Scan(string dataDirectory, Janus.Ahp.Thread thread, IReadOnlyList<PluginPackage>? plugins = null)
+    internal static McpScan Scan(string dataDirectory, Janus.Ahp.Session session, IReadOnlyList<PluginPackage>? plugins = null)
     {
         var candidates = new List<McpDefinitionInfo>();
         var definitions = new List<McpDefinition>();
         var diagnostics = new List<McpDiscoveryDiagnostic>();
-        var workspace = WorkspacePath.Resolve(dataDirectory, thread.Mode, thread.Workspace);
+        var workspace = WorkspacePath.Resolve(dataDirectory, session.Mode, session.Workspace);
         ReadDirectory(dataDirectory, "customizations/mcp", McpDefinitionSource.Global);
         if (!string.IsNullOrWhiteSpace(workspace))
         {
@@ -90,11 +99,11 @@ internal static class McpDiscovery
             }
         }
 
-        foreach (var binding in thread.McpBindings)
+        foreach (var binding in session.McpBindings)
         {
             var status = binding.Trust == Janus.Ahp.McpTrust.Trusted ? McpDefinitionStatus.Trusted
                 : binding.Trust == Janus.Ahp.McpTrust.Missing ? McpDefinitionStatus.Missing : McpDefinitionStatus.Pending;
-            candidates.Add(new(binding.Name, McpDefinitionSource.ThreadOverride, binding.DefinitionId, status, false)
+            candidates.Add(new(binding.Name, McpDefinitionSource.SessionOverride, binding.DefinitionId, status, false)
             {
                 DefinitionId = binding.DefinitionId, ConfigHash = binding.DefinitionId,
                 Trusted = binding.Trust == Janus.Ahp.McpTrust.Trusted
@@ -110,9 +119,9 @@ internal static class McpDiscovery
         {
             GlobalDirectory = Path.Combine(Path.GetFullPath(dataDirectory), "customizations"),
             WorkspaceDirectory = string.IsNullOrWhiteSpace(workspace) ? "" : SafeWorkspaceDirectory(workspace),
-            RuntimeSupported = thread.Mode is "coding" or "cowork",
-            ExternalMode = thread.Mode == "external",
-            WorkModeAllowsMcp = thread.Mode != "coding" || WorkModes.Resolve(thread.WorkModeOrNull).AllowMcpTools
+            RuntimeSupported = session.Mode is "coding" or "cowork",
+            ExternalMode = session.Mode == "external",
+            WorkModeAllowsMcp = session.Mode != "coding" || WorkModes.Resolve(session.WorkModeOrNull).AllowMcpTools
         };
         return new(view, definitions);
 

@@ -126,7 +126,7 @@ public sealed partial class WorkspaceTools
             _toolOutcome = ToolOutcome.Failed;
             return Checks.DeclarationIssue(item);
         }
-        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,OperationId+":behavior",
+        await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,OperationId+":behavior",
             CheckResult.Server,"Behavior",JsonSerializer.Serialize(item),CommandExecutionStatus.Completed,"已登记模型声明的行为 · "+item.Kind),settles:false);
         return "Recorded. Evidence must come from every specified assertion." + Checks.MappingHint(item);
     }

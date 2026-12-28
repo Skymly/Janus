@@ -42,19 +42,19 @@ let activitySummary (blocks: ItemView.Block list) =
 
 let imageRequest (turn: Turn) = GoalProgress.intent turn = Janus.Runtime.ImagePrompt.Intent
 
-let private canRetry (thread: Thread) (turn: Turn) busy =
-    not busy && thread.Parent.IsNone
-    && (match List.tryLast thread.Turns with
+let private canRetry (session: Session) (turn: Turn) busy =
+    not busy && session.Parent.IsNone
+    && (match List.tryLast session.Turns with
         | Some last when last.Id = turn.Id -> true
         | _ -> false)
     && (turn.Status = Failed || turn.Status = Aborted || turn.Status = Completed)
     && not (imageRequest turn)
     && (firstUserText turn).IsSome
 
-let private canContinue (thread: Thread) (turn: Turn) busy =
-    not busy && thread.Parent.IsNone
-    && (thread.Turns |> List.tryLast |> Option.exists (fun t -> t.Id = turn.Id))
-    && Janus.Host.JanusHost.CanContinue(thread)
+let private canContinue (session: Session) (turn: Turn) busy =
+    not busy && session.Parent.IsNone
+    && (session.Turns |> List.tryLast |> Option.exists (fun t -> t.Id = turn.Id))
+    && Janus.Host.JanusHost.CanContinue(session)
 
 // Only collapse a byte-for-byte copy of the runtime's Evidence Item.
 // Assistant headings alone cannot authorize hiding arbitrary Markdown.
@@ -81,10 +81,10 @@ let private displayBlock evidence (block: ItemView.Block) =
             { block with Surface = { block.Surface with Detail = text.Substring(0,offset) + marker + summary } }
     | _ -> block
 
-let section (thread: Thread) (turn: Turn) : TurnSection =
-    let busy = thread.ActiveTurn.IsSome
+let section (session: Session) (turn: Turn) : TurnSection =
+    let busy = session.ActiveTurn.IsSome
     let actionable =
-        match thread.ActiveTurn with
+        match session.ActiveTurn with
         | Some current when current.Id = turn.Id -> true
         | _ -> false
     let evidence = turn.Items |> List.tryPick (function
@@ -94,14 +94,14 @@ let section (thread: Thread) (turn: Turn) : TurnSection =
       Headline = TurnRow.headline turn
       Blocks = turn.Items |> List.map (fun item -> ItemView.block item actionable |> displayBlock evidence)
       CanFork = not busy && turn.Status = Completed
-      CanRetry = canRetry thread turn busy
-      CanContinue = canContinue thread turn busy }
+      CanRetry = canRetry session turn busy
+      CanContinue = canContinue session turn busy }
 
-let sections (thread: Thread) =
-    thread.Turns |> List.map (section thread)
+let sections (session: Session) =
+    session.Turns |> List.map (section session)
 
-let pending (thread: Thread) =
-    match thread.ActiveTurn with
+let pending (session: Session) =
+    match session.ActiveTurn with
     | None -> []
     | Some turn ->
         turn.Items

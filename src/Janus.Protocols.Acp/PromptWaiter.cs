@@ -24,11 +24,11 @@ internal static class PromptWaiter
 
     public static Task AfterAction(AhpAction action, Func<string, Task> completeUnboundAll)
     {
-        if (action is not AhpAction.ThreadPromptCleared cleared)
+        if (action is not AhpAction.SessionPromptCleared cleared)
         {
             return Task.CompletedTask;
         }
 
-        return completeUnboundAll(cleared.threadId);
+        return completeUnboundAll(cleared.sessionId);
     }
 }

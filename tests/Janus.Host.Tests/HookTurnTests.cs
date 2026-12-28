@@ -37,12 +37,12 @@ public class HookTurnTests
             [new FunctionCallContent("r","RunCommand",args)] : [new TextContent("done")]);
         await using var host = new JanusHost(files.Data,new CodingLiteTurnEngine(model,
             tools:WorkspaceToolLimits.Default with {ResultBytes=1}));
-        var id=host.CreateThread("outcome",files.Workspace);
+        var id=host.CreateSession("outcome",files.Workspace);
         HookTestFiles.TrustAll(host,id);
-        Assert.True(host.SetThreadApprovalPolicy(id,"bypass",out var error),error);
+        Assert.True(host.SetSessionApprovalPolicy(id,"bypass",out var error),error);
         Assert.True(host.TryStartTurn(id,"check",out error),error);
         await HostTurns.WaitFor(()=>!host.IsTurnActive(id));
-        var turn=host.FindThread(id)!.Turns.Single();
+        var turn=host.FindSession(id)!.Turns.Single();
         Assert.True(turn.Status.IsCompleted);
         Assert.Equal(outcome,HookTestFiles.ReadInput(files,"report").GetProperty("outcome").GetString());
         var call=Assert.Single(turn.Items.OfType<Item.ToolCall>(),t=>t.name=="RunCommand");
@@ -73,12 +73,12 @@ public class HookTurnTests
         try
         {
             await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(new HookModel()));
-            var thread = host.CreateThread("PowerShell module", files.Workspace);
+            var thread = host.CreateSession("PowerShell module", files.Workspace);
             HookTestFiles.TrustAll(host, thread);
-            Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+            Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out var error), error);
             Assert.True(host.TryStartTurn(thread, "load a Hook module", out error), error);
             await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-            Assert.Equal("Completed", Outcome(Assert.Single(HookItems(host.FindThread(thread)!.Turns.Single()))));
+            Assert.Equal("Completed", Outcome(Assert.Single(HookItems(host.FindSession(thread)!.Turns.Single()))));
             Assert.Equal("MODULE-LOADED", File.ReadAllText(Path.Combine(files.Workspace, "hook-module.txt")));
         }
         finally
@@ -108,19 +108,19 @@ public class HookTurnTests
         {
             host.ActionApplied += (_, action) => actions.Enqueue(action);
             using var other = host.Subscribe();
-            thread = host.CreateThread("Lifecycle", files.Workspace);
+            thread = host.CreateSession("Lifecycle", files.Workspace);
             HookTestFiles.TrustAll(host, thread);
             Assert.False(File.Exists(Path.Combine(files.Workspace, "start.input.json")));
-            Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+            Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out var error), error);
             Assert.True(host.TryStartTurn(thread, "exercise Hooks", out error), error);
             await HostTurns.WaitFor(() => !host.IsTurnActive(thread) && !other.IsTurnActive(thread));
 
-            var turn = host.FindThread(thread)!.Turns.Single();
+            var turn = host.FindSession(thread)!.Turns.Single();
             Assert.True(turn.Status.IsCompleted);
             var items = HookItems(turn).ToArray();
             Assert.Equal(new[] { "start", "pre", "post", "after" }, items.Select(item => item.name));
             Assert.All(items, item => Assert.Equal("Completed", Outcome(item)));
-            Assert.Equal(items.Select(item => item.id), HookItems(other.FindThread(thread)!.Turns.Single()).Select(item => item.id));
+            Assert.Equal(items.Select(item => item.id), HookItems(other.FindSession(thread)!.Turns.Single()).Select(item => item.id));
             Assert.Collection(actions.OfType<Janus.Ahp.Action.ItemUpserted>().Where(action => action.item is Item.ToolCall call && call.id == items[0].id),
                 action => Assert.Equal("Running", Outcome(Assert.IsType<Item.ToolCall>(action.item))),
                 action => Assert.Equal("Completed", Outcome(Assert.IsType<Item.ToolCall>(action.item))));
@@ -130,13 +130,13 @@ public class HookTurnTests
             Assert.Equal("Completed", payload.GetProperty("outcome").GetString());
             Assert.DoesNotContain("tool content", payload.GetRawText());
             Assert.False(File.Exists(Path.Combine(files.Workspace, "unmatched.input.json")));
-            Assert.DoesNotContain("PRIVATE-", JsonSerializer.Serialize(Codec.sessionToDto(other.Snapshot)));
+            Assert.DoesNotContain("PRIVATE-", JsonSerializer.Serialize(Codec.hostStateToDto(other.Snapshot)));
         }
 
         Assert.DoesNotContain("PRIVATE-", File.ReadAllText(Path.Combine(files.Data, "rollout.jsonl")));
         await using var recovered = new JanusHost(files.Data, new ScriptedTurnEngine());
-        Assert.All(HookItems(recovered.FindThread(thread)!.Turns.Single()), item => Assert.Equal("Completed", Outcome(item)));
-        Assert.Equal(4, HookItems(recovered.FindThread(thread)!.Turns.Single()).Count());
+        Assert.All(HookItems(recovered.FindSession(thread)!.Turns.Single()), item => Assert.Equal("Completed", Outcome(item)));
+        Assert.Equal(4, HookItems(recovered.FindSession(thread)!.Turns.Single()).Count());
     }
 
     [Theory]
@@ -155,12 +155,12 @@ public class HookTurnTests
             return [new TextContent("done")];
         });
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model));
-        var thread = host.CreateThread("Blocked", files.Workspace);
+        var thread = host.CreateSession("Blocked", files.Workspace);
         HookTestFiles.TrustAll(host, thread);
-        Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out var error), error);
         Assert.True(host.TryStartTurn(thread, "try", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        var turn = host.FindThread(thread)!.Turns.Single();
+        var turn = host.FindSession(thread)!.Turns.Single();
         Assert.Equal(stage == HookStage.BeforeTurnStart, turn.Status.IsFailed);
         Assert.Equal(samples, model.Samples);
         Assert.Equal("Blocked", Outcome(Assert.Single(HookItems(turn))));
@@ -178,12 +178,12 @@ public class HookTurnTests
             ? [new FunctionCallContent("r", "RunCommand", new Dictionary<string,object?> { ["command"] = "echo ok" })]
             : [new TextContent("全部通过。运行：`demo`")]);
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model));
-        var id = host.CreateThread("blocked", files.Workspace);
+        var id = host.CreateSession("blocked", files.Workspace);
         HookTestFiles.TrustAll(host, id);
-        Assert.True(host.SetThreadApprovalPolicy(id, "bypass", out var error), error);
+        Assert.True(host.SetSessionApprovalPolicy(id, "bypass", out var error), error);
         Assert.True(host.TryStartTurn(id, "check", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(id));
-        var turn = host.FindThread(id)!.Turns.Single();
+        var turn = host.FindSession(id)!.Turns.Single();
         Assert.True(turn.Status.IsCompleted);
         Assert.Empty(turn.Items.OfType<Item.CommandExecution>());
         Assert.True(Assert.Single(turn.Items.OfType<Item.ToolCall>(), t => t.name == "RunCommand").status.IsDeclined);
@@ -207,12 +207,12 @@ public class HookTurnTests
                 ["command"]="echo PASS row",["checkId"]="probe",["scope"]="read",["expectedChecks"]=1 })]
             : [new TextContent("全部通过。")]);
         await using var host=new JanusHost(files.Data,new CodingLiteTurnEngine(model));
-        var id=host.CreateThread("probe",files.Workspace);
+        var id=host.CreateSession("probe",files.Workspace);
         HookTestFiles.TrustAll(host,id);
-        Assert.True(host.SetThreadApprovalPolicy(id,"bypass",out var error),error);
+        Assert.True(host.SetSessionApprovalPolicy(id,"bypass",out var error),error);
         Assert.True(host.TryStartTurn(id,"read",out error),error);
         await HostTurns.WaitFor(()=>!host.IsTurnActive(id));
-        var turn=host.FindThread(id)!.Turns.Single();
+        var turn=host.FindSession(id)!.Turns.Single();
         Assert.Empty(turn.Items.OfType<Item.CommandExecution>());
         var reply=Assert.Single(turn.Items.OfType<Item.AgentMessage>()).text;
         Assert.Contains("probe/read · Hook 拦截，未执行",reply);
@@ -228,7 +228,7 @@ public class HookTurnTests
         HookTestFiles.Add(files, "post", HookStage.PostToolUse, "", tool: "WriteFile");
         var model = new HookModel((round, _) => round == 0 ? [Call("WriteFile", "note.txt", "unexpected")] : [new TextContent("done")]);
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model));
-        var thread = host.CreateThread("Approvals", files.Workspace);
+        var thread = host.CreateSession("Approvals", files.Workspace);
         HookTestFiles.TrustAll(host, thread);
         Assert.True(host.TryStartTurn(thread, "try", out var error), error);
         await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "WriteFile"));
@@ -256,9 +256,9 @@ public class HookTurnTests
         var limit = outcome == HookOutcome.TimedOut ? 2_500 : 6_000;
         var model = new HookModel();
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model, tools: new WorkspaceToolLimits(limit, 256, 22_000)));
-        var thread = host.CreateThread("Bounded", files.Workspace);
+        var thread = host.CreateSession("Bounded", files.Workspace);
         HookTestFiles.TrustAll(host, thread);
-        Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out var error), error);
         Assert.True(host.TryStartTurn(thread, "try", out error), error);
         if (outcome == HookOutcome.Cancelled)
         {
@@ -266,7 +266,7 @@ public class HookTurnTests
             Assert.True(host.Interrupt(thread, out error), error);
         }
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        var turn = host.FindThread(thread)!.Turns.Single();
+        var turn = host.FindSession(thread)!.Turns.Single();
         Assert.Equal(outcome.ToString(), Outcome(Assert.Single(HookItems(turn))));
         Assert.Equal(outcome != HookOutcome.Cancelled, turn.Status.IsCompleted);
         Assert.Equal(outcome == HookOutcome.Cancelled ? 0 : 1, model.Samples);
@@ -280,22 +280,22 @@ public class HookTurnTests
         using var files = new KnowledgeFixture();
         HookTestFiles.Add(files, "start", HookStage.BeforeTurnStart, "");
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(new HookModel()));
-        var thread = host.CreateThread("Revocation", files.Workspace);
+        var thread = host.CreateSession("Revocation", files.Workspace);
         var hook = Assert.Single(HookTestFiles.TrustAll(host, thread));
-        Assert.True(host.SetThreadApprovalPolicy(thread, "auto", out var error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "auto", out var error), error);
         Assert.True(host.TryStartTurn(thread, "try", out error), error);
         await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "RunHook"));
         Assert.True(host.SetHookTrust(thread, hook.DefinitionId, hook.ConfigHash, false, out error), error);
         Assert.True(host.SetHookTrust(thread, hook.DefinitionId, hook.ConfigHash, true, out error), error);
         Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "RunHook"), true));
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        Assert.Equal("Revoked", Outcome(Assert.Single(HookItems(host.FindThread(thread)!.Turns.Last()))));
+        Assert.Equal("Revoked", Outcome(Assert.Single(HookItems(host.FindSession(thread)!.Turns.Last()))));
         Assert.False(File.Exists(Path.Combine(files.Workspace, "start.input.json")));
 
-        Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out error), error);
         Assert.True(host.TryStartTurn(thread, "try again", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        Assert.Equal("Completed", Outcome(Assert.Single(HookItems(host.FindThread(thread)!.Turns.Last()))));
+        Assert.Equal("Completed", Outcome(Assert.Single(HookItems(host.FindSession(thread)!.Turns.Last()))));
     }
 
     [Theory]
@@ -309,13 +309,13 @@ public class HookTurnTests
         HookTestFiles.Add(files, "extract", HookStage.BeforeCompact, $"[Console]::Out.Write('{output}')");
         var client = new HookModel();
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(client, compact: new CompactSettings(1_000_000, "safe summary")));
-        var thread = host.CreateThread("BeforeCompact", files.Workspace);
+        var thread = host.CreateSession("BeforeCompact", files.Workspace);
         HookTestFiles.TrustAll(host, thread);
         Assert.True(host.TryStartTurn(thread, "Use the team's project conventions", out var error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
         Assert.False(File.Exists(Path.Combine(files.Workspace, "extract.input.json")));
 
-        Assert.True(host.CompactThread(thread, out error), error);
+        Assert.True(host.CompactSession(thread, out error), error);
         await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "RunHook"));
         Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "RunHook"), true));
         await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "WriteMemory"));
@@ -323,7 +323,7 @@ public class HookTurnTests
         Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "WriteMemory"), accept));
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
 
-        var turn = host.FindThread(thread)!.Turns.Last();
+        var turn = host.FindSession(thread)!.Turns.Last();
         Assert.True(turn.Status.IsCompleted);
         Assert.Contains(turn.Items, item => item.IsCompaction);
         var allItems = turn.Items.ToArray();
@@ -361,12 +361,12 @@ public class HookTurnTests
             return [new TextContent("done")];
         });
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model, harness: new HarnessRuntimeSettings(8, 4_000, 200)));
-        var thread = host.CreateThread("Loop compact", files.Workspace);
+        var thread = host.CreateSession("Loop compact", files.Workspace);
         HookTestFiles.TrustAll(host, thread);
-        Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out var error), error);
         Assert.True(host.TryStartTurn(thread, "Active prompt", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        var turn = host.FindThread(thread)!.Turns.Single();
+        var turn = host.FindSession(thread)!.Turns.Single();
         Assert.True(turn.Status.IsCompleted);
         Assert.Contains(turn.Items, item => item.IsCompaction);
         var input = HookTestFiles.ReadInput(files, "extract");

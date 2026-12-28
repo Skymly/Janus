@@ -22,21 +22,21 @@ public class AcpEditorMcpTests
         try
         {
             await using var host = new JanusHost(data, new ScriptedTurnEngine());
-            var thread = host.CreateThread("Stale", data);
-            var stale = host.FindThread(thread)!;
+            var thread = host.CreateSession("Stale", data);
+            var stale = host.FindSession(thread)!;
             Assert.Empty(stale.McpBindings);
-            Assert.True(host.AttachThreadMcp(thread, "desk", "echo", "", out var error), error);
-            Assert.True(host.AttachThreadMcp(thread, "desk2", "echo", "", out error), error);
-            foreach (var binding in host.FindThread(thread)!.McpBindings)
+            Assert.True(host.AttachSessionMcp(thread, "desk", "echo", "", out var error), error);
+            Assert.True(host.AttachSessionMcp(thread, "desk2", "echo", "", out error), error);
+            foreach (var binding in host.FindSession(thread)!.McpBindings)
             {
-                Assert.True(host.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
+                Assert.True(host.SetSessionMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
             }
             var client = DispatchProxy.Create<IAhpClient, StaleMcpProxy>();
             var proxy = (StaleMcpProxy)(object)client;
             proxy.Inner = host;
             proxy.Stale = stale;
             Assert.True(SessionReconnect.TryOpen(client, new JsonObject { ["sessionId"] = thread }, out _, out _, out var openError), openError);
-            var actual = host.FindThread(thread)!.McpBindings;
+            var actual = host.FindSession(thread)!.McpBindings;
             Assert.Equal(2, actual.Length);
             Assert.All(actual, binding => Assert.Equal(McpTrust.Pending, binding.Trust));
         }
@@ -66,13 +66,13 @@ public class AcpEditorMcpTests
             ];
             var created = await fixture.RequestAsync("session/new", new { cwd = fixture.Workspace, mcpServers = servers });
             var thread = created["sessionId"]!.GetValue<string>();
-            var binding = Assert.Single(fixture.Host.FindThread(thread)!.McpBindings);
+            var binding = Assert.Single(fixture.Host.FindSession(thread)!.McpBindings);
             Assert.Equal("editor", binding.Name);
             Assert.Equal(McpTrust.Pending, binding.Trust);
             await fixture.RequestAsync("session/prompt", new { sessionId = thread, prompt = new[] { new { type = "text", text = "check" } } });
             Assert.Empty(engine.Clients);
             await fixture.RequestAsync("session/load", new { sessionId = thread, cwd = fixture.Workspace, mcpServers = servers });
-            binding = Assert.Single(fixture.Host.FindThread(thread)!.McpBindings);
+            binding = Assert.Single(fixture.Host.FindSession(thread)!.McpBindings);
             Assert.Equal("editor", binding.Name);
             Assert.Equal(McpTrust.Pending, binding.Trust);
             await fixture.RequestAsync("session/prompt", new { sessionId = thread, prompt = new[] { new { type = "text", text = "check again" } } });
@@ -95,7 +95,7 @@ public class AcpEditorMcpTests
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Clients = request.Extra;
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             await Task.CompletedTask;
         }
     }
@@ -103,9 +103,9 @@ public class AcpEditorMcpTests
     public class StaleMcpProxy : DispatchProxy
     {
         public IAhpClient Inner { get; set; } = null!;
-        public Janus.Ahp.Thread Stale { get; set; } = null!;
+        public Janus.Ahp.Session Stale { get; set; } = null!;
         protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            method!.Name == nameof(IAhpClient.FindThread) ? Stale : method.Invoke(Inner, args);
+            method!.Name == nameof(IAhpClient.FindSession) ? Stale : method.Invoke(Inner, args);
     }
 
     [Fact]
@@ -125,26 +125,26 @@ public class AcpEditorMcpTests
             await using (var fixture = await AcpPipeFixture.StartAsync(data))
             {
                 await fixture.RequestAsync("initialize", new { protocolVersion = 1 });
-                var binding = Assert.Single(fixture.Host.FindThread("legacy")!.McpBindings);
+                var binding = Assert.Single(fixture.Host.FindSession("legacy")!.McpBindings);
                 Assert.Equal(McpTrust.Pending, binding.Trust);
                 await fixture.RequestAsync("session/load", new { sessionId = "legacy", cwd = workspace });
-                Assert.Equal(McpTrust.Pending, Assert.Single(fixture.Host.FindThread("legacy")!.McpBindings).Trust);
-                Assert.True(fixture.Host.SetThreadMcpTrust("legacy", "desk", binding.DefinitionId, true, out var error), error);
+                Assert.Equal(McpTrust.Pending, Assert.Single(fixture.Host.FindSession("legacy")!.McpBindings).Trust);
+                Assert.True(fixture.Host.SetSessionMcpTrust("legacy", "desk", binding.DefinitionId, true, out var error), error);
                 await fixture.RequestAsync("session/load", new { sessionId = "legacy", cwd = workspace, mcpServers = Array.Empty<object>() });
-                Assert.Equal(McpTrust.Pending, Assert.Single(fixture.Host.FindThread("legacy")!.McpBindings).Trust);
-                Assert.True(fixture.Host.SetThreadMcpTrust("legacy", "desk", binding.DefinitionId, true, out error), error);
+                Assert.Equal(McpTrust.Pending, Assert.Single(fixture.Host.FindSession("legacy")!.McpBindings).Trust);
+                Assert.True(fixture.Host.SetSessionMcpTrust("legacy", "desk", binding.DefinitionId, true, out error), error);
                 await fixture.RequestAsync("session/resume", new { sessionId = "legacy", cwd = workspace });
-                Assert.Equal(McpTrust.Pending, Assert.Single(fixture.Host.FindThread("legacy")!.McpBindings).Trust);
+                Assert.Equal(McpTrust.Pending, Assert.Single(fixture.Host.FindSession("legacy")!.McpBindings).Trust);
                 await fixture.RequestAsync("session/load", new
                 {
                     sessionId = "legacy", cwd = workspace,
                     mcpServers = new[] { new { name = "desk", command = "echo", args = new[] { "new" }, trusted = true } }
                 });
-                var replacement = Assert.Single(fixture.Host.FindThread("legacy")!.McpBindings);
+                var replacement = Assert.Single(fixture.Host.FindSession("legacy")!.McpBindings);
                 Assert.Equal(McpTrust.Pending, replacement.Trust);
                 Assert.NotEqual(binding.DefinitionId, replacement.DefinitionId);
                 await fixture.RequestAsync("session/attach_mcp", new { sessionId = "legacy", name = "another", command = "echo", args = Array.Empty<string>(), trusted = true });
-                Assert.All(fixture.Host.FindThread("legacy")!.McpBindings, item => Assert.Equal(McpTrust.Pending, item.Trust));
+                Assert.All(fixture.Host.FindSession("legacy")!.McpBindings, item => Assert.Equal(McpTrust.Pending, item.Trust));
             }
         }
         finally
@@ -172,9 +172,9 @@ public class AcpEditorMcpTests
             });
 
             sessionId = created["sessionId"]!.GetValue<string>();
-            var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
+            var binding = Assert.Single(fixture.Host.FindSession(sessionId)!.McpBindings);
             Assert.Equal(McpTrust.Pending, binding.Trust);
-            Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
+            Assert.True(fixture.Host.SetSessionMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
             var prompt = await fixture.PromptUntilDoneAsync(sessionId, new object[]
             {
                 new { type = "text", text = "echo please" }
@@ -182,7 +182,7 @@ public class AcpEditorMcpTests
 
             Assert.Equal("end_turn", prompt.Result["stopReason"]!.GetValue<string>());
             var call = Assert.Single(
-                fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
+                fixture.Host.FindSession(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
             Assert.Equal("editor", call.server);
             Assert.Equal("echo", call.name);
             Assert.Equal("janus-0.32", call.output);
@@ -191,7 +191,7 @@ public class AcpEditorMcpTests
 
         await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
         var replayed = Assert.Single(
-            resumed.FindThread(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
+            resumed.FindSession(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
         Assert.Equal("editor", replayed.server);
         Assert.Equal("janus-0.32", replayed.output);
     }
@@ -226,10 +226,10 @@ public class AcpEditorMcpTests
                     mcpServers = new[] { new { name = "editor", command = powershell, args = new[] { "-NoProfile", "-NonInteractive", "-File", script, "-PidFile", pidFile } } }
                 });
                 sessionId = created["sessionId"]!.GetValue<string>();
-                var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
+                var binding = Assert.Single(fixture.Host.FindSession(sessionId)!.McpBindings);
                 Assert.Equal(McpTrust.Pending, binding.Trust);
                 Assert.Empty(started);
-                Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
+                Assert.True(fixture.Host.SetSessionMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
                 child = McpHangCommand.Observe(Assert.Single(started));
                 Assert.False(child.WaitForExit(0), "The structured MCP fixture exited before the prompt.");
                 var prompt = await fixture.PromptUntilDoneAsync(sessionId, [new { type = "text", text = "structured call" }]);
@@ -241,7 +241,7 @@ public class AcpEditorMcpTests
                     Assert.Equal("echoed ACP-SECRET", JsonNode.Parse(chat.Result)!["value"]!.GetValue<string>());
                 else
                     Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(chat.Result)));
-                var call = Assert.Single(fixture.Host.FindThread(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
+                var call = Assert.Single(fixture.Host.FindSession(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
                 Assert.Equal(CommandStatus.Completed, call.status);
                 Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(call.arguments)));
                 if (withCredentials) Assert.Equal("[redacted]", call.output);
@@ -251,7 +251,7 @@ public class AcpEditorMcpTests
             Assert.True(child.WaitForExit(TimeSpan.FromSeconds(2)), "The structured MCP fixture survived Host disposal.");
             await using (var resumed = new JanusHost(data, new ScriptedTurnEngine()))
             {
-                var call = Assert.Single(resumed.FindThread(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
+                var call = Assert.Single(resumed.FindSession(sessionId)!.Turns[0].Items.OfType<Item.ToolCall>());
                 Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(call.arguments)));
                 if (withCredentials) Assert.Equal("[redacted]", call.output);
                 else Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(call.output)));

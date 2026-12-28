@@ -1,7 +1,7 @@
 # Janus 桌面 UI/UX 架构与设计系统规范
 
 > **权威状态**：Normative · 配套 [ADR-0007](adr/0007-ui-ux-architecture-and-design-system.md)，约束 `src/Janus.App/` 及 `tests/Janus.App.Tests/` 的所有设计与实现。  
-> **前置架构边界**：[CONTEXT.md](../CONTEXT.md)（领域术语）、[ADR-0001](adr/0001-ahp-host-acp-adapters.md)（AHP 权威真相）、[ADR-0002](adr/0002-thread-turn-item.md)（Thread/Turn/Item）、[ADR-0003](adr/0003-one-runtime-two-modes.md)（单 Runtime 多 Mode）、[ADR-0004](adr/0004-maf-fsharp-not-fork-codex.md)（F# 纯状态 + FuncUI）、[ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md)（Customizations 统一管理面）。
+> **前置架构边界**：[CONTEXT.md](../CONTEXT.md)（领域术语）、[ADR-0001](adr/0001-ahp-host-acp-adapters.md)（AHP 权威真相）、[ADR-0002](adr/0002-thread-turn-item.md)（Session/Turn/Item）、[ADR-0003](adr/0003-one-runtime-two-modes.md)（单 Runtime 多 Mode）、[ADR-0004](adr/0004-maf-fsharp-not-fork-codex.md)（F# 纯状态 + FuncUI）、[ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md)（Customizations 统一管理面）。
 
 ---
 
@@ -13,7 +13,7 @@
 2. **层级代替边框（Layering Over Borders）**：深色与浅色界面主要依靠低对比度的**表面明度阶梯**建立结构层次，仅在必要分割与聚焦态使用极细低透明边框（Hairline），禁止对列表项、按钮胶囊、过程卡片做多层嵌套描边。
 3. **时间线叙事真实（Chronological Narrative Truth）**：`Turn` 内的输出必须严格按 `Item` 产生的时间顺序呈现；过程细节（推理、读文件、命令、工具调用）在相邻文本之间折叠为静默单行节拍，不破坏 Agent 边查边说、边改边验的叙事节奏。
 4. **渐进披露（Progressive Disclosure）**：默认界面保持极简扫描密度（单行对话项、无框输入控件、悬停显现的操作图标、默认收起的终端与工作台）；完整执行明细由 `轨迹` 视图承载，结果与产物由右侧工作台承载。
-5. **单一权威真相（Single Authoritative State）**：`Janus.App` 只是 AHP Client；`对话` 与 `轨迹` 视图、变更条、侧栏徽标均是从同一份 AHP `Session` 快照派生的纯视图投影，严禁维护第二份消息副本、直接订阅 `RuntimeEvent` 或在 UI 层扫描文件系统。
+5. **单一权威真相（Single Authoritative State）**：`Janus.App` 只是 AHP Client；`对话` 与 `轨迹` 视图、变更条、侧栏徽标均是从同一份 AHP `HostState` 快照派生的纯视图投影，严禁维护第二份消息副本、直接订阅 `RuntimeEvent` 或在 UI 层扫描文件系统。
 
 ### 1.2 术语与中文外壳契约
 
@@ -21,7 +21,7 @@
 
 | 领域概念 | 界面显示文案 | 禁止写法 |
 | :--- | :--- | :--- |
-| `Thread` | **对话**（如「+ 新对话」「重命名对话」「删除对话」） | 会话、Session、Chat、Delete thread |
+| `Session` | **对话**（如「+ 新对话」「重命名对话」「删除对话」） | 会话、Session、Chat、Delete thread |
 | `Steer` | **追加**（运行中有输入时的发送意图） | 打断、Interrupt（仅用于中断操作） |
 | `Mode` | **模式**；具体值保持英文 **`Coding`** / **`CoWork`** / **`External`** | 编码模式、协作模式、Plan/Default 混充 Mode |
 | `WorkMode` | 保持英文短标签 **`Code`** / **`Plan`** / **`Ask`** | 与顶层 `Mode` 混淆 |
@@ -225,17 +225,17 @@
 1. **主标题行（height: 40px，无硬底边框，融入主画布）**：
    - 左：
      - 侧栏开关图标（`Ctrl+B`，仅在侧栏收起或悬停时呈现背景，**禁止常驻绿底方块**）；
-     - 只读的 `Thread` 标题（15px SemiBold，超长截断，悬停显示全文）。通过「⋯ → 重命名对话」进入内联编辑；
+     - 只读的 `Session` 标题（15px SemiBold，超长截断，悬停显示全文）。通过「⋯ → 重命名对话」进入内联编辑；
      - 轻量化环境副标签（无边框、12px `TextMuted`）：`Coding`（或 `CoWork` / `External`）` · ` 可点击的工作区叶名按钮（hover 显现轻微背景，点击选择工作区文件夹）。
    - 右（Windows 预留窗口控制按钮安全间距）：
      - `⋯` 对话操作菜单（重命名、置顶、归档、从最近完成轮次 Fork、回退最近一轮/两轮、压缩上下文、管理此对话授权与 Customizations、选择工作区、删除对话）；
      - 底部 PTY 终端开关图标（`Ctrl+J` / ``Ctrl+` ``，`icon-toggle-active` 表示已展开）；
      - 右侧工作台开关图标（`Ctrl+Alt+B`，有文件变更时角标显示极小数字）。
-2. **视图切换子行（height: 32px，仅在选中 `Thread` 时显示，底部 1px `BorderHairline`）**：
+2. **视图切换子行（height: 32px，仅在选中 `Session` 时显示，底部 1px `BorderHairline`）**：
    - 左对齐下划线页签（对齐 DeepSeek Harness）：
      - **`对话`**（默认激活，底部 2px `Accent` 下划线）
-     - **`轨迹`**（当该 `Thread` 存在过程项时后缀极轻数量如 `轨迹 12`）
-   - 同一窗口内每个 `Thread` 可在 `对话` 与 `轨迹` 间零延迟切换，视图状态仅活在本窗口（不进 AHP）。
+     - **`轨迹`**（当该 `Session` 存在过程项时后缀极轻数量如 `轨迹 12`）
+   - 同一窗口内每个 `Session` 可在 `对话` 与 `轨迹` 间零延迟切换，视图状态仅活在本窗口（不进 AHP）。
 
 ### 4.3 对话流（`对话`）与轨迹视图（`轨迹`）
 
@@ -267,19 +267,19 @@
   - 依然作为视觉优先级最高的交互表面，锚定于输入框正上方（`max-height: 220px`，`ApprovalBg` + 1.5px `ApprovalBorder`，`RadiusLg`）。
   - 按钮区：`允许一次`（`btn-primary`）、`本轮允许同类操作`、`本对话允许同类操作，含后续轮次`（`btn-subtle`）、`拒绝`（`btn-danger`）。标明「仅本次」的操作只提供单次允许和拒绝。支持键盘焦点后 `Enter` 接受 / `Esc` 拒绝。
 - **空状态（Empty State）**：
-  - 无任何 `Thread` 时：居中简洁标题 + 工作区选择 + 模式选择 + `新建对话`。
-  - 已选空 `Thread` 时：居中简洁问候 + 3 张轻量横向建议卡（`SurfaceRaised` + `BorderHairline`，悬停微亮）。
+  - 无任何 `Session` 时：居中简洁标题 + 工作区选择 + 模式选择 + `新建对话`。
+  - 已选空 `Session` 时：居中简洁问候 + 3 张轻量横向建议卡（`SurfaceRaised` + `BorderHairline`，悬停微亮）。
 
 #### B. 轨迹视图（`Views/TraceView.fs`）
 
 `ModelAttempt` 的分层统计由 `TurnActivity` 投影，接收字节、解析帧、SDK 更新和正文不是同一状态；等待时间只在客户端递增。`janus.checks/Evidence` 的首行用于对话摘要，完整证据仍在轨迹和可复制回复里。`Frame` 有合法留存引用时显示「查看验收原图」，由 `WorkbenchActions` 异步请求 Host，并在响应后复核选中的对话及原 Turn。只在查看窗口存活期间持有位图，不扫描路径、不持久化第二份图片或消息。
 
-取代旧版底部只读控制台，成为同一 `Thread` 的**全量过程可观测视图**：
+取代旧版底部只读控制台，成为同一 `Session` 的**全量过程可观测视图**：
 - 顶部轻量筛选胶囊：`全部`、`推理`、`命令`、`文件变更`、`工具 / MCP`、`审批`、`Customizations`。
 - 按 `Turn` → 原始 `Item` 顺序展示结构化时间轴，完整呈现命令原文、JSON 工具参数、截断输出、内联 `DiffView`、审批决策与来源（`AutoApproved` / `AssistApproved` / `Accepted` / `AcceptedForTurn` / `AcceptedForSession` / `TurnGrant` / `ThreadGrant` / `ModeGrant` / `FullAccess` / `Declined`）、Hook/Skill/Memory 操作记录与一键复制按钮。
-- 严格只读投影自 AHP `Thread.Turns`，零额外持久化。
+- 严格只读投影自 AHP `Session.Turns`，零额外持久化。
 - 对话和轨迹在选中后按需挂载。轨迹保留全部条目引用，虚拟列表只为可见区域生成控件。筛选保留原顺序及各轮标题。逐条复制读取当前 Item 的完整内容。
-- 窗口按 Thread 和视图记录条目标识、相对位置、滚动偏移与底部跟随状态。每种筛选独立恢复。切换 Thread 释放旧视图，回滚移除了锚点时按可用范围恢复偏移。回到底部使用独立布局行。
+- 窗口按 Session 和视图记录条目标识、相对位置、滚动偏移与底部跟随状态。每种筛选独立恢复。切换 Session 释放旧视图，回滚移除了锚点时按可用范围恢复偏移。回到底部使用独立布局行。
 - 执行终态、最近任务快照、当前局部计划和原目标核验分别显示。中断卡提供中文摘要与可复制的脱敏详情。继续和重试均携带当前 Turn 标识，详见[恢复与工作区审阅](recovery-and-review.md)。
 
 `TurnActivity.fs` 从同一组 `Turn.Items` 投影当前活动、计划更新时间和模型尝试。审批等待优先。命令运行、后台服务、请求、接收输出和退避分别显示。无新活动时显示「执行中」。计划项勾选只影响计划进度。计划时间取最后一条有效更新，过期提醒保留原更新时间。
@@ -296,7 +296,7 @@
 
 #### C. 验收、等待与变更
 
-`GoalProgress.deliveryStatus` 与任务板分开展示计划完成、运行中、已中断、待核对、此前通过、未声明和已声明检查通过。结论来自相同目标的 `janus.checks/Evidence` 和原继续规则。`TurnActivity` 读取同一尝试的分层时间，区分正文缓冲、回复发布和未知的客户端显示时间。`Inspector.finalReview` 按 Thread 和末次 Turn 的 Item ID 读取 Host 收尾摘要。「变更」优先显示当前版本的手动核对结果。界面不重新执行工具或根据完成勾选推断验收。
+`GoalProgress.deliveryStatus` 与任务板分开展示计划完成、运行中、已中断、待核对、此前通过、未声明和已声明检查通过。结论来自相同目标的 `janus.checks/Evidence` 和原继续规则。`TurnActivity` 读取同一尝试的分层时间，区分正文缓冲、回复发布和未知的客户端显示时间。`Inspector.finalReview` 按 Session 和末次 Turn 的 Item ID 读取 Host 收尾摘要。「变更」优先显示当前版本的手动核对结果。界面不重新执行工具或根据完成勾选推断验收。
 
 ### 4.4 输入区、变更浮标与微型遥测栏（`Views/ComposerView.fs`）
 
@@ -304,7 +304,7 @@
 
 1. **待决审批卡片**（仅存在未决审批时出现，见 4.3）。
 2. **轻量变更条（Changeset Summary Strip，借鉴 Devin Desktop）**：
-   - 仅当当前 `Thread` 存在 `Changeset` 文件且用户未手动折叠时，紧贴浮动输入框顶部（或以一体式顶帽衔接）显示一行 32px 紧凑条：
+   - 仅当当前 `Session` 存在 `Changeset` 文件且用户未手动折叠时，紧贴浮动输入框顶部（或以一体式顶帽衔接）显示一行 32px 紧凑条：
    - 显示历史涉及的去重路径数及逐轮已应用补丁合计。主对话包含仍关联的子代理变更时在摘要上标明，展开后列出变更来源和轮次。拒绝和提议只进入轨迹。
    - 右：`查看变更`（点击直接展开右侧工作台并切至 `变更` 页签）+ `×` 收起按钮。
 3. **运行中 / 排队提示条**：
@@ -331,21 +331,21 @@
 
 ### 4.5 底部 PTY 终端抽屉（`Ctrl+J` / ``Ctrl+` ``）
 
-- 底部抽屉**唯一职责**是承载当前 `Thread` 工作区的真实交互式 PTY 终端（`WorkspaceToolsPane.TerminalPane`）。
+- 底部抽屉**唯一职责**是承载当前 `Session` 工作区的真实交互式 PTY 终端（`WorkspaceToolsPane.TerminalPane`）。
 - 顶部 3px 可拖拽高度手柄（`splitter-h`）+ 32px 精简终端标题栏（Shell 名称 · 工作区路径、`重启终端` 图标、`收起` 图标）。
 - 无有效本地工作区（如部分 `CoWork` 无目录或目录不存在）时，展示明确空态提示并提供「选择工作区文件夹」快捷入口。
-- 严格按 `(ThreadId, Workspace)` 复用已创建的 `TerminalPane`，折叠时不销毁进程。
+- 严格按 `(SessionId, Workspace)` 复用已创建的 `TerminalPane`，折叠时不销毁进程。
 
 ### 4.6 右侧工作台面板（`Ctrl+Alt+B`）
 
 - 聚焦「审阅产物与浏览工作区」，结构极简：
   - 顶部 40px 标题与分段标签栏（**变更** | **文件** | **计划** | **浏览器**）+ 右侧收起 `×` 按钮；**全部为图标+短文字标签**（不再用难以辨认的 6 个纯图标按钮）。
-  - **废弃 `Home` 2×2 瓷砖中转页**：打开面板时直接落入上次使用页签；首次打开若当前 `Thread` 有 `Changeset` 文件默认进 **变更**，否则进 **文件**。
+  - **废弃 `Home` 2×2 瓷砖中转页**：打开面板时直接落入上次使用页签；首次打开若当前 `Session` 有 `Changeset` 文件默认进 **变更**，否则进 **文件**。
   - **变更（Changes）**：历史记录按路径分组，展开后保留轮次、来源、状态和补丁。手动核对当前工作区时，使用 Host 返回的相对起点净差异，单列起点缺失、快照不可读或无效、首轮或工作区不匹配、后台命令占用、当前扫描未完成或超限、范围不完整和无法重建补丁的情况。若起点仅在内存中，提示恢复本地数据目录的可写性后重新核对。净差异不归因，不与历史行数相加。
   - **文件（Files）**：工作区目录浏览与 64 KiB 文本预览（升级为动态主题资源绑定）。
-  - **计划（Plan）**：当前 `Thread` 的结构化计划进度与步骤清单。
+  - **计划（Plan）**：当前 `Session` 的结构化计划进度与步骤清单。
   - **浏览器（Browser）**：内置 `NativeWebView`（保持导航历史与 URL 白名单安全策略）。
-  - **废弃旧版右侧 `Thread` 表单墙**：不再在右侧工作台渲染手动 `MCP 服务名称 / 启动命令 / MCP args` 表单。历史 `ThreadMcpAttached` 待确认信任与持续授权管理收口至 `Customizations`，并在顶栏 `⋯` 菜单提供一键直达入口。
+  - **废弃旧版右侧 `Session` 表单墙**：不再在右侧工作台渲染手动 `MCP 服务名称 / 启动命令 / MCP args` 表单。历史 `ThreadMcpAttached` 待确认信任与持续授权管理收口至 `Customizations`，并在顶栏 `⋯` 菜单提供一键直达入口。
 
 ### 4.7 设置、Customizations 与统一反馈体系
 
@@ -397,7 +397,7 @@ src/Janus.App/
 │   └── Strings.fs             # 唯一中文 UI 外壳文案与 HostCommand 状态本地化映射
 ├── Domain/                    # 既有纯投影与本地状态模块（保留并精炼）
 │   ├── Chrome.fs              # 窗口区域宽度、断点、页签与快捷键手势
-│   ├── ThreadRail.fs          # 侧栏查询、排序、筛选与工作区分组纯逻辑
+│   ├── SessionRail.fs          # 侧栏查询、排序、筛选与工作区分组纯逻辑
 │   ├── RailState.fs           # ui-rail.json 持久化
 │   ├── UserPreferences.fs     # ui-settings.json 持久化
 │   ├── Conversation.fs        # TurnSection 投影
@@ -436,7 +436,7 @@ src/Janus.App/
    - 禁止通过 `window.GetVisualDescendants()` 扫描类名来实现常规控件交互；必要焦点跳转统一封装至单一 `FocusTarget` 辅助接口。
 4. **测试契约稳定性（`AutomationProperties.Name` 优先）**：
    - 所有可测试交互控件（侧栏行、新建按钮、对话操作、终端开关、工作台开关、页签、发送/停止、审批按钮、Customizations 控件）必须通过 `Design.Controls.automationName` 赋予稳定的语义 `AutomationProperties.Name`。
-   - UI 测试优先断言纯投影模块（`ConversationTimeline`、`ThreadRail`、`ComposerBar`、`Chrome`）与 `AutomationProperties.Name` 语义控件，避免脆弱的“索引第几个子控件 / 硬编码 `Content = ">_"`”耦合。
+   - UI 测试优先断言纯投影模块（`ConversationTimeline`、`SessionRail`、`ComposerBar`、`Chrome`）与 `AutomationProperties.Name` 语义控件，避免脆弱的“索引第几个子控件 / 硬编码 `Content = ">_"`”耦合。
 
 ---
 

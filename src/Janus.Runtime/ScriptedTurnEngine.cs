@@ -28,7 +28,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         const string addition = "janus-0.1";
         var planId = request.TurnId + ":plan";
 
-        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
         if (request.Customizations.Access is not null)
         {
             var knowledgeEvents = new List<RuntimeEvent>();
@@ -47,11 +47,11 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         {
             ConsumeSteer();
             yield return new AgentMessageEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 request.TurnId + ":agent",
                 WithSteer("Ask mode (read-only): inspected workspace without modifying files.", steered));
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             yield break;
         }
 
@@ -59,7 +59,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
         {
             ConsumeSteer();
             yield return new PlanUpdatedEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 planId,
                 "Implementation Plan",
@@ -68,16 +68,16 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                     new PlanStepState("s2", "Implement requested changes", PlanStepStatus.Pending)
                 ]);
             yield return new AgentMessageEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 request.TurnId + ":agent",
                 WithSteer("Plan mode (read-only): drafted plan without modifying files.", steered));
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             yield break;
         }
 
         yield return new PlanUpdatedEvent(
-            request.ThreadId,
+            request.SessionId,
             request.TurnId,
             planId,
             "Edit README",
@@ -86,7 +86,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                 new PlanStepState("s2", "Show git diff", PlanStepStatus.Pending)
             ]);
 
-        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.WriteFile)
+        if (!approvals.IsGranted(request.SessionId, ApprovalKind.WriteFile)
             && request.ApprovalPolicy != ApprovalPolicyKind.Bypass)
         {
             var writeCtx = new ApprovalContext(ApprovalKind.WriteFile, $"Write {relativePath}", request.Workspace, Path: relativePath);
@@ -99,17 +99,17 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (judgeDeclined)
             {
                 yield return new FileChangeEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
+                    request.SessionId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
                 yield return new AgentMessageEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
-                yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                    request.SessionId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
+                yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
                 yield break;
             }
 
             if (!evaluated)
             {
                 yield return new ApprovalRequestedEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     writeApprovalId,
                     writeApprovalId,
@@ -117,23 +117,23 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                     promptSummary);
 
                 var writeDecision = await WaitForApproval(
-                    approvals, request.ThreadId, ApprovalKind.WriteFile, writeApprovalId, cancellationToken);
+                    approvals, request.SessionId, ApprovalKind.WriteFile, writeApprovalId, cancellationToken);
                 ConsumeSteer();
                 if (writeDecision is null)
                 {
-                    yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                    yield return new TurnAbortedEvent(request.SessionId, request.TurnId);
                     yield break;
                 }
 
                 yield return new ApprovalResolvedEvent(
-                    request.ThreadId, request.TurnId, writeApprovalId, writeDecision.Value);
+                    request.SessionId, request.TurnId, writeApprovalId, writeDecision.Value);
                 if (writeDecision == ApprovalDecision.Decline)
                 {
                     yield return new FileChangeEvent(
-                        request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
+                        request.SessionId, request.TurnId, request.TurnId + ":file", relativePath, addition, FileChangeStatus.Declined);
                     yield return new AgentMessageEvent(
-                        request.ThreadId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
-                    yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                        request.SessionId, request.TurnId, request.TurnId + ":agent", WithSteer("Write was declined.", steered));
+                    yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
                     yield break;
                 }
             }
@@ -148,9 +148,9 @@ public sealed class ScriptedTurnEngine : ITurnEngine
 
         File.WriteAllText(readme, previous + addition + Environment.NewLine);
         yield return new FileChangeEvent(
-            request.ThreadId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", FileChangeStatus.Applied);
+            request.SessionId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", FileChangeStatus.Applied);
         yield return new PlanUpdatedEvent(
-            request.ThreadId,
+            request.SessionId,
             request.TurnId,
             planId,
             "Edit README",
@@ -159,7 +159,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                 new PlanStepState("s2", "Show git diff", PlanStepStatus.InProgress)
             ]);
 
-        if (!approvals.IsGranted(request.ThreadId, ApprovalKind.RunCommand)
+        if (!approvals.IsGranted(request.SessionId, ApprovalKind.RunCommand)
             && request.ApprovalPolicy != ApprovalPolicyKind.Bypass)
         {
             var cmdCtx = new ApprovalContext(ApprovalKind.RunCommand, "git diff", request.Workspace, Command: "git diff");
@@ -172,20 +172,20 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (judgeDeclined)
             {
                 yield return new CommandExecutionEvent(
-                    request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
+                    request.SessionId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
                 yield return new AgentMessageEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     request.TurnId + ":agent",
                     WithSteer("Command was declined after writing the file.", steered));
-                yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
                 yield break;
             }
 
             if (!evaluated)
             {
                 yield return new ApprovalRequestedEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     commandApprovalId,
                     commandApprovalId,
@@ -193,35 +193,35 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                     promptSummary);
 
                 var commandDecision = await WaitForApproval(
-                    approvals, request.ThreadId, ApprovalKind.RunCommand, commandApprovalId, cancellationToken);
+                    approvals, request.SessionId, ApprovalKind.RunCommand, commandApprovalId, cancellationToken);
                 ConsumeSteer();
                 if (commandDecision is null)
                 {
-                    yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                    yield return new TurnAbortedEvent(request.SessionId, request.TurnId);
                     yield break;
                 }
 
                 yield return new ApprovalResolvedEvent(
-                    request.ThreadId, request.TurnId, commandApprovalId, commandDecision.Value);
+                    request.SessionId, request.TurnId, commandApprovalId, commandDecision.Value);
                 if (commandDecision == ApprovalDecision.Decline)
                 {
                     yield return new CommandExecutionEvent(
-                        request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
+                        request.SessionId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Declined, string.Empty);
                     yield return new AgentMessageEvent(
-                        request.ThreadId,
+                        request.SessionId,
                         request.TurnId,
                         request.TurnId + ":agent",
                         WithSteer("Command was declined after writing the file.", steered));
-                    yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                    yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
                     yield break;
                 }
             }
         }
 
         yield return new CommandExecutionEvent(
-            request.ThreadId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Completed, $"+ {addition}");
+            request.SessionId, request.TurnId, request.TurnId + ":cmditem", "git diff", CommandExecutionStatus.Completed, $"+ {addition}");
         yield return new PlanUpdatedEvent(
-            request.ThreadId,
+            request.SessionId,
             request.TurnId,
             planId,
             "Edit README",
@@ -230,11 +230,11 @@ public sealed class ScriptedTurnEngine : ITurnEngine
                 new PlanStepState("s2", "Show git diff", PlanStepStatus.Completed)
             ]);
         yield return new AgentMessageEvent(
-            request.ThreadId,
+            request.SessionId,
             request.TurnId,
             request.TurnId + ":agent",
             WithSteer("Added janus-0.1 to README.md and showed the diff.", steered));
-        yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+        yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
     }
 
     private static string WithSteer(string text, IReadOnlyList<string> steered)
@@ -249,14 +249,14 @@ public sealed class ScriptedTurnEngine : ITurnEngine
 
     private static async Task<ApprovalDecision?> WaitForApproval(
         ApprovalGate approvals,
-        string threadId,
+        string sessionId,
         ApprovalKind kind,
         string approvalId,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await approvals.WaitAsync(threadId, kind, approvalId, cancellationToken);
+            return await approvals.WaitAsync(sessionId, kind, approvalId, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -276,7 +276,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (evaluation.Verdict == ApprovalVerdictKind.Allow)
             {
                 var ev = new ApprovalEvaluatedEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     approvalId + ":approval",
                     approvalId,
@@ -300,7 +300,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (evaluation.Verdict == ApprovalVerdictKind.Allow)
             {
                 var ev = new ApprovalEvaluatedEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     approvalId + ":approval",
                     approvalId,
@@ -313,7 +313,7 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             if (evaluation.Verdict == ApprovalVerdictKind.Deny)
             {
                 var ev = new ApprovalEvaluatedEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     approvalId + ":approval",
                     approvalId,

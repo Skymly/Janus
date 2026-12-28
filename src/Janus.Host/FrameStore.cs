@@ -15,7 +15,7 @@ internal sealed class FrameStore(string dataDirectory, long maxBytes = 128L * 10
     private static bool StorageError(Exception ex) =>
         ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Security.SecurityException;
 
-    internal string? Save(string thread,string turn,byte[] bytes)
+    internal string? Save(string session,string turn,byte[] bytes)
     {
         if (bytes.Length is 0 or > ImagePrompt.ByteLimit) return null;
         try
@@ -23,11 +23,11 @@ internal sealed class FrameStore(string dataDirectory, long maxBytes = 128L * 10
             ImagePrompt.Validate(bytes);
             lock (Gate)
             {
-                var folder = Path.Combine(_root,Key(thread));
+                var folder = Path.Combine(_root,Key(session));
                 var leaf = Path.Combine(folder,Key(turn));
                 using var rootPin = Pin(_root,true);
                 if (!HasCapacity(leaf,bytes.Length)) return null;
-                using var threadPin = Pin(folder,true);
+                using var sessionPin = Pin(folder,true);
                 using var turnPin = Pin(leaf,true);
                 var id = Guid.NewGuid().ToString("N");
                 var name = Path.Combine(leaf,id+".png");
@@ -67,10 +67,10 @@ internal sealed class FrameStore(string dataDirectory, long maxBytes = 128L * 10
         var cutoff = DateTime.UtcNow.AddDays(-30);
         static IEnumerable<string> Children(string dir) => Directory.EnumerateDirectories(dir)
             .Where(d => Path.GetFileName(d) is { Length:64 } key && key.All(char.IsAsciiHexDigit));
-        foreach (var thread in Children(_root))
+        foreach (var session in Children(_root))
         {
-            using var parent = Pin(thread,false);
-            foreach (var dir in Children(thread))
+            using var parent = Pin(session,false);
+            foreach (var dir in Children(session))
             {
                 using var pin = Pin(dir,false);
                 foreach (var file in new DirectoryInfo(dir).EnumerateFiles())
@@ -91,16 +91,16 @@ internal sealed class FrameStore(string dataDirectory, long maxBytes = 128L * 10
         return true;
     }
 
-    internal byte[]? Read(string thread,string turn,FrameEvidence frame)
+    internal byte[]? Read(string session,string turn,FrameEvidence frame)
     {
         if (!Guid.TryParseExact(frame.ArtifactId,"N",out _) ||
             frame.CapturedUtcMs < DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds()) return null;
         try
         {
-            var folder = Path.Combine(_root,Key(thread));
+            var folder = Path.Combine(_root,Key(session));
             var leaf = Path.Combine(folder,Key(turn));
             using var rootPin = Pin(_root,false);
-            using var threadPin = Pin(folder,false);
+            using var sessionPin = Pin(folder,false);
             using var turnPin = Pin(leaf,false);
             var path = Path.Combine(leaf,frame.ArtifactId+".png");
             if (!Safe(path) || !WorkspaceFileIdentity.IsRegularFile(path)) return null;

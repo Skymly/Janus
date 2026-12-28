@@ -25,9 +25,9 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             s.OwnerOrNull is { } owner ? Field(owner, 100) : null,
             s.NoteOrNull is { } note ? Field(note, 256) : null);
 
-    internal static IEnumerable<string> Retired(Janus.Ahp.Thread thread)
+    internal static IEnumerable<string> Retired(Janus.Ahp.Session session)
     {
-        foreach (var turn in GoalProgress.current(thread).Attempts)
+        foreach (var turn in GoalProgress.current(session).Attempts)
         foreach (var call in turn.Items.OfType<Item.ToolCall>())
         {
             if (call.server!="janus.plan" || call.name!="Retired" || !call.status.IsCompleted ||
@@ -39,22 +39,22 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         }
     }
 
-    internal static VerificationLedger Checks(Janus.Ahp.Thread thread) => RestoreChecks(thread, out _);
+    internal static VerificationLedger Checks(Janus.Ahp.Session session) => RestoreChecks(session, out _);
 
-    private static VerificationLedger RestoreChecks(Janus.Ahp.Thread thread, out bool obsoleteReview)
+    private static VerificationLedger RestoreChecks(Janus.Ahp.Session session, out bool obsoleteReview)
     {
         bool skipped = false, unreadable = false;
         var ledger = new VerificationLedger();
         // Retry starts a fresh plan, but a previous failed check must still constrain subsequent replies.
         var chain = new Stack<Turn>();
-        foreach (var turn in thread.Turns.Reverse())
+        foreach (var turn in session.Turns.Reverse())
         {
             var intent = GoalProgress.intent(turn);
             if (intent == "compact") continue;
             chain.Push(turn);
             if (intent is not ("retry" or "continue")) break;
         }
-        foreach (var turn in chain.Where(t => t.PreviousWorkspaceOrNull == null || t.PreviousWorkspaceOrNull == thread.Workspace))
+        foreach (var turn in chain.Where(t => t.PreviousWorkspaceOrNull == null || t.PreviousWorkspaceOrNull == session.Workspace))
         {
             var commands = new Dictionary<string,Item.CommandExecution>(StringComparer.Ordinal);
             foreach (var item in turn.Items)
@@ -147,12 +147,12 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
     // The UI can ask on every keystroke. Only cache a decision for the immutable
     // snapshot: a new Turn always gets its own mutable ledger.
     private sealed record Review(bool Actionable, string? Reconciliation = null);
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Janus.Ahp.Thread, Review> Reviews = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Janus.Ahp.Session, Review> Reviews = new();
 
-    internal static bool CanContinue(Janus.Ahp.Thread thread) => ReviewFor(thread).Actionable;
-    internal static string? Reconciliation(Janus.Ahp.Thread thread) => ReviewFor(thread).Reconciliation;
+    internal static bool CanContinue(Janus.Ahp.Session session) => ReviewFor(session).Actionable;
+    internal static string? Reconciliation(Janus.Ahp.Session session) => ReviewFor(session).Reconciliation;
 
-    private static Review ReviewFor(Janus.Ahp.Thread thread) => Reviews.GetValue(thread, static snapshot =>
+    private static Review ReviewFor(Janus.Ahp.Session session) => Reviews.GetValue(session, static snapshot =>
     {
         if (snapshot.ParentOrNull != null) return new(false);
         var progress = GoalProgress.current(snapshot);
@@ -165,12 +165,12 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
         return new(!obsoleteReview, note);
     });
 
-    public static TurnRecovery? From(Janus.Ahp.Thread thread, bool retry)
+    public static TurnRecovery? From(Janus.Ahp.Session session, bool retry)
     {
-        var progress = GoalProgress.current(thread);
+        var progress = GoalProgress.current(session);
         if (string.IsNullOrWhiteSpace(progress.Goal)) return null;
         if (retry) return new("retry", progress.Goal, progress.Goal);
-        if (!CanContinue(thread)) return null;
+        if (!CanContinue(session)) return null;
 
         var attempts = progress.Attempts;
         var last = attempts.Last();

@@ -3,16 +3,16 @@ module Janus.App.Inspector
 open Janus.Ahp
 
 type FileRow =
-    { ThreadId: string
+    { SessionId: string
       TurnId: string
       Path: string
       Status: string
       Patch: string }
 
-let files (session: Session) threadId =
-    let root = session.TryThread threadId |> Option.map _.Workspace |> Option.defaultValue ""
+let files (hostState: HostState) sessionId =
+    let root = hostState.TrySession sessionId |> Option.map _.Workspace |> Option.defaultValue ""
     let names = System.Collections.Generic.Dictionary<string*string,string>()
-    session.RecordedChangesFor threadId
+    hostState.RecordedChangesFor sessionId
     |> List.collect (fun (origin,changeset) ->
         let workspace = origin |> Option.defaultValue root
         changeset.Files
@@ -21,7 +21,7 @@ let files (session: Session) threadId =
             let id = workspace, WorkspaceFile.key workspace file.Path
             let prefix = if workspace = root then "" else "[" + workspace + "] "
             names.TryAdd(id, prefix + WorkspaceFile.display workspace file.Path) |> ignore
-            { ThreadId = changeset.ThreadId
+            { SessionId = changeset.SessionId
               TurnId = changeset.TurnId
               Path = names[id]
               Status = string file.Status
@@ -48,15 +48,15 @@ let workspaceReviewIssue (issue: Janus.Host.WorkspaceReviewIssue) =
         "未找到首轮起点快照，无法确认净差异。"
     | _ -> "缺少可靠起点，无法确认当前净差异。"
 
-let finalReview (thread: Thread) =
-    thread.Turns |> List.tryLast |> Option.bind (fun turn ->
+let finalReview (session: Session) =
+    session.Turns |> List.tryLast |> Option.bind (fun turn ->
         turn.Items |> List.tryPick (function
             | ToolCall(id,"janus.checks","Workspace",_,CommandStatus.Completed,summary)
                 when id = turn.Id + ":workspace" -> Some summary
             | _ -> None))
 
-let distinctFileCount (session: Session) threadId =
-    files session threadId |> List.distinctBy _.Path |> List.length
+let distinctFileCount (hostState: HostState) sessionId =
+    files hostState sessionId |> List.distinctBy _.Path |> List.length
 
 let diffTotals (fileRows: FileRow list) : DiffView.DiffStats =
     fileRows
@@ -92,7 +92,7 @@ let changesetStrip (fileRows: FileRow list) (dismissedFingerprint: string option
             |> List.distinct
         let keys =
             fileRows
-            |> List.map (fun f -> sprintf "%d:%s%d:%s%d:%s:%s:%s" f.ThreadId.Length f.ThreadId f.TurnId.Length f.TurnId f.Path.Length f.Path f.Status (contentId f.Patch))
+            |> List.map (fun f -> sprintf "%d:%s%d:%s%d:%s:%s:%s" f.SessionId.Length f.SessionId f.TurnId.Length f.TurnId f.Path.Length f.Path f.Status (contentId f.Patch))
             |> List.sort
             |> String.concat "|"
         let fingerprint = sprintf "%d:%d:%d:%s" distinctPaths.Length totals.Added totals.Removed keys
@@ -104,16 +104,16 @@ let changesetStrip (fileRows: FileRow list) (dismissedFingerprint: string option
                   Stats = totals
                   Fingerprint = fingerprint }
 
-let retainDismissals (snapshot: Session) dismissed =
+let retainDismissals (snapshot: HostState) dismissed =
     dismissed |> Map.filter (fun id saved ->
         changesetStrip (files snapshot id) None
         |> Option.exists (fun current -> current.Fingerprint = saved))
 
-let lastCompleted (thread: Thread) =
-    thread.Turns |> List.tryFindBack (fun turn -> turn.Status = Completed)
+let lastCompleted (session: Session) =
+    session.Turns |> List.tryFindBack (fun turn -> turn.Status = Completed)
 
-let mcpSummary (thread: Thread) =
-    thread.McpBindings
+let mcpSummary (session: Session) =
+    session.McpBindings
     |> List.map (fun binding ->
         binding.Name + " · " +
             match binding.Trust with
@@ -135,8 +135,8 @@ type PlanDetail =
       CompletedCount: int
       TotalCount: int }
 
-let plans (thread: Thread) =
-    thread.Turns
+let plans (session: Session) =
+    session.Turns
     |> List.collect (fun turn -> turn.Items)
     |> List.choose (function
         | Plan(_, title, steps) ->
@@ -159,23 +159,23 @@ let private detail number id title rawSteps =
       CompletedCount = steps |> List.filter (fun s -> s.Status = PlanStepStatus.Completed) |> List.length
       TotalCount = steps.Length }
 
-let planDetails (thread: Thread) =
-    thread.Turns
+let planDetails (session: Session) =
+    session.Turns
     |> List.mapi (fun i turn ->
         turn.Items |> List.choose (function
             | Plan(id, title, steps) -> Some (detail (i+1) id title steps)
             | _ -> None))
     |> List.concat
 
-let latestPlan (thread: Thread) =
-    let scope = GoalProgress.current thread
+let latestPlan (session: Session) =
+    let scope = GoalProgress.current session
     scope.Current |> Option.map (fun (id,title,steps) ->
         let number =
-            thread.Turns
+            session.Turns
             |> List.findIndexBack (fun turn -> turn.Items |> List.exists (fun item -> Item.id item = id))
         detail (number+1) id title steps)
 
-let latestPlanId (thread: Thread) = latestPlan thread |> Option.map _.PlanId
+let latestPlanId (session: Session) = latestPlan session |> Option.map _.PlanId
 
 type SubagentRow =
     { Id: string
@@ -255,8 +255,8 @@ let private liveProgressSummary (turn: Turn) (iterations: int) (toolCount: int) 
     | Failed -> "执行失败"
     | Aborted -> "已停止"
 
-let subagents (session: Session) (parentThreadId: string) : SubagentRow list =
-    session.SubagentsFor parentThreadId
+let subagents (hostState: HostState) (parentSessionId: string) : SubagentRow list =
+    hostState.SubagentsFor parentSessionId
     |> List.map (fun child ->
         let role, taskId, parentTurnId =
             match child.Parent with
@@ -316,12 +316,12 @@ let subagents (session: Session) (parentThreadId: string) : SubagentRow list =
           ToolCallCount = toolCount
           FileChangeCount = fileCount })
 
-let subagentParentTaskLabel (session: Session) (parentRef: SubagentRef) : string option =
+let subagentParentTaskLabel (hostState: HostState) (parentRef: SubagentRef) : string option =
     match parentRef.TaskId with
     | None -> None
     | Some taskId when System.String.IsNullOrWhiteSpace taskId -> None
     | Some taskId ->
-        session.TryThread parentRef.ParentThreadId
+        hostState.TrySession parentRef.ParentSessionId
         |> Option.bind (fun parent ->
             parent.Turns
             |> List.tryFindIndex (fun turn -> turn.Id = parentRef.ParentTurnId)
@@ -339,8 +339,8 @@ type ConsoleEntry =
       Status: string
       Output: string }
 
-let traceCount (thread: Thread) : int =
-    thread.Turns
+let traceCount (session: Session) : int =
+    session.Turns
     |> List.sumBy (fun turn ->
         turn.Items
         |> List.filter (function
@@ -356,8 +356,8 @@ let traceCount (thread: Thread) : int =
             | Plan _ -> false)
         |> List.length)
 
-let consoleEntries (thread: Thread) : ConsoleEntry list =
-    thread.Turns
+let consoleEntries (session: Session) : ConsoleEntry list =
+    session.Turns
     |> List.collect (fun turn -> turn.Items)
     |> List.choose (function
         | CommandExecution(id, command, status, output) ->

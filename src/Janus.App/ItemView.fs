@@ -56,7 +56,7 @@ let private framed (backgroundBrush: IBrush) (borderBrush: IBrush) (thickness: T
         Border.child child
     ]
 
-let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForTurn onAcceptForThread =
+let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForTurn onAcceptForSession =
     let approvalSubscription = SubPatchOptions.OnChangeOf surface.ApprovalId
     WrapPanel.create [
         WrapPanel.orientation Orientation.Horizontal
@@ -79,7 +79,7 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
                 Button.content "本对话允许同类操作，含后续轮次"
                 Button.padding (Thickness(11., 7.))
                 Button.margin (Thickness(0., 0., 8., 4.))
-                Button.onClick ((fun _ -> onAcceptForThread surface.ApprovalId), approvalSubscription)
+                Button.onClick ((fun _ -> onAcceptForSession surface.ApprovalId), approvalSubscription)
             ]
             dangerButton ("拒绝 · " + surface.ApprovalId) [
                 Button.content "拒绝"
@@ -90,7 +90,7 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
         ]
     ]
 
-let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForTurn onAcceptForThread =
+let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept onDecline onAcceptForTurn onAcceptForSession =
     let badge =
         if String.IsNullOrWhiteSpace surface.Kind then "待审批"
         else surface.Kind
@@ -146,7 +146,7 @@ let private pendingApproval (p: Theme.Palette) (surface: ItemSurface) onAccept o
                     SelectableTextBlock.textWrapping TextWrapping.Wrap
                     SelectableTextBlock.isVisible detailVisible
                 ]
-                approvalActions p surface onAccept onDecline onAcceptForTurn onAcceptForThread
+                approvalActions p surface onAccept onDecline onAcceptForTurn onAcceptForSession
             ]
         ])
 
@@ -518,7 +518,7 @@ let viewStyledWithFiles onFile (onAcceptForTurn: string -> unit)
     (block: Block)
     (onAccept: string -> unit)
     (onDecline: string -> unit)
-    (onAcceptForThread: string -> unit)
+    (onAcceptForSession: string -> unit)
     : IView =
     let surface = block.Surface
     match surface.Role with
@@ -577,7 +577,7 @@ let viewStyledWithFiles onFile (onAcceptForTurn: string -> unit)
         ]
         |> iview
     | ApprovalView when block.Pending ->
-        pendingApproval p surface onAccept onDecline onAcceptForTurn onAcceptForThread |> iview
+        pendingApproval p surface onAccept onDecline onAcceptForTurn onAcceptForSession |> iview
     | ApprovalView when surface.Status = "Not active" ->
         collapsibleActivity p surface (Some "Not active") expanded onToggle onCopy
     | ApprovalView ->
@@ -589,5 +589,5 @@ let viewStyledWithFiles onFile (onAcceptForTurn: string -> unit)
 
 let viewStyled = viewStyledWithFiles None ignore
 
-let view (block: Block) (onAccept: string -> unit) (onDecline: string -> unit) (onAcceptForThread: string -> unit) =
-    viewStyled (Theme.current ()) false ignore ignore block onAccept onDecline onAcceptForThread
+let view (block: Block) (onAccept: string -> unit) (onDecline: string -> unit) (onAcceptForSession: string -> unit) =
+    viewStyled (Theme.current ()) false ignore ignore block onAccept onDecline onAcceptForSession

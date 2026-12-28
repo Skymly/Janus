@@ -4,12 +4,12 @@ open Xunit
 open Janus.Ahp
 open Janus.App
 
-let private seed = [ ThreadCreated("t","test","ws","coding"); TurnStarted("t","1","reader + search") ]
+let private seed = [ SessionCreated("t","test","ws","coding"); TurnStarted("t","1","reader + search") ]
 let private a = PlanStep.create "a" "reader" PlanStepStatus.Pending
 let private b = PlanStep.create "b" "search" PlanStepStatus.Blocked
 let private plan steps = ItemUpserted("t","1",Plan("p","Title",steps))
 let private finish = TurnCompleted("t","1")
-let private replay events = (Reducer.replay (seed @ events)).Threads.Head
+let private replay events = (Reducer.replay (seed @ events)).Sessions.Head
 
 [<Fact>]
 let timingBreakdownIsSeparateAndNotInventedForOldTurns () =
@@ -78,7 +78,7 @@ let conversationCollapsesOnlyTheExactRuntimeEvidenceAndPreservesCopyAndTrace () 
     let evidence = ItemUpserted("t","1",ToolCall("1:evidence","janus.checks","Evidence","review",CommandStatus.Completed,details))
     let reply = ItemUpserted("t","1",AgentMessage("final",text))
     let thread = replay [evidence;reply;finish]
-    let display (t: Thread) =
+    let display (t: Session) =
         (Conversation.section t t.Turns.Head).Blocks |> List.last |> fun block -> block.Surface.Detail
     Assert.DoesNotContain("internal/key", display thread)
     Assert.Contains("未解决 1 项",display thread)
@@ -148,9 +148,9 @@ let recoveredEvidenceExplainsTheDecisionAndRetainsTheOriginalReply () =
 [<Fact>]
 let continueIsUnavailableForDelegatedAndImageInputTurns () =
     let unfinished = replay [plan [a];finish]
-    let delegated = { unfinished with Parent = Some { ParentThreadId="parent"; ParentTurnId="p"; Role="worker"; TaskId=None } }
+    let delegated = { unfinished with Parent = Some { ParentSessionId="parent"; ParentTurnId="p"; Role="worker"; TaskId=None } }
     let image = { unfinished.Turns.Head with Origin = Some { TurnOrigin.empty with Intent="images"; FirstPlan=[a] } }
-    let check expected (thread: Thread) =
+    let check expected (thread: Session) =
         Assert.Equal<bool>(expected, Janus.Host.JanusHost.CanContinue thread)
         Assert.Equal<bool>(expected, (Conversation.section thread thread.Turns.Head).CanContinue)
     check true unfinished
@@ -192,8 +192,8 @@ let replacingBoardCannotCloseOriginalScopeButFullDeliveryAndNewInputCan () =
     let thread = replay partial
     Assert.True((GoalProgress.current thread).NeedsReview)
     Assert.True((Conversation.section thread thread.Turns.Head).CanContinue)
-    let restored = Codec.sessionFromDto (Codec.sessionToDto (Reducer.replay (seed @ partial)))
-    Assert.True((GoalProgress.current restored.Threads.Head).NeedsReview)
+    let restored = Codec.hostStateFromDto (Codec.hostStateToDto (Reducer.replay (seed @ partial)))
+    Assert.True((GoalProgress.current restored.Sessions.Head).NeedsReview)
     let complete = replay [plan [a;b];plan [{b with Status=PlanStepStatus.Completed};{a with Status=PlanStepStatus.Completed}];finish]
     Assert.False((GoalProgress.current complete).CanContinue)
     Assert.True((GoalProgress.current (replay [plan [b];finish])).CanContinue)
@@ -265,8 +265,8 @@ let pelicanActivityFollowsObservedWorkAcrossReconnect () =
     let ask = ItemUpserted("t","1",Approval("q","q","RunCommand","ok",ApprovalStatus.Pending))
     let board = plan [for n in 1..6 -> {a with Id=string n; Status=PlanStepStatus.InProgress}]
     let state items =
-        let restored = Codec.sessionFromDto (Codec.sessionToDto (Reducer.replay (seed @ [board] @ items)))
-        TurnActivity.current restored.Threads.Head.Turns.Head
+        let restored = Codec.hostStateFromDto (Codec.hostStateToDto (Reducer.replay (seed @ [board] @ items)))
+        TurnActivity.current restored.Sessions.Head.Turns.Head
     Assert.Equal("执行中", state [])
     Assert.Equal("后台服务运行中", state [service])
     Assert.Equal("正在执行命令", state [service;cmd])

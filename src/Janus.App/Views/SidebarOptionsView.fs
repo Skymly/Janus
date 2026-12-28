@@ -60,36 +60,36 @@ let railOptions model (p: Theme.Palette) dispatch workspaces rangeLabel filterCo
     let submenu label summary items = submenuWithIcon None label summary items
     let timeMenu label range message =
         submenu label (rangeLabel range) [
-            for value, text in ThreadRail.timeRanges -> choice text (value = range) (message value)
+            for value, text in SessionRail.timeRanges -> choice text (value = range) (message value)
         ]
     let workspaceLabel =
         workspaces |> List.tryPick (fun (key, label) -> if Some key = model.RailUi.WorkspaceFilter then Some label else None)
-    let allProperties = ThreadRail.properties |> List.map (fun (prop, _, _) -> prop) |> Set.ofList
+    let allProperties = SessionRail.properties |> List.map (fun (prop, _, _) -> prop) |> Set.ofList
     MenuFlyout.create [
         MenuFlyout.placement PlacementMode.BottomEdgeAlignedLeft
         MenuFlyout.viewItems [
             if rail.GroupByWorkspace then
                 let sortLabel = function
                     | None -> "手动排序"
-                    | Some ThreadRail.TitleAsc -> "名称 A–Z"
-                    | Some order -> ThreadRail.sortOrderLabel order
+                    | Some SessionRail.TitleAsc -> "名称 A–Z"
+                    | Some order -> SessionRail.sortOrderLabel order
                 submenuWithIcon (Some Icons.folderGlyph) "工作区排序" (sortLabel rail.WorkspaceSort) [
-                    for order in [ None; Some ThreadRail.TitleAsc; Some ThreadRail.UpdatedDesc; Some ThreadRail.CreatedDesc ] ->
+                    for order in [ None; Some SessionRail.TitleAsc; Some SessionRail.UpdatedDesc; Some SessionRail.CreatedDesc ] ->
                         choice (sortLabel order) (rail.WorkspaceSort = order) (SetWorkspaceSort order)
                 ]
-            submenuWithIcon (Some Icons.sortGlyph) "排序" (ThreadRail.sortOrderLabel rail.SortOrder) [
-                for order in [ ThreadRail.UpdatedDesc; ThreadRail.CreatedDesc; ThreadRail.TitleAsc ] ->
-                    choice (ThreadRail.sortOrderLabel order) (rail.SortOrder = order) (SetSortOrder order)
+            submenuWithIcon (Some Icons.sortGlyph) "排序" (SessionRail.sortOrderLabel rail.SortOrder) [
+                for order in [ SessionRail.UpdatedDesc; SessionRail.CreatedDesc; SessionRail.TitleAsc ] ->
+                    choice (SessionRail.sortOrderLabel order) (rail.SortOrder = order) (SetSortOrder order)
             ]
             submenuWithIcon (Some Icons.filtersGlyph) "筛选" (if filterCount = 0 then "全部" else string filterCount) [
-                submenu "模式" (model.RailUi.ModeFilter |> Option.map ThreadRail.modeLabel |> Option.defaultValue "全部") [
+                submenu "模式" (model.RailUi.ModeFilter |> Option.map SessionRail.modeLabel |> Option.defaultValue "全部") [
                     choice "全部" model.RailUi.ModeFilter.IsNone (SetModeFilter None)
-                    for mode in ThreadRail.modes do choice mode.Label (model.RailUi.ModeFilter = Some mode.Id) (SetModeFilter (Some mode.Id))
+                    for mode in SessionRail.modes do choice mode.Label (model.RailUi.ModeFilter = Some mode.Id) (SetModeFilter (Some mode.Id))
                 ]
-                submenu "状态" (ThreadRail.statusFilterLabel model.RailUi.StatusFilter) [
-                    for status in [ ThreadRail.AllStatus; ThreadRail.RunningOnly; ThreadRail.PendingApprovalOnly
-                                    ThreadRail.QueuedOnly; ThreadRail.FailedOnly; ThreadRail.IdleOnly ] ->
-                        choice (ThreadRail.statusFilterLabel status) (model.RailUi.StatusFilter = status) (SetStatusFilter status)
+                submenu "状态" (SessionRail.statusFilterLabel model.RailUi.StatusFilter) [
+                    for status in [ SessionRail.AllStatus; SessionRail.RunningOnly; SessionRail.PendingApprovalOnly
+                                    SessionRail.QueuedOnly; SessionRail.FailedOnly; SessionRail.IdleOnly ] ->
+                        choice (SessionRail.statusFilterLabel status) (model.RailUi.StatusFilter = status) (SetStatusFilter status)
                 ]
                 submenu "工作区" (defaultArg workspaceLabel "全部") [
                     choice "全部" model.RailUi.WorkspaceFilter.IsNone (SetWorkspaceFilter None)
@@ -116,7 +116,7 @@ let railOptions model (p: Theme.Palette) dispatch workspaces rangeLabel filterCo
                     action "全部折叠" (not workspaces.IsEmpty) CollapseAllWorkspaces
             ]
             submenuWithIcon (Some Icons.propertiesGlyph) "显示属性" (string rail.VisibleProperties.Count) [
-                for prop, _, label in ThreadRail.properties do
+                for prop, _, label in SessionRail.properties do
                     toggle label (rail.VisibleProperties.Contains prop) (SetVisibleProperties (toggleSetKey prop rail.VisibleProperties))
                 separator ()
                 if rail.VisibleProperties.IsEmpty then action "全部显示" true (SetVisibleProperties allProperties)

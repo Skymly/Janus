@@ -15,19 +15,19 @@ open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
 
-let bottomSlot (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) =
-    let session = model.Client.Snapshot
+let bottomSlot (model: Model) (p: Theme.Palette) dispatch (selected: Session option) =
+    let hostState = model.Client.Snapshot
     let activeWorkspace =
         selected
         |> Option.map (fun t -> t.Workspace)
         |> Option.defaultValue model.Workspace
     let workspaceLeaf =
         if String.IsNullOrWhiteSpace activeWorkspace then "未选择工作区"
-        else ThreadRail.workspaceName activeWorkspace (selected |> Option.map (fun t -> t.Mode) |> Option.defaultValue model.Preferences.Mode)
+        else SessionRail.workspaceName activeWorkspace (selected |> Option.map (fun t -> t.Mode) |> Option.defaultValue model.Preferences.Mode)
     let hasValidDir = not (String.IsNullOrWhiteSpace activeWorkspace) && Directory.Exists activeWorkspace
     let terminalContext : WorkspaceToolsPane.TerminalContext =
         { Workspaces =
-            session.Threads
+            hostState.Sessions
             |> Seq.map (fun t -> t.Id, t.Workspace)
             |> Map.ofSeq
             |> Map.add "" model.Workspace

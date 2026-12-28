@@ -24,10 +24,10 @@ internal sealed class LayerMeter
 }
 
 // One projection per attempt. Counts are transport invocations, not provider-side work.
-public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step, int Attempt, string Name,
+public sealed record ModelAttemptEvent(string SessionId, string TurnId, int Step, int Attempt, string Name,
     long LastActivityUtcMs, int? HttpAttempts = null, string? Category = null, int? DelayMs = null,
     long? Input = null, long? Output = null, long? Cached = null, long? ElapsedMs = null,
-    long? FirstUpdateMs = null, int? Updates = null) : RuntimeEvent(ThreadId, TurnId)
+    long? FirstUpdateMs = null, int? Updates = null) : RuntimeEvent(SessionId, TurnId)
 {
     public string ItemId => $"{TurnId}:stream:{Step}:{Attempt}";
     public int? Frames { get; init; }
@@ -74,7 +74,7 @@ public sealed record ModelAttemptEvent(string ThreadId, string TurnId, int Step,
 }
 
 // Enrich the existing Item after dispatch without reporting a second completed request.
-public sealed record AttemptDetailEvent(ModelAttemptEvent Snapshot) : RuntimeEvent(Snapshot.ThreadId,Snapshot.TurnId);
+public sealed record AttemptDetailEvent(ModelAttemptEvent Snapshot) : RuntimeEvent(Snapshot.SessionId,Snapshot.TurnId);
 
 internal sealed class AttemptCounter : IDisposable
 {

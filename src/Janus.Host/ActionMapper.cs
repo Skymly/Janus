@@ -17,23 +17,23 @@ internal static class ActionMapper
 {
     private static readonly FSharpOption<JanusBuild> HostBuild = FSharpOption<JanusBuild>.Some(JanusBuildInfo.Current);
 
-    public static AhpAction StartTurn(string threadId, string turnId, string text, string intent = "new", string? inputId = null) =>
-        inputId == null ? AhpAction.NewTurnStartedWithIntent(threadId, turnId, text, intent, HostBuild)
-            : AhpAction.NewTurnStartedFromInput(threadId, turnId, text, intent, HostBuild, inputId);
+    public static AhpAction StartTurn(string sessionId, string turnId, string text, string intent = "new", string? inputId = null) =>
+        inputId == null ? AhpAction.NewTurnStartedWithIntent(sessionId, turnId, text, intent, HostBuild)
+            : AhpAction.NewTurnStartedFromInput(sessionId, turnId, text, intent, HostBuild, inputId);
 
     public static AhpAction? FromEvent(RuntimeEvent ev) => ev switch
     {
-        TurnStartedEvent started => StartTurn(started.ThreadId, started.TurnId, started.UserText),
+        TurnStartedEvent started => StartTurn(started.SessionId, started.TurnId, started.UserText),
         AgentMessageEvent message => AhpAction.NewItemUpserted(
-            message.ThreadId,
+            message.SessionId,
             message.TurnId,
             Item.NewAgentMessage(message.ItemId, message.Text)),
         ReasoningEvent reasoning => AhpAction.NewItemUpserted(
-            reasoning.ThreadId,
+            reasoning.SessionId,
             reasoning.TurnId,
             Item.NewReasoning(reasoning.ItemId, reasoning.Text)),
         CommandExecutionEvent command => AhpAction.NewItemUpserted(
-            command.ThreadId,
+            command.SessionId,
             command.TurnId,
             Item.NewCommandExecution(
                 command.ItemId,
@@ -41,7 +41,7 @@ internal static class ActionMapper
                 ToAhp(command.Status),
                 command.Output)),
         FileChangeEvent change => AhpAction.NewItemUpserted(
-            change.ThreadId,
+            change.SessionId,
             change.TurnId,
             Item.NewFileChange(
                 change.ItemId,
@@ -49,7 +49,7 @@ internal static class ActionMapper
                 change.Patch,
                 ToAhp(change.Status))),
         ApprovalRequestedEvent approval => AhpAction.NewItemUpserted(
-            approval.ThreadId,
+            approval.SessionId,
             approval.TurnId,
             Item.NewApproval(
                 approval.ItemId,
@@ -57,11 +57,11 @@ internal static class ActionMapper
                 approval.Kind.ToString(),
                 approval.Summary,
                 ApprovalStatus.Pending)),
-        CustomizationEvent customization => AhpAction.NewItemUpserted(customization.ThreadId, customization.TurnId,
+        CustomizationEvent customization => AhpAction.NewItemUpserted(customization.SessionId, customization.TurnId,
             Item.NewToolCall(customization.ItemId, "customizations", customization.Operation, customization.Metadata, ToAhp(customization.Status), customization.Summary)),
         HookRunEvent hook => ProjectHook(hook),
         AttemptDetailEvent detail => FromEvent(detail.Snapshot),
-        ModelAttemptEvent attempt => AhpAction.NewItemUpserted(attempt.ThreadId, attempt.TurnId,
+        ModelAttemptEvent attempt => AhpAction.NewItemUpserted(attempt.SessionId, attempt.TurnId,
             Item.NewModelAttempt(attempt.ItemId, attempt.Name, JsonSerializer.Serialize(new
             {
                 attempt.Step, attempt.Attempt, attempt.LastActivityUtcMs, attempt.HttpAttempts,
@@ -77,7 +77,7 @@ internal static class ActionMapper
                 _ => AhpCommandStatus.Failed
             }, attempt.Summary)),
         ToolCallEvent call => AhpAction.NewItemUpserted(
-            call.ThreadId,
+            call.SessionId,
             call.TurnId,
             Item.NewToolCall(
                 call.ItemId,
@@ -87,7 +87,7 @@ internal static class ActionMapper
                 ToAhp(call.Status),
                 call.Output)),
         ToolClaimedEvent claimed => AhpAction.NewItemUpserted(
-            claimed.ThreadId,
+            claimed.SessionId,
             claimed.TurnId,
             Item.NewToolCall(
                 claimed.ItemId,
@@ -97,19 +97,19 @@ internal static class ActionMapper
                 AhpCommandStatus.Running,
                 "Tool claimed; settlement pending.")),
         PlanUpdatedEvent plan => AhpAction.NewItemUpserted(
-            plan.ThreadId,
+            plan.SessionId,
             plan.TurnId,
             Item.NewPlan(
                 plan.ItemId,
                 plan.Title,
                 ListModule.OfSeq(plan.Steps.Select(ToPlanStep)))),
         ApprovalResolvedEvent resolved => AhpAction.NewApprovalResolved(
-            resolved.ThreadId,
+            resolved.SessionId,
             resolved.TurnId,
             resolved.ApprovalId,
             ToAhp(resolved.Decision)),
         ApprovalEvaluatedEvent evaluated => AhpAction.NewItemUpserted(
-            evaluated.ThreadId,
+            evaluated.SessionId,
             evaluated.TurnId,
             Item.NewApproval(
                 evaluated.ItemId,
@@ -117,15 +117,15 @@ internal static class ActionMapper
                 evaluated.Kind.ToString(),
                 evaluated.Summary,
                 ToAhp(evaluated.Status))),
-        TurnCompletedEvent completed => AhpAction.NewTurnCompleted(completed.ThreadId, completed.TurnId),
-        TurnFailedEvent failed => AhpAction.NewTurnFailed(failed.ThreadId, failed.TurnId, failed.Error),
-        TurnAbortedEvent aborted => AhpAction.NewTurnAborted(aborted.ThreadId, aborted.TurnId, "interrupted"),
+        TurnCompletedEvent completed => AhpAction.NewTurnCompleted(completed.SessionId, completed.TurnId),
+        TurnFailedEvent failed => AhpAction.NewTurnFailed(failed.SessionId, failed.TurnId, failed.Error),
+        TurnAbortedEvent aborted => AhpAction.NewTurnAborted(aborted.SessionId, aborted.TurnId, "interrupted"),
         CompactionEvent compaction => AhpAction.NewItemUpserted(
-            compaction.ThreadId,
+            compaction.SessionId,
             compaction.TurnId,
             Item.NewCompaction(compaction.ItemId, compaction.Summary, compaction.CompactedThroughTurnId)),
         TurnUsageEvent usage => AhpAction.NewTurnUsageUpdated(
-            usage.ThreadId,
+            usage.SessionId,
             usage.TurnId,
             new TurnUsage(
                 usage.InputTokens,
@@ -163,7 +163,7 @@ internal static class ActionMapper
             _ => hook.ExitCode is int code ? $"Hook exited with code {code}." : "Hook could not run."
         };
         var metadata = JsonSerializer.Serialize(new { hook.DefinitionId, hook.Stage, hook.Tool, hook.Outcome, hook.ExitCode }, AhpJson.Options);
-        return AhpAction.NewItemUpserted(hook.ThreadId, hook.TurnId,
+        return AhpAction.NewItemUpserted(hook.SessionId, hook.TurnId,
             Item.NewToolCall(hook.ItemId, HookRunEvent.ItemServer, hook.Name, metadata, status, hook.Stage + " · " + summary));
     }
 
@@ -179,7 +179,7 @@ internal static class ActionMapper
     private static ApprovalStatus ToAhp(ApprovalOutcomeStatus status) => status switch
     {
         ApprovalOutcomeStatus.TurnGrant => ApprovalStatus.TurnGrant,
-        ApprovalOutcomeStatus.ThreadGrant => ApprovalStatus.ThreadGrant,
+        ApprovalOutcomeStatus.SessionGrant => ApprovalStatus.SessionGrant,
         ApprovalOutcomeStatus.ModeGrant => ApprovalStatus.ModeGrant,
         ApprovalOutcomeStatus.FullAccess => ApprovalStatus.FullAccess,
         ApprovalOutcomeStatus.AutoApproved => ApprovalStatus.AutoApproved,

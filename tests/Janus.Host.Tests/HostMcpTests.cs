@@ -16,20 +16,20 @@ public class HostMcpTests
 
         await using (var host = new JanusHost(data, new EchoOnceEngine()))
         {
-            threadId = host.CreateThread("Demo", data);
+            threadId = host.CreateSession("Demo", data);
             Assert.True(host.TryStartTurn(threadId, "echo janus-0.5", out _));
             await WaitFor(() => HasApprovalKind(host, threadId, "Mcp"));
             Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Mcp"), true));
             await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-            var call = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
+            var call = host.FindSession(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
             Assert.Equal("echo", call.name);
             Assert.Equal("janus-0.5", call.output);
             Assert.True(call.status.IsCompleted);
         }
 
         await using var resumed = new JanusHost(data, new EchoOnceEngine());
-        var replayed = resumed.FindThread(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
+        var replayed = resumed.FindSession(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
         Assert.Equal("echo", replayed.name);
         Assert.Equal("janus-0.5", replayed.output);
     }
@@ -40,30 +40,30 @@ public class HostMcpTests
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-fork-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         await using var host = new JanusHost(data, new ExtraMcpEngine());
-        var threadId = host.CreateThread("Demo", data);
-        Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", null, out var error), error);
-        var sourceBinding = Assert.Single(host.FindThread(threadId)!.McpBindings);
+        var threadId = host.CreateSession("Demo", data);
+        Assert.True(host.AttachSessionMcp(threadId, "desk", "echo", null, out var error), error);
+        var sourceBinding = Assert.Single(host.FindSession(threadId)!.McpBindings);
         Assert.Equal(McpTrust.Pending, sourceBinding.Trust);
-        Assert.True(host.SetThreadMcpTrust(threadId, "desk", sourceBinding.DefinitionId, true, out error), error);
+        Assert.True(host.SetSessionMcpTrust(threadId, "desk", sourceBinding.DefinitionId, true, out error), error);
 
         Assert.True(host.TryStartTurn(threadId, "echo source", out error), error);
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
-        var sourceCall = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
+        var sourceCall = host.FindSession(threadId)!.Turns[0].Items.OfType<Item.ToolCall>().Single();
         Assert.Equal("source", sourceCall.output);
 
-        var sourceTurnId = host.FindThread(threadId)!.Turns[0].Id;
-        var forkedId = host.ForkThread(threadId, sourceTurnId, out error);
+        var sourceTurnId = host.FindSession(threadId)!.Turns[0].Id;
+        var forkedId = host.ForkSession(threadId, sourceTurnId, out error);
         Assert.Null(error);
         Assert.False(string.IsNullOrWhiteSpace(forkedId));
-        var forkBinding = Assert.Single(host.FindThread(forkedId!)!.McpBindings);
+        var forkBinding = Assert.Single(host.FindSession(forkedId!)!.McpBindings);
         Assert.Equal(McpTrust.Pending, forkBinding.Trust);
-        Assert.True(host.SetThreadMcpTrust(forkedId!, "desk", forkBinding.DefinitionId, true, out error), error);
+        Assert.True(host.SetSessionMcpTrust(forkedId!, "desk", forkBinding.DefinitionId, true, out error), error);
 
         Assert.True(host.TryStartTurn(forkedId!, "echo forked", out error), error);
         await WaitFor(() => host.FindActiveTurn(forkedId!) is null);
-        var forkedCall = host.FindThread(forkedId!)!.Turns[1].Items.OfType<Item.ToolCall>().Single();
+        var forkedCall = host.FindSession(forkedId!)!.Turns[1].Items.OfType<Item.ToolCall>().Single();
         Assert.Equal("forked", forkedCall.output);
-        Assert.NotEqual("no mcp", host.FindThread(forkedId!)!.Turns[1].ErrorOrNull);
+        Assert.NotEqual("no mcp", host.FindSession(forkedId!)!.Turns[1].ErrorOrNull);
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public class HostMcpTests
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-grant-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         await using var host = new JanusHost(data, new EchoOnceEngine());
-        var threadId = host.CreateThread("Demo", data);
+        var threadId = host.CreateSession("Demo", data);
         Assert.True(host.TryStartTurn(threadId, "echo first", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Mcp"));
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Mcp"), RuntimeDecision.AcceptForSession));
@@ -80,11 +80,11 @@ public class HostMcpTests
 
         Assert.True(host.TryStartTurn(threadId, "echo second", out _));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
-        Assert.Equal(2, host.FindThread(threadId)!.Turns.Length);
+        Assert.Equal(2, host.FindSession(threadId)!.Turns.Length);
         Assert.DoesNotContain(
-            host.FindThread(threadId)!.Turns[1].Items,
+            host.FindSession(threadId)!.Turns[1].Items,
             item => item is Item.Approval approval && approval.status.IsPending);
-        Assert.Equal(2, host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.ToolCall>().Count());
+        Assert.Equal(2, host.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.ToolCall>().Count());
     }
 
     private static string FindApproval(JanusHost host, string threadId, string kindPart)
@@ -154,18 +154,18 @@ public class HostMcpTests
         {
             _ = approvals;
             _ = mailbox;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             if (request.Extra.Count == 0)
             {
-                yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "no mcp");
+                yield return new TurnFailedEvent(request.SessionId, request.TurnId, "no mcp");
                 yield break;
             }
 
             var client = request.Extra[0];
             var output = await client.CallAsync("echo", request.UserText.Contains("forked", StringComparison.Ordinal) ? "forked" : "source", cancellationToken);
             yield return new ToolCallEvent(
-                request.ThreadId, request.TurnId, request.TurnId + ":mcp", client.ServerName, "echo", request.UserText, CommandExecutionStatus.Completed, output);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                request.SessionId, request.TurnId, request.TurnId + ":mcp", client.ServerName, "echo", request.UserText, CommandExecutionStatus.Completed, output);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 
@@ -177,26 +177,26 @@ public class HostMcpTests
             SteerMailbox mailbox,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             var approvalId = request.TurnId + ":mcp";
-            if (!approvals.IsGranted(request.ThreadId, ApprovalKind.McpTool))
+            if (!approvals.IsGranted(request.SessionId, ApprovalKind.McpTool))
             {
                 yield return new ApprovalRequestedEvent(
-                    request.ThreadId, request.TurnId, approvalId, approvalId, ApprovalKind.McpTool, "MCP echo");
-                var decision = await approvals.WaitAsync(request.ThreadId, ApprovalKind.McpTool, approvalId, cancellationToken);
-                yield return new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision);
+                    request.SessionId, request.TurnId, approvalId, approvalId, ApprovalKind.McpTool, "MCP echo");
+                var decision = await approvals.WaitAsync(request.SessionId, ApprovalKind.McpTool, approvalId, cancellationToken);
+                yield return new ApprovalResolvedEvent(request.SessionId, request.TurnId, approvalId, decision);
                 if (decision == RuntimeDecision.Decline)
                 {
                     yield return new ToolCallEvent(
-                        request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", CommandExecutionStatus.Declined, "");
-                    yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                        request.SessionId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", CommandExecutionStatus.Declined, "");
+                    yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
                     yield break;
                 }
             }
 
             yield return new ToolCallEvent(
-                request.ThreadId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", CommandExecutionStatus.Completed, "janus-0.5");
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+                request.SessionId, request.TurnId, approvalId + ":call", "env", "echo", "janus-0.5", CommandExecutionStatus.Completed, "janus-0.5");
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 }

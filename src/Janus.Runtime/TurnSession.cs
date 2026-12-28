@@ -48,11 +48,11 @@ public sealed class TurnSession : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            await onEvent(new TurnAbortedEvent(request.ThreadId, request.TurnId));
+            await onEvent(new TurnAbortedEvent(request.SessionId, request.TurnId));
         }
         catch (Exception ex)
         {
-            await onEvent(new TurnFailedEvent(request.ThreadId, request.TurnId, ex.Message));
+            await onEvent(new TurnFailedEvent(request.SessionId, request.TurnId, ex.Message));
         }
         finally
         {

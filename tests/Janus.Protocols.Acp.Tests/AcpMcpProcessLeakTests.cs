@@ -25,11 +25,11 @@ public class AcpMcpProcessLeakTests
         });
 
         var sessionId = created["sessionId"]!.GetValue<string>();
-        var binding = Assert.Single(fixture.Host.FindThread(sessionId)!.McpBindings);
+        var binding = Assert.Single(fixture.Host.FindSession(sessionId)!.McpBindings);
         Assert.Equal(Janus.Ahp.McpTrust.Pending, binding.Trust);
         Assert.Empty(started);
         Assert.False(File.Exists(pidFile));
-        Assert.True(fixture.Host.SetThreadMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
+        Assert.True(fixture.Host.SetSessionMcpTrust(sessionId, binding.Name, binding.DefinitionId, true, out var error), error);
         using var child = McpHangCommand.Observe(Assert.Single(started));
         var prompt = await fixture.RequestAsync("session/prompt", new
         {
@@ -44,7 +44,7 @@ public class AcpMcpProcessLeakTests
 
         await fixture.RequestAsync("session/close", new { sessionId });
         Assert.True(child.HasExited, "The MCP child survived session/close.");
-        Assert.NotNull(fixture.Host.FindThread(sessionId));
+        Assert.NotNull(fixture.Host.FindSession(sessionId));
     }
 
     private sealed class CaptureMcpEngine : ITurnEngine
@@ -58,7 +58,7 @@ public class AcpMcpProcessLeakTests
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Clients = request.Extra;
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             await Task.CompletedTask;
         }
     }

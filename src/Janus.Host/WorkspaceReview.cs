@@ -261,13 +261,13 @@ internal sealed class WorkspaceReviews(string dataDirectory, TimeProvider? clock
         catch (Exception ex) when (Inaccessible(ex)) { return null; }
     }
 
-    internal WorkspaceAudit Audit(Janus.Ahp.Thread thread,string currentTurn,IReadOnlyDictionary<string,string> edits,CancellationToken token)
+    internal WorkspaceAudit Audit(Janus.Ahp.Session session,string currentTurn,IReadOnlyDictionary<string,string> edits,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var history=new Dictionary<string,string?>(Paths);
-        foreach (var turn in thread.Turns)
+        foreach (var turn in session.Turns)
         {
-            if (turn.PreviousWorkspaceOrNull!=null && turn.PreviousWorkspaceOrNull!=thread.Workspace) continue;
+            if (turn.PreviousWorkspaceOrNull!=null && turn.PreviousWorkspaceOrNull!=session.Workspace) continue;
             foreach (var item in turn.Items)
             {
                 if (item is Janus.Ahp.Item.FileChange f && f.status.IsApplied)
@@ -287,8 +287,8 @@ internal sealed class WorkspaceReviews(string dataDirectory, TimeProvider? clock
             }
         }
         foreach (var (path,digest) in edits) history[path]=digest;
-        var first=thread.Turns.FirstOrDefault()?.Id ?? currentTurn;
-        return Review(thread.Id,thread.Workspace,history.Keys,first,history,edits,token).Audit ??
+        var first=session.Turns.FirstOrDefault()?.Id ?? currentTurn;
+        return Review(session.Id,session.Workspace,history.Keys,first,history,edits,token).Audit ??
             new(false,true,0,edits.Count,[]);
     }
 

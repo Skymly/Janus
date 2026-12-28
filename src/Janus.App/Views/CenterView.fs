@@ -6,7 +6,7 @@ open Janus.App.Design.Controls
 open Janus.Ahp
 open Janus.App.ShellModel
 
-// Mount each projection on first use. Keep its visual tree only for the selected Thread.
+// Mount each projection on first use. Keep its visual tree only for the selected Session.
 // The controls own selection and scroll state, the Host owns both projections' data.
 let private projection () =
     let mutable previous = None
@@ -24,9 +24,9 @@ let create () =
     let mutable current = None
     let mutable dialog = projection ()
     let mutable trace = projection ()
-    fun (model: Model) palette dispatch (selected: Thread option) ->
-        if model.SelectedThreadId <> current then
-            current <- model.SelectedThreadId
+    fun (model: Model) palette dispatch (selected: Session option) ->
+        if model.SelectedSessionId <> current then
+            current <- model.SelectedSessionId
             dialog <- projection ()
             trace <- projection ()
         let showDialog = model.Chrome.CenterView = Chrome.Dialog

@@ -47,7 +47,7 @@ public class PromptWaiterTests
     {
         string? completed = null;
         await PromptWaiter.AfterAction(
-            AhpAction.NewThreadPromptCleared("s1"),
+            AhpAction.NewSessionPromptCleared("s1"),
             id =>
             {
                 completed = id;
@@ -57,7 +57,7 @@ public class PromptWaiterTests
 
         completed = null;
         await PromptWaiter.AfterAction(
-            AhpAction.NewThreadPromptConsumed("s1"),
+            AhpAction.NewSessionPromptConsumed("s1"),
             id =>
             {
                 completed = id;

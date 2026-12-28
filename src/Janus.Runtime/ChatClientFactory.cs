@@ -95,15 +95,15 @@ public static class ChatClientFactory
         return null;
     }
 
-    public static IChatClient CreateChatClient(ModelSettings settings, string? threadId = null) =>
-        CreateChatClient(settings, threadId, effectiveOptions: null, pilotHttp: null);
+    public static IChatClient CreateChatClient(ModelSettings settings, string? sessionId = null) =>
+        CreateChatClient(settings, sessionId, effectiveOptions: null, pilotHttp: null);
 
-    internal static IChatClient CreateChatClient(ModelSettings settings, string? threadId, HttpClient? pilotHttp) =>
-        CreateChatClient(settings, threadId, effectiveOptions: null, pilotHttp: pilotHttp);
+    internal static IChatClient CreateChatClient(ModelSettings settings, string? sessionId, HttpClient? pilotHttp) =>
+        CreateChatClient(settings, sessionId, effectiveOptions: null, pilotHttp: pilotHttp);
 
     internal static IChatClient CreateChatClient(
         ModelSettings settings,
-        string? threadId,
+        string? sessionId,
         EffectiveModelOptions? effectiveOptions,
         HttpClient? pilotHttp = null)
     {
@@ -127,9 +127,9 @@ public static class ChatClientFactory
             options.Transport = new HttpClientPipelineTransport(pilotHttp ?? PilotTransport.Shared);
             if (pilot.Id == "opencode-go")
             {
-                var stableThread = threadId ?? "standalone-" + Guid.NewGuid().ToString("N");
+                var stableSession = sessionId ?? "standalone-" + Guid.NewGuid().ToString("N");
                 options.AddPolicy(
-                    new OpenCodeGoHeadersPolicy(OpenCodeSession.ForThread(stableThread)),
+                    new OpenCodeGoHeadersPolicy(OpenCodeSession.ForSession(stableSession)),
                     PipelinePosition.BeforeTransport);
             }
         }
@@ -144,9 +144,9 @@ public static class ChatClientFactory
                 && customUri.Scheme == Uri.UriSchemeHttps
                 && customUri.Host.Equals("opencode.ai", StringComparison.OrdinalIgnoreCase))
             {
-                var stableThread = threadId ?? "standalone-" + Guid.NewGuid().ToString("N");
+                var stableSession = sessionId ?? "standalone-" + Guid.NewGuid().ToString("N");
                 options.AddPolicy(
-                    new OpenCodeGoHeadersPolicy(OpenCodeSession.ForThread(stableThread)),
+                    new OpenCodeGoHeadersPolicy(OpenCodeSession.ForSession(stableSession)),
                     PipelinePosition.BeforeTransport);
             }
             else
@@ -280,7 +280,7 @@ public static class ChatClientFactory
         return true;
     }
 
-    public static Func<IChatClient>? AuxiliaryClientFactory(ProviderResolution resolution, string? modelId, string threadId)
+    public static Func<IChatClient>? AuxiliaryClientFactory(ProviderResolution resolution, string? modelId, string sessionId)
     {
         if (modelId is null)
         {
@@ -295,7 +295,7 @@ public static class ChatClientFactory
             }
             var capabilities = ResolveCapabilities(resolution, modelId);
             var effective = capabilities is null ? null : ModelCapabilityRegistry.ResolveEffective(null, capabilities);
-            return CreateChatClient(model, threadId, effective);
+            return CreateChatClient(model, sessionId, effective);
         };
     }
 
@@ -684,8 +684,8 @@ internal sealed class ConfigErrorTurnEngine(string message) : ITurnEngine
         SteerMailbox mailbox,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-        yield return new TurnFailedEvent(request.ThreadId, request.TurnId, message);
+        yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
+        yield return new TurnFailedEvent(request.SessionId, request.TurnId, message);
         await Task.CompletedTask.ConfigureAwait(false);
     }
 }

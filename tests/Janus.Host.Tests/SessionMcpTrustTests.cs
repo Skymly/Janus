@@ -7,7 +7,7 @@ using Janus.Runtime;
 
 namespace Janus.Host.Tests;
 
-public class ThreadMcpTrustTests
+public class SessionMcpTrustTests
 {
     [Fact]
     public async Task NewProtectedRegistrationDoesNotFallBackToMatchingLegacyPlaintext()
@@ -26,16 +26,16 @@ public class ThreadMcpTrustTests
         {
             await using (var host = new JanusHost(data, new ScriptedTurnEngine(), null, (_, _, name) => new SpyClient(name)))
             {
-                Assert.True(host.AttachThreadMcp("legacy", "desk", "test-command", "same-args", out var error), error);
-                id = Assert.Single(host.FindThread("legacy")!.McpBindings).DefinitionId;
+                Assert.True(host.AttachSessionMcp("legacy", "desk", "test-command", "same-args", out var error), error);
+                id = Assert.Single(host.FindSession("legacy")!.McpBindings).DefinitionId;
             }
             File.Delete(Path.Combine(data, "customizations", "mcp-bindings", id + ".bin"));
             var starts = 0;
             await using (var resumed = new JanusHost(data, new ScriptedTurnEngine(), null, (_, _, name) => { starts++; return new SpyClient(name); }))
             {
-                Assert.Equal(McpTrust.Missing, Assert.Single(resumed.FindThread("legacy")!.McpBindings).Trust);
-                Assert.False(resumed.TryDescribeThreadMcp("legacy", "desk", id, out _, out _));
-                Assert.False(resumed.SetThreadMcpTrust("legacy", "desk", id, true, out _));
+                Assert.Equal(McpTrust.Missing, Assert.Single(resumed.FindSession("legacy")!.McpBindings).Trust);
+                Assert.False(resumed.TryDescribeSessionMcp("legacy", "desk", id, out _, out _));
+                Assert.False(resumed.SetSessionMcpTrust("legacy", "desk", id, true, out _));
                 Assert.Equal(0, starts);
             }
         }
@@ -59,9 +59,9 @@ public class ThreadMcpTrustTests
         {
             await using (var initial = new JanusHost(data, new ScriptedTurnEngine(), null, (_, _, name) => new SpyClient(name)))
             {
-                thread = initial.CreateThread("Vault", workspace);
-                Assert.True(initial.AttachThreadMcp(thread, "one", command, arguments, out var error), error);
-                Assert.True(initial.AttachThreadMcp(thread, "two", command, "other-secret", out error), error);
+                thread = initial.CreateSession("Vault", workspace);
+                Assert.True(initial.AttachSessionMcp(thread, "one", command, arguments, out var error), error);
+                Assert.True(initial.AttachSessionMcp(thread, "two", command, "other-secret", out error), error);
             }
 
             var starts = new List<SpyClient>();
@@ -73,46 +73,46 @@ public class ThreadMcpTrustTests
                 return spy;
             }))
             {
-                var one = resumed.FindThread(thread)!.McpBindings.Single(b => b.Name == "one");
-                var two = resumed.FindThread(thread)!.McpBindings.Single(b => b.Name == "two");
+                var one = resumed.FindSession(thread)!.McpBindings.Single(b => b.Name == "one");
+                var two = resumed.FindSession(thread)!.McpBindings.Single(b => b.Name == "two");
                 if (!OperatingSystem.IsWindows())
                 {
                     Assert.Equal(McpTrust.Missing, one.Trust);
                     Assert.Equal(McpTrust.Missing, two.Trust);
-                    Assert.False(resumed.TryDescribeThreadMcp(thread, one.Name, one.DefinitionId, out _, out _));
-                    Assert.True(resumed.AttachThreadMcp(thread, one.Name, command, arguments, out var error), error);
-                    one = resumed.FindThread(thread)!.McpBindings.Single(b => b.Name == "one");
+                    Assert.False(resumed.TryDescribeSessionMcp(thread, one.Name, one.DefinitionId, out _, out _));
+                    Assert.True(resumed.AttachSessionMcp(thread, one.Name, command, arguments, out var error), error);
+                    one = resumed.FindSession(thread)!.McpBindings.Single(b => b.Name == "one");
                     Assert.Equal(McpTrust.Pending, one.Trust);
-                    Assert.True(resumed.TryDescribeThreadMcp(thread, one.Name, one.DefinitionId, out var preview, out error), error);
+                    Assert.True(resumed.TryDescribeSessionMcp(thread, one.Name, one.DefinitionId, out var preview, out error), error);
                     Assert.Equal(arguments, JsonDocument.Parse(preview).RootElement.GetProperty("arguments").GetString());
-                    Assert.True(resumed.SetThreadMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
+                    Assert.True(resumed.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
                     Assert.Single(starts);
                 }
                 else
                 {
                     Assert.Equal(McpTrust.Pending, one.Trust);
                     Assert.Equal(McpTrust.Pending, two.Trust);
-                    Assert.True(resumed.TryDescribeThreadMcp(thread, one.Name, one.DefinitionId, out var preview, out var error), error);
+                    Assert.True(resumed.TryDescribeSessionMcp(thread, one.Name, one.DefinitionId, out var preview, out var error), error);
                     Assert.Equal(arguments, JsonDocument.Parse(preview).RootElement.GetProperty("arguments").GetString());
-                    Assert.True(resumed.SetThreadMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
-                    Assert.True(resumed.SetThreadMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
-                    Assert.True(resumed.SetThreadMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
+                    Assert.True(resumed.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
+                    Assert.True(resumed.SetSessionMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
+                    Assert.True(resumed.SetSessionMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
                     Assert.Equal(2, starts.Count);
                     Assert.True(resumed.TryStartTurn(thread, "hold", out error), error);
                     var oldOne = engine.Request!.Extra.Single(client => client.ServerName == "one");
                     var oldTwo = engine.Request.Extra.Single(client => client.ServerName == "two");
                     var directory = Path.Combine(data, "customizations", "mcp-bindings");
                     File.Delete(Path.Combine(directory, one.DefinitionId + ".bin"));
-                    Assert.False(resumed.TryDescribeThreadMcp(thread, one.Name, one.DefinitionId, out _, out error));
+                    Assert.False(resumed.TryDescribeSessionMcp(thread, one.Name, one.DefinitionId, out _, out error));
                     Assert.DoesNotContain(arguments, error);
-                    Assert.Equal(McpTrust.Missing, resumed.FindThread(thread)!.McpBindings.Single(b => b.Name == "one").Trust);
+                    Assert.Equal(McpTrust.Missing, resumed.FindSession(thread)!.McpBindings.Single(b => b.Name == "one").Trust);
                     await Assert.ThrowsAsync<InvalidOperationException>(async () => await oldOne.CallAsync("echo", "x", CancellationToken.None));
                     File.WriteAllBytes(Path.Combine(directory, two.DefinitionId + ".bin"), [1, 2, 3]);
-                    Assert.False(resumed.SetThreadMcpTrust(thread, two.Name, two.DefinitionId, true, out error));
-                    Assert.Equal(McpTrust.Missing, resumed.FindThread(thread)!.McpBindings.Single(b => b.Name == "two").Trust);
+                    Assert.False(resumed.SetSessionMcpTrust(thread, two.Name, two.DefinitionId, true, out error));
+                    Assert.Equal(McpTrust.Missing, resumed.FindSession(thread)!.McpBindings.Single(b => b.Name == "two").Trust);
                     await Assert.ThrowsAsync<InvalidOperationException>(async () => await oldTwo.CallAsync("echo", "x", CancellationToken.None));
-                    Assert.False(resumed.SetThreadMcpTrust(thread, one.Name, one.DefinitionId, true, out _));
-                    Assert.False(resumed.TryDescribeThreadMcp(thread, two.Name, two.DefinitionId, out _, out _));
+                    Assert.False(resumed.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, true, out _));
+                    Assert.False(resumed.TryDescribeSessionMcp(thread, two.Name, two.DefinitionId, out _, out _));
                     Assert.All(starts, spy => Assert.Equal(0, spy.Calls));
                     Assert.Equal(2, starts.Count);
                     engine.Release();
@@ -138,18 +138,18 @@ public class ThreadMcpTrustTests
         {
             var starts = 0;
             await using var host = new JanusHost(data, new ScriptedTurnEngine(), null, (_, _, name) => { starts++; return new SpyClient(name); });
-            var thread = host.CreateThread("Save failure", workspace);
-            Assert.True(host.AttachThreadMcp(thread, "old", "test-command", "", out var error), error);
-            var badId = Janus.Ahp.ThreadMcp.definitionId("bad", "test-command", "bad-args");
+            var thread = host.CreateSession("Save failure", workspace);
+            Assert.True(host.AttachSessionMcp(thread, "old", "test-command", "", out var error), error);
+            var badId = Janus.Ahp.SessionMcp.definitionId("bad", "test-command", "bad-args");
             Directory.CreateDirectory(Path.Combine(data, "customizations", "mcp-bindings", badId + ".bin"));
-            Assert.True(host.ReconcileThreadMcp(thread,
+            Assert.True(host.ReconcileSessionMcp(thread,
                 [new("bad", "test-command", "bad-args"), new("good", "test-command", "good-args")], out error), error);
-            var bindings = host.FindThread(thread)!.McpBindings;
+            var bindings = host.FindSession(thread)!.McpBindings;
             Assert.Equal(2, bindings.Length);
             Assert.Equal(McpTrust.Missing, bindings.Single(b => b.Name == "bad").Trust);
             Assert.Equal(McpTrust.Pending, bindings.Single(b => b.Name == "good").Trust);
-            Assert.False(host.TryDescribeThreadMcp(thread, "bad", badId, out _, out _));
-            Assert.True(host.TryDescribeThreadMcp(thread, "good", bindings.Single(b => b.Name == "good").DefinitionId, out _, out error), error);
+            Assert.False(host.TryDescribeSessionMcp(thread, "bad", badId, out _, out _));
+            Assert.True(host.TryDescribeSessionMcp(thread, "good", bindings.Single(b => b.Name == "good").DefinitionId, out _, out error), error);
             Assert.Equal(0, starts);
         }
         finally
@@ -175,7 +175,7 @@ public class ThreadMcpTrustTests
             JsonSerializer.Serialize(new { type = "ThreadCreated", threadId = "legacy", title = "Legacy", workspace, mode = "coding" }),
             JsonSerializer.Serialize(new { type = "ThreadMcpAttached", threadId = "legacy", title = "desk", command, text = secret }),
             JsonSerializer.Serialize(new { type = "ThreadMcpRegistered", threadId = "legacy", title = "missing", definitionId = new string('a', 64) }),
-            JsonSerializer.Serialize(new { type = "ThreadMcpTrustChanged", threadId = "legacy", title = "desk", definitionId = Janus.Ahp.ThreadMcp.definitionId("desk", command, secret), status = "trusted" })
+            JsonSerializer.Serialize(new { type = "ThreadMcpTrustChanged", threadId = "legacy", title = "desk", definitionId = Janus.Ahp.SessionMcp.definitionId("desk", command, secret), status = "trusted" })
         ]) + Environment.NewLine;
         File.WriteAllText(rolloutPath, original);
         var starts = 0;
@@ -184,32 +184,32 @@ public class ThreadMcpTrustTests
         {
             await using (var host = new JanusHost(data, engine, null, (_, _, name) => { starts++; return new SpyClient(name); }))
             {
-                var legacy = host.FindThread("legacy")!;
+                var legacy = host.FindSession("legacy")!;
                 var desk = Assert.Single(legacy.McpBindings, b => b.Name == "desk");
                 Assert.Equal(McpTrust.Pending, desk.Trust);
                 Assert.Equal(McpTrust.Missing, Assert.Single(legacy.McpBindings, b => b.Name == "missing").Trust);
                 Assert.Equal(0, starts);
-                Assert.True(host.TryDescribeThreadMcp("legacy", desk.Name, desk.DefinitionId, out var preview, out var error), error);
+                Assert.True(host.TryDescribeSessionMcp("legacy", desk.Name, desk.DefinitionId, out var preview, out var error), error);
                 var description = JsonDocument.Parse(preview).RootElement;
                 Assert.Equal(command, description.GetProperty("command").GetString());
                 Assert.Equal(secret, description.GetProperty("arguments").GetString());
-                Assert.False(host.SetThreadMcpTrust("legacy", "missing", new string('a', 64), true, out _));
+                Assert.False(host.SetSessionMcpTrust("legacy", "missing", new string('a', 64), true, out _));
                 Assert.Equal(0, starts);
 
                 Assert.True(host.TryStartTurn("legacy", "ordinary", out error), error);
                 engine.Release();
                 await WaitFor(() => host.FindActiveTurn("legacy") is null);
-                var fork = host.ForkThread("legacy", host.FindThread("legacy")!.Turns[0].Id, out error);
+                var fork = host.ForkSession("legacy", host.FindSession("legacy")!.Turns[0].Id, out error);
                 Assert.NotNull(fork);
-                Assert.Equal(McpTrust.Pending, Assert.Single(host.FindThread(fork!)!.McpBindings, b => b.Name == "desk").Trust);
+                Assert.Equal(McpTrust.Pending, Assert.Single(host.FindSession(fork!)!.McpBindings, b => b.Name == "desk").Trust);
                 Assert.Equal(0, starts);
-                Assert.True(host.SetThreadMcpTrust("legacy", "desk", desk.DefinitionId, true, out error), error);
+                Assert.True(host.SetSessionMcpTrust("legacy", "desk", desk.DefinitionId, true, out error), error);
                 Assert.Equal(1, starts);
-                Assert.True(host.ReconcileThreadMcp("legacy", [], out error), error);
-                Assert.Equal(McpTrust.Pending, host.FindThread("legacy")!.McpBindings.Single(b => b.Name == "desk").Trust);
-                Assert.Equal(McpTrust.Missing, host.FindThread("legacy")!.McpBindings.Single(b => b.Name == "missing").Trust);
-                Assert.True(host.AttachThreadMcp("legacy", "new", "other-dummy-command", newSecret, out error), error);
-                var snapshot = JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot));
+                Assert.True(host.ReconcileSessionMcp("legacy", [], out error), error);
+                Assert.Equal(McpTrust.Pending, host.FindSession("legacy")!.McpBindings.Single(b => b.Name == "desk").Trust);
+                Assert.Equal(McpTrust.Missing, host.FindSession("legacy")!.McpBindings.Single(b => b.Name == "missing").Trust);
+                Assert.True(host.AttachSessionMcp("legacy", "new", "other-dummy-command", newSecret, out error), error);
+                var snapshot = JsonSerializer.Serialize(Codec.hostStateToDto(host.Snapshot));
                 Assert.DoesNotContain(command, snapshot);
                 Assert.DoesNotContain(secret, snapshot);
                 Assert.DoesNotContain(newSecret, snapshot);
@@ -253,13 +253,13 @@ public class ThreadMcpTrustTests
                 return spy;
             }))
             {
-                var thread = host.CreateThread("Demo", workspace);
-                Assert.True(host.AttachThreadMcp(thread, "one", "dummy", "one", out var error), error);
-                Assert.True(host.AttachThreadMcp(thread, "two", "dummy", "two", out error), error);
-                var one = host.FindThread(thread)!.McpBindings.Single(b => b.Name == "one");
-                var two = host.FindThread(thread)!.McpBindings.Single(b => b.Name == "two");
-                Assert.True(host.SetThreadMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
-                Assert.True(host.SetThreadMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
+                var thread = host.CreateSession("Demo", workspace);
+                Assert.True(host.AttachSessionMcp(thread, "one", "dummy", "one", out var error), error);
+                Assert.True(host.AttachSessionMcp(thread, "two", "dummy", "two", out error), error);
+                var one = host.FindSession(thread)!.McpBindings.Single(b => b.Name == "one");
+                var two = host.FindSession(thread)!.McpBindings.Single(b => b.Name == "two");
+                Assert.True(host.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
+                Assert.True(host.SetSessionMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
                 Assert.True(host.TryStartTurn(thread, "hold", out error), error);
                 var old = engine.Request!.Extra.Single(c => c.ServerName == "one");
                 var other = engine.Request.Extra.Single(c => c.ServerName == "two");
@@ -273,8 +273,8 @@ public class ThreadMcpTrustTests
                 var pendingCall = tools.CallMcpAsync("one", "echo", arguments);
                 var approval = Assert.Single(events.OfType<ApprovalRequestedEvent>());
                 Assert.Equal(0, clients[0].Calls);
-                Assert.True(host.SetThreadMcpTrust(thread, one.Name, one.DefinitionId, false, out error), error);
-                Assert.True(host.SetThreadMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
+                Assert.True(host.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, false, out error), error);
+                Assert.True(host.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
                 Assert.Equal(3, clients.Count);
                 Assert.True(approvals.TryResolve(approval.ApprovalId, true));
                 using (var result = JsonDocument.Parse(await pendingCall))
@@ -292,13 +292,13 @@ public class ThreadMcpTrustTests
                 Assert.Equal("ok", await other.CallAsync("echo", "x", CancellationToken.None));
                 Assert.Equal(1, clients[1].Calls);
                 await Assert.ThrowsAsync<InvalidOperationException>(async () => await old.CallAsync("echo", "x", CancellationToken.None));
-                Assert.True(host.AttachThreadMcp(thread, "one", "dummy", "changed", out error), error);
-                Assert.False(host.SetThreadMcpTrust(thread, "one", one.DefinitionId, true, out _));
+                Assert.True(host.AttachSessionMcp(thread, "one", "dummy", "changed", out error), error);
+                Assert.False(host.SetSessionMcpTrust(thread, "one", one.DefinitionId, true, out _));
                 Assert.Equal(3, clients.Count);
                 engine.Release();
                 await WaitFor(() => host.FindActiveTurn(thread) is null);
-                Assert.True(host.SetThreadWorkspace(thread, otherWorkspace, out error), error);
-                Assert.All(host.FindThread(thread)!.McpBindings, binding => Assert.Equal(McpTrust.Pending, binding.Trust));
+                Assert.True(host.SetSessionWorkspace(thread, otherWorkspace, out error), error);
+                Assert.All(host.FindSession(thread)!.McpBindings, binding => Assert.Equal(McpTrust.Pending, binding.Trust));
                 await Assert.ThrowsAsync<InvalidOperationException>(async () => await other.CallAsync("echo", "x", CancellationToken.None));
             }
         }
@@ -326,9 +326,9 @@ public class ThreadMcpTrustTests
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals, SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Request = request;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             await _release.Task.WaitAsync(cancellationToken);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 

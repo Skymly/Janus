@@ -17,14 +17,14 @@ internal sealed class ModelTurnEngine(CompactSettings? compact, ModelSettings? d
         var chosen = request.Model ?? defaultSettings;
         if (chosen is null)
         {
-            yield return new TurnFailedEvent(request.ThreadId, request.TurnId,
+            yield return new TurnFailedEvent(request.SessionId, request.TurnId,
                 request.ImagePrompt is null ? MissingModel : "No image input model configured.");
             yield break;
         }
 
         var caps = request.ModelCapabilities ?? ModelCapabilityRegistry.Resolve(chosen.ProviderId, chosen.Model, null, chosen.BaseUrl);
         var effective = ModelCapabilityRegistry.ResolveEffective(request.ModelOptions, caps);
-        using var client = ChatClientFactory.CreateChatClient(chosen, request.ThreadId, effective);
+        using var client = ChatClientFactory.CreateChatClient(chosen, request.SessionId, effective);
         await using var engine = new CodingLiteTurnEngine(client, compact: compact) { BoundRoute = TurnInstructions.DescribeRoute(chosen) };
         var modelRequest = request with
         {

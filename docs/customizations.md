@@ -1,6 +1,6 @@
 # Local Rules, Skills, Memory, MCP, Hooks, and Plugins
 
-Phase 1 connects static Rules and global/workspace MCP files to Host trust decisions, enable switches, per-Thread overrides, immutable Turn snapshots, independent protected credentials, a shared connection pool including legacy Thread bindings, and Settings. The accepted scope and later phases are defined in [ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md).
+Phase 1 connects static Rules and global/workspace MCP files to Host trust decisions, enable switches, per-Session overrides, immutable Turn snapshots, independent protected credentials, a shared connection pool including legacy Session bindings, and Settings. The accepted scope and later phases are defined in [ADR-0006](adr/0006-customizations-declarative-plugins-and-primitives.md).
 
 Phase 2 adds progressive Skill loading, global and workspace Markdown Memory, and path-dependent Rules. The Host owns discovery and filesystem capabilities; the built-in Runtime consumes a per-Turn snapshot. The desktop and attached AHP clients query metadata rather than scanning files or holding document bodies in shared state.
 
@@ -29,7 +29,7 @@ IDs use `global/<folder>` or `workspace/<folder>`. Both layers remain available.
 
 ## Two-layer Memory
 
-Memory notes are transparent UTF-8 Markdown files at `<host-data>/customizations/memory/<name>.md` and `<workspace>/.janus/memory/<name>.md`. Both layers are additive: global preferences and workspace lessons can be read together across Threads. A note's title comes from its first `# ` heading or filename; only ID/title metadata enters the initial index.
+Memory notes are transparent UTF-8 Markdown files at `<host-data>/customizations/memory/<name>.md` and `<workspace>/.janus/memory/<name>.md`. Both layers are additive: global preferences and workspace lessons can be read together across Sessions. A note's title comes from its first `# ` heading or filename; only ID/title metadata enters the initial index.
 
 The Runtime exposes:
 
@@ -63,7 +63,7 @@ Path patterns are anchored to the workspace root, support `*`, `?`, `**`, and `*
 
 ## Snapshots, budgets, and observability
 
-Skill bodies, Memory notes, and dynamic Rules are frozen at Turn start; queued Turns build their own snapshot when execution begins. Resource files are read on demand as described above. Editing configuration or reloading Settings affects future Turns. Skills, Memory, Rules and Hooks apply to the built-in Runtime, and their metadata can be inspected in Settings from an External Thread. Existing inbound editor ACP uses the Host's built-in Turn path.
+Skill bodies, Memory notes, and dynamic Rules are frozen at Turn start; queued Turns build their own snapshot when execution begins. Resource files are read on demand as described above. Editing configuration or reloading Settings affects future Turns. Skills, Memory, Rules and Hooks apply to the built-in Runtime, and their metadata can be inspected in Settings from an External Session. Existing inbound editor ACP uses the Host's built-in Turn path.
 
 Each category in each scope accepts at most 128 entries; a larger category is skipped with a diagnostic. Each text document is limited to 64 KiB and metadata to 8,192 characters. Context budgets use an explicit approximation of UTF-8 bytes divided by four, rounded up:
 
@@ -96,7 +96,7 @@ Define a Hook in `<host-data>/customizations/hooks/<name>.json` or `<workspace>/
 }
 ```
 
-The Hook name comes from the filename. A workspace definition takes precedence over a global definition of the same name. Hooks at each stage run in ordinal name order. `enabled` defaults to `true`, and `modes` defaults to both Coding and CoWork. `tool` is an optional exact function name for `PreToolUse` or `PostToolUse`. The Thread override in Settings selects `Inherit`, `Disable`, or `Enable`. A Fork copies the override. Ordinary edits and enable changes take effect on the next Turn. Changing the launch configuration requires new trust. Revoking trust immediately prevents further launches from snapshots that already captured the definition.
+The Hook name comes from the filename. A workspace definition takes precedence over a global definition of the same name. Hooks at each stage run in ordinal name order. `enabled` defaults to `true`, and `modes` defaults to both Coding and CoWork. `tool` is an optional exact function name for `PreToolUse` or `PostToolUse`. The Session override in Settings selects `Inherit`, `Disable`, or `Enable`. A Fork copies the override. Ordinary edits and enable changes take effect on the next Turn. Changing the launch configuration requires new trust. Revoking trust immediately prevents further launches from snapshots that already captured the definition.
 
 The Host starts each command directly in the Turn workspace using the argument array. Executable names resolve against absolute `PATH` entries. Absolute executable paths and paths relative to the definition's scope root are also supported. Scripts can use an interpreter as their command. The child environment contains standard process variables and resolved credential bindings. It preserves `PSModulePath` when set so PowerShell Hooks can discover modules. The `credentials` object uses the same `local` and `env` references as MCP. Windows local Hook credentials use their own protected storage under `credentials/hook` and bind to the reviewed configuration. Ask, Plan, and External disable local Hook execution.
 
@@ -130,11 +130,11 @@ Empty output proposes no notes. A compaction accepts up to four proposals. The R
 
 Definitions live in `customizations/mcp/<name>.json` under the Host data directory and `.janus/mcp/<name>.json` under the workspace. Each file supplies a stdio `command` and optional `args`, or an HTTP/SSE `transport` and `url`. All transports accept `enabled`, `modes`, and `credentials`. See the [README](../README.md#mcp-definitions-and-customizations) for the format and precedence.
 
-The Host persists trust hashes, source enable decisions, and Thread overrides in `customizations/mcp-state.json`; it keeps commands and arguments out of that state file, AHP action notifications, and new rollout records. Full launch previews are explicit point-to-point requests. Trust for a workspace definition is independent of another workspace's definition. A global trust decision applies to that global definition, while executable connections are isolated by workspace.
+The Host persists trust hashes, source enable decisions, and Session overrides in `customizations/mcp-state.json`; it keeps commands and arguments out of that state file, AHP action notifications, and new rollout records. Full launch previews are explicit point-to-point requests. Trust for a workspace definition is independent of another workspace's definition. A global trust decision applies to that global definition, while executable connections are isolated by workspace.
 
-The Host acquires a connection lease for each selected MCP definition at Turn start. The configuration and resolved credential values are immutable for that lease, including for a connection that has not started yet. File and environment connections open when the built-in Runtime or External relay lists or calls tools. Thread bindings preserve their explicit-confirmation startup behavior, and all subsequent Turn use flows through the same pool. Untrusted, disabled, shadowed, unsupported-mode, Ask, Plan, and missing-credential definitions are excluded before connection acquisition. Source disable and ordinary configuration changes retire old connections after existing leases and calls finish. Explicit trust revocation invalidates every handle for that definition immediately, including leases retired by an earlier configuration update.
+The Host acquires a connection lease for each selected MCP definition at Turn start. The configuration and resolved credential values are immutable for that lease, including for a connection that has not started yet. File and environment connections open when the built-in Runtime or External relay lists or calls tools. Session bindings preserve their explicit-confirmation startup behavior, and all subsequent Turn use flows through the same pool. Untrusted, disabled, shadowed, unsupported-mode, Ask, Plan, and missing-credential definitions are excluded before connection acquisition. Source disable and ordinary configuration changes retire old connections after existing leases and calls finish. Explicit trust revocation invalidates every handle for that definition immediately, including leases retired by an earlier configuration update.
 
-Thread binding pool identity includes the owning Thread and server name, so identical legacy definition IDs in different Threads cannot share trust or revoke each other. Replacement, detach, and clear are ordinary configuration changes; they preserve existing Turn leases. Explicit trust revocation reaches every generation of the logical Thread binding. Host recovery, Fork, and ACP load/resume leave historical bindings pending. ACP reconciliation and workspace changes revoke old Thread handles. The old immediate-disposal client map and `RevocableMcpClient` have been removed.
+Session binding pool identity includes the owning Session and server name, so identical legacy definition IDs in different Sessions cannot share trust or revoke each other. Replacement, detach, and clear are ordinary configuration changes; they preserve existing Turn leases. Explicit trust revocation reaches every generation of the logical Session binding. Host recovery, Fork, and ACP load/resume leave historical bindings pending. ACP reconciliation and workspace changes revoke old Session handles. The old immediate-disposal client map and `RevocableMcpClient` have been removed.
 
 The Host manages environment definitions through the same snapshot path. `TurnRequest.HostManagesMcp` prevents `ModelTurnEngine` from separately instantiating environment servers. Explicit standalone Runtime callers retain their existing environment-client behavior.
 
@@ -235,22 +235,22 @@ All methods require the existing authenticated AHP connection and a current `thr
 | `customizations/mcp-set-enabled` | `definitionId`, `configHash`, boolean `enabled` | Persist source enable state; next Turn. |
 | `customizations/mcp-credential-save` | `definitionId`, `configHash`, `variable`, `secret` | Point-to-point secret input; save encrypted on Windows. No secret in result or notification. |
 | `customizations/mcp-credential-forget` | `definitionId`, `configHash`, `variable` | Remove the local value; next Turn. |
-| `customizations/mcp-set-override` | `name`, `value`: `Inherit`, `Disable`, or `Enable` | Persist the current Thread's override; next Turn. Fork copies these overrides. |
+| `customizations/mcp-set-override` | `name`, `value`: `Inherit`, `Disable`, or `Enable` | Persist the current Session's override; next Turn. Fork copies these overrides. |
 | `customizations/hook-describe` | `definitionId`, `configHash` | Point-to-point launch preview for the exact Hook configuration. |
 | `customizations/hook-set-trust` | `definitionId`, `configHash`, boolean `trusted` | Persist exact-configuration trust or revoke further launches. |
-| `customizations/hook-set-override` | `name`, `value` (`Inherit`, `Disable`, `Enable`) | Set the Hook override for the current Thread starting next Turn. |
+| `customizations/hook-set-override` | `name`, `value` (`Inherit`, `Disable`, `Enable`) | Set the Hook override for the current Session starting next Turn. |
 | `customizations/hook-credential-save` | `definitionId`, `configHash`, `variable`, `secret` | Save the scoped credential with Windows protection. |
 | `customizations/hook-credential-forget` | `definitionId`, `configHash`, `variable` | Remove the scoped credential for future Turns. |
 | `customizations/reload` | None | Read definitions and refresh all connected clients. No startup. |
 | `customizations/directory` | boolean `workspace` | Safely create/resolve the selected scope's `mcp`, `rules`, `skills`, `memory`, `hooks`, and `plugins` directories for opening by the desktop client. |
 
-`CustomizationsChanged` is a lightweight AHP notification action with no executable configuration. The pure Reducer leaves Session state unchanged; clients re-query the Host view. Durable decisions live in the Host state file, and the notification is not appended to the rollout. Existing Thread binding method signatures and legacy pending-trust recovery remain compatible.
+`CustomizationsChanged` is a lightweight AHP notification action with no executable configuration. The pure Reducer leaves Session state unchanged; clients re-query the Host view. Durable decisions live in the Host state file, and the notification is not appended to the rollout. Existing Session binding method signatures and legacy pending-trust recovery remain compatible.
 
 ## Verification
 
 `PluginTests` covers installation, invalid-package isolation, path containment, persisted activation, revision changes, deterministic conflict handling, and the four member types' Turn integration. The WebSocket and desktop Settings tests exercise installation and activation through the normal client entry points and check that other clients can refresh their views.
 
-`ScopedMcpTests` covers precedence, inert discovery/reload/trust, exact configuration review, persisted decisions, workspace isolation, cross-Thread reuse, deferred retirement, revocation of captured/retired/lazy handles, pending tool approvals, source enable switches, three-state overrides, modes, and error redaction. `ScopedMcpStdioTests` runs a real local stdio fixture through `CodingLiteTurnEngine` and MEAI with nested JSON Schema, approvals, tool failures, and process cleanup.
+`ScopedMcpTests` covers precedence, inert discovery/reload/trust, exact configuration review, persisted decisions, workspace isolation, cross-Session reuse, deferred retirement, revocation of captured/retired/lazy handles, pending tool approvals, source enable switches, three-state overrides, modes, and error redaction. `ScopedMcpStdioTests` runs a real local stdio fixture through `CodingLiteTurnEngine` and MEAI with nested JSON Schema, approvals, tool failures, and process cleanup.
 
 `RemoteMcpTests` exercises JSON and SSE Streamable HTTP responses, legacy SSE, connection reuse, credentials, session expiry, origin checks, and revocation. `ExternalAcpMcpTests` covers negotiated forwarding, empty MCP lists for unsupported agents, approval, decline, interruption, revocation, result redaction, relay cleanup, and a separate ACP process calling a stdio MCP tool.
 
@@ -258,7 +258,7 @@ All methods require the existing authenticated AHP connection and a current `thr
 
 `McpCredentialsTests` checks encryption domain/scope binding, Unicode and multiline values, environment fallback, immutable rotation/removal, schema validation, missing-value isolation, and redaction of arguments/approvals/results/errors/history. `McpCredentialStdioTests` verifies actual process environment injection and revocation before a pending approval is accepted. `ThreadMcpPoolTests` covers replacement/detach/clear during active Turns, in-flight disposal, independent trust scopes, stale-generation revocation, and Ask/Plan filtering. Settings tests also exercise the password form and its failure/cancel/close clearing paths.
 
-`KnowledgeCatalogTests` covers discovery, duplicate names, metadata validation, Unicode/size/index limits, symlink and junction containment, scoped search, version conflicts, atomic writes, readonly modes, and path patterns. `KnowledgeToolsTests` exercises the real MEAI tool loop, progressive disclosure, retained context under compaction, approval isolation, decline/cancellation, credential rejection, write preflight, and lightweight events. `KnowledgeTurnTests` verifies Host/queued snapshots, slash selection, cross-Thread/restart persistence, scripted mode, and rollout privacy. WebSocket and mounted Settings/Composer tests cover the corresponding client entry points.
+`KnowledgeCatalogTests` covers discovery, duplicate names, metadata validation, Unicode/size/index limits, symlink and junction containment, scoped search, version conflicts, atomic writes, readonly modes, and path patterns. `KnowledgeToolsTests` exercises the real MEAI tool loop, progressive disclosure, retained context under compaction, approval isolation, decline/cancellation, credential rejection, write preflight, and lightweight events. `KnowledgeTurnTests` verifies Host/queued snapshots, slash selection, cross-Session/restart persistence, scripted mode, and rollout privacy. WebSocket and mounted Settings/Composer tests cover the corresponding client entry points.
 
 `HookRegistryTests` and `HookTurnTests` cover scope precedence, exact trust, overrides, revocation during approval, lifecycle order, blocking, process limits, and Memory extraction during both history and in-loop compaction. WebSocket, mounted Settings, and ACP pipe tests verify the corresponding client paths.
 

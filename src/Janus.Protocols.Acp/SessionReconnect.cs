@@ -1,13 +1,12 @@
 using System.Text.Json.Nodes;
 using Janus.Ahp;
 using Janus.Host;
-using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Protocols.Acp;
 
 internal static class SessionReconnect
 {
-    internal readonly record struct Opened(AhpThread Thread);
+    internal readonly record struct Opened(Session Session);
 
     internal static bool TryOpen(
         IAhpClient client,
@@ -31,26 +30,26 @@ internal static class SessionReconnect
             error = bindError ?? "Could not register MCP.";
             return false;
         }
-        var thread = client.FindThread(sessionId);
-        if (thread is null)
+        var session = client.FindSession(sessionId);
+        if (session is null)
         {
             errorCode = JsonRpcNdjson.ServerError;
             error = "Thread not found.";
             return false;
         }
-        opened = new Opened(thread);
+        opened = new Opened(session);
         errorCode = 0;
         error = "";
         return true;
     }
 
-    internal static IEnumerable<JsonObject> Replay(AhpThread thread)
+    internal static IEnumerable<JsonObject> Replay(Session session)
     {
-        foreach (var turn in thread.Turns)
+        foreach (var turn in session.Turns)
         {
             foreach (var item in turn.Items)
             {
-                if (ActionProjector.ToSessionUpdate(thread.Id, item, thread.Workspace) is { } update)
+                if (ActionProjector.ToSessionUpdate(session.Id, item, session.Workspace) is { } update)
                 {
                     yield return update;
                 }
@@ -58,9 +57,9 @@ internal static class SessionReconnect
         }
     }
 
-    internal static bool BindMcp(IAhpClient client, string threadId, JsonNode? servers, bool isNew, out string? error)
+    internal static bool BindMcp(IAhpClient client, string sessionId, JsonNode? servers, bool isNew, out string? error)
     {
-        var declarations = new List<ThreadMcpDeclaration>();
+        var declarations = new List<SessionMcpDeclaration>();
         if (servers is JsonArray array)
         {
             foreach (var item in array)
@@ -106,7 +105,7 @@ internal static class SessionReconnect
                 {
                     continue;
                 }
-                declarations.Add(new ThreadMcpDeclaration(name, command, arguments));
+                declarations.Add(new SessionMcpDeclaration(name, command, arguments));
             }
         }
 
@@ -115,6 +114,6 @@ internal static class SessionReconnect
             error = null;
             return true;
         }
-        return client.ReconcileThreadMcp(threadId, declarations.ToArray(), out error);
+        return client.ReconcileSessionMcp(sessionId, declarations.ToArray(), out error);
     }
 }

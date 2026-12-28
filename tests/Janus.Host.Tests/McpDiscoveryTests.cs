@@ -19,15 +19,15 @@ public class McpDiscoveryTests
         try
         {
             await using var host = new JanusHost(root, new ScriptedTurnEngine());
-            var thread = host.CreateThread("Before", root);
+            var thread = host.CreateSession("Before", root);
             Task<bool>? query = null;
             var completedDuringCallback = false;
             host.SnapshotChanged += (_, _) =>
             {
-                query = Task.Run(() => host.TryDiscoverThreadMcp(thread, out _, out _));
+                query = Task.Run(() => host.TryDiscoverSessionMcp(thread, out _, out _));
                 completedDuringCallback = query.Wait(TimeSpan.FromSeconds(3));
             };
-            Assert.True(host.SetThreadTitle(thread, "After", out var error), error);
+            Assert.True(host.SetSessionTitle(thread, "After", out var error), error);
             Assert.True(await query!.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.True(completedDuringCallback, "Discovery waited for the notification callback to release the Host gate.");
         }
@@ -38,7 +38,7 @@ public class McpDiscoveryTests
     }
 
     [Fact]
-    public async Task MissingThreadDefinitionRemainsPreferredOverFile()
+    public async Task MissingSessionDefinitionRemainsPreferredOverFile()
     {
         var root = Path.Combine(Path.GetTempPath(), "janus-mcp-missing-" + Guid.NewGuid().ToString("N"));
         var directory = Path.Combine(root, "customizations", "mcp");
@@ -53,7 +53,7 @@ public class McpDiscoveryTests
         try
         {
             await using var host = new JanusHost(root, new ScriptedTurnEngine());
-            Assert.True(host.TryDiscoverThreadMcp("legacy", out var discovery, out var error), error);
+            Assert.True(host.TryDiscoverSessionMcp("legacy", out var discovery, out var error), error);
             var rows = discovery.Definitions.Where(d => d.Name == "desk").ToArray();
             Assert.Equal(2, rows.Length);
             Assert.Equal(McpDefinitionStatus.Missing, rows[0].Status);
@@ -104,14 +104,14 @@ public class McpDiscoveryTests
             string thread;
             await using (var host = new JanusHost(data, new ScriptedTurnEngine(), null, (_, _, _) => { starts++; return spy; }))
             {
-                thread = host.CreateThread("Scopes", workspace);
-                Assert.True(host.AttachThreadMcp(thread, "env", "dummy", "dummy", out var error), error);
-                var binding = Assert.Single(host.FindThread(thread)!.McpBindings);
-                Assert.True(host.TryDiscoverThreadMcp(thread, out var discovery, out error), error);
+                thread = host.CreateSession("Scopes", workspace);
+                Assert.True(host.AttachSessionMcp(thread, "env", "dummy", "dummy", out var error), error);
+                var binding = Assert.Single(host.FindSession(thread)!.McpBindings);
+                Assert.True(host.TryDiscoverSessionMcp(thread, out var discovery, out error), error);
                 Assert.Contains(discovery.Definitions, d => d.Name == "global-only" && d.Source == McpDefinitionSource.Global && d.IsPreferred);
                 Assert.Contains(discovery.Definitions, d => d.Name == "workspace-only" && d.Source == McpDefinitionSource.Workspace && d.IsPreferred);
                 var rows = discovery.Definitions.Where(d => d.Name == "env").ToArray();
-                Assert.Equal(new[] { McpDefinitionSource.ThreadOverride, McpDefinitionSource.Environment, McpDefinitionSource.Workspace, McpDefinitionSource.Global }, rows.Select(r => r.Source));
+                Assert.Equal(new[] { McpDefinitionSource.SessionOverride, McpDefinitionSource.Environment, McpDefinitionSource.Workspace, McpDefinitionSource.Global }, rows.Select(r => r.Source));
                 Assert.Equal(new[] { McpDefinitionStatus.Pending, McpDefinitionStatus.Configured, McpDefinitionStatus.Discovered, McpDefinitionStatus.Discovered }, rows.Select(r => r.Status));
                 Assert.Equal(binding.DefinitionId, rows[0].Location);
                 Assert.True(rows[0].IsPreferred);
@@ -121,28 +121,28 @@ public class McpDiscoveryTests
                 Assert.Equal(McpDefinitionStatus.Configured, env2.Status);
                 Assert.Equal(0, starts);
                 Assert.Equal(0, spy.Lists);
-                Assert.True(host.SetThreadMcpTrust(thread, "env", binding.DefinitionId, true, out error), error);
+                Assert.True(host.SetSessionMcpTrust(thread, "env", binding.DefinitionId, true, out error), error);
                 Assert.Equal(1, starts);
                 for (var i = 0; i < 3; i++)
                 {
-                    Assert.True(host.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+                    Assert.True(host.TryDiscoverSessionMcp(thread, out discovery, out error), error);
                     Assert.Equal(McpDefinitionStatus.Trusted, discovery.Definitions.First(d => d.Name == "env").Status);
                 }
                 Assert.Equal(1, starts);
                 Assert.Equal(0, spy.Lists);
-                Assert.True(host.DetachThreadMcp(thread, "env", out error), error);
-                Assert.True(host.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+                Assert.True(host.DetachSessionMcp(thread, "env", out error), error);
+                Assert.True(host.TryDiscoverSessionMcp(thread, out discovery, out error), error);
                 Assert.Equal(McpDefinitionSource.Environment, discovery.Definitions.First(d => d.Name == "env").Source);
                 Assert.True(discovery.Definitions.First(d => d.Name == "env").IsPreferred);
                 Assert.All(discovery.Definitions.Where(d => d.Name == "env" && d.Source < McpDefinitionSource.Environment), d => Assert.Equal(McpDefinitionStatus.Discovered, d.Status));
-                Assert.True(host.AttachThreadMcp(thread, "env", "dummy", "reopen", out error), error);
+                Assert.True(host.AttachSessionMcp(thread, "env", "dummy", "reopen", out error), error);
                 Assert.Equal(1, starts);
             }
             await using (var resumed = new JanusHost(data, new ScriptedTurnEngine(), null, (_, _, _) => { starts++; return spy; }))
             {
-                Assert.True(resumed.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+                Assert.True(resumed.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
                 var restored = discovery.Definitions.First(d => d.Name == "env");
-                Assert.Equal(McpDefinitionSource.ThreadOverride, restored.Source);
+                Assert.Equal(McpDefinitionSource.SessionOverride, restored.Source);
                 Assert.True(restored.Status is McpDefinitionStatus.Pending or McpDefinitionStatus.Missing);
                 Assert.True(restored.IsPreferred);
                 Assert.Equal(1, starts);
@@ -151,15 +151,15 @@ public class McpDiscoveryTests
 
             await using (var real = new JanusHost(data, new ScriptedTurnEngine()))
             {
-                Assert.True(real.TryDiscoverThreadMcp(thread, out _, out var error), error);
-                Assert.True(real.DetachThreadMcp(thread, "env", out error), error);
-                Assert.True(real.AttachThreadMcp(thread, "control", control.Command, control.Args, out error), error);
-                var binding = Assert.Single(real.FindThread(thread)!.McpBindings);
-                Assert.True(real.TryDiscoverThreadMcp(thread, out _, out error), error);
-                Assert.True(real.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
+                Assert.True(real.TryDiscoverSessionMcp(thread, out _, out var error), error);
+                Assert.True(real.DetachSessionMcp(thread, "env", out error), error);
+                Assert.True(real.AttachSessionMcp(thread, "control", control.Command, control.Args, out error), error);
+                var binding = Assert.Single(real.FindSession(thread)!.McpBindings);
+                Assert.True(real.TryDiscoverSessionMcp(thread, out _, out error), error);
+                Assert.True(real.SetSessionMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
                 controlProcess = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(control.PidFile));
                 Assert.False(controlProcess.HasExited, "The control MCP fixture exited during discovery.");
-                Assert.True(real.TryDiscoverThreadMcp(thread, out _, out error), error);
+                Assert.True(real.TryDiscoverSessionMcp(thread, out _, out error), error);
                 Assert.False(File.Exists(global.PidFile));
                 Assert.False(File.Exists(local.PidFile));
                 Assert.False(File.Exists(env.PidFile));
@@ -233,10 +233,10 @@ public class McpDiscoveryTests
             File.WriteAllText(Path.Combine(local, "ignored.JSON"), """{"command":"x"}""");
             File.WriteAllText(Path.Combine(local, "bom.json"), """{"command":"x","args":[]}""", new System.Text.UTF8Encoding(true));
             await using var host = new JanusHost(data, new ScriptedTurnEngine());
-            var thread = host.CreateThread("Invalid", workspace);
-            var snapshot = JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot));
+            var thread = host.CreateSession("Invalid", workspace);
+            var snapshot = JsonSerializer.Serialize(Codec.hostStateToDto(host.Snapshot));
             var rollout = File.ReadAllText(Path.Combine(data, "rollout.jsonl"));
-            Assert.True(host.TryDiscoverThreadMcp(thread, out var result, out var error), error);
+            Assert.True(host.TryDiscoverSessionMcp(thread, out var result, out var error), error);
             Assert.Contains(result.Definitions, d => d.Name == "valid" && d.IsPreferred);
             Assert.Contains(result.Definitions, d => d.Name == "bom");
             Assert.Contains(result.Definitions, d => d.Name == "fallback" && d.Source == McpDefinitionSource.Global && d.IsPreferred);
@@ -245,7 +245,7 @@ public class McpDiscoveryTests
                 Assert.Contains(result.Diagnostics, d => d.Source == McpDefinitionSource.Workspace && d.Location == ".janus/mcp/" + name + ".json");
             Assert.Contains(result.Diagnostics, d => d.Location.EndsWith("large.json") && d.Message.Contains("64 KiB"));
             Assert.Contains(result.Diagnostics, d => d.Location.EndsWith("surrogate.json") && d.Message.Contains("JSON"));
-            Assert.Equal(snapshot, JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot)));
+            Assert.Equal(snapshot, JsonSerializer.Serialize(Codec.hostStateToDto(host.Snapshot)));
             Assert.Equal(rollout, File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
             var wire = AhpJson.Response(1, AhpMethods.Dispatch(host, "thread/mcp-discover", new JsonObject { ["threadId"] = thread }));
             foreach (var text in new[] { "SECRET-MARKER", "PRIVATE-COMMAND", "PRIVATE-ARG", "LOWER-COMMAND" })
@@ -254,7 +254,7 @@ public class McpDiscoveryTests
                 Assert.DoesNotContain(text, snapshot);
                 Assert.DoesNotContain(text, rollout);
             }
-            Assert.False(host.TryDiscoverThreadMcp("missing", out var empty, out error));
+            Assert.False(host.TryDiscoverSessionMcp("missing", out var empty, out error));
             Assert.Empty(empty.Definitions);
             Assert.Empty(empty.Diagnostics);
             Assert.Equal("Thread not found.", error);
@@ -293,8 +293,8 @@ public class McpDiscoveryTests
             }
             else Directory.CreateSymbolicLink(link, outside);
             await using var host = new JanusHost(data, new ScriptedTurnEngine());
-            var thread = host.CreateThread("Link", workspace);
-            Assert.True(host.TryDiscoverThreadMcp(thread, out var result, out var error), error);
+            var thread = host.CreateSession("Link", workspace);
+            Assert.True(host.TryDiscoverSessionMcp(thread, out var result, out var error), error);
             Assert.DoesNotContain(result.Definitions, d => d.Name == "escape");
             Assert.Contains(result.Diagnostics, d => d.Source == McpDefinitionSource.Workspace && d.Location == ".janus/mcp");
         }
@@ -321,7 +321,7 @@ public class McpDiscoveryTests
             File.WriteAllText(Path.Combine(workspace, ".janus", "mcp", "desk.json"), """{"command":"workspace"}""");
             File.WriteAllText(Path.Combine(workspace, ".janus", "mcp", "only.json"), """{"command":"workspace"}""");
             await using var host = new JanusHost(data, new ScriptedTurnEngine());
-            var thread = host.CreateThread("Discovery", workspace);
+            var thread = host.CreateSession("Discovery", workspace);
 
             JsonNode Query(string id) => JsonSerializer.SerializeToNode(
                 AhpMethods.Dispatch(host, "thread/mcp-discover", new JsonObject { ["threadId"] = id }),
@@ -341,7 +341,7 @@ public class McpDiscoveryTests
             Assert.False(desk[1]!["isPreferred"]!.GetValue<bool>());
             Assert.Contains(definitions, d => d!["name"]!.GetValue<string>() == "only");
 
-            Assert.True(host.SetThreadWorkspace(thread, next, out var error), error);
+            Assert.True(host.SetSessionWorkspace(thread, next, out var error), error);
             var second = Query(thread)["discovery"]!["definitions"]!.AsArray();
             Assert.DoesNotContain(second, d => d!["name"]!.GetValue<string>() == "only");
             Assert.True(Assert.Single(second, d => d!["name"]!.GetValue<string>() == "desk")!["isPreferred"]!.GetValue<bool>());

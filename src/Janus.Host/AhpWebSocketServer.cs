@@ -19,7 +19,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly List<Connection> _connections = [];
     private readonly object _sync = new();
-    private Session _snapshot;
+    private HostState _snapshot;
     private long _seq;
     private Task? _accept;
     private bool _disposed;

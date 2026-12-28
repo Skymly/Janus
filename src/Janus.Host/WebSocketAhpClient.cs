@@ -8,7 +8,6 @@ using Janus.Ahp;
 using Janus.Runtime;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
-using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
@@ -21,7 +20,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly ConcurrentDictionary<Guid, PromptSource> _prompts = new();
     private readonly object _state = new();
-    private Session _snapshot = SessionModule.empty;
+    private HostState _snapshot = HostStateModule.empty;
     private long _lastSeq = -1;
     private long _highestSeen;
     private bool _subscribed;
@@ -88,7 +87,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     }
 
     public string DefaultCoworkWorkspace { get; private set; } = Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
-    public Session Snapshot
+    public HostState Snapshot
     {
         get
         {
@@ -103,9 +102,9 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
 
     public event EventHandler<AhpAction>? ActionApplied;
 
-    public string CreateThread(string title, string workspace, string? mode = null)
+    public string CreateSession(string title, string workspace, string? mode = null)
     {
-        if (!TryCreateThread(title, workspace, mode, out var threadId, out var error))
+        if (!TryCreateSession(title, workspace, mode, out var threadId, out var error))
         {
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(error)
                 ? "thread/create returned no threadId."
@@ -115,10 +114,10 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         return threadId!;
     }
 
-    public bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error)
+    public bool TryCreateSession(string title, string workspace, string? mode, out string? threadId, out string? error)
     {
         var result = SendRequest(
-            AhpMethods.ThreadCreate,
+            AhpMethods.SessionCreate,
             new { title, workspace, mode = string.IsNullOrWhiteSpace(mode) ? "coding" : mode });
         threadId = result?["threadId"]?.GetValue<string>();
         error = result?["error"]?.GetValue<string>();
@@ -204,18 +203,18 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         return result?["ok"]?.GetValue<bool>() ?? false;
     }
 
-    public string? ForkThread(string threadId, string turnId, out string? error)
+    public string? ForkSession(string threadId, string turnId, out string? error)
     {
-        var result = SendRequest(AhpMethods.ThreadFork, new { threadId, turnId });
+        var result = SendRequest(AhpMethods.SessionFork, new { threadId, turnId });
         error = result?["error"]?.GetValue<string>();
         return result?["threadId"]?.GetValue<string>();
     }
 
-    public bool RollbackThread(string threadId, int n, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadRollback, new { threadId, count = n }), out error);
+    public bool RollbackSession(string threadId, int n, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionRollback, new { threadId, count = n }), out error);
 
-    public bool SetThreadTitle(string threadId, string title, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetTitle, new { threadId, title }), out error);
+    public bool SetSessionTitle(string threadId, string title, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetTitle, new { threadId, title }), out error);
 
     public bool TryListModels(out string[] modelIds, out string? error)
     {
@@ -254,15 +253,15 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         return ok;
     }
 
-    public bool SetThreadModel(string threadId, string? modelId, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetModel, new JsonObject
+    public bool SetSessionModel(string threadId, string? modelId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetModel, new JsonObject
         {
             ["threadId"] = threadId,
             ["modelId"] = modelId
         }), out error);
 
-    public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetModelOptions, new JsonObject
+    public bool SetSessionModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetModelOptions, new JsonObject
         {
             ["threadId"] = threadId,
             ["thinkingLevel"] = thinkingLevel,
@@ -270,54 +269,54 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
             ["fastMode"] = fastMode
         }), out error);
 
-    public string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error)
+    public string? SwitchSessionMode(string threadId, string choice, string workspace, string title, out string? error)
     {
-        var result = SendRequest(AhpMethods.ThreadSwitchMode, new { threadId, choice, workspace, title });
+        var result = SendRequest(AhpMethods.SessionSwitchMode, new { threadId, choice, workspace, title });
         error = result?["error"]?.GetValue<string>();
         return result?["ok"]?.GetValue<bool>() == true ? result["threadId"]?.GetValue<string>() : null;
     }
 
-    public bool SetThreadWorkMode(string threadId, string? workMode, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetWorkMode, new JsonObject
+    public bool SetSessionWorkMode(string threadId, string? workMode, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetWorkMode, new JsonObject
         {
             ["threadId"] = threadId,
             ["workMode"] = workMode
         }), out error);
 
-    public bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetApprovalPolicy, new JsonObject
+    public bool SetSessionApprovalPolicy(string threadId, string? approvalPolicy, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetApprovalPolicy, new JsonObject
         {
             ["threadId"] = threadId,
             ["approvalPolicy"] = approvalPolicy
         }), out error);
 
-    public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetPinned, new { threadId, pinned }), out error);
+    public bool SetSessionPinned(string threadId, bool pinned, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetPinned, new { threadId, pinned }), out error);
 
-    public bool SetThreadArchived(string threadId, bool archived, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetArchived, new { threadId, archived }), out error);
+    public bool SetSessionArchived(string threadId, bool archived, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetArchived, new { threadId, archived }), out error);
 
-    public bool SetThreadWorkspace(string threadId, string workspace, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadSetWorkspace, new { threadId, workspace }), out error);
+    public bool SetSessionWorkspace(string threadId, string workspace, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionSetWorkspace, new { threadId, workspace }), out error);
 
-    public bool DeleteThread(string threadId, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadDelete, new { threadId }), out error);
+    public bool DeleteSession(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionDelete, new { threadId }), out error);
 
-    public bool CloseThread(string threadId, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadClose, new { threadId }), out error);
+    public bool CloseSession(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionClose, new { threadId }), out error);
 
-    public bool CompactThread(string threadId, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadCompact, new { threadId }), out error);
+    public bool CompactSession(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionCompact, new { threadId }), out error);
 
-    public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadMcpAttach, new { threadId, name, command, arguments }), out error);
+    public bool AttachSessionMcp(string threadId, string name, string command, string? arguments, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionMcpAttach, new { threadId, name, command, arguments }), out error);
 
-    public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadMcpReconcile, new { threadId, declarations }), out error);
+    public bool ReconcileSessionMcp(string threadId, SessionMcpDeclaration[] declarations, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionMcpReconcile, new { threadId, declarations }), out error);
 
-    public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error)
+    public bool TryDiscoverSessionMcp(string threadId, out McpDiscoveryResult discovery, out string? error)
     {
-        var result = SendRequest(AhpMethods.ThreadMcpDiscover, new { threadId });
+        var result = SendRequest(AhpMethods.SessionMcpDiscover, new { threadId });
         var ok = ReadOk(result, out error);
         var received = ok ? result?["discovery"]?.Deserialize<McpDiscoveryResult>(AhpJson.Options) : null;
         discovery = received ?? McpDiscoveryResult.Empty;
@@ -355,9 +354,9 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     public bool SetPluginEnabled(string threadId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
         ReadOk(SendRequest(AhpMethods.PluginSetEnabled, new { threadId, scope = scope.ToString(), id, revision, enabled }), out error);
 
-    public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error)
+    public bool TryDescribeSessionMcp(string threadId, string name, string definitionId, out string preview, out string? error)
     {
-        var result = SendRequest(AhpMethods.ThreadMcpDescribe, new { threadId, name, definitionId });
+        var result = SendRequest(AhpMethods.SessionMcpDescribe, new { threadId, name, definitionId });
         var ok = ReadOk(result, out error);
         preview = result?["preview"]?.GetValue<string>() ?? "";
         return ok;
@@ -415,26 +414,26 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         return ok;
     }
 
-    public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadMcpSetTrust, new { threadId, name, definitionId, trusted }), out error);
+    public bool SetSessionMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionMcpSetTrust, new { threadId, name, definitionId, trusted }), out error);
 
-    public bool ClearThreadMcp(string threadId, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadMcpClear, new { threadId }), out error);
+    public bool ClearSessionMcp(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionMcpClear, new { threadId }), out error);
 
-    public bool DetachThreadMcp(string threadId, string name, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadMcpDetach, new { threadId, name }), out error);
+    public bool DetachSessionMcp(string threadId, string name, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionMcpDetach, new { threadId, name }), out error);
 
     public bool ForgetGrantKind(string threadId, string kind, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadGrantForget, new { threadId, kind }), out error);
+        ReadOk(SendRequest(AhpMethods.SessionGrantForget, new { threadId, kind }), out error);
 
-    public bool ForgetThreadGrant(string threadId, out string? error) =>
-        ReadOk(SendRequest(AhpMethods.ThreadGrantForget, new { threadId }), out error);
+    public bool ForgetSessionGrant(string threadId, out string? error) =>
+        ReadOk(SendRequest(AhpMethods.SessionGrantForget, new { threadId }), out error);
 
     public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
 
-    public AhpThread? FindThread(string threadId) => Snapshot.TryThreadOrNull(threadId);
+    public Session? FindSession(string threadId) => Snapshot.TrySessionOrNull(threadId);
 
-    public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+    public AhpTurn? FindActiveTurn(string threadId) => FindSession(threadId)?.ActiveTurnOrNull;
 
     private static bool ReadOk(JsonNode? result, out string? error)
     {

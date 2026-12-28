@@ -61,7 +61,7 @@ public class ActionMapperTests
     {
         var action = ActionMapper.FromEvent(new TurnAbortedEvent("t", "u"));
         var aborted = Assert.IsType<AhpAction.TurnAborted>(action);
-        Assert.Equal("t", aborted.threadId);
+        Assert.Equal("t", aborted.sessionId);
         Assert.Equal("u", aborted.turnId);
         Assert.Equal("interrupted", aborted.error);
     }

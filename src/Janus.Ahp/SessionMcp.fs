@@ -1,10 +1,10 @@
-module Janus.Ahp.ThreadMcp
+module Janus.Ahp.SessionMcp
 
 open System
 open System.Security.Cryptography
 open System.Text.Json
 
-let empty : ThreadMcpBinding list = []
+let empty : SessionMcpBinding list = []
 
 let private orEmpty (value: string | null) =
     match value with
@@ -16,34 +16,34 @@ let definitionId name command arguments =
     |> SHA256.HashData
     |> Convert.ToHexStringLower
 
-let register (bindings: ThreadMcpBinding list) name id =
+let register (bindings: SessionMcpBinding list) name id =
     (bindings |> List.filter (fun binding -> binding.Name <> name))
     @ [ { Name = orEmpty name; DefinitionId = orEmpty id; Trust = McpTrust.Pending } ]
 
 let attach bindings name command arguments =
     register bindings name (definitionId name command arguments)
 
-let setTrust (bindings: ThreadMcpBinding list) name id trust =
+let setTrust (bindings: SessionMcpBinding list) name id trust =
     bindings |> List.map (fun binding ->
         if binding.Name = name && binding.DefinitionId = id then { binding with Trust = trust }
         else binding)
 
-let untrust (bindings: ThreadMcpBinding list) =
+let untrust (bindings: SessionMcpBinding list) =
     bindings |> List.map (fun binding ->
         if binding.Trust = McpTrust.Trusted then { binding with Trust = McpTrust.Pending }
         else binding)
 
-let detach (bindings: ThreadMcpBinding list) name =
+let detach (bindings: SessionMcpBinding list) name =
     bindings |> List.filter (fun binding -> binding.Name <> name)
 
 let clear = empty
 
-let binding name command args : ThreadMcpBinding =
+let binding name command args : SessionMcpBinding =
     { Name = orEmpty name
       DefinitionId = definitionId name command args
       Trust = McpTrust.Pending }
 
-let decode (rows: ThreadMcpBinding array) mcpName mcpCommand mcpArgs =
+let decode (rows: SessionMcpBinding array) mcpName mcpCommand mcpArgs =
     if rows.Length > 0 then
         Array.toList rows
     elif String.IsNullOrWhiteSpace mcpCommand then
@@ -51,5 +51,5 @@ let decode (rows: ThreadMcpBinding array) mcpName mcpCommand mcpArgs =
     else
         [ binding mcpName mcpCommand mcpArgs ]
 
-let encode (bindings: ThreadMcpBinding list) =
+let encode (bindings: SessionMcpBinding list) =
     List.toArray bindings

@@ -9,21 +9,21 @@ open Janus.App.ShellQueries
 
 let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option)
     (preferences: UserPreferences.Persisted) (settingsPath: string option) =
-    let threads = client.Snapshot.Threads
+    let sessions = client.Snapshot.Sessions
     let selected =
-        match client.Snapshot.FocusedThreadId with
-        | Some id when threads |> List.exists (fun thread -> thread.Id = id) -> Some id
+        match client.Snapshot.FocusedSessionId with
+        | Some id when sessions |> List.exists (fun session -> session.Id = id) -> Some id
         | _ ->
-            threads
-            |> List.filter (fun thread -> thread.Parent.IsNone)
+            sessions
+            |> List.filter (fun session -> session.Parent.IsNone)
             |> List.tryLast
-            |> Option.orElseWith (fun () -> List.tryLast threads)
-            |> Option.map (fun thread -> thread.Id)
+            |> Option.orElseWith (fun () -> List.tryLast sessions)
+            |> Option.map (fun session -> session.Id)
 
     let initial: Model =
         { Client = client
           Workspace = workspace
-          SelectedThreadId = selected
+          SelectedSessionId = selected
           Revision = 0
           Chrome =
             { Chrome.defaults with
@@ -37,9 +37,9 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               ShowArchived = false
               ModeFilter = None
               WorkspaceFilter = None
-              CreatedFilter = ThreadRail.AnyTime
-              UpdatedFilter = ThreadRail.AnyTime
-              StatusFilter = ThreadRail.AllStatus
+              CreatedFilter = SessionRail.AnyTime
+              UpdatedFilter = SessionRail.AnyTime
+              StatusFilter = SessionRail.AllStatus
               NowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
               SearchOpen = false
               RenamingId = None
@@ -48,9 +48,9 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               TitleDraft =
                 match selected with
                 | Some id ->
-                    match client.FindThread id with
+                    match client.FindSession id with
                     | null -> "Thread"
-                    | thread -> thread.Title
+                    | session -> session.Title
                 | None -> "" }
           Composer = { Text = ""; ChoosingSkill = false; PromptHistory = [] }
           Workbench =

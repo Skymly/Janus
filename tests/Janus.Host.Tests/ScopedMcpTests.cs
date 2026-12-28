@@ -13,7 +13,7 @@ namespace Janus.Host.Tests;
 public class ScopedMcpTests
 {
     [Fact]
-    public async Task LegacyThreadWithoutWorkspaceStillOpensItsGlobalCustomizationView()
+    public async Task LegacySessionWithoutWorkspaceStillOpensItsGlobalCustomizationView()
     {
         using var files = new Files();
         files.Define(false, "desk", "echo");
@@ -35,7 +35,7 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Scoped", files.Workspace);
+        var thread = host.CreateSession("Scoped", files.Workspace);
         var rows = Discover(host, thread);
         var global = rows.Definitions.Single(d => d.Name == "desk" && d.Source == McpDefinitionSource.Global);
         var local = rows.Definitions.Single(d => d.Name == "desk" && d.Source == McpDefinitionSource.Workspace);
@@ -54,7 +54,7 @@ public class ScopedMcpTests
         Assert.Empty(clients);
         Assert.Equal("WORKSPACE-PRIVATE", await handle.CallAsync("echo", "value", CancellationToken.None));
         Assert.Equal("WORKSPACE-PRIVATE", Assert.Single(clients).Command);
-        Assert.True(host.AttachThreadMcp(thread, "desk", "THREAD-PRIVATE", "", out error), error);
+        Assert.True(host.AttachSessionMcp(thread, "desk", "THREAD-PRIVATE", "", out error), error);
         await Finish(host, engine, thread);
         Assert.True(host.TryStartTurn(thread, "pending Thread binding shadows local", out error), error);
         Assert.Empty(engine.Requests[thread].Extra);
@@ -75,9 +75,9 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
-        var other = host.CreateThread("Other", files.OtherWorkspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
+        var other = host.CreateSession("Other", files.OtherWorkspace);
         Trust(host, one, "desk");
         foreach (var thread in new[] { one, two, other })
         {
@@ -104,8 +104,8 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
         var before = Trust(host, one, "desk");
         Assert.True(host.TryStartTurn(one, "held", out var error), error);
         var old = engine.Requests[one].Extra.Single();
@@ -135,8 +135,8 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
         var definition = Trust(host, one, "desk");
         Assert.True(host.TryStartTurn(one, "held", out var error), error);
         var oldRequest = engine.Requests[one];
@@ -164,15 +164,15 @@ public class ScopedMcpTests
     }
 
     [Fact]
-    public async Task DisabledDefinitionsAndThreadOverridesNeverBypassTrustOrReadOnlyModes()
+    public async Task DisabledDefinitionsAndSessionOverridesNeverBypassTrustOrReadOnlyModes()
     {
         using var files = new Files();
         files.Define(true, "desk", "echo");
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
         var definition = Discover(host, one).Definitions.Single();
         Assert.True(host.SetMcpOverride(one, "desk", McpOverride.Enable, out var error), error);
         Assert.True(host.TryStartTurn(one, "enable cannot grant trust", out error), error);
@@ -196,7 +196,7 @@ public class ScopedMcpTests
         Assert.True(host.SetMcpOverride(one, "desk", McpOverride.Inherit, out error), error);
         foreach (var mode in new[] { "ask", "plan" })
         {
-            Assert.True(host.SetThreadWorkMode(one, mode, out error), error);
+            Assert.True(host.SetSessionWorkMode(one, mode, out error), error);
             Assert.False(Discover(host, one).Definitions.Single().Effective);
             Assert.True(host.TryStartTurn(one, mode, out error), error);
             Assert.Empty(engine.Requests[one].Extra);
@@ -215,8 +215,8 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
         var definition = Trust(host, one, "desk");
         Assert.True(host.TryStartTurn(one, "snapshot", out var error), error);
         var handle = engine.Requests[one].Extra.Single();
@@ -243,7 +243,7 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Old", files.Workspace);
+        var thread = host.CreateSession("Old", files.Workspace);
         var first = Trust(host, thread, "desk");
         Assert.True(host.TryStartTurn(thread, "snapshot", out var error), error);
         var old = engine.Requests[thread].Extra.Single();
@@ -277,14 +277,14 @@ public class ScopedMcpTests
         var clients = new List<Spy>();
         await using (var host = files.Host(engine, clients))
         {
-            var one = host.CreateThread("One", files.Workspace);
-            var other = host.CreateThread("Other", files.OtherWorkspace);
+            var one = host.CreateSession("One", files.Workspace);
+            var other = host.CreateSession("Other", files.OtherWorkspace);
             Trust(host, one, "desk");
             Assert.False(Discover(host, other).Definitions.Single().Trusted);
             Assert.True(host.SetMcpOverride(one, "desk", McpOverride.Disable, out var error), error);
             Assert.True(host.TryStartTurn(one, "fork boundary", out error), error);
             await Finish(host, engine, one);
-            fork = host.ForkThread(one, host.FindThread(one)!.Turns.Single().Id, out error)!;
+            fork = host.ForkSession(one, host.FindSession(one)!.Turns.Single().Id, out error)!;
             Assert.NotNull(fork);
             Assert.Equal(McpOverride.Disable, Discover(host, fork).Definitions.Single().Override);
             Assert.False(Discover(host, fork).Definitions.Single().Effective);
@@ -313,7 +313,7 @@ public class ScopedMcpTests
             string thread;
             await using (var host = files.Host(new HeldEngine(), []))
             {
-                thread = host.CreateThread("Repair",files.Workspace);
+                thread = host.CreateSession("Repair",files.Workspace);
                 Assert.True(host.SetMcpOverride(thread,"desk",McpOverride.Disable,out var error),error);
                 Assert.False(Discover(host,thread).Definitions.Single(d => d.Name == "env").Trusted);
             }
@@ -336,7 +336,7 @@ public class ScopedMcpTests
         Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
         File.WriteAllText(statePath, "{invalid");
         await using var host = files.Host(new HeldEngine(), []);
-        var thread = host.CreateThread("Corrupt", files.Workspace);
+        var thread = host.CreateSession("Corrupt", files.Workspace);
         var discovery = Discover(host, thread);
         Assert.False(discovery.Definitions.Single().Trusted);
         Assert.Contains(discovery.Diagnostics, d => d.Location == "customizations/mcp-state.json");
@@ -364,7 +364,7 @@ public class ScopedMcpTests
             return spy;
         }))
         {
-            thread = host.CreateThread("Persist", files.Workspace);
+            thread = host.CreateSession("Persist", files.Workspace);
             Trust(host, thread, "good");
             Trust(host, thread, "bad");
             Assert.True(host.SetMcpOverride(thread, "good", McpOverride.Disable, out var error), error);
@@ -402,9 +402,9 @@ public class ScopedMcpTests
         var engine = new HeldEngine();
         var clients = new List<Spy>();
         await using var host = files.Host(engine, clients);
-        var coding = host.CreateThread("Coding", files.Workspace);
-        var cowork = host.CreateThread("CoWork", files.Workspace, "cowork");
-        var external = host.CreateThread("External", files.Workspace, "external");
+        var coding = host.CreateSession("Coding", files.Workspace);
+        var cowork = host.CreateSession("CoWork", files.Workspace, "cowork");
+        var external = host.CreateSession("External", files.Workspace, "external");
         var definition = Trust(host, coding, "desk");
         Trust(host, coding, "code-only");
         Assert.True(host.TryStartTurn(coding, "snapshot", out var error), error);
@@ -428,7 +428,7 @@ public class ScopedMcpTests
         using var files = new Files();
         files.Define(true, "desk", "echo");
         await using var host = files.Host(new HeldEngine(), []);
-        var thread = host.CreateThread("Control", files.Workspace);
+        var thread = host.CreateSession("Control", files.Workspace);
         var definition = Discover(host, thread).Definitions.Single();
         var args = new JsonObject { ["threadId"] = thread, ["definitionId"] = definition.DefinitionId, ["configHash"] = definition.ConfigHash };
         foreach (var method in new[] { AhpMethods.McpDefinitionSetTrust, AhpMethods.McpDefinitionSetEnabled })
@@ -453,7 +453,7 @@ public class ScopedMcpTests
 
     private static McpDiscoveryResult Discover(IAhpClient host, string thread)
     {
-        Assert.True(host.TryDiscoverThreadMcp(thread, out var result, out var error), error);
+        Assert.True(host.TryDiscoverSessionMcp(thread, out var result, out var error), error);
         return result;
     }
 
@@ -513,11 +513,11 @@ public class ScopedMcpTests
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals, SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _release[request.ThreadId] = release;
-            Requests[request.ThreadId] = request;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            _release[request.SessionId] = release;
+            Requests[request.SessionId] = request;
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             await release.Task.WaitAsync(cancellationToken);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 

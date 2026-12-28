@@ -4,16 +4,15 @@ using Janus.Runtime;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
 using AhpCommandStatus = Janus.Ahp.CommandStatus;
-using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Host;
 
 internal sealed class TurnDirector : IAsyncDisposable
 {
-    private sealed record ForwardedApproval(string ChildThreadId, string ChildTurnId, string ParentThreadId, string ParentTurnId, ApprovalKind Kind);
+    private sealed record ForwardedApproval(string ChildSessionId, string ChildTurnId, string ParentSessionId, string ParentTurnId, ApprovalKind Kind);
     private sealed class SubagentEntry(
-        string childThreadId,
-        string parentThreadId,
+        string childSessionId,
+        string parentSessionId,
         string parentTurnId,
         string role,
         string? taskId,
@@ -22,8 +21,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         IReadOnlyList<string>? canonicalWritablePaths,
         IReadOnlyList<string>? relativeWritablePaths)
     {
-        public string ChildThreadId { get; } = childThreadId;
-        public string ParentThreadId { get; } = parentThreadId;
+        public string ChildSessionId { get; } = childSessionId;
+        public string ParentSessionId { get; } = parentSessionId;
         public string ParentTurnId { get; } = parentTurnId;
         public string Role { get; } = role;
         public string? TaskId { get; } = taskId;
@@ -41,7 +40,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly WorkspaceReviews _reviews;
     private readonly ITurnEngine _engine;
     private readonly HostModelCatalog _models;
-    private readonly Func<Session> _session;
+    private readonly Func<HostState> _hostState;
     private readonly Action<AhpAction> _apply;
     private readonly Func<RuntimeEvent, Task> _onEvent;
     private readonly string _dataDirectory;
@@ -55,7 +54,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private TurnSession[]? _closing;
     // The reducer owns queue order and descriptions. These are volatile receipts
     // and payloads only. Two submissions can have identical descriptions.
-    private readonly List<(string ThreadId, string InputId, QueuedInput Input)> _queuedInputs = [];
+    private readonly List<(string SessionId, string InputId, QueuedInput Input)> _queuedInputs = [];
     private readonly Dictionary<string, (PromptSource Source, CancellationTokenRegistration Closed)> _imageSenders = [];
 
     private sealed class QueuedInput
@@ -90,15 +89,15 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
     private readonly Dictionary<string, List<SubagentEntry>> _subagentsByParentTurn = new();
-    private readonly Dictionary<string, SubagentEntry> _subagentsByChildThreadId = new(StringComparer.Ordinal);
-    internal int TrackedSubagentCount => _subagentsByParentTurn.Count + _subagentsByChildThreadId.Count;
+    private readonly Dictionary<string, SubagentEntry> _subagentsByChildSessionId = new(StringComparer.Ordinal);
+    internal int TrackedSubagentCount => _subagentsByParentTurn.Count + _subagentsByChildSessionId.Count;
     private readonly Dictionary<string, ForwardedApproval> _forwardedApprovals = new();
 
     public TurnDirector(
         WorkspaceReviews reviews,
         ITurnEngine engine,
         HostModelCatalog models,
-        Func<Session> session,
+        Func<HostState> hostState,
         Action<AhpAction> apply,
         Func<RuntimeEvent, Task> onEvent,
         string dataDirectory,
@@ -111,7 +110,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         _reviews = reviews;
         _engine = engine;
         _models = models;
-        _session = session;
+        _hostState = hostState;
         _apply = apply;
         _onEvent = onEvent;
         _dataDirectory = Path.GetFullPath(dataDirectory);
@@ -129,56 +128,56 @@ internal sealed class TurnDirector : IAsyncDisposable
     internal int MaxConcurrentSubagents => Math.Max(1, EffectiveHarnessSettings.MaxConcurrentSubagents);
     internal bool SupportsImagePrompts => _models.HasImageModel(_engine);
 
-    public bool TryStart(string threadId, string text, out string? error) =>
-        TryStart(threadId, text, forceCompact: false, subagentDepth: 0, allowedWritePaths: null, out error);
+    public bool TryStart(string sessionId, string text, out string? error) =>
+        TryStart(sessionId, text, forceCompact: false, subagentDepth: 0, allowedWritePaths: null, out error);
 
-    public bool TryStart(string threadId, string text, bool forceCompact, out string? error) =>
-        TryStart(threadId, text, forceCompact, subagentDepth: 0, allowedWritePaths: null, out error);
+    public bool TryStart(string sessionId, string text, bool forceCompact, out string? error) =>
+        TryStart(sessionId, text, forceCompact, subagentDepth: 0, allowedWritePaths: null, out error);
 
-    public bool TryRecover(string threadId, string expectedTurnId, bool retry, out string? error)
+    public bool TryRecover(string sessionId, string expectedTurnId, bool retry, out string? error)
     {
-        var thread = _session().TryThreadOrNull(threadId);
-        if (thread != null && GoalProgress.current(thread).Attempts.Any(t => GoalProgress.intent(t) == ImagePrompt.Intent))
+        var session = _hostState().TrySessionOrNull(sessionId);
+        if (session != null && GoalProgress.current(session).Attempts.Any(t => GoalProgress.intent(t) == ImagePrompt.Intent))
         {
             error = "本轮图片输入未保存，请重新附加图片和提示后发送。";
             return false;
         }
-        if (thread is null || thread.ActiveTurnOrNull is not null ||
-            thread.Turns.LastOrDefault()?.Id != expectedTurnId || thread.ParentOrNull is not null ||
-            TurnRecovery.From(thread, retry) is not { } recovery)
+        if (session is null || session.ActiveTurnOrNull is not null ||
+            session.Turns.LastOrDefault()?.Id != expectedTurnId || session.ParentOrNull is not null ||
+            TurnRecovery.From(session, retry) is not { } recovery)
         {
             error = "对话已更新或没有可恢复的轮次，请检查当前任务。";
             return false;
         }
 
-        return TryStart(threadId, recovery.Input, false, 0, null, out error, recovery);
+        return TryStart(sessionId, recovery.Input, false, 0, null, out error, recovery);
     }
 
     private sealed record TurnRoute(ProviderResolution? Resolution, ModelSettings? Model, ModelCapabilities? Capabilities,
         ModelOptions? Options, string? ImageVariant);
 
-    private TurnRoute? ResolveRoute(AhpThread thread, bool forceCompact, bool images, out string? error)
+    private TurnRoute? ResolveRoute(Session session, bool forceCompact, bool images, out string? error)
     {
         error = null;
-        if (images && thread.ParentOrNull != null)
+        if (images && session.ParentOrNull != null)
         {
             // A child inherits its workspace permissions and forwards approvals
             // to the parent. It cannot also consent on behalf of a new sender.
             error = "Subagent Threads cannot receive image prompts directly.";
             return null;
         }
-        var external = thread.Mode == "external";
+        var external = session.Mode == "external";
         ModelSettings? model = null;
         ProviderResolution? resolution = null;
         if ((!external || forceCompact) &&
-            !_models.TryResolveTurnModel(thread.ModelOrNull, external, out resolution, out model, out error))
+            !_models.TryResolveTurnModel(session.ModelOrNull, external, out resolution, out model, out error))
             return null;
 
         var capabilities = external || resolution is null || model is null ? null :
             ChatClientFactory.TurnCapabilities(resolution, model);
-        var thinking = thread.ThinkingLevelOrNull;
-        int? context = thread.ContextWindowTokensOrNull.HasValue ? thread.ContextWindowTokensOrNull.Value : null;
-        bool? fast = thread.FastModeOrNull.HasValue ? thread.FastModeOrNull.Value : null;
+        var thinking = session.ThinkingLevelOrNull;
+        int? context = session.ContextWindowTokensOrNull.HasValue ? session.ContextWindowTokensOrNull.Value : null;
+        bool? fast = session.FastModeOrNull.HasValue ? session.FastModeOrNull.Value : null;
         var options = thinking != null || context != null || fast != null ? new ModelOptions(thinking, context, fast) : null;
         var variant = capabilities == null ? null : ModelCapabilityRegistry.ResolveEffective(options, capabilities).FastModelId;
         var imageVariant = variant is { Length: > 0 } && model != null && resolution != null &&
@@ -194,7 +193,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     }
 
     internal bool TryStart(
-        string threadId,
+        string sessionId,
         string text,
         bool forceCompact,
         int subagentDepth,
@@ -209,30 +208,30 @@ internal sealed class TurnDirector : IAsyncDisposable
     {
         if (_closing != null) { error = "Host is closing."; return false; }
         error = null;
-        var thread = _session().TryThreadOrNull(threadId);
-        if (thread is null)
+        var session = _hostState().TrySessionOrNull(sessionId);
+        if (session is null)
         {
             error = "Thread not found.";
             return false;
         }
 
-        if (thread.ActiveTurnOrNull != null)
+        if (session.ActiveTurnOrNull != null)
         {
             error = "A turn is already in progress.";
             return false;
         }
 
-        var external = thread.Mode == "external";
-        var route = ResolveRoute(thread, forceCompact, images != null, out error);
+        var external = session.Mode == "external";
+        var route = ResolveRoute(session, forceCompact, images != null, out error);
         if (route == null) return false;
         var (resolution, model, capabilities, modelOptions, imageVariant) = route;
 
         var turnId = Guid.NewGuid().ToString("N");
         var intent = images != null ? ImagePrompt.Intent :
             recovery?.Intent ?? (forceCompact ? "compact" : "new");
-        var started = ActionMapper.StartTurn(threadId, turnId, text, intent, inputId);
+        var started = ActionMapper.StartTurn(sessionId, turnId, text, intent, inputId);
         // For an idle queue submission validate against the proposed state before committing either frame.
-        var proposed = _session();
+        var proposed = _hostState();
         if (submission != null)
         {
             var accepted = Reducer.reduce(proposed, submission);
@@ -246,12 +245,12 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
-        var pack = Modes.Resolve(thread.Mode);
-        var workspace = WorkspacePath.Resolve(_dataDirectory, thread.Mode, thread.Workspace);
+        var pack = Modes.Resolve(session.Mode);
+        var workspace = WorkspacePath.Resolve(_dataDirectory, session.Mode, session.Workspace);
         var plugins = _plugins.Active(workspace);
         var rules = pack.Name is "coding" or "cowork" ? StaticRuleLoader.Load(_dataDirectory, workspace, plugins: plugins) : StaticRulesSnapshot.Empty;
-        var workMode = string.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase)
-            ? WorkModes.Resolve(thread.WorkModeOrNull)
+        var workMode = string.Equals(session.Mode, "coding", StringComparison.OrdinalIgnoreCase)
+            ? WorkModes.Resolve(session.WorkModeOrNull)
             : null;
         var (_, knowledge) = _knowledge.Build(workspace, pack.Name, workMode?.Id, plugins);
         if (!external && SkillCommand.TryRead(text, out var skill))
@@ -263,22 +262,22 @@ internal sealed class TurnDirector : IAsyncDisposable
             }
             catch (InvalidOperationException ex) { error = ex.Message; return false; }
         }
-        knowledge = knowledge with { Hooks = _hooks.Snapshot(thread, workspace, plugins) };
-        if (thread.Mode == "coding" && thread.ParentOrNull is null && thread.Turns.IsEmpty)
-            _reviews.Start(threadId, workspace, turnId);
+        knowledge = knowledge with { Hooks = _hooks.Snapshot(session, workspace, plugins) };
+        if (session.Mode == "coding" && session.ParentOrNull is null && session.Turns.IsEmpty)
+            _reviews.Start(sessionId, workspace, turnId);
         if (submission != null) _apply(submission);
         _apply(started);
         source?.Bind(requestId, turnId);
-        var approvalPolicy = ApprovalPolicies.Resolve(thread.ApprovalPolicyOrNull).Kind;
-        var approvals = CreateGate(thread, pack);
-        var scoped = _scopedMcp.Snapshot(thread, plugins);
+        var approvalPolicy = ApprovalPolicies.Resolve(session.ApprovalPolicyOrNull).Kind;
+        var approvals = CreateGate(session, pack);
+        var scoped = _scopedMcp.Snapshot(session, plugins);
         var harnessSettings = EffectiveHarnessSettings;
         ISubagentOrchestrator? subagents = !external && _hostGate is not null && subagentDepth < harnessSettings.MaxSubagentDepth
-            ? new HostSubagentOrchestrator(this, _hostGate, threadId, turnId, subagentDepth)
+            ? new HostSubagentOrchestrator(this, _hostGate, sessionId, turnId, subagentDepth)
             : null;
-        var prior = ThreadHistory.FromCompleted(thread);
+        var prior = SessionHistory.FromCompleted(session);
         var request = new TurnRequest(
-            threadId,
+            sessionId,
             turnId,
             workspace,
             recovery?.Prompt ?? text,
@@ -301,30 +300,30 @@ internal sealed class TurnDirector : IAsyncDisposable
                 rules.Text) with { StructuredState = recovery?.EarlierScope },
             HostManagesMcp = true,
             CreateCompactionClient = resolution is null ? null :
-                ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, threadId),
+                ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Compaction, sessionId),
             CreateApprovalClient = resolution is null ? null :
-                ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, threadId),
+                ChatClientFactory.AuxiliaryClientFactory(resolution, resolution.Catalog.ModelRoutes.Approval, sessionId),
             ImagePrompt = images,
-            AuditWorkspace = thread.Mode=="coding" && thread.ParentOrNull==null && workMode is not { AllowRunCommand:false,AllowWriteFile:false }
-                ? (edits,token)=>_reviews.Audit(thread,turnId,edits,token) : null,
-            SaveFrame = bytes => new FrameStore(_dataDirectory).Save(threadId,turnId,bytes),
+            AuditWorkspace = session.Mode=="coding" && session.ParentOrNull==null && workMode is not { AllowRunCommand:false,AllowWriteFile:false }
+                ? (edits,token)=>_reviews.Audit(session,turnId,edits,token) : null,
+            SaveFrame = bytes => new FrameStore(_dataDirectory).Save(sessionId,turnId,bytes),
             ImageInputVariant = imageVariant,
             VisionRouteConfigured = !string.IsNullOrWhiteSpace(resolution?.Catalog.ModelRoutes.Vision),
             Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&
                 vision.Contains('/') && ChatClientFactory.ResolveCapabilities(resolution, vision)?.ImageInput == true
-                ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, threadId)!) : null,
+                ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, sessionId)!) : null,
             InitialTaskTitle = recovery?.Title,
-            InitialChecks = recovery == null ? null : TurnRecovery.Checks(thread),
+            InitialChecks = recovery == null ? null : TurnRecovery.Checks(session),
             InitialTasks = recovery?.Tasks,
-            RetiredTasks = recovery?.Intent=="continue" ? TurnRecovery.Retired(thread).ToArray() : null,
+            RetiredTasks = recovery?.Intent=="continue" ? TurnRecovery.Retired(session).ToArray() : null,
             Subagents = subagents,
             SubagentDepth = subagentDepth,
             AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null
         };
         var liveTurn = new TurnSession(_engine, request, approvals, _onEvent);
-        _active[threadId] = liveTurn;
+        _active[sessionId] = liveTurn;
         if (images != null && source != null)
-            _imageSenders[threadId] = (source, source.Closed.Register(liveTurn.Cancel));
+            _imageSenders[sessionId] = (source, source.Closed.Register(liveTurn.Cancel));
         _ = ReleaseMcpAsync(liveTurn, scoped);
         return true;
     }
@@ -338,7 +337,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
-    internal bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
+    internal bool TrySubmitPrompt(string sessionId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error)
     {
         if (source.Closed.IsCancellationRequested || request == Guid.Empty)
         {
@@ -351,11 +350,11 @@ internal sealed class TurnDirector : IAsyncDisposable
             error = "Image prompt capacity is full.";
             return false;
         }
-        return TryQueue(threadId, images?.Description ?? text, out error, images, source, request,
+        return TryQueue(sessionId, images?.Description ?? text, out error, images, source, request,
             request.ToString("N"));
     }
 
-    public bool TryQueue(string threadId, string text, out string? error, ImagePrompt? images = null,
+    public bool TryQueue(string sessionId, string text, out string? error, ImagePrompt? images = null,
         PromptSource? source = null, Guid request = default, string? inputId = null)
     {
         if (_closing != null) { error = "Host is closing."; return false; }
@@ -364,8 +363,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             error = "A queued prompt must contain text or an image.";
             return false;
         }
-        var thread = _session().TryThreadOrNull(threadId);
-        if (thread is null)
+        var session = _hostState().TrySessionOrNull(sessionId);
+        if (session is null)
         {
             error = "Thread not found.";
             return false;
@@ -374,17 +373,17 @@ internal sealed class TurnDirector : IAsyncDisposable
         var durableId = string.IsNullOrWhiteSpace(inputId)
             ? "queue-" + Guid.NewGuid().ToString("N")
             : inputId.Trim();
-        var existing = thread.Inputs.FirstOrDefault(input => input.Id == durableId);
+        var existing = session.Inputs.FirstOrDefault(input => input.Id == durableId);
         if (existing is not null)
         {
-            if (existing.Kind != ThreadInputKind.Queue || existing.Text != text ||
+            if (existing.Kind != SessionInputKind.Queue || existing.Text != text ||
                 (images is null) != (existing.MediaIdOrNull is null))
             {
                 error = "The input id is already used for different content.";
                 return false;
             }
 
-            if (existing.Status == ThreadInputStatus.Cancelled)
+            if (existing.Status == SessionInputStatus.Cancelled)
             {
                 error = "The input was cancelled.";
                 return false;
@@ -394,36 +393,36 @@ internal sealed class TurnDirector : IAsyncDisposable
             return true;
         }
 
-        var queued = AhpAction.NewThreadInputSubmitted(
-            threadId,
+        var queued = AhpAction.NewSessionInputSubmitted(
+            sessionId,
             durableId,
-            ThreadInputKind.Queue,
+            SessionInputKind.Queue,
             text,
             images is null ? FSharpOption<string>.None : FSharpOption<string>.Some(durableId));
-        var reduced = Reducer.reduce(_session(), queued);
+        var reduced = Reducer.reduce(_hostState(), queued);
         if (reduced.IsError)
         {
             error = Describe(reduced.ErrorValue);
             return false;
         }
 
-        if (thread.ActiveTurnOrNull is null)
+        if (session.ActiveTurnOrNull is null)
         {
-            if (!TryStart(threadId, text, false, 0, null, out error, images: images,
+            if (!TryStart(sessionId, text, false, 0, null, out error, images: images,
                 source: source, requestId: request, submission: queued, inputId: durableId)) return false;
             return true;
         }
-        if (images != null && ResolveRoute(thread, false, true, out error) == null) return false;
+        if (images != null && ResolveRoute(session, false, true, out error) == null) return false;
         _apply(queued);
-        if (source != null) _queuedInputs.Add((threadId, durableId, new(source, request, images)));
+        if (source != null) _queuedInputs.Add((sessionId, durableId, new(source, request, images)));
         error = null;
         return true;
     }
 
-    public bool TrySteer(string threadId, string text, out string? error, string? inputId = null)
+    public bool TrySteer(string sessionId, string text, out string? error, string? inputId = null)
     {
-        var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
-        if (turn is null || !_active.TryGetValue(threadId, out var live))
+        var turn = _hostState().TrySessionOrNull(sessionId)?.ActiveTurnOrNull;
+        if (turn is null || !_active.TryGetValue(sessionId, out var live))
         {
             error = "No active turn.";
             return false;
@@ -442,22 +441,22 @@ internal sealed class TurnDirector : IAsyncDisposable
         var durableId = string.IsNullOrWhiteSpace(inputId)
             ? "steer-" + Guid.NewGuid().ToString("N")
             : inputId.Trim();
-        var existing = _session().TryThreadOrNull(threadId)!.Inputs.FirstOrDefault(input => input.Id == durableId);
+        var existing = _hostState().TrySessionOrNull(sessionId)!.Inputs.FirstOrDefault(input => input.Id == durableId);
         if (existing is not null)
         {
-            if (existing.Kind != ThreadInputKind.Steer || existing.Text != text)
+            if (existing.Kind != SessionInputKind.Steer || existing.Text != text)
             {
                 error = "The input id is already used for different content.";
                 return false;
             }
 
-            if (existing.Status == ThreadInputStatus.Cancelled)
+            if (existing.Status == SessionInputStatus.Cancelled)
             {
                 error = "The input was cancelled.";
                 return false;
             }
 
-            if (existing.Status == ThreadInputStatus.Delivered)
+            if (existing.Status == SessionInputStatus.Delivered)
             {
                 error = null;
                 return true;
@@ -471,38 +470,38 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
         if (existing is null)
         {
-            _apply(AhpAction.NewThreadInputSubmitted(
-                threadId,
+            _apply(AhpAction.NewSessionInputSubmitted(
+                sessionId,
                 durableId,
-                ThreadInputKind.Steer,
+                SessionInputKind.Steer,
                 text,
                 FSharpOption<string>.None));
         }
 
         var itemId = turn.Id + ":user:" + durableId;
-        _apply(AhpAction.NewItemUpserted(threadId, turn.Id, Item.NewUserMessage(itemId, text)));
+        _apply(AhpAction.NewItemUpserted(sessionId, turn.Id, Item.NewUserMessage(itemId, text)));
         error = null;
         return true;
     }
 
-    public bool TryInterrupt(string threadId, out string? error)
+    public bool TryInterrupt(string sessionId, out string? error)
     {
-        if (_session().TryThreadOrNull(threadId)?.ActiveTurnOrNull is not { } turn || !_active.TryGetValue(threadId, out var live))
+        if (_hostState().TrySessionOrNull(sessionId)?.ActiveTurnOrNull is not { } turn || !_active.TryGetValue(sessionId, out var live))
         {
             error = "No active turn.";
             return false;
         }
 
-        ClearQueue(threadId);
+        ClearQueue(sessionId);
         CancelChildrenForParentTurn(turn.Id);
         live.Cancel();
         error = null;
         return true;
     }
 
-    public bool TryStop(string threadId, out string? error)
+    public bool TryStop(string sessionId, out string? error)
     {
-        if (_session().TryThreadOrNull(threadId)?.ActiveTurnOrNull is not { } turn || !_active.TryGetValue(threadId, out var live))
+        if (_hostState().TrySessionOrNull(sessionId)?.ActiveTurnOrNull is not { } turn || !_active.TryGetValue(sessionId, out var live))
         {
             error = "No active turn.";
             return false;
@@ -514,10 +513,10 @@ internal sealed class TurnDirector : IAsyncDisposable
         return true;
     }
 
-    public bool TryResolve(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, Action<string> discard,
+    public bool TryResolve(string sessionId, string approvalId, Janus.Runtime.ApprovalDecision decision, Action<string> discard,
         PromptSource? source = null)
     {
-        var turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
+        var turn = _hostState().TrySessionOrNull(sessionId)?.ActiveTurnOrNull;
         if (turn is null)
         {
             discard(approvalId);
@@ -525,29 +524,29 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
         bool OwnsApproval(string id) => !_imageSenders.TryGetValue(id, out var sender) ||
             sender.Source == source && !sender.Source.Closed.IsCancellationRequested;
-        if (!OwnsApproval(threadId)) return false;
+        if (!OwnsApproval(sessionId)) return false;
 
         if (_forwardedApprovals.TryGetValue(approvalId, out var forwarded))
         {
-            if (forwarded.ChildThreadId == threadId)
+            if (forwarded.ChildSessionId == sessionId)
             {
                 // A child can answer once, but cannot grant a permission to its parent.
                 if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline))
                     return false;
-                threadId = forwarded.ParentThreadId;
-                turn = _session().TryThreadOrNull(threadId)?.ActiveTurnOrNull;
+                sessionId = forwarded.ParentSessionId;
+                turn = _hostState().TrySessionOrNull(sessionId)?.ActiveTurnOrNull;
             }
-            if (forwarded.ParentThreadId != threadId || turn?.Id != forwarded.ParentTurnId ||
-                !OwnsApproval(threadId) || !OwnsApproval(forwarded.ChildThreadId)) return false;
+            if (forwarded.ParentSessionId != sessionId || turn?.Id != forwarded.ParentTurnId ||
+                !OwnsApproval(sessionId) || !OwnsApproval(forwarded.ChildSessionId)) return false;
             if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline)
-                && _active.TryGetValue(forwarded.ChildThreadId, out var child) && child.Approvals.RequiresSingleUse(approvalId))
+                && _active.TryGetValue(forwarded.ChildSessionId, out var child) && child.Approvals.RequiresSingleUse(approvalId))
                 return false;
             _forwardedApprovals.Remove(approvalId);
             // A durable grant belongs to the approving parent. A later child Turn must
             // inherit the parent's current grants again, including any revocation.
             var childDecision = decision == Janus.Runtime.ApprovalDecision.AcceptForSession
                 ? Janus.Runtime.ApprovalDecision.AcceptForTurn : decision;
-            if (!_active.TryGetValue(forwarded.ChildThreadId, out var childLive)
+            if (!_active.TryGetValue(forwarded.ChildSessionId, out var childLive)
                 || !childLive.Approvals.TryResolve(approvalId, childDecision))
             {
                 discard(approvalId);
@@ -555,28 +554,28 @@ internal sealed class TurnDirector : IAsyncDisposable
             }
 
             if (decision is Janus.Runtime.ApprovalDecision.AcceptForSession or Janus.Runtime.ApprovalDecision.AcceptForTurn
-                && _active.TryGetValue(threadId, out var parentLive))
+                && _active.TryGetValue(sessionId, out var parentLive))
             {
-                parentLive.Approvals.Grant(threadId, forwarded.Kind, decision == Janus.Runtime.ApprovalDecision.AcceptForTurn
-                    ? ApprovalOutcomeStatus.TurnGrant : ApprovalOutcomeStatus.ThreadGrant);
+                parentLive.Approvals.Grant(sessionId, forwarded.Kind, decision == Janus.Runtime.ApprovalDecision.AcceptForTurn
+                    ? ApprovalOutcomeStatus.TurnGrant : ApprovalOutcomeStatus.SessionGrant);
             }
 
             var ahpDecision = ActionMapper.ToAhp(decision);
-            _apply(AhpAction.NewApprovalResolved(forwarded.ChildThreadId, forwarded.ChildTurnId, approvalId, ActionMapper.ToAhp(childDecision)));
-            _apply(AhpAction.NewApprovalResolved(threadId, turn.Id, approvalId, ahpDecision));
+            _apply(AhpAction.NewApprovalResolved(forwarded.ChildSessionId, forwarded.ChildTurnId, approvalId, ActionMapper.ToAhp(childDecision)));
+            _apply(AhpAction.NewApprovalResolved(sessionId, turn.Id, approvalId, ahpDecision));
             return true;
         }
 
         if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline)
-            && _active.TryGetValue(threadId, out var pending) && pending.Approvals.RequiresSingleUse(approvalId))
+            && _active.TryGetValue(sessionId, out var pending) && pending.Approvals.RequiresSingleUse(approvalId))
             return false;
-        if (!_active.TryGetValue(threadId, out var live) || !live.Approvals.TryResolve(approvalId, decision))
+        if (!_active.TryGetValue(sessionId, out var live) || !live.Approvals.TryResolve(approvalId, decision))
         {
             discard(approvalId);
             return false;
         }
 
-        _apply(AhpAction.NewApprovalResolved(threadId, turn.Id, approvalId, ActionMapper.ToAhp(decision)));
+        _apply(AhpAction.NewApprovalResolved(sessionId, turn.Id, approvalId, ActionMapper.ToAhp(decision)));
         return true;
     }
 
@@ -587,17 +586,17 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
-        if (_active.TryGetValue(ev.ThreadId, out var active) && active.Request.TurnId == ev.TurnId)
+        if (_active.TryGetValue(ev.SessionId, out var active) && active.Request.TurnId == ev.TurnId)
         {
             foreach (var id in active.TakeConsumedSteers())
-                _apply(AhpAction.NewThreadInputDelivered(ev.ThreadId, id));
+                _apply(AhpAction.NewSessionInputDelivered(ev.SessionId, id));
             if (ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
             {
                 // Non-model engines and cancelled Turns can end without reading
                 // the mailbox. Keep the transcript, but never claim delivery.
-                foreach (var input in _session().TryThreadOrNull(ev.ThreadId)!.Inputs)
-                    if (input.Kind == ThreadInputKind.Steer && input.Status == ThreadInputStatus.Pending)
-                        _apply(AhpAction.NewThreadInputCancelled(ev.ThreadId, input.Id));
+                foreach (var input in _hostState().TrySessionOrNull(ev.SessionId)!.Inputs)
+                    if (input.Kind == SessionInputKind.Steer && input.Status == SessionInputStatus.Pending)
+                        _apply(AhpAction.NewSessionInputCancelled(ev.SessionId, input.Id));
             }
         }
 
@@ -609,17 +608,17 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         if (ev is ApprovalRequestedEvent requested
-            && _active.TryGetValue(ev.ThreadId, out var live)
+            && _active.TryGetValue(ev.SessionId, out var live)
             && live.Request.TurnId == ev.TurnId)
         {
             _ = live.Approvals.WaitAsync(
-                requested.ThreadId,
+                requested.SessionId,
                 requested.Kind,
                 requested.ApprovalId,
                 CancellationToken.None, requested.SingleUse, requirePrompt: true);
         }
 
-        var result = Reducer.reduce(_session(), action);
+        var result = Reducer.reduce(_hostState(), action);
         if (!result.IsError)
         {
             _apply(action);
@@ -631,16 +630,16 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         if ((ev is TurnCompletedEvent or TurnFailedEvent or TurnAbortedEvent)
-            && _active.TryGetValue(ev.ThreadId, out var ended)
+            && _active.TryGetValue(ev.SessionId, out var ended)
             && ended.Request.TurnId == ev.TurnId)
         {
-            _active.Remove(ev.ThreadId);
-            if (_imageSenders.Remove(ev.ThreadId, out var sender)) sender.Closed.Unregister();
+            _active.Remove(ev.SessionId);
+            if (_imageSenders.Remove(ev.SessionId, out var sender)) sender.Closed.Unregister();
             CancelChildrenForParentTurn(ev.TurnId);
             ReleaseSettledChildren(ev.TurnId);
-            DiscardForwardedApprovalsForChild(ev.ThreadId, ev.TurnId);
-            OnSubagentTurnEnded(ev.ThreadId);
-            ConsumeQueue(ev.ThreadId);
+            DiscardForwardedApprovalsForChild(ev.SessionId, ev.TurnId);
+            OnSubagentTurnEnded(ev.SessionId);
+            ConsumeQueue(ev.SessionId);
         }
     }
 
@@ -651,7 +650,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
-        var turn = _session().TryThreadOrNull(ev.ThreadId)?.Turns
+        var turn = _hostState().TrySessionOrNull(ev.SessionId)?.Turns
             .FirstOrDefault(candidate => candidate.Id == ev.TurnId);
         if (turn is null)
         {
@@ -673,21 +672,21 @@ internal sealed class TurnDirector : IAsyncDisposable
         foreach (var tool in turn.Items.OfType<Item.ToolCall>().Where(item => item.status.IsRunning))
         {
             _apply(AhpAction.NewItemUpserted(
-                ev.ThreadId,
+                ev.SessionId,
                 ev.TurnId,
                 Item.NewToolCall(tool.id, tool.server, tool.name, tool.arguments, status, output)));
         }
     }
 
     internal bool TrySpawnSubagent(
-        string parentThreadId,
+        string parentSessionId,
         string parentTurnId,
         int parentDepth,
         SubagentSpec spec,
         out SubagentStatus? status,
         out string? error)
     {
-        if (!TrySpawnSubagents(parentThreadId, parentTurnId, parentDepth, [spec], out var statuses, out error)
+        if (!TrySpawnSubagents(parentSessionId, parentTurnId, parentDepth, [spec], out var statuses, out error)
             || statuses is null
             || statuses.Count == 0)
         {
@@ -700,7 +699,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     }
 
     internal bool TrySpawnSubagents(
-        string parentThreadId,
+        string parentSessionId,
         string parentTurnId,
         int parentDepth,
         IReadOnlyList<SubagentSpec> specs,
@@ -714,11 +713,11 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
-        var parent = _session().TryThreadOrNull(parentThreadId);
+        var parent = _hostState().TrySessionOrNull(parentSessionId);
         if (parent is null
             || parent.ActiveTurnOrNull?.Id != parentTurnId
 
-            || !_active.TryGetValue(parentThreadId, out var parentLive)
+            || !_active.TryGetValue(parentSessionId, out var parentLive)
             || parentLive.IsCancellationRequested)
         {
             error = "Parent turn is no longer active.";
@@ -750,7 +749,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         var parentWorkspace = WorkspacePath.Resolve(_dataDirectory, parent.Mode, parent.Workspace);
         var parentAllowedPaths = parentLive.Request.AllowedWritePaths;
 
-        // Pre-validate every spec before mutating session state so batch fan-out is atomic on invalid paths.
+        // Validate every spec before changing HostState so invalid paths cannot cause partial fan-out.
         var prepared = new List<(SubagentSpec Spec, string Role, WorkModeDescriptor ChildWorkMode, string ChildMode, IReadOnlyList<string>? CanonicalPaths, IReadOnlyList<string>? RelativePaths)>(specs.Count);
         for (var i = 0; i < specs.Count; i++)
         {
@@ -820,37 +819,37 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ? $"Subagent · {item.Role}"
                 : $"Subagent · {item.Role} ({item.Spec.TaskId.Trim()})";
             var parentRef = new SubagentRef(
-                parentThreadId,
+                parentSessionId,
                 parentTurnId,
                 string.IsNullOrWhiteSpace(item.Spec.TaskId) ? FSharpOption<string>.None : FSharpOption<string>.Some(item.Spec.TaskId.Trim()),
                 item.Role);
 
-            _apply(AhpAction.NewSubagentThreadCreated(childId, title, parent.Workspace, item.ChildMode, parentRef));
+            _apply(AhpAction.NewSubagentSessionCreated(childId, title, parent.Workspace, item.ChildMode, parentRef));
             if (string.Equals(item.ChildMode, "coding", StringComparison.OrdinalIgnoreCase))
             {
-                _apply(AhpAction.NewThreadWorkModeSet(childId, FSharpOption<string>.Some(item.ChildWorkMode.Id)));
+                _apply(AhpAction.NewSessionWorkModeSet(childId, FSharpOption<string>.Some(item.ChildWorkMode.Id)));
             }
 
             if (!string.IsNullOrWhiteSpace(parent.ApprovalPolicyOrNull))
             {
-                _apply(AhpAction.NewThreadApprovalPolicySet(childId, FSharpOption<string>.Some(parent.ApprovalPolicyOrNull)));
+                _apply(AhpAction.NewSessionApprovalPolicySet(childId, FSharpOption<string>.Some(parent.ApprovalPolicyOrNull)));
             }
 
             var childModel = ResolveSubagentModel(parent, item.Spec.ModelTier);
             if (!string.IsNullOrWhiteSpace(childModel))
             {
-                _apply(AhpAction.NewThreadModelSet(childId, FSharpOption<string>.Some(childModel)));
+                _apply(AhpAction.NewSessionModelSet(childId, FSharpOption<string>.Some(childModel)));
             }
 
             if (parent.ThinkingLevelOrNull is not null || parent.ContextWindowTokensOrNull.HasValue || parent.FastModeOrNull.HasValue)
             {
-                _apply(AhpAction.NewThreadModelOptionsSet(childId, parent.ThinkingLevel, parent.ContextWindowTokens, parent.FastMode));
+                _apply(AhpAction.NewSessionModelOptionsSet(childId, parent.ThinkingLevel, parent.ContextWindowTokens, parent.FastMode));
             }
 
             var childPrompt = HostSubagentOrchestrator.BuildChildPrompt(item.Spec, item.RelativePaths);
             var entry = new SubagentEntry(
                 childId,
-                parentThreadId,
+                parentSessionId,
                 parentTurnId,
                 item.Role,
                 parentRef.TaskIdOrNull,
@@ -859,32 +858,32 @@ internal sealed class TurnDirector : IAsyncDisposable
                 item.CanonicalPaths,
                 item.RelativePaths);
             children.Add(entry);
-            _subagentsByChildThreadId[childId] = entry;
+            _subagentsByChildSessionId[childId] = entry;
             createdEntries.Add(entry);
         }
 
-        DrainSubagentQueue(parentThreadId, parentTurnId);
+        DrainSubagentQueue(parentSessionId, parentTurnId);
 
-        var session = _session();
+        var hostState = _hostState();
         statuses = createdEntries
-            .Select(entry => ProjectSubagentEntry(session, children, entry))
+            .Select(entry => ProjectSubagentEntry(hostState, children, entry))
             .ToArray();
         error = null;
         return true;
     }
 
-    internal IReadOnlyList<string> GetSubagentIds(string parentThreadId, string parentTurnId)
+    internal IReadOnlyList<string> GetSubagentIds(string parentSessionId, string parentTurnId)
     {
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
         {
             return [];
         }
 
-        return children.Select(c => c.ChildThreadId).ToArray();
+        return children.Select(c => c.ChildSessionId).ToArray();
     }
 
     internal List<Task> GetSubagentCompletionTasks(
-        string parentThreadId,
+        string parentSessionId,
         string parentTurnId,
         IReadOnlyList<string> subagentIds,
         out bool anyAlreadyFinished)
@@ -896,7 +895,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             return tasks;
         }
 
-        var byId = children.ToDictionary(c => c.ChildThreadId, StringComparer.Ordinal);
+        var byId = children.ToDictionary(c => c.ChildSessionId, StringComparer.Ordinal);
         foreach (var rawId in subagentIds)
         {
             var id = rawId?.Trim();
@@ -914,18 +913,18 @@ internal sealed class TurnDirector : IAsyncDisposable
         return tasks;
     }
 
-    internal IReadOnlyList<SubagentStatus> ReadSubagentStatuses(string parentThreadId, string parentTurnId, IReadOnlyList<string> subagentIds)
+    internal IReadOnlyList<SubagentStatus> ReadSubagentStatuses(string parentSessionId, string parentTurnId, IReadOnlyList<string> subagentIds)
     {
         var children = _subagentsByParentTurn.TryGetValue(parentTurnId, out var list) ? list : [];
-        var byId = children.ToDictionary(c => c.ChildThreadId, StringComparer.Ordinal);
-        var session = _session();
+        var byId = children.ToDictionary(c => c.ChildSessionId, StringComparer.Ordinal);
+        var hostState = _hostState();
         var results = new List<SubagentStatus>();
         foreach (var rawId in subagentIds)
         {
             var id = rawId?.Trim() ?? string.Empty;
             if (byId.TryGetValue(id, out var entry))
             {
-                results.Add(ProjectSubagentEntry(session, children, entry));
+                results.Add(ProjectSubagentEntry(hostState, children, entry));
             }
             else
             {
@@ -936,24 +935,24 @@ internal sealed class TurnDirector : IAsyncDisposable
         return results;
     }
 
-    internal IReadOnlyList<SubagentStatus> ListSubagents(string parentThreadId, string parentTurnId)
+    internal IReadOnlyList<SubagentStatus> ListSubagents(string parentSessionId, string parentTurnId)
     {
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children))
         {
             return [];
         }
 
-        var session = _session();
+        var hostState = _hostState();
         return children
-            .Select(c => ProjectSubagentEntry(session, children, c))
+            .Select(c => ProjectSubagentEntry(hostState, children, c))
             .ToArray();
     }
 
-    internal bool TrySteerSubagent(string parentThreadId, string parentTurnId, string subagentId, string message, out SubagentStatus? status, out string? error)
+    internal bool TrySteerSubagent(string parentSessionId, string parentTurnId, string subagentId, string message, out SubagentStatus? status, out string? error)
     {
         status = null;
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children)
-            || children.FirstOrDefault(c => string.Equals(c.ChildThreadId, subagentId, StringComparison.Ordinal)) is not { } entry)
+            || children.FirstOrDefault(c => string.Equals(c.ChildSessionId, subagentId, StringComparison.Ordinal)) is not { } entry)
         {
             error = $"Subagent '{subagentId}' not found for this turn.";
             return false;
@@ -970,14 +969,14 @@ internal sealed class TurnDirector : IAsyncDisposable
             return false;
         }
 
-        status = ProjectSubagentEntry(_session(), children, entry);
+        status = ProjectSubagentEntry(_hostState(), children, entry);
         return true;
     }
 
-    internal bool TryCancelSubagent(string parentThreadId, string parentTurnId, string subagentId, out string? error)
+    internal bool TryCancelSubagent(string parentSessionId, string parentTurnId, string subagentId, out string? error)
     {
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var children)
-            || children.FirstOrDefault(c => string.Equals(c.ChildThreadId, subagentId, StringComparison.Ordinal)) is not { } entry)
+            || children.FirstOrDefault(c => string.Equals(c.ChildSessionId, subagentId, StringComparison.Ordinal)) is not { } entry)
         {
             error = $"Subagent '{subagentId}' not found for this turn.";
             return false;
@@ -996,9 +995,9 @@ internal sealed class TurnDirector : IAsyncDisposable
         return true;
     }
 
-    private void OnSubagentTurnEnded(string childThreadId)
+    private void OnSubagentTurnEnded(string childSessionId)
     {
-        if (!_subagentsByChildThreadId.TryGetValue(childThreadId, out var entry))
+        if (!_subagentsByChildSessionId.TryGetValue(childSessionId, out var entry))
         {
             return;
         }
@@ -1006,21 +1005,21 @@ internal sealed class TurnDirector : IAsyncDisposable
         entry.Watch.Stop();
         entry.Finished = true;
         entry.Completion.TrySetResult(true);
-        DrainSubagentQueue(entry.ParentThreadId, entry.ParentTurnId);
+        DrainSubagentQueue(entry.ParentSessionId, entry.ParentTurnId);
         ReleaseSettledChildren(entry.ParentTurnId);
     }
 
-    private void DrainSubagentQueue(string parentThreadId, string parentTurnId)
+    private void DrainSubagentQueue(string parentSessionId, string parentTurnId)
     {
         if (_closing != null)
         {
             return;
         }
 
-        var parent = _session().TryThreadOrNull(parentThreadId);
+        var parent = _hostState().TrySessionOrNull(parentSessionId);
         if (parent is null
             || parent.ActiveTurnOrNull?.Id != parentTurnId
-            || !_active.TryGetValue(parentThreadId, out var parentLive)
+            || !_active.TryGetValue(parentSessionId, out var parentLive)
             || parentLive.IsCancellationRequested)
         {
             return;
@@ -1032,7 +1031,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         var maxConcurrent = MaxConcurrentSubagents;
-        var runningCount = children.Count(c => c.Started && !c.Finished && _active.ContainsKey(c.ChildThreadId));
+        var runningCount = children.Count(c => c.Started && !c.Finished && _active.ContainsKey(c.ChildSessionId));
 
         foreach (var entry in children)
         {
@@ -1058,7 +1057,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         entry.Started = true;
         entry.Watch.Start();
         if (!TryStart(
-                entry.ChildThreadId,
+                entry.ChildSessionId,
                 entry.ChildPrompt,
                 forceCompact: false,
                 subagentDepth: entry.ParentDepth + 1,
@@ -1068,24 +1067,24 @@ internal sealed class TurnDirector : IAsyncDisposable
             entry.Watch.Stop();
             entry.Finished = true;
             var failTurnId = Guid.NewGuid().ToString("N");
-            var started = ActionMapper.StartTurn(entry.ChildThreadId, failTurnId, entry.ChildPrompt);
-            if (!Reducer.reduce(_session(), started).IsError)
+            var started = ActionMapper.StartTurn(entry.ChildSessionId, failTurnId, entry.ChildPrompt);
+            if (!Reducer.reduce(_hostState(), started).IsError)
             {
                 _apply(started);
-                _apply(AhpAction.NewTurnFailed(entry.ChildThreadId, failTurnId, error ?? "Unable to start subagent."));
+                _apply(AhpAction.NewTurnFailed(entry.ChildSessionId, failTurnId, error ?? "Unable to start subagent."));
             }
 
             entry.Completion.TrySetResult(true);
             return false;
         }
 
-        if (_active.TryGetValue(entry.ChildThreadId, out var childLive))
+        if (_active.TryGetValue(entry.ChildSessionId, out var childLive))
         {
             foreach (var kind in Enum.GetValues<ApprovalKind>())
             {
-                if (parentLive.Approvals.Source(entry.ParentThreadId, kind) is { } grant)
+                if (parentLive.Approvals.Source(entry.ParentSessionId, kind) is { } grant)
                 {
-                    childLive.Approvals.Grant(entry.ChildThreadId, kind, grant);
+                    childLive.Approvals.Grant(entry.ChildSessionId, kind, grant);
                 }
             }
         }
@@ -1103,17 +1102,17 @@ internal sealed class TurnDirector : IAsyncDisposable
         entry.CancelledBeforeStart = true;
         entry.Finished = true;
         var turnId = Guid.NewGuid().ToString("N");
-        var started = ActionMapper.StartTurn(entry.ChildThreadId, turnId, entry.ChildPrompt);
-        if (!Reducer.reduce(_session(), started).IsError)
+        var started = ActionMapper.StartTurn(entry.ChildSessionId, turnId, entry.ChildPrompt);
+        if (!Reducer.reduce(_hostState(), started).IsError)
         {
             _apply(started);
-            _apply(AhpAction.NewTurnAborted(entry.ChildThreadId, turnId, reason));
+            _apply(AhpAction.NewTurnAborted(entry.ChildSessionId, turnId, reason));
         }
 
         entry.Completion.TrySetResult(true);
     }
 
-    private static SubagentStatus ProjectSubagentEntry(Session session, List<SubagentEntry> siblings, SubagentEntry entry)
+    private static SubagentStatus ProjectSubagentEntry(HostState hostState, List<SubagentEntry> siblings, SubagentEntry entry)
     {
         int? queuePosition = null;
         if (!entry.Started && !entry.Finished && !entry.CancelledBeforeStart)
@@ -1134,8 +1133,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         return HostSubagentOrchestrator.ProjectStatus(
-            session.TryThreadOrNull(entry.ChildThreadId),
-            entry.ChildThreadId,
+            hostState.TrySessionOrNull(entry.ChildSessionId),
+            entry.ChildSessionId,
             entry.Role,
             entry.TaskId,
             entry.Watch,
@@ -1145,7 +1144,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             relativeWritablePaths: entry.RelativeWritablePaths);
     }
 
-    private string? ResolveSubagentModel(AhpThread parent, string? modelTier)
+    private string? ResolveSubagentModel(Session parent, string? modelTier)
     {
         if (string.Equals(modelTier, "fast", StringComparison.OrdinalIgnoreCase)
             && _models.TryGetCatalog(out var catalog, out _)
@@ -1159,22 +1158,22 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     private void ForwardChildApprovalToParent(ApprovalRequestedEvent requested)
     {
-        var child = _session().TryThreadOrNull(requested.ThreadId);
+        var child = _hostState().TrySessionOrNull(requested.SessionId);
         if (child?.ParentOrNull is not { } parentRef)
         {
             return;
         }
 
-        var parent = _session().TryThreadOrNull(parentRef.ParentThreadId);
+        var parent = _hostState().TrySessionOrNull(parentRef.ParentSessionId);
         if (parent?.ActiveTurnOrNull?.Id != parentRef.ParentTurnId)
         {
             return;
         }
 
         _forwardedApprovals[requested.ApprovalId] = new ForwardedApproval(
-            requested.ThreadId,
+            requested.SessionId,
             requested.TurnId,
-            parentRef.ParentThreadId,
+            parentRef.ParentSessionId,
             parentRef.ParentTurnId,
             requested.Kind);
 
@@ -1187,25 +1186,25 @@ internal sealed class TurnDirector : IAsyncDisposable
             requested.Kind.ToString(),
             (requested.SingleUse ? prefix : "") + $"[Subagent: {parentRef.Role}] {summary}",
             ApprovalStatus.Pending);
-        var action = AhpAction.NewItemUpserted(parentRef.ParentThreadId, parentRef.ParentTurnId, forwardedItem);
-        var reduced = Reducer.reduce(_session(), action);
+        var action = AhpAction.NewItemUpserted(parentRef.ParentSessionId, parentRef.ParentTurnId, forwardedItem);
+        var reduced = Reducer.reduce(_hostState(), action);
         if (!reduced.IsError)
         {
             _apply(action);
         }
     }
 
-    private void DiscardForwardedApprovalsForChild(string childThreadId, string childTurnId)
+    private void DiscardForwardedApprovalsForChild(string childSessionId, string childTurnId)
     {
         var stale = _forwardedApprovals
-            .Where(kv => string.Equals(kv.Value.ChildThreadId, childThreadId, StringComparison.Ordinal)
+            .Where(kv => string.Equals(kv.Value.ChildSessionId, childSessionId, StringComparison.Ordinal)
                       && string.Equals(kv.Value.ChildTurnId, childTurnId, StringComparison.Ordinal))
             .ToArray();
         foreach (var (approvalId, fwd) in stale)
         {
             _forwardedApprovals.Remove(approvalId);
-            var discardAction = AhpAction.NewApprovalDiscarded(fwd.ParentThreadId, fwd.ParentTurnId, approvalId);
-            var reduced = Reducer.reduce(_session(), discardAction);
+            var discardAction = AhpAction.NewApprovalDiscarded(fwd.ParentSessionId, fwd.ParentTurnId, approvalId);
+            var reduced = Reducer.reduce(_hostState(), discardAction);
             if (!reduced.IsError)
             {
                 _apply(discardAction);
@@ -1216,10 +1215,10 @@ internal sealed class TurnDirector : IAsyncDisposable
     private void ReleaseSettledChildren(string parentTurnId)
     {
         if (!_subagentsByParentTurn.TryGetValue(parentTurnId, out var entries) || entries.Any(e => !e.Finished)) return;
-        if (entries.Count > 0 && _active.TryGetValue(entries[0].ParentThreadId, out var parent)
+        if (entries.Count > 0 && _active.TryGetValue(entries[0].ParentSessionId, out var parent)
             && parent.Request.TurnId == parentTurnId) return;
         _subagentsByParentTurn.Remove(parentTurnId);
-        foreach (var entry in entries) _subagentsByChildThreadId.Remove(entry.ChildThreadId);
+        foreach (var entry in entries) _subagentsByChildSessionId.Remove(entry.ChildSessionId);
     }
 
     private void CancelChildrenForParentTurn(string parentTurnId)
@@ -1236,7 +1235,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             {
                 AbortQueuedSubagent(entry, "Parent turn interrupted.");
             }
-            else if (_active.TryGetValue(entry.ChildThreadId, out var childLive))
+            else if (_active.TryGetValue(entry.ChildSessionId, out var childLive))
             {
                 childLive.Cancel();
             }
@@ -1245,9 +1244,9 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var session in _closing ?? _active.Values.ToArray())
+        foreach (var turn in _closing ?? _active.Values.ToArray())
         {
-            await session.DisposeAsync().ConfigureAwait(false);
+            await turn.DisposeAsync().ConfigureAwait(false);
         }
 
         _active.Clear();
@@ -1259,19 +1258,19 @@ internal sealed class TurnDirector : IAsyncDisposable
 
     internal void ResumePendingInputs()
     {
-        foreach (var thread in _session().Threads.ToArray())
+        foreach (var session in _hostState().Sessions.ToArray())
         {
-            if (thread.ActiveTurnOrNull is not null)
+            if (session.ActiveTurnOrNull is not null)
             {
                 continue;
             }
 
             // The bytes never enter the rollout. Cancel *all* orphaned media
             // before restarting the remaining inputs in their original order.
-            foreach (var input in thread.Inputs)
-                if (input.Status == ThreadInputStatus.Pending && input.MediaIdOrNull != null)
-                    _apply(AhpAction.NewThreadInputCancelled(thread.Id, input.Id));
-            ConsumeQueue(thread.Id);
+            foreach (var input in session.Inputs)
+                if (input.Status == SessionInputStatus.Pending && input.MediaIdOrNull != null)
+                    _apply(AhpAction.NewSessionInputCancelled(session.Id, input.Id));
+            ConsumeQueue(session.Id);
         }
     }
 
@@ -1279,53 +1278,53 @@ internal sealed class TurnDirector : IAsyncDisposable
     internal void BeginShutdown()
     {
         _closing = _active.Values.ToArray();
-        foreach (var (threadId, id, input) in _queuedInputs.ToArray())
+        foreach (var (sessionId, id, input) in _queuedInputs.ToArray())
         {
             if (input.HasImages)
-                _apply(AhpAction.NewThreadInputCancelled(threadId, id));
+                _apply(AhpAction.NewSessionInputCancelled(sessionId, id));
             input.Drop();
         }
         _queuedInputs.Clear();
     }
 
-    public void ClearQueue(string threadId)
+    public void ClearQueue(string sessionId)
     {
-        if (_session().TryThreadOrNull(threadId) != null)
-            _apply(AhpAction.NewThreadPromptCleared(threadId));
-        foreach (var entry in _queuedInputs.Where(q => q.ThreadId == threadId)) entry.Input.Drop();
-        _queuedInputs.RemoveAll(q => q.ThreadId == threadId);
+        if (_hostState().TrySessionOrNull(sessionId) != null)
+            _apply(AhpAction.NewSessionPromptCleared(sessionId));
+        foreach (var entry in _queuedInputs.Where(q => q.SessionId == sessionId)) entry.Input.Drop();
+        _queuedInputs.RemoveAll(q => q.SessionId == sessionId);
     }
 
     internal void ReleaseDeletedQueues()
     {
-        foreach (var id in _queuedInputs.Select(q => q.ThreadId).Distinct().ToArray())
-            if (_session().TryThreadOrNull(id) == null) ClearQueue(id);
+        foreach (var id in _queuedInputs.Select(q => q.SessionId).Distinct().ToArray())
+            if (_hostState().TrySessionOrNull(id) == null) ClearQueue(id);
     }
 
-    public void DropQueue(string threadId)
+    public void DropQueue(string sessionId)
     {
-        if (_session().TryThreadOrNull(threadId) is null)
+        if (_hostState().TrySessionOrNull(sessionId) is null)
         {
             return;
         }
 
-        var inputId = _session().TryThreadOrNull(threadId)?.Inputs
-            .FirstOrDefault(input => input.Kind == ThreadInputKind.Queue && input.Status == ThreadInputStatus.Pending)?.Id;
+        var inputId = _hostState().TrySessionOrNull(sessionId)?.Inputs
+            .FirstOrDefault(input => input.Kind == SessionInputKind.Queue && input.Status == SessionInputStatus.Pending)?.Id;
         if (inputId is null)
         {
             return;
         }
 
-        _apply(AhpAction.NewThreadInputCancelled(threadId, inputId));
-        TakeQueuedPrompt(threadId, inputId)?.Drop();
+        _apply(AhpAction.NewSessionInputCancelled(sessionId, inputId));
+        TakeQueuedPrompt(sessionId, inputId)?.Drop();
     }
 
-    private QueuedInput? TakeQueuedPrompt(string threadId, string inputId)
+    private QueuedInput? TakeQueuedPrompt(string sessionId, string inputId)
     {
         for (var i = _queuedInputs.Count - 1; i >= 0; i--)
         {
             var entry = _queuedInputs[i];
-            if (entry.ThreadId == threadId && entry.InputId == inputId)
+            if (entry.SessionId == sessionId && entry.InputId == inputId)
             {
                 _queuedInputs.RemoveAt(i);
                 return entry.Input;
@@ -1335,69 +1334,69 @@ internal sealed class TurnDirector : IAsyncDisposable
         return null;
     }
 
-    public void RevokeGrant(string threadId, string kindName)
+    public void RevokeGrant(string sessionId, string kindName)
     {
-        if (!_active.TryGetValue(threadId, out var live))
+        if (!_active.TryGetValue(sessionId, out var live))
         {
             return;
         }
 
         if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
         {
-            live.Approvals.Revoke(threadId, kind);
-            foreach (var entry in _subagentsByChildThreadId.Values.Where(e => e.ParentThreadId == threadId && !e.Finished))
-                RevokeGrant(entry.ChildThreadId, kindName);
+            live.Approvals.Revoke(sessionId, kind);
+            foreach (var entry in _subagentsByChildSessionId.Values.Where(e => e.ParentSessionId == sessionId && !e.Finished))
+                RevokeGrant(entry.ChildSessionId, kindName);
         }
     }
 
-    private void ConsumeQueue(string threadId)
+    private void ConsumeQueue(string sessionId)
     {
-        while (_closing == null && _session().TryThreadOrNull(threadId) is { } thread)
+        while (_closing == null && _hostState().TrySessionOrNull(sessionId) is { } session)
         {
-            var durable = thread.Inputs.FirstOrDefault(input => input.Status == ThreadInputStatus.Pending);
+            var durable = session.Inputs.FirstOrDefault(input => input.Status == SessionInputStatus.Pending);
             if (durable is null)
             {
                 return;
             }
 
             var queued = durable.Text;
-            var input = TakeQueuedPrompt(threadId, durable.Id);
+            var input = TakeQueuedPrompt(sessionId, durable.Id);
             if (string.IsNullOrWhiteSpace(queued))
             {
-                _apply(AhpAction.NewThreadInputCancelled(threadId, durable.Id));
+                _apply(AhpAction.NewSessionInputCancelled(sessionId, durable.Id));
                 input?.Drop();
                 continue;
             }
             var images = input?.Take();
             if (durable.MediaIdOrNull != null && (images == null || input == null || input.Source.Closed.IsCancellationRequested))
             {
-                _apply(AhpAction.NewThreadInputCancelled(threadId, durable.Id));
+                _apply(AhpAction.NewSessionInputCancelled(sessionId, durable.Id));
                 input?.Drop();
                 continue;
             }
-            if (TryStart(threadId, queued, false, 0, null, out var error, images: images,
+            if (TryStart(sessionId, queued, false, 0, null, out var error, images: images,
                 source: input?.Source, requestId: input?.Request ?? default, inputId: durable.Id)) return;
 
             var turnId = Guid.NewGuid().ToString("N");
-            _apply(ActionMapper.StartTurn(threadId, turnId, queued, images == null ? "new" : ImagePrompt.Intent, durable.Id));
+            _apply(ActionMapper.StartTurn(sessionId, turnId, queued, images == null ? "new" : ImagePrompt.Intent, durable.Id));
             input?.Source.Bind(input.Request, turnId);
-            _apply(AhpAction.NewTurnFailed(threadId, turnId, error ?? "Could not start queued turn."));
+            _apply(AhpAction.NewTurnFailed(sessionId, turnId, error ?? "Could not start queued turn."));
         }
     }
 
-    private static ApprovalGate CreateGate(AhpThread thread, IMode mode)
+    private static ApprovalGate CreateGate(Session session, IMode mode)
     {
         var approvals = new ApprovalGate();
         foreach (var kind in mode.DefaultGrants)
         {
-            approvals.Grant(thread.Id, kind, ApprovalOutcomeStatus.ModeGrant);
+            approvals.Grant(session.Id, kind, ApprovalOutcomeStatus.ModeGrant);
         }
 
-        foreach (var kindName in ThreadGrants.live(thread))
+        foreach (var kindName in SessionGrants.live(session))
         {
             if (Enum.TryParse<ApprovalKind>(kindName, out var kind))
             {
-                approvals.Grant(thread.Id, kind);
+                approvals.Grant(session.Id, kind);
             }
         }
 
@@ -1407,7 +1406,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private static string Describe(ReduceError error) => error switch
     {
         ReduceError.TurnAlreadyActive => "A turn is already in progress.",
-        ReduceError.ThreadNotFound => "Thread not found.",
+        ReduceError.SessionNotFound => "Thread not found.",
         ReduceError.TurnNotFound => "Turn not found.",
         ReduceError.CannotRollbackPastStart => "Cannot rollback past the start of the thread.",
         _ => error.ToString()

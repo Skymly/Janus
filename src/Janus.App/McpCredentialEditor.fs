@@ -10,7 +10,7 @@ open Janus.Host
 
 // The secret stays in this dialog's password input and a point-to-point Host request.
 // It never becomes Shell model state, settings data, or an AHP notification.
-let createForm (client: IAhpClient) (threadId: string) (definition: McpDefinitionInfo) (variable: string)
+let createForm (client: IAhpClient) (sessionId: string) (definition: McpDefinitionInfo) (variable: string)
     (onSaved: unit -> unit) (onClose: unit -> unit) =
     let input = TextBox(Name = "McpCredentialInput", PasswordChar = '*', IsUndoEnabled = false, PlaceholderText = "输入新凭据")
     input.Classes.Add "field-input"
@@ -45,7 +45,7 @@ let createForm (client: IAhpClient) (threadId: string) (definition: McpDefinitio
         input.Text <- ""
         let mutable failure = null
         try
-            if client.SaveMcpCredential(threadId, definition.DefinitionId, definition.ConfigHash, variable, secret, &failure) then
+            if client.SaveMcpCredential(sessionId, definition.DefinitionId, definition.ConfigHash, variable, secret, &failure) then
                 onSaved ()
                 onClose ()
             else error.Text <- if isNull failure then "无法保存 MCP 凭据。" else string failure
@@ -53,12 +53,12 @@ let createForm (client: IAhpClient) (threadId: string) (definition: McpDefinitio
     cancel.Click.Add(fun _ -> input.Text <- ""; onClose ())
     content, (fun () -> input.Text <- "")
 
-let create client threadId definition variable onSaved =
+let create client sessionId definition variable onSaved =
     let dialog = Window(Title = "保存 MCP 凭据", Width = 500., CanResize = false,
                         SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner)
     Design.Controls.bindBrush dialog Window.BackgroundProperty "CanvasBg" |> ignore
     Design.Controls.bindResource dialog Window.FontFamilyProperty "JanusUiFont" |> ignore
-    let content, clear = createForm client threadId definition variable onSaved (fun () -> dialog.Close())
+    let content, clear = createForm client sessionId definition variable onSaved (fun () -> dialog.Close())
     dialog.Content <- content
     dialog.Closing.Add(fun _ -> clear ())
     dialog

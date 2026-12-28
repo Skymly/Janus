@@ -50,8 +50,8 @@ let pendingId (kindPart: string) threadId (client: IAhpClient) =
             | Approval(_, approvalId, kind, _, ApprovalStatus.Pending) when kind.Contains(kindPart) -> Some approvalId
             | _ -> None)
 
-let requireThread threadId (client: IAhpClient) =
-    match client.FindThread threadId with
+let requireSession threadId (client: IAhpClient) =
+    match client.FindSession threadId with
     | null -> failwith "Thread missing."
     | thread -> thread
 

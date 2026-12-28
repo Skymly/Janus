@@ -43,25 +43,25 @@ let update = ShellUpdate.update
 
 let createView () =
     let centerView = CenterView.create ()
-    let memoRail = memoLastView<Session, (Msg -> unit), _>()
+    let memoRail = memoLastView<HostState, (Msg -> unit), _>()
     fun (model: Model) dispatch ->
         let p = Theme.palette model.Preferences.ThemeMode
-        let session = model.Client.Snapshot
+        let hostState = model.Client.Snapshot
         let selected =
-            model.SelectedThreadId
-            |> Option.bind session.TryThread
+            model.SelectedSessionId
+            |> Option.bind hostState.TrySession
         let railKey =
-            (model.RailUi, model.Chrome.CompactRailOpen, model.Chrome.RailWidth, model.SelectedThreadId,
+            (model.RailUi, model.Chrome.CompactRailOpen, model.Chrome.RailWidth, model.SelectedSessionId,
              model.Workspace, model.Preferences.Mode, model.Preferences.ThemeMode, ShellQueries.customizationAlert model.Catalog)
         let conversation = centerView model p dispatch selected
         let pendingOverlay = ConversationView.pendingOverlay model p dispatch selected
         let composer = ComposerView.composer model p dispatch selected pendingOverlay
         let rail =
-            memoRail session dispatch railKey (fun () ->
-                SidebarView.rail model p dispatch session)
+            memoRail hostState dispatch railKey (fun () ->
+                SidebarView.rail model p dispatch hostState)
         let changeCount =
-            selected |> Option.map (fun thread -> Inspector.distinctFileCount session thread.Id) |> Option.defaultValue 0
-        let inspector = WorkbenchView.view model p dispatch session selected changeCount
+            selected |> Option.map (fun session -> Inspector.distinctFileCount hostState session.Id) |> Option.defaultValue 0
+        let inspector = WorkbenchView.view model p dispatch hostState selected changeCount
         let header = TitleBarView.view model p dispatch selected changeCount
         let bottomSlot = ConsoleView.bottomSlot model p dispatch selected
 
@@ -122,7 +122,7 @@ let createView () =
         Grid.create [
             Grid.focusable true
             Grid.onKeyDown (ShellKeyboard.handleKeyDown model dispatch,
-                SubPatchOptions.OnChangeOf (model.Overlay.SettingsOpen, model.Overlay.CommandMenuOpen, model.SelectedThreadId))
+                SubPatchOptions.OnChangeOf (model.Overlay.SettingsOpen, model.Overlay.CommandMenuOpen, model.SelectedSessionId))
             Grid.children [
                 shell |> iview
                 FeedbackView.view model.Feedback p dispatch
@@ -142,7 +142,7 @@ let subscriptions (model: Model) : Sub<Msg> =
         model.Client.SnapshotChanged.AddHandler handler
         let onModel = EventHandler<Janus.Ahp.Action>(fun _ action ->
             match action with
-            | ThreadModelSet _ -> Dispatcher.UIThread.Post(fun () -> dispatch RefreshModelCatalog)
+            | SessionModelSet _ -> Dispatcher.UIThread.Post(fun () -> dispatch RefreshModelCatalog)
             | _ -> if ShellQueries.affectsCustomizations action then Dispatcher.UIThread.Post(fun () -> dispatch CustomizationsInvalidated))
         model.Client.ActionApplied.AddHandler onModel
         { new IDisposable with
@@ -171,11 +171,11 @@ let subscriptions (model: Model) : Sub<Msg> =
                 timer.Tick.RemoveHandler handler }
 
     let hasActiveSelectedTurn =
-        model.SelectedThreadId
-        |> Option.bind model.Client.Snapshot.TryThread
-        |> Option.map (fun thread ->
-            thread.ActiveTurn.IsSome
-            || (Inspector.subagents model.Client.Snapshot thread.Id |> List.exists (fun s -> s.Status = "Running")))
+        model.SelectedSessionId
+        |> Option.bind model.Client.Snapshot.TrySession
+        |> Option.map (fun session ->
+            session.ActiveTurn.IsSome
+            || (Inspector.subagents model.Client.Snapshot session.Id |> List.exists (fun s -> s.Status = "Running")))
         |> Option.defaultValue false
 
     [ [ "snapshot" ], snapshotSub

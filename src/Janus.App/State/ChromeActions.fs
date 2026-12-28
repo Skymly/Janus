@@ -22,7 +22,7 @@ let toggleWorkspace model =
     let defaultTab =
         if opening && not model.Chrome.WorkspaceTabExplicit then
             let hasChanges =
-                model.SelectedThreadId
+                model.SelectedSessionId
                 |> Option.map (fun id -> not (Inspector.files model.Client.Snapshot id).IsEmpty)
                 |> Option.defaultValue false
             if hasChanges then Chrome.Changes else Chrome.Files

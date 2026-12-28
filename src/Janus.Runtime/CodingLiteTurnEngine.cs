@@ -66,7 +66,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         SteerMailbox mailbox,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (_harness.MaxTurnMs > 0) deadline.CancelAfter(_harness.MaxTurnMs);
@@ -99,7 +99,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
         await producer;
         if (terminal is TurnAbortedEvent && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            yield return new TurnFailedEvent(request.ThreadId, request.TurnId, $"Turn time budget reached ({_harness.MaxTurnMs} ms).");
+            yield return new TurnFailedEvent(request.SessionId, request.TurnId, $"Turn time budget reached ({_harness.MaxTurnMs} ms).");
         else if (terminal != null) yield return terminal;
     }
 
@@ -138,14 +138,14 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 ctx.ImageInput = false;
             if (request.ImagePrompt is { } prompt && !await ctx.ApprovePromptAsync(prompt).ConfigureAwait(false))
             {
-                await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId,
                     "图片传输未获同意或当前模型不支持图片，本次输入未发送。"), cancellationToken);
                 return;
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (!await ctx.RunLifecycleHookAsync(HookStage.BeforeTurnStart).ConfigureAwait(false))
             {
-                await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId, "Turn blocked by a BeforeTurnStart Hook."),
+                await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId, "Turn blocked by a BeforeTurnStart Hook."),
                     cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -336,7 +336,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             long lastContextTokens = 0;
             long peakGrowth = 0;
             int growthStep = 0;
-            TurnUsageEvent Usage(int steps) => new(request.ThreadId, request.TurnId, totalInputTokens, totalOutputTokens,
+            TurnUsageEvent Usage(int steps) => new(request.SessionId, request.TurnId, totalInputTokens, totalOutputTokens,
                 totalCachedInputTokens, lastContextTokens, 0, steps)
             {
                 Provider = TurnInstructions.Label(request.Model?.ProviderId, request.Model?.ApiKey) ?? "",
@@ -396,7 +396,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     var remainingOutput = _harness.MaxTurnOutputTokens - totalOutputTokens;
                     if (remainingOutput <= 0)
                     {
-                        await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                        await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId,
                             $"Turn output budget reached ({totalOutputTokens} tokens)."), cancellationToken);
                         return;
                     }
@@ -438,7 +438,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                                     lastContextTokens = 0;
                                     compactedViaHandoff = true;
                                     await writer.WriteAsync(
-                                        new CompactionEvent(request.ThreadId, request.TurnId, request.TurnId + ":compaction-loop", summary, request.TurnId),
+                                        new CompactionEvent(request.SessionId, request.TurnId, request.TurnId + ":compaction-loop", summary, request.TurnId),
                                         cancellationToken).ConfigureAwait(false);
                                 }
                             }
@@ -461,7 +461,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         deliveredReads.Clear();
                         lastContextTokens = 0;
                         await writer.WriteAsync(
-                            new CompactionEvent(request.ThreadId, request.TurnId, request.TurnId + ":compaction-loop", trim.Summary, request.TurnId),
+                            new CompactionEvent(request.SessionId, request.TurnId, request.TurnId + ":compaction-loop", trim.Summary, request.TurnId),
                             cancellationToken).ConfigureAwait(false);
                     }
                 }
@@ -512,7 +512,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     void Trace(string phase, string? reason = null, int? delay = null)
                     {
                         var cached = ExtractCachedInputTokens(usage);
-                        var snapshot=new ModelAttemptEvent(request.ThreadId, request.TurnId, iteration, streamAttempt + 1,
+                        var snapshot=new ModelAttemptEvent(request.SessionId, request.TurnId, iteration, streamAttempt + 1,
                             phase, activity, counter.Count, reason, delay, usage?.InputTokenCount, usage?.OutputTokenCount,
                             cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), consumed.Value.FirstMs, (int)consumed.Value.Count)
                         {
@@ -555,7 +555,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     try
                     {
                         using var modelTime = ctx.Timer.Model();
-                        using var stream = new StreamText(writer, request.ThreadId, request.TurnId, agentItemId, reasoningItemId);
+                        using var stream = new StreamText(writer, request.SessionId, request.TurnId, agentItemId, reasoningItemId);
                         await foreach (var update in _client.GetStreamingResponseAsync(outgoing, chatOptions, cancellationToken).ConfigureAwait(false))
                         {
                             foreach (var report in update.Contents.OfType<UsageContent>())
@@ -604,8 +604,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     {
                         stopped = Elapsed(); // exclude retry backoff from model time
                         // Dispose flushed the last snapshot. Retract only this attempt before reusing its IDs.
-                        if (agentSeen && !guarded) writer.TryWrite(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, ""));
-                        if (reasoningSeen) writer.TryWrite(new ReasoningEvent(request.ThreadId, request.TurnId, reasoningItemId, ""));
+                        if (agentSeen && !guarded) writer.TryWrite(new AgentMessageEvent(request.SessionId, request.TurnId, agentItemId, ""));
+                        if (reasoningSeen) writer.TryWrite(new ReasoningEvent(request.SessionId, request.TurnId, reasoningItemId, ""));
                         updates.Clear();
                         // A failed attempt can still have a billable usage frame.
                         if (usage != null) RecordUsage(usage);
@@ -630,7 +630,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                                 HttpRequestException { StatusCode: { } status } => $"模型请求失败（HTTP {(int)status}）。",
                                 _ => $"模型响应未完整结束（{reason}）。"
                             };
-                            await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId, detail), CancellationToken.None);
+                            await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId, detail), CancellationToken.None);
                             return;
                         }
                         if (_harness.MaxTurnOutputTokens > 0)
@@ -639,7 +639,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             if (remaining <= 0)
                             {
                                 Trace("Failed", reason);
-                                await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                                await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId,
                                     $"Turn output budget reached ({totalOutputTokens} tokens). Response interrupted."), cancellationToken);
                                 return;
                             }
@@ -648,7 +648,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         if (streamAttempt >= MaxTransientStreamRetries)
                         {
                             Trace("Exhausted", reason);
-                            await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                            await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId,
                                 $"步骤 {iteration} 响应中断，重试耗尽（{reason}）。可继续或重试。"), cancellationToken);
                             return;
                         }
@@ -677,7 +677,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
                 if (_harness.MaxTurnOutputTokens > 0 && totalOutputTokens >= _harness.MaxTurnOutputTokens && callCount > 0)
                 {
-                    await writer.WriteAsync(new TurnFailedEvent(request.ThreadId, request.TurnId,
+                    await writer.WriteAsync(new TurnFailedEvent(request.SessionId, request.TurnId,
                         $"Turn output budget reached ({totalOutputTokens} tokens). Pending tools were not run."), cancellationToken);
                     return;
                 }
@@ -731,15 +731,15 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         if (ctx.Checks.NeedsReview) reasons.Add("存在失败或待复测项");
                         if (ctx.Checks.MissingLinks) reasons.Add("声明的行为缺少对应断言");
                         if (ctx.Checks.VisualGap) reasons.Add("仍有目标外观未核实，请核对验证状态");
-                        await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":review",
+                        await writer.WriteAsync(new ToolCallEvent(request.SessionId, request.TurnId, request.TurnId + ":review",
                             CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed,string.Join("；",reasons)), cancellationToken);
                     }
                     if (guarded)
                     {
                         var evidence = VerificationReply.Evidence(ctx);
-                        await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, request.TurnId + ":evidence",
+                        await writer.WriteAsync(new ToolCallEvent(request.SessionId, request.TurnId, request.TurnId + ":evidence",
                             CheckResult.Server,"Evidence",ctx.Checks.DeliveryState,CommandExecutionStatus.Completed,evidence),cancellationToken);
-                        await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId,
+                        await writer.WriteAsync(new AgentMessageEvent(request.SessionId, request.TurnId, agentItemId,
                             VerificationReply.Compose(response.Text, evidence, fallbackDelivery, ctx.CanKeepDocumentReply)), cancellationToken);
                         anyAgentEmitted = true;
                     }
@@ -747,13 +747,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     if (!anyAgentEmitted)
                     {
                         await writer.WriteAsync(
-                            new AgentMessageEvent(request.ThreadId, request.TurnId, request.TurnId + ":agent", "Turn finished."),
+                            new AgentMessageEvent(request.SessionId, request.TurnId, request.TurnId + ":agent", "Turn finished."),
                             cancellationToken).ConfigureAwait(false);
                     }
 
                     if (completed!=null)
                         Annotate(completed with { PublishedMs=completed.PublishedMs ?? (guarded ? Offset() : null),FinishMs=Offset() });
-                    await writer.WriteAsync(new TurnCompletedEvent(request.ThreadId, request.TurnId), cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(new TurnCompletedEvent(request.SessionId, request.TurnId), cancellationToken).ConfigureAwait(false);
                     return;
                 }
 
@@ -766,7 +766,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 if (guarded && agentSeen &&
                     progressMessages.Filter(VerificationReply.Delivery(response.Text), ctx.Checks.ProgressVersion) is { Length: > 0 } progress)
                 {
-                    await writer.WriteAsync(new AgentMessageEvent(request.ThreadId, request.TurnId, agentItemId, progress), cancellationToken);
+                    await writer.WriteAsync(new AgentMessageEvent(request.SessionId, request.TurnId, agentItemId, progress), cancellationToken);
                     if (completed!=null) Annotate(completed with { PublishedMs=Offset() });
                     anyAgentEmitted = true;
                 }
@@ -810,7 +810,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                                     result+=" Repeated error. Start from the minimal example instead of resending the same options.";
                                 lastCorrections.Add((call.Name,error!));
                             }
-                            await writer.WriteAsync(new ToolCallEvent(request.ThreadId,request.TurnId,WorkspaceTools.NewOperation()+":tool",
+                            await writer.WriteAsync(new ToolCallEvent(request.SessionId,request.TurnId,WorkspaceTools.NewOperation()+":tool",
                                 invalid ? ToolResultBudget.Server : "janus.batch",call.Name,"",
                                 invalid ? CommandExecutionStatus.Failed : CommandExecutionStatus.Declined,result),cancellationToken);
                             messages.Add(new ChatMessage(ChatRole.Tool,[new FunctionResultContent(call.CallId,budget.Take(call,result).Value)]));
@@ -821,7 +821,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     {
                         const string paused = "Not executed: consecutive identical attempts made no progress. Inspect the earlier result, narrow the scope or address the blocker.";
                         var call = calls[0];
-                        await writer.WriteAsync(new ToolCallEvent(request.ThreadId, request.TurnId, WorkspaceTools.NewOperation()+":tool",
+                        await writer.WriteAsync(new ToolCallEvent(request.SessionId, request.TurnId, WorkspaceTools.NewOperation()+":tool",
                             ToolResultBudget.Server,call.Name,"",CommandExecutionStatus.Declined,paused),cancellationToken);
                         messages.Add(new ChatMessage(ChatRole.Tool,[new FunctionResultContent(call.CallId,budget.Take(call,paused).Value)]));
                         continue;
@@ -897,19 +897,19 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             }
 
             await writer.WriteAsync(
-                new TurnFailedEvent(request.ThreadId, request.TurnId, $"Turn exceeded max iterations ({maxIterations})."),
+                new TurnFailedEvent(request.SessionId, request.TurnId, $"Turn exceeded max iterations ({maxIterations})."),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             await writer.WriteAsync(
-                new TurnAbortedEvent(request.ThreadId, request.TurnId),
+                new TurnAbortedEvent(request.SessionId, request.TurnId),
                 CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             await writer.WriteAsync(
-                new TurnFailedEvent(request.ThreadId, request.TurnId, ex.Message),
+                new TurnFailedEvent(request.SessionId, request.TurnId, ex.Message),
                 CancellationToken.None).ConfigureAwait(false);
         }
         finally
@@ -992,7 +992,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
             await writer.WriteAsync(
                 new ToolClaimedEvent(
-                    request.ThreadId,
+                    request.SessionId,
                     request.TurnId,
                     itemIds[i],
                     IsMcp(functions, calls[i]) ? "mcp" : "janus.tools",
@@ -1025,7 +1025,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 await writer.WriteAsync(
                     new ToolCallEvent(
-                        request.ThreadId,
+                        request.SessionId,
                         request.TurnId,
                         itemIds[slot],
                         "janus.tools",
@@ -1050,7 +1050,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 if (settled[i]) continue;
                 var ev = projected.Trace
                     ? projected.Event(request, call, timings[i], itemIds[i], statuses[i])
-                    : new ToolCallEvent(request.ThreadId, request.TurnId, itemIds[i],
+                    : new ToolCallEvent(request.SessionId, request.TurnId, itemIds[i],
                         IsMcp(functions, call) ? "mcp" : ToolResultBudget.Server,
                         call.Name, TraceArguments(call), statuses[i], LimitToolOutput(projected.Value));
                 await writer.WriteAsync(ev, CancellationToken.None).ConfigureAwait(false);

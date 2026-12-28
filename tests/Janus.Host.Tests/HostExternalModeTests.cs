@@ -17,15 +17,15 @@ public class HostExternalModeTests
         string threadId;
         await using (var host = new JanusHost(data, HostEngines.Create(fake: true)))
         {
-            threadId = host.CreateThread("Ext", data, "external");
-            Assert.Equal("external", host.FindThread(threadId)!.Mode);
+            threadId = host.CreateSession("Ext", data, "external");
+            Assert.Equal("external", host.FindSession(threadId)!.Mode);
             await HostExternal.RunTurn(host, threadId, "do 0.6");
-            var text = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
+            var text = host.FindSession(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
             Assert.Equal("janus-0.6", text);
         }
 
         await using var resumed = new JanusHost(data, HostEngines.Create(fake: true));
-        var replayed = resumed.FindThread(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
+        var replayed = resumed.FindSession(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
         Assert.Equal("janus-0.6", replayed);
     }
 
@@ -38,7 +38,7 @@ public class HostExternalModeTests
         string threadId;
         await using (var host = new JanusHost(data, HostEngines.Create(fake: true)))
         {
-            threadId = host.CreateThread("Ext", data, "external");
+            threadId = host.CreateSession("Ext", data, "external");
             await HostExternal.RunTurn(host, threadId, "remember janus-0.27");
             var firstPrompt = HostExternal.LastPrompt();
             Assert.Equal("remember janus-0.27", firstPrompt);
@@ -49,7 +49,7 @@ public class HostExternalModeTests
             var secondPrompt = HostExternal.LastPrompt();
             Assert.Contains("remember janus-0.27", secondPrompt);
             Assert.Contains("what is the codeword?", secondPrompt);
-            Assert.Contains("remember janus-0.27", observer.FindThread(threadId)!.Turns[0].Items.OfType<Item.UserMessage>().First().text);
+            Assert.Contains("remember janus-0.27", observer.FindSession(threadId)!.Turns[0].Items.OfType<Item.UserMessage>().First().text);
         }
 
         HostExternal.ClearPrompts();
@@ -70,26 +70,26 @@ public class HostExternalModeTests
         string threadId;
         await using (var host = new JanusHost(data, HostEngines.Create(fake: true, compact: compact)))
         {
-            threadId = host.CreateThread("Ext", data, "external");
+            threadId = host.CreateSession("Ext", data, "external");
             await HostExternal.RunTurn(host, threadId, "remember janus-0.29");
             _ = HostExternal.LastPrompt();
 
             Assert.True(host.TryStartTurn(threadId, "busy", out _));
             await HostTurns.WaitFor(() => HostTurns.HasCommand(host, threadId));
-            Assert.False(host.CompactThread(threadId, out _));
+            Assert.False(host.CompactSession(threadId, out _));
             await HostExternal.DrainTurn(host, threadId);
             _ = HostExternal.LastPrompt();
 
             using var observer = host.Subscribe();
-            Assert.True(host.CompactThread(threadId, out _));
+            Assert.True(host.CompactSession(threadId, out _));
             await HostExternal.DrainTurn(host, threadId);
             var compactPrompt = HostExternal.LastPrompt();
             Assert.Contains("summary janus-0.29", compactPrompt);
             Assert.Contains(
-                host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+                host.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
                 item => item.summary.Contains("janus-0.29"));
             Assert.Contains(
-                observer.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+                observer.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
                 item => item.summary.Contains("janus-0.29"));
 
             await HostExternal.RunTurn(host, threadId, "after compact");
@@ -100,7 +100,7 @@ public class HostExternalModeTests
 
         await using var resumed = new JanusHost(data, HostEngines.Create(fake: true, compact: compact));
         Assert.Contains(
-            resumed.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+            resumed.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
             item => item.summary.Contains("janus-0.29"));
     }
 
@@ -120,24 +120,24 @@ public class HostExternalModeTests
         string threadId;
         await using (var host = new JanusHost(data, engine))
         {
-            threadId = host.CreateThread("Ext", data, "external");
+            threadId = host.CreateSession("Ext", data, "external");
             await HostExternal.RunTurn(host, threadId, "remember janus-force-ext");
             _ = HostExternal.LastPrompt();
 
-            Assert.True(host.CompactThread(threadId, out _));
+            Assert.True(host.CompactSession(threadId, out _));
             await HostExternal.DrainTurn(host, threadId);
             var compactPrompt = HostExternal.LastPrompt();
             Assert.StartsWith("summary janus-force-ext", compactPrompt);
             Assert.DoesNotContain("Compacted.", compactPrompt);
             var compaction = Assert.Single(
-                host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>());
+                host.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>());
             Assert.Equal("summary janus-force-ext", compaction.summary);
             Assert.True(summarize.SawSummarizeMarker);
         }
 
         await using var resumed = new JanusHost(data, engine);
         Assert.Contains(
-            resumed.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
+            resumed.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items).OfType<Item.Compaction>(),
             item => item.summary == "summary janus-force-ext");
     }
 
@@ -153,16 +153,16 @@ public class HostExternalModeTests
         var data = Path.Combine(Path.GetTempPath(), "janus-ext-force-skip-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         await using var host = new JanusHost(data, engine);
-        var threadId = host.CreateThread("Ext", data, "external");
+        var threadId = host.CreateSession("Ext", data, "external");
         await HostExternal.RunTurn(host, threadId, "remember skip");
         _ = HostExternal.LastPrompt();
 
-        Assert.True(host.CompactThread(threadId, out _));
+        Assert.True(host.CompactSession(threadId, out _));
         await HostExternal.DrainTurn(host, threadId);
         var compactPrompt = HostExternal.LastPrompt();
         Assert.DoesNotContain("Compacted.", compactPrompt);
         Assert.DoesNotContain(
-            host.FindThread(threadId)!.Turns.SelectMany(turn => turn.Items),
+            host.FindSession(threadId)!.Turns.SelectMany(turn => turn.Items),
             item => item is Item.Compaction);
     }
 
@@ -171,9 +171,9 @@ public class HostExternalModeTests
     {
         using var files = new KnowledgeFixture();
         await using var host = new JanusHost(files.Data, HostEngines.Create(fake: true));
-        var threadId = host.CreateThread("Ext", files.Workspace, "external");
+        var threadId = host.CreateSession("Ext", files.Workspace, "external");
         await HostExternal.RunTurn(host, threadId, "do 0.6");
-        var text = host.FindThread(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
+        var text = host.FindSession(threadId)!.Turns[0].Items.OfType<Item.AgentMessage>().Last().text;
         Assert.Equal("janus-0.6", text);
     }
 

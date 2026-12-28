@@ -36,8 +36,8 @@ let workspaceFlyout (paths: string list) (current: string) select add =
             ])
             Button.onClick (fun _ -> flyout.Hide(); click ())
         ] |> VirtualDom.create
-    let key path = ThreadRail.workspaceKey path "coding"
-    let labels = ThreadRail.workspaceChoices [] paths |> Map.ofList
+    let key path = SessionRail.workspaceKey path "coding"
+    let labels = SessionRail.workspaceChoices [] paths |> Map.ofList
     let rows =
         paths |> List.map (fun path ->
             let button = row labels[key path] Icons.folderGlyph (key path = key current) (fun () -> select path)
@@ -70,39 +70,39 @@ let workspaceFlyout (paths: string list) (current: string) select add =
     flyout.Opened.Add(fun _ -> search.Focus() |> ignore)
     flyout
 
-let newThreadSelectors (model: Model) (thread: Thread) dispatch modes =
-    let key path = ThreadRail.workspaceKey path "coding"
+let newSessionSelectors (model: Model) (session: Session) dispatch modes =
+    let key path = SessionRail.workspaceKey path "coding"
     let rail = model.RailUi.Rail
     let paths =
-        [ yield thread.Workspace
+        [ yield session.Workspace
           yield model.Workspace
           yield! rail.SavedWorkspaces
-          for item in model.Client.Snapshot.Threads do
+          for item in model.Client.Snapshot.Sessions do
               if item.Parent.IsNone then yield item.Workspace ]
         |> List.filter (fun path -> not (String.IsNullOrWhiteSpace path) &&
-                                    (key path = key thread.Workspace || not (rail.HiddenWorkspaces.Contains(key path))))
+                                    (key path = key session.Workspace || not (rail.HiddenWorkspaces.Contains(key path))))
         |> List.distinctBy key
-        |> List.sortBy (fun path -> not (rail.PinnedWorkspaces.Contains(key path)), ThreadRail.workspaceName path "coding")
-        |> ThreadRail.orderWorkspaces rail.WorkspaceOrder key
-    let choose save path = dispatch (ChooseDraftWorkspace(thread.Id, path, save))
+        |> List.sortBy (fun path -> not (rail.PinnedWorkspaces.Contains(key path)), SessionRail.workspaceName path "coding")
+        |> SessionRail.orderWorkspaces rail.WorkspaceOrder key
+    let choose save path = dispatch (ChooseDraftWorkspace(session.Id, path, save))
     let workspace =
         Button.create [
             Button.classes [ "btn-ghost"; "composer-capsule" ]
             Button.maxWidth 208.
             automationName<Button> "选择工作区"
-            Control.tip thread.Workspace
+            Control.tip session.Workspace
             Button.content (DockPanel.create [
                 DockPanel.children [
                     Icons.viewSized 12. Icons.chevronDown |> View.withAttrs [ DockPanel.dock Dock.Right; Control.margin (Thickness(5., 0., 0., 0.)) ]
-                    Icons.label Icons.folderGlyph (ThreadRail.workspaceName thread.Workspace thread.Mode)
+                    Icons.label Icons.folderGlyph (SessionRail.workspaceName session.Workspace session.Mode)
                 ]
             ])
             Button.onClick ((fun args ->
                 match args.Source with
                 | :? Button as button ->
-                    let menu = workspaceFlyout paths thread.Workspace (choose false) (fun () -> pickWorkspaceFolder (choose true))
+                    let menu = workspaceFlyout paths session.Workspace (choose false) (fun () -> pickWorkspaceFolder (choose true))
                     menu.ShowAt button
-                | _ -> ()), SubPatchOptions.OnChangeOf (thread.Id, thread.Workspace, paths))
+                | _ -> ()), SubPatchOptions.OnChangeOf (session.Id, session.Workspace, paths))
         ] |> iview
     WrapPanel.create [
         WrapPanel.horizontalAlignment HorizontalAlignment.Stretch
@@ -111,7 +111,7 @@ let newThreadSelectors (model: Model) (thread: Thread) dispatch modes =
         WrapPanel.children (workspace :: modes)
     ] |> iview
 
-let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option) =
+let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Session option) =
     let quickInsertButton =
         match selected with
         | None -> []
@@ -144,14 +144,14 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
 
     let workModePicker =
         match selected with
-        | Some thread ->
-            match ComposerBar.currentComposerMode thread with
+        | Some session ->
+            match ComposerBar.currentComposerMode session with
             | None -> []
             | Some current ->
                 let items =
                     ComposerBar.composerModes
                     |> List.map (fun choice ->
-                        let creates = ComposerBar.crossesMode current.Id choice.Id && not (Reducer.canSwitchModeInPlace thread)
+                        let creates = ComposerBar.crossesMode current.Id choice.Id && not (Reducer.canSwitchModeInPlace session)
                         let suffix = if creates then "（新对话）" else ""
                         MenuItem.create [
                             automationName<MenuItem> ("切换工作模式 " + choice.Id)
@@ -160,8 +160,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                             MenuItem.isChecked (choice.Id = current.Id)
                             Control.tip choice.Description
                             MenuItem.onClick (
-                                (fun _ -> dispatch (SetWorkMode(thread.Id, choice.Id))),
-                                SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                                (fun _ -> dispatch (SetWorkMode(session.Id, choice.Id))),
+                                SubPatchOptions.OnChangeOf (session.Id, choice.Id))
                         ] |> iview)
                 let shortcut = if current.Id = "cowork" then "" else " (Shift+Tab)"
                 [ Button.create [
@@ -175,16 +175,16 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
 
     let approvalPolicyPicker =
         match selected with
-        | Some thread when thread.Mode <> "external" ->
-            let current = ComposerBar.effectiveApprovalPolicy thread
-            let grants = Janus.Ahp.ThreadGrants.effective thread
+        | Some session when session.Mode <> "external" ->
+            let current = ComposerBar.effectiveApprovalPolicy session
+            let grants = Janus.Ahp.SessionGrants.effective session
             let revoke =
                 grants |> List.map (fun kind ->
                     MenuItem.create [
                         automationName<MenuItem> ("撤销授权 " + kind)
-                        MenuItem.header ("撤销 " + Janus.Ahp.ThreadGrants.description thread kind)
-                        MenuItem.onClick ((fun _ -> dispatch (RevokeKind(thread.Id, kind))),
-                            SubPatchOptions.OnChangeOf (thread.Id, kind))
+                        MenuItem.header ("撤销 " + Janus.Ahp.SessionGrants.description session kind)
+                        MenuItem.onClick ((fun _ -> dispatch (RevokeKind(session.Id, kind))),
+                            SubPatchOptions.OnChangeOf (session.Id, kind))
                     ] |> iview)
             let label = if grants.IsEmpty then current.Label else sprintf "%s · 授权 %d" current.Label grants.Length
             let items =
@@ -195,12 +195,12 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                         Control.tip choice.Description
                         MenuItem.isEnabled (choice.Id <> current.Id)
                         MenuItem.onClick (
-                            (fun _ -> dispatch (SetApprovalPolicy(thread.Id, choice.Id))),
-                            SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                            (fun _ -> dispatch (SetApprovalPolicy(session.Id, choice.Id))),
+                            SubPatchOptions.OnChangeOf (session.Id, choice.Id))
                     ] |> iview)
             [ Button.create [
                 Button.classes ([ "btn-ghost"; "composer-capsule" ] @ (if current.IsElevated then [ "approval-elevated" ] else []))
-                Control.tip (String.concat "\n" (current.Description :: List.map (Janus.Ahp.ThreadGrants.description thread) grants))
+                Control.tip (String.concat "\n" (current.Description :: List.map (Janus.Ahp.SessionGrants.description session) grants))
                 automationName<Button> "审批策略"
                 Button.content (Icons.trailing Icons.chevronDown label)
                 Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems (items @ revoke) ])
@@ -209,11 +209,11 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
 
     let modelPicker =
         match selected with
-        | Some thread when thread.Mode <> "external" ->
-            let current, choices = ComposerBar.modelChoices thread.Model model.Catalog.ModelCatalog
+        | Some session when session.Mode <> "external" ->
+            let current, choices = ComposerBar.modelChoices session.Model model.Catalog.ModelCatalog
             let choiceLabel = ComposerBar.modelChoiceLabel model.Catalog.ModelDescriptors
-            let buttonLabel, detail = ComposerBar.unifiedModelLabel thread model.Catalog.ModelDescriptors model.Catalog.ModelCatalog
-            let controls = ComposerBar.modelControlState thread model.Catalog.ModelDescriptors
+            let buttonLabel, detail = ComposerBar.unifiedModelLabel session model.Catalog.ModelDescriptors model.Catalog.ModelCatalog
+            let controls = ComposerBar.modelControlState session model.Catalog.ModelDescriptors
 
             let modelMenuItems =
                 choices
@@ -223,8 +223,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                         Control.tip (choice.Id |> Option.defaultValue "默认模型")
                         MenuItem.isEnabled (choice.Available && choice.Id <> current.Id)
                         MenuItem.onClick (
-                            (fun _ -> dispatch (SetModel(thread.Id, choice.Id))),
-                            SubPatchOptions.OnChangeOf (thread.Id, choice.Id))
+                            (fun _ -> dispatch (SetModel(session.Id, choice.Id))),
+                            SubPatchOptions.OnChangeOf (session.Id, choice.Id))
                     ] |> iview)
 
             let thinkingMenuItem =
@@ -237,19 +237,19 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                         |> Option.defaultValue "默认"
                     let subItems =
                         [ MenuItem.create [
-                              MenuItem.header (if thread.ThinkingLevel.IsNone then "✓ 跟随模型默认" else "跟随模型默认")
-                              MenuItem.isEnabled thread.ThinkingLevel.IsSome
+                              MenuItem.header (if session.ThinkingLevel.IsNone then "✓ 跟随模型默认" else "跟随模型默认")
+                              MenuItem.isEnabled session.ThinkingLevel.IsSome
                               MenuItem.onClick (
-                                  (fun _ -> dispatch (ResetThinkingLevel thread.Id)),
-                                  SubPatchOptions.OnChangeOf thread.Id)
+                                  (fun _ -> dispatch (ResetThinkingLevel session.Id)),
+                                  SubPatchOptions.OnChangeOf session.Id)
                           ] |> iview
                           for level in levels do
                               MenuItem.create [
-                                  MenuItem.header ((if thread.ThinkingLevel = Some level then "✓ " else "") + ComposerBar.thinkingLevelLabel level)
-                                  MenuItem.isEnabled (thread.ThinkingLevel <> Some level)
+                                  MenuItem.header ((if session.ThinkingLevel = Some level then "✓ " else "") + ComposerBar.thinkingLevelLabel level)
+                                  MenuItem.isEnabled (session.ThinkingLevel <> Some level)
                                   MenuItem.onClick (
-                                      (fun _ -> dispatch (SetThinkingLevel(thread.Id, level))),
-                                      SubPatchOptions.OnChangeOf (thread.Id, level))
+                                      (fun _ -> dispatch (SetThinkingLevel(session.Id, level))),
+                                      SubPatchOptions.OnChangeOf (session.Id, level))
                               ] |> iview ]
                     [ MenuItem.create [
                           MenuItem.header ("思考级别 · " + activeLabel)
@@ -272,8 +272,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                                 MenuItem.header label
                                 MenuItem.isEnabled (opt.Tokens <> active.Tokens)
                                 MenuItem.onClick (
-                                    (fun _ -> dispatch (SetContextWindow(thread.Id, opt.Tokens))),
-                                    SubPatchOptions.OnChangeOf (thread.Id, opt.Tokens))
+                                    (fun _ -> dispatch (SetContextWindow(session.Id, opt.Tokens))),
+                                    SubPatchOptions.OnChangeOf (session.Id, opt.Tokens))
                             ] |> iview)
                     [ MenuItem.create [
                           MenuItem.header ("上下文窗口 · " + active.Label)
@@ -290,8 +290,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Thread option
                     [ MenuItem.create [
                           MenuItem.header label
                           MenuItem.onClick (
-                              (fun _ -> dispatch (ToggleFastMode thread.Id)),
-                              SubPatchOptions.OnChangeOf thread.Id)
+                              (fun _ -> dispatch (ToggleFastMode session.Id)),
+                              SubPatchOptions.OnChangeOf session.Id)
                       ] |> iview ]
                 else
                     []

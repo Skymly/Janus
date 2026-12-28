@@ -1,4 +1,4 @@
-module Janus.App.ThreadRail
+module Janus.App.SessionRail
 
 open System
 open System.IO
@@ -102,9 +102,9 @@ let statusFilterLabel statusFilter =
     | FailedOnly -> "失败"
     | IdleOnly -> "空闲"
 
-let pinLabel = Strings.menuPinThread
+let pinLabel = Strings.menuPinSession
 
-let archiveLabel = Strings.menuArchiveThread
+let archiveLabel = Strings.menuArchiveSession
 
 let archivedViewLabel showArchived =
     Strings.menuArchivedView showArchived
@@ -135,10 +135,10 @@ let workspaceKey (workspace: string) (mode: string) =
     else
         norm.ToLowerInvariant()
 
-let workspaceChoices (threads: Thread list) saved =
-    [ for thread in threads do
-          if thread.Parent.IsNone then
-              yield thread.Workspace, thread.Mode
+let workspaceChoices (sessions: Session list) saved =
+    [ for session in sessions do
+          if session.Parent.IsNone then
+              yield session.Workspace, session.Mode
       for path in saved -> path, "coding" ]
     |> List.map (fun (path, mode) -> workspaceKey path mode, workspaceName path mode, path)
     |> List.distinctBy (fun (key, _, _) -> key)
@@ -168,8 +168,8 @@ let private relativeTimeLabels (nowMs: int64) (timestampMs: int64 option) =
 
 let formatRelativeTime now timestamp = relativeTimeLabels now timestamp |> fst
 
-let private hasPendingApproval (thread: Thread) =
-    match thread.ActiveTurn with
+let private hasPendingApproval (session: Session) =
+    match session.ActiveTurn with
     | None -> false
     | Some turn ->
         turn.Items
@@ -177,54 +177,54 @@ let private hasPendingApproval (thread: Thread) =
             | Approval(_, _, _, _, ApprovalStatus.Pending) -> true
             | _ -> false)
 
-let rowWithIndex (orderIndex: int) (session: Session) selectedId (thread: Thread) : Row =
-    let source = ThreadLabel.forkSource session thread
-    let lastTurn = List.tryLast thread.Turns
-    { Id = thread.Id
-      Title = thread.Title
-      Mode = thread.Mode
-      Label = ThreadLabel.labelWithSource thread (source |> Option.map Strings.displayThreadTitle)
-      Workspace = thread.Workspace
-      WorkspaceName = workspaceName thread.Workspace thread.Mode
-      TurnCount = thread.Turns.Length
+let rowWithIndex (orderIndex: int) (hostState: HostState) selectedId (session: Session) : Row =
+    let source = SessionLabel.forkSource hostState session
+    let lastTurn = List.tryLast session.Turns
+    { Id = session.Id
+      Title = session.Title
+      Mode = session.Mode
+      Label = SessionLabel.labelWithSource session (source |> Option.map Strings.displaySessionTitle)
+      Workspace = session.Workspace
+      WorkspaceName = workspaceName session.Workspace session.Mode
+      TurnCount = session.Turns.Length
       LastBuild = lastTurn |> Option.bind _.JanusBuild
-      HasPendingApproval = hasPendingApproval thread
-      LastTurnFailed = thread.ActiveTurn.IsNone && (lastTurn |> Option.exists (fun turn -> turn.Status = Failed))
+      HasPendingApproval = hasPendingApproval session
+      LastTurnFailed = session.ActiveTurn.IsNone && (lastTurn |> Option.exists (fun turn -> turn.Status = Failed))
       Stopped = lastTurn |> Option.exists (fun turn -> turn.Status = Aborted)
       NeedsReview =
         match lastTurn with
-        | Some last when last.Status = Completed -> (GoalProgress.current thread).NeedsReview
+        | Some last when last.Status = Completed -> (GoalProgress.current session).NeedsReview
         | _ -> false
       ForkSource = source
-      Running = thread.ActiveTurn.IsSome
-      Queued = not thread.QueuedText.IsEmpty
-      Pinned = thread.Pinned
-      Archived = thread.Archived
-      Selected = selectedId = Some thread.Id
-      CreatedAtUtc = thread.CreatedAtUtc
-      UpdatedAtUtc = thread.UpdatedAtUtc
+      Running = session.ActiveTurn.IsSome
+      Queued = not session.QueuedText.IsEmpty
+      Pinned = session.Pinned
+      Archived = session.Archived
+      Selected = selectedId = Some session.Id
+      CreatedAtUtc = session.CreatedAtUtc
+      UpdatedAtUtc = session.UpdatedAtUtc
       OrderIndex = orderIndex }
 
-let row (session: Session) selectedId (thread: Thread) : Row =
-    rowWithIndex 0 session selectedId thread
+let row (hostState: HostState) selectedId (session: Session) : Row =
+    rowWithIndex 0 hostState selectedId session
 
-let matches (filter: string) (thread: Thread) =
+let matches (filter: string) (session: Session) =
     let needle = filter.Trim()
     needle = ""
-    || thread.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
-    || (workspaceName thread.Workspace thread.Mode).IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
-    || (thread.Turns
+    || session.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
+    || (workspaceName session.Workspace session.Mode).IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
+    || (session.Turns
         |> List.exists (fun turn ->
             turn.Items
             |> List.exists (function
                 | UserMessage(_, text) -> text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
                 | _ -> false)))
 
-let rows (session: Session) selectedId filter showArchived =
-    session.Threads
-    |> List.filter (fun thread -> thread.Parent.IsNone && thread.Archived = showArchived && matches filter thread)
-    |> List.sortBy (fun thread -> if thread.Pinned then 0 else 1)
-    |> List.mapi (fun idx thread -> rowWithIndex idx session selectedId thread)
+let rows (hostState: HostState) selectedId filter showArchived =
+    hostState.Sessions
+    |> List.filter (fun session -> session.Parent.IsNone && session.Archived = showArchived && matches filter session)
+    |> List.sortBy (fun session -> if session.Pinned then 0 else 1)
+    |> List.mapi (fun idx session -> rowWithIndex idx hostState selectedId session)
 
 let filterByMode (modeFilter: string option) (items: Row list) =
     match modeFilter with
@@ -307,7 +307,7 @@ let sortRows (sortOrder: SortOrder) (items: Row list) =
         if pinCmp <> 0 then pinCmp else compareByOrderOnly sortOrder a b)
 
 let query
-    (session: Session)
+    (hostState: HostState)
     selectedId
     filter
     showArchived
@@ -315,11 +315,11 @@ let query
     (statusFilter: StatusFilter)
     (sortOrder: SortOrder)
     : Row list =
-    session.Threads
-    |> List.filter (fun thread -> thread.Parent.IsNone)
-    |> List.mapi (fun idx thread -> idx, thread)
-    |> List.filter (fun (_, thread) -> thread.Archived = showArchived && matches filter thread)
-    |> List.map (fun (idx, thread) -> rowWithIndex idx session selectedId thread)
+    hostState.Sessions
+    |> List.filter (fun session -> session.Parent.IsNone)
+    |> List.mapi (fun idx session -> idx, session)
+    |> List.filter (fun (_, session) -> session.Archived = showArchived && matches filter session)
+    |> List.map (fun (idx, session) -> rowWithIndex idx hostState selectedId session)
     |> filterByMode modeFilter
     |> filterByStatus statusFilter
     |> sortRows sortOrder

@@ -136,7 +136,7 @@ public sealed partial class WorkspaceTools
             _toolOutcome=ToolOutcome.Unverified;
             return "未确认。核对同目标、原依赖、未使用的失败引用和最新完整复测中的对应 PASS。";
         }
-        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,OperationId+":revision",
+        await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,OperationId+":revision",
             CheckResult.Server,"Revision",JsonSerializer.Serialize(link),CommandExecutionStatus.Completed,
             $"测试修订已确认 · {oldCase} → {newCase} · 不新增断言"),settles:false);
         return Checks.FinalSummary;

@@ -40,8 +40,8 @@ public class ScopedMcpStdioTests
                 return client;
             }))
             {
-                var thread = host.CreateThread("Stdio", workspace);
-                Assert.True(host.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+                var thread = host.CreateSession("Stdio", workspace);
+                Assert.True(host.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
                 var definition = Assert.Single(discovery.Definitions);
                 Assert.True(host.SetMcpDefinitionTrust(thread, definition.DefinitionId, definition.ConfigHash, true, out error), error);
                 Assert.Equal(0, processId);
@@ -54,7 +54,7 @@ public class ScopedMcpStdioTests
                 var approval = host.FindActiveTurn(thread)!.Items.OfType<Item.Approval>().Single(a => a.status.IsPending);
                 Assert.True(host.ResolveApproval(thread, approval.approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession));
                 await WaitFor(() => !host.IsTurnActive(thread));
-                var calls = host.FindThread(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().ToArray();
+                var calls = host.FindSession(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().ToArray();
                 Assert.Equal(3, calls.Length);
                 Assert.True(calls[0].status.IsCompleted);
                 Assert.True(calls[1].status.IsFailed);
@@ -63,7 +63,7 @@ public class ScopedMcpStdioTests
                 Assert.Equal("{}", calls[2].output);
                 Assert.Equal(3, model.Results.Count);
                 Assert.True(JsonNode.Parse(model.Results[1])!["isError"]!.GetValue<bool>());
-                Assert.True(host.FindThread(thread)!.Turns.Single().Status.IsCompleted);
+                Assert.True(host.FindSession(thread)!.Turns.Single().Status.IsCompleted);
             }
             Assert.False(McpHangCommand.IsAlive(processId));
         }

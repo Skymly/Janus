@@ -74,8 +74,8 @@ let filterDefinitions : (TraceFilter * string) list =
       ApprovalTrace, "审批"
       CustomizationTrace, "Customizations" ]
 
-let filterCount (thread: Thread) (filter: TraceFilter) : int =
-    thread.Turns
+let filterCount (session: Session) (filter: TraceFilter) : int =
+    session.Turns
     |> List.sumBy (fun turn ->
         turn.Items
         |> List.filter (matchesFilter filter)
@@ -117,7 +117,7 @@ let private approvalDecisionDetail (status: ApprovalStatus) =
     | ApprovalStatus.Pending -> "待审批 (Pending)"
     | ApprovalStatus.Accepted -> "已允许一次 (Accepted)"
     | ApprovalStatus.AcceptedForTurn -> "本轮已允许同类操作"
-    | ApprovalStatus.ThreadGrant -> "复用对话授权"
+    | ApprovalStatus.SessionGrant -> "复用对话授权"
     | ApprovalStatus.TurnGrant -> "复用本轮授权"
     | ApprovalStatus.ModeGrant -> "模式默认授权"
     | ApprovalStatus.FullAccess -> "完全访问"
@@ -438,28 +438,28 @@ type Entry =
       Frame: Msg option
       Item: Item }
 
-let private frameAction thread turn = function
+let private frameAction session turn = function
     | ToolCall(id,"janus.checks","Frame",data,CommandStatus.Completed,_) when id.EndsWith(":frame",StringComparison.Ordinal) ->
         try
             use json = JsonDocument.Parse data
             match json.RootElement.TryGetProperty("ArtifactId") with
             | true, value when value.ValueKind = JsonValueKind.String ->
                 let key = nonNull (value.GetString())
-                if fst (Guid.TryParseExact(key,"N")) then Some(OpenFrame(thread,turn,key)) else None
+                if fst (Guid.TryParseExact(key,"N")) then Some(OpenFrame(session,turn,key)) else None
             | _ -> None
         with
         | :? InvalidOperationException | :? JsonException -> None
     | _ -> None
 
-let entries (thread: Thread) activeFilter =
-    [| for index,turn in List.indexed thread.Turns do
+let entries (session: Session) activeFilter =
+    [| for index,turn in List.indexed session.Turns do
            let mutable first = true
            for item in turn.Items do
                if matchesFilter activeFilter item then
                    yield { Key = turn.Id + ":" + Item.id item
                            Header = if first then Some(index,turn) else None
                            Actionable = turn.Status = InProgress
-                           Frame = frameAction thread.Id turn.Id item
+                           Frame = frameAction session.Id turn.Id item
                            Item = item }
                    first <- false |]
 
@@ -563,7 +563,7 @@ let private virtualRows key (p: Theme.Palette) dispatch (entries: Entry array) =
                 attach list))
     |> iview
 
-let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : IView =
+let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) : IView =
     match selected with
     | None ->
         Border.create [
@@ -578,7 +578,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
             )
         ]
         |> iview
-    | Some thread ->
+    | Some session ->
         let activeFilter = model.Timeline.TraceFilter
         let filterBar =
             Border.create [
@@ -594,7 +594,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                         WrapPanel.lineSpacing 6.
                         WrapPanel.children [
                             for filter, label in filterDefinitions do
-                                let count = filterCount thread filter
+                                let count = filterCount session filter
                                 let isActive = activeFilter = filter
                                 let display = if count > 0 then sprintf "%s %d" label count else label
                                 navRowButton isActive ("轨迹筛选 · " + label) [
@@ -611,11 +611,11 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                 )
             ]
 
-        let records = entries thread activeFilter
+        let records = entries session activeFilter
         let bodyContent =
             if records.Length = 0 then
                 let emptyMessage =
-                    if Inspector.traceCount thread = 0 then "此对话尚无执行轨迹。"
+                    if Inspector.traceCount session = 0 then "此对话尚无执行轨迹。"
                     else "当前筛选条件下没有匹配的轨迹记录。"
                 Border.create [
                     Border.horizontalAlignment HorizontalAlignment.Center
@@ -632,7 +632,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                     TextBlock.fontSize Theme.typeScaleBody.Size
                                     TextBlock.horizontalAlignment HorizontalAlignment.Center
                                 ]
-                                if activeFilter <> AllTrace && Inspector.traceCount thread > 0 then
+                                if activeFilter <> AllTrace && Inspector.traceCount session > 0 then
                                     subtleButton "查看全部轨迹" [
                                         Button.content "查看全部"
                                         Button.horizontalAlignment HorizontalAlignment.Center
@@ -646,7 +646,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                 ]
                 |> iview
             else
-                virtualRows (sprintf "trace:%s:%A" thread.Id activeFilter) p dispatch records
+                virtualRows (sprintf "trace:%s:%A" session.Id activeFilter) p dispatch records
 
         DockPanel.create [
             DockPanel.children [

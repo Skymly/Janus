@@ -19,20 +19,20 @@ public static class ActionProjector
         return action switch
         {
             AhpAction.TurnStartedFromInput resumed => SessionUpdate(
-                resumed.threadId,
+                resumed.sessionId,
                 MessageChunk("user_message_chunk", resumed.turnId + ":user", resumed.userText)),
             AhpAction.TurnStartedWithIntent resumed => SessionUpdate(
-                resumed.threadId,
+                resumed.sessionId,
                 MessageChunk("user_message_chunk", resumed.turnId + ":user", resumed.userText)),
             AhpAction.TurnStarted started => SessionUpdate(
-                started.threadId,
+                started.sessionId,
                 MessageChunk("user_message_chunk", started.turnId + ":user", started.userText)),
-            AhpAction.ItemUpserted upserted => ToSessionUpdate(upserted.threadId, upserted.item, workspace),
+            AhpAction.ItemUpserted upserted => ToSessionUpdate(upserted.sessionId, upserted.item, workspace),
             _ => null
         };
     }
 
-    public static JsonObject? ToSessionUpdate(string threadId, Item item, string workspace)
+    public static JsonObject? ToSessionUpdate(string sessionId, Item item, string workspace)
     {
         var surface = ItemModule.surface(item);
         if (surface.Role.IsApprovalView && surface.Status == "Pending")
@@ -42,23 +42,23 @@ public static class ActionProjector
 
         if (surface.Role.IsUserText)
         {
-            return SessionUpdate(threadId, MessageChunk("user_message_chunk", surface.Id, surface.Detail));
+            return SessionUpdate(sessionId, MessageChunk("user_message_chunk", surface.Id, surface.Detail));
         }
 
         if (surface.Role.IsAgentText)
         {
-            return SessionUpdate(threadId, MessageChunk("agent_message_chunk", surface.Id, surface.Detail));
+            return SessionUpdate(sessionId, MessageChunk("agent_message_chunk", surface.Id, surface.Detail));
         }
 
         if (surface.Role.IsThought)
         {
-            return SessionUpdate(threadId, MessageChunk("agent_thought_chunk", surface.Id, surface.Detail));
+            return SessionUpdate(sessionId, MessageChunk("agent_thought_chunk", surface.Id, surface.Detail));
         }
 
         if (surface.Role.IsFileEdit)
         {
             return SessionUpdate(
-                threadId,
+                sessionId,
                 ToolCall(
                     surface.Id,
                     "Edit " + surface.Title,
@@ -71,7 +71,7 @@ public static class ActionProjector
         if (surface.Role.IsToolUse)
         {
             return SessionUpdate(
-                threadId,
+                sessionId,
                 ToolCall(
                     surface.Id,
                     surface.Title,
@@ -84,28 +84,28 @@ public static class ActionProjector
         if (surface.Role.IsPlanView)
         {
             return SessionUpdate(
-                threadId,
+                sessionId,
                 ToolCall(surface.Id, surface.Title, "think", MapPlanStatus(surface.Status), surface.Detail, null));
         }
 
         if (surface.Role.IsCompact)
         {
             return SessionUpdate(
-                threadId,
+                sessionId,
                 ToolCall(surface.Id, "Compaction", "other", "completed", surface.Detail, null));
         }
 
         if (surface.Role.IsCommandLine)
         {
             return SessionUpdate(
-                threadId,
+                sessionId,
                 ToolCall(surface.Id, surface.Title, "execute", MapCommandStatus(surface.Status), surface.Detail, null));
         }
 
         if (surface.Role.IsApprovalView)
         {
             return SessionUpdate(
-                threadId,
+                sessionId,
                 ToolCall(
                     surface.Id,
                     surface.Title,
@@ -133,7 +133,7 @@ public static class ActionProjector
 
         return new JsonObject
         {
-            ["sessionId"] = upserted.threadId,
+            ["sessionId"] = upserted.sessionId,
             ["toolCall"] = new JsonObject
             {
                 ["toolCallId"] = surface.ApprovalId,
@@ -157,20 +157,20 @@ public static class ActionProjector
         _ => null
     };
 
-    public static string? ThreadId(AhpAction action) => action switch
+    public static string? SessionId(AhpAction action) => action switch
     {
-        AhpAction.TurnStartedFromInput resumed => resumed.threadId,
-        AhpAction.TurnStartedWithIntent resumed => resumed.threadId,
-        AhpAction.TurnStarted started => started.threadId,
-        AhpAction.ItemUpserted upserted => upserted.threadId,
-        AhpAction.ApprovalResolved resolved => resolved.threadId,
-        AhpAction.TurnCompleted completed => completed.threadId,
-        AhpAction.TurnFailed failed => failed.threadId,
-        AhpAction.TurnAborted aborted => aborted.threadId,
-        AhpAction.ThreadPromptQueued queued => queued.threadId,
-        AhpAction.ThreadPromptConsumed consumed => consumed.threadId,
-        AhpAction.ThreadPromptCleared cleared => cleared.threadId,
-        AhpAction.ThreadCreated created => created.threadId,
+        AhpAction.TurnStartedFromInput resumed => resumed.sessionId,
+        AhpAction.TurnStartedWithIntent resumed => resumed.sessionId,
+        AhpAction.TurnStarted started => started.sessionId,
+        AhpAction.ItemUpserted upserted => upserted.sessionId,
+        AhpAction.ApprovalResolved resolved => resolved.sessionId,
+        AhpAction.TurnCompleted completed => completed.sessionId,
+        AhpAction.TurnFailed failed => failed.sessionId,
+        AhpAction.TurnAborted aborted => aborted.sessionId,
+        AhpAction.SessionPromptQueued queued => queued.sessionId,
+        AhpAction.SessionPromptConsumed consumed => consumed.sessionId,
+        AhpAction.SessionPromptCleared cleared => cleared.sessionId,
+        AhpAction.SessionCreated created => created.sessionId,
         _ => null
     };
 

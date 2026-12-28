@@ -16,7 +16,7 @@ open Avalonia.Threading
 open Janus.Ahp
 open Janus.App.Shell
 open Janus.App.ShellModel
-open Janus.App.ThreadLabel
+open Janus.App.SessionLabel
 open Janus.App.TurnRow
 open Janus.App.Tests.WalkthroughHarness
 open Janus.Host
@@ -28,8 +28,8 @@ let private userTexts (turn: Turn) =
         | UserMessage(_, text) -> Some text
         | _ -> None)
 
-let private requireHostThread (host: JanusHost) threadId =
-    match host.FindThread threadId with
+let private requireHostSession (host: JanusHost) threadId =
+    match host.FindSession threadId with
     | null -> failwith "Thread missing."
     | thread -> thread
 
@@ -40,21 +40,21 @@ let elmishShellWalksFakeRuntime () =
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        Assert.True(model.SelectedThreadId.IsSome)
+        model <- fst (update NewSession model)
+        Assert.True(model.SelectedSessionId.IsSome)
 
         model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
         Assert.Equal("已开始新一轮", feedbackMessage model)
 
-        let threadId = Option.get model.SelectedThreadId
+        let threadId = Option.get model.SelectedSessionId
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
         model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
-        match host.FindThread threadId with
+        match host.FindSession threadId with
         | null -> failwith "Thread missing."
         | thread ->
             Assert.Equal(TurnStatus.Completed, thread.Turns.Head.Status)
@@ -73,8 +73,8 @@ let sendDuringTurnSteersSameTurn () =
 
         use host = new JanusHost(root, ScriptedTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "在 README 末尾加一行 janus-0.2。" }
         model <- fst (update Send model)
@@ -86,7 +86,7 @@ let sendDuringTurnSteersSameTurn () =
         Assert.Equal("已追加到当前轮次", feedbackMessage model)
         Assert.Equal("", model.Composer.Text)
 
-        let thread = requireThread threadId host
+        let thread = requireSession threadId host
         Assert.Equal(1, thread.Turns.Length)
         Assert.Equal(TurnStatus.InProgress, thread.Turns.Head.Status)
         Assert.Equal<string list>(
@@ -105,8 +105,8 @@ let cancelAbortsTurnAndSendWorksAgain () =
 
         use host = new JanusHost(root, ScriptedTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "在 README 末尾加一行 janus-0.2。" }
         model <- fst (update Send model)
@@ -116,10 +116,10 @@ let cancelAbortsTurnAndSendWorksAgain () =
         model <- fst (update (Cancel threadId) model)
         Assert.Equal("已中断当前轮次", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
-        Assert.Equal(Some "interrupted", (requireThread threadId host).Turns.Head.Error)
-        Assert.Contains("interrupted", text (requireThread threadId host).Turns.Head)
+        Assert.Equal(Some "interrupted", (requireSession threadId host).Turns.Head.Error)
+        Assert.Contains("interrupted", text (requireSession threadId host).Turns.Head)
         view model ignore |> ignore
 
         model <- fst (update (Approve(threadId, approvalId, true)) model)
@@ -130,12 +130,12 @@ let cancelAbortsTurnAndSendWorksAgain () =
         model <- fst (update Send model)
         Assert.Equal("已开始新一轮", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
-        Assert.Equal(2, (requireThread threadId host).Turns.Length)
+        Assert.Equal(2, (requireSession threadId host).Turns.Length)
         view model ignore |> ignore
     }
 
 [<Fact>]
-let acceptForThreadGrantsWriteOnSameThread () =
+let acceptForSessionGrantsWriteOnSameSession () =
     task {
         let root = Path.Combine(Path.GetTempPath(), "janus-app-grant-" + Guid.NewGuid().ToString("N"))
         let workspace = Path.Combine(root, "ws")
@@ -144,20 +144,20 @@ let acceptForThreadGrantsWriteOnSameThread () =
 
         use host = new JanusHost(root, ScriptedTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
-        model <- fst (update (AcceptForThread(threadId, pendingId "Write" threadId host)) model)
+        model <- fst (update (AcceptForSession(threadId, pendingId "Write" threadId host)) model)
         Assert.Equal("审批已提交", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
         let granted =
-            ThreadGrants.live (requireThread threadId host)
+            SessionGrants.live (requireSession threadId host)
             |> List.ofSeq
         Assert.Equal<string list>([ "WriteFile" ], granted)
 
@@ -182,16 +182,16 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 let host = harness.Host
                 data <- harness.Root
                 let mutable model, _ = init host harness.Workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
                 model <- fst (update Send model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
-                model <- fst (update (AcceptForThread(threadId, pendingId "Write" threadId host)) model)
+                model <- fst (update (AcceptForSession(threadId, pendingId "Write" threadId host)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
-                Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.live (requireThread threadId host))
+                Assert.Equal<string list>([ "WriteFile" ], SessionGrants.live (requireSession threadId host))
 
                 model <- { model with Composer.Text = "write again" }
                 model <- fst (update Send model)
@@ -203,9 +203,9 @@ let forgetGrantRepromptsWriteOnNextTurn () =
 
                 model <- fst (update ForgetGrant model)
                 Assert.Equal("已清除授权", feedbackMessage model)
-                Assert.Empty(ThreadGrants.live (requireThread threadId host))
+                Assert.Empty(SessionGrants.live (requireSession threadId host))
                 use other = host.Subscribe()
-                Assert.Empty(ThreadGrants.live (requireThread threadId other))
+                Assert.Empty(SessionGrants.live (requireSession threadId other))
 
                 model <- { model with Composer.Text = "write after forget" }
                 model <- fst (update Send model)
@@ -214,39 +214,39 @@ let forgetGrantRepromptsWriteOnNextTurn () =
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        Assert.Empty(ThreadGrants.live (requireThread threadId resumed))
+        Assert.Empty(SessionGrants.live (requireSession threadId resumed))
         let mutable error = null
         Assert.True(resumed.TryStartTurn(threadId, "write after resume", &error))
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId resumed)
     }
 
 [<Fact>]
-let sidebarDistinguishesCodingAndCoworkThreads () =
+let sidebarDistinguishesCodingAndCoworkSessions () =
     task {
         use harness = new Harness("janus-app-mode-", ScriptedTurnEngine())
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let codingId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let codingId = Option.get model.SelectedSessionId
         model <- fst (update (ModeChanged "cowork") model)
-        model <- fst (update NewThread model)
-        let coworkId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let coworkId = Option.get model.SelectedSessionId
         Assert.NotEqual<string>(codingId, coworkId)
 
-        let coding = requireThread codingId host
-        let cowork = requireThread coworkId host
+        let coding = requireSession codingId host
+        let cowork = requireSession coworkId host
         Assert.Equal("coding", coding.Mode)
         Assert.Equal("cowork", cowork.Mode)
         Assert.Equal(coding.Title, cowork.Title)
-        Assert.Contains("coding", threadLabel host.Snapshot coding)
-        Assert.Contains("cowork", threadLabel host.Snapshot cowork)
-        Assert.NotEqual<string>(threadLabel host.Snapshot coding, threadLabel host.Snapshot cowork)
+        Assert.Contains("coding", sessionLabel host.Snapshot coding)
+        Assert.Contains("cowork", sessionLabel host.Snapshot cowork)
+        Assert.NotEqual<string>(sessionLabel host.Snapshot coding, sessionLabel host.Snapshot cowork)
         view model ignore |> ignore
     }
 
 [<Fact>]
-let newThreadUsesTitleBoxAndKeepsItAfterFirstTurn () =
+let newSessionUsesTitleBoxAndKeepsItAfterFirstTurn () =
     task {
         let mutable data = ""
         let mutable namedId = ""
@@ -257,38 +257,38 @@ let newThreadUsesTitleBoxAndKeepsItAfterFirstTurn () =
                 data <- harness.Root
                 let mutable model, _ = init host harness.Workspace
                 model <- fst (update (TitleDraftChanged "janus-0.52") model)
-                model <- fst (update NewThread model)
-                namedId <- Option.get model.SelectedThreadId
-                Assert.Equal("janus-0.52", (requireThread namedId host).Title)
+                model <- fst (update NewSession model)
+                namedId <- Option.get model.SelectedSessionId
+                Assert.Equal("janus-0.52", (requireSession namedId host).Title)
                 Assert.Equal("janus-0.52", model.RailUi.TitleDraft)
                 use other = host.Subscribe()
-                Assert.Equal("janus-0.52", (requireThread namedId other).Title)
+                Assert.Equal("janus-0.52", (requireSession namedId other).Title)
 
                 model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
                 model <- fst (update Send model)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) namedId host (fun () -> isNull (host.FindActiveTurn namedId))
-                Assert.Equal("janus-0.52", (requireThread namedId host).Title)
+                Assert.Equal("janus-0.52", (requireSession namedId host).Title)
 
                 model <- fst (update (TitleDraftChanged "") model)
-                model <- fst (update NewThread model)
-                let blankId = Option.get model.SelectedThreadId
-                Assert.Equal("Thread", (requireThread blankId host).Title)
+                model <- fst (update NewSession model)
+                let blankId = Option.get model.SelectedSessionId
+                Assert.Equal("Thread", (requireSession blankId host).Title)
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        Assert.Equal("janus-0.52", (requireThread namedId resumed).Title)
+        Assert.Equal("janus-0.52", (requireSession namedId resumed).Title)
     }
 
 
 [<Fact>]
-let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
+let forkCopiesPrefixThenNewSessionGetsItsOwnTurn () =
     task {
         use harness = new Harness("janus-app-fork-", ScriptedTurnEngine())
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let sourceId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let sourceId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
@@ -298,20 +298,20 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         model <- fst (update (Approve(sourceId, pendingId "RunCommand" sourceId host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn sourceId))
 
-        let completedTurn = (requireThread sourceId host).Turns.Head
+        let completedTurn = (requireSession sourceId host).Turns.Head
         let sourcePrefix = userTexts completedTurn
         model <- fst (update (Fork(sourceId, completedTurn.Id)) model)
         Assert.Equal("已创建 Fork", feedbackMessage model)
-        let forkedId = Option.get model.SelectedThreadId
+        let forkedId = Option.get model.SelectedSessionId
         Assert.NotEqual<string>(sourceId, forkedId)
 
-        let source = requireThread sourceId host
-        let forked = requireThread forkedId host
+        let source = requireSession sourceId host
+        let forked = requireSession forkedId host
         Assert.Equal(sourceId, forked.ForkedFrom.Value)
         Assert.Equal(source.Title, forked.Title)
-        Assert.DoesNotContain("Fork 自", threadLabel host.Snapshot source)
-        Assert.Contains("Fork 自", threadLabel host.Snapshot forked)
-        Assert.NotEqual<string>(threadLabel host.Snapshot source, threadLabel host.Snapshot forked)
+        Assert.DoesNotContain("Fork 自", sessionLabel host.Snapshot source)
+        Assert.Contains("Fork 自", sessionLabel host.Snapshot forked)
+        Assert.NotEqual<string>(sessionLabel host.Snapshot source, sessionLabel host.Snapshot forked)
         view model ignore |> ignore
         Assert.Equal(1, forked.Turns.Length)
         Assert.Equal<string list>(sourcePrefix, userTexts forked.Turns.Head)
@@ -325,8 +325,8 @@ let forkCopiesPrefixThenNewThreadGetsItsOwnTurn () =
         model <- fst (update (Approve(forkedId, pendingId "RunCommand" forkedId host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn forkedId))
 
-        let sourceAfter = requireThread sourceId host
-        let forkedAfter = requireThread forkedId host
+        let sourceAfter = requireSession sourceId host
+        let forkedAfter = requireSession forkedId host
         Assert.Equal(1, sourceAfter.Turns.Length)
         Assert.Equal(2, forkedAfter.Turns.Length)
         Assert.Contains("only on the forked thread", userTexts forkedAfter.Turns[1])
@@ -346,8 +346,8 @@ let rollbackLatestTurnSurvivesReload () =
             task {
                 use host = new JanusHost(root, ScriptedTurnEngine())
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                let threadId = Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                let threadId = Option.get model.SelectedSessionId
 
                 model <- { model with Composer.Text = "first turn" }
                 model <- fst (update Send model)
@@ -362,12 +362,12 @@ let rollbackLatestTurnSurvivesReload () =
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
                 model <- fst (update (Cancel threadId) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-                    let thread = requireThread threadId host
+                    let thread = requireSession threadId host
                     thread.Turns.Length = 2 && thread.Turns[1].Status = TurnStatus.Aborted)
 
                 model <- fst (update (Rollback threadId) model)
                 Assert.Equal("已回退最近一轮", feedbackMessage model)
-                let thread = requireThread threadId host
+                let thread = requireSession threadId host
                 Assert.Equal(1, thread.Turns.Length)
                 Assert.Equal(TurnStatus.Completed, thread.Turns.Head.Status)
                 Assert.Equal<string list>([ "first turn" ], userTexts thread.Turns.Head)
@@ -378,7 +378,7 @@ let rollbackLatestTurnSurvivesReload () =
         let! threadId = sourceId
         use resumed = new JanusHost(root, ScriptedTurnEngine())
         let model, _ = init resumed workspace
-        let thread = requireThread threadId resumed
+        let thread = requireSession threadId resumed
         Assert.Equal(1, thread.Turns.Length)
         Assert.Equal(TurnStatus.Completed, thread.Turns.Head.Status)
         Assert.Equal<string list>([ "first turn" ], userTexts thread.Turns.Head)
@@ -397,12 +397,12 @@ let rollbackTwoTurnsSurvivesReload () =
             task {
                 use host = new JanusHost(root, ScriptedTurnEngine())
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                let threadId = Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                let threadId = Option.get model.SelectedSessionId
 
                 model <- fst (update (RollbackTwo threadId) model)
                 Assert.Equal("不能回退到对话开始之前。", feedbackMessage model)
-                Assert.Equal(0, (requireThread threadId host).Turns.Length)
+                Assert.Equal(0, (requireSession threadId host).Turns.Length)
 
                 model <- { model with Composer.Text = "first turn" }
                 model <- fst (update Send model)
@@ -414,7 +414,7 @@ let rollbackTwoTurnsSurvivesReload () =
 
                 model <- fst (update (RollbackTwo threadId) model)
                 Assert.Equal("不能回退到对话开始之前。", feedbackMessage model)
-                Assert.Equal(1, (requireThread threadId host).Turns.Length)
+                Assert.Equal(1, (requireSession threadId host).Turns.Length)
 
                 model <- { model with Composer.Text = "second turn" }
                 model <- fst (update Send model)
@@ -424,13 +424,13 @@ let rollbackTwoTurnsSurvivesReload () =
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
 
-                Assert.Equal(2, (requireThread threadId host).Turns.Length)
+                Assert.Equal(2, (requireSession threadId host).Turns.Length)
                 model <- fst (update (RollbackTwo threadId) model)
                 Assert.Equal("已回退最近两轮", feedbackMessage model)
-                let thread = requireThread threadId host
+                let thread = requireSession threadId host
                 Assert.Equal(0, thread.Turns.Length)
                 use observer = host.Subscribe()
-                Assert.Equal(0, (requireThread threadId observer).Turns.Length)
+                Assert.Equal(0, (requireSession threadId observer).Turns.Length)
                 view model ignore |> ignore
                 return threadId
             }
@@ -438,7 +438,7 @@ let rollbackTwoTurnsSurvivesReload () =
         let! threadId = sourceId
         use resumed = new JanusHost(root, ScriptedTurnEngine())
         let model, _ = init resumed workspace
-        let thread = requireThread threadId resumed
+        let thread = requireSession threadId resumed
         Assert.Equal(0, thread.Turns.Length)
         view model ignore |> ignore
     }
@@ -453,8 +453,8 @@ let forkAndRollbackFailWhileTurnInProgress () =
 
         use host = new JanusHost(root, ScriptedTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "write file" }
         model <- fst (update Send model)
@@ -466,12 +466,12 @@ let forkAndRollbackFailWhileTurnInProgress () =
 
         model <- fst (update (Fork(threadId, turnId)) model)
         Assert.Contains("正在进行", feedbackMessage model, StringComparison.OrdinalIgnoreCase)
-        Assert.Equal(1, host.Snapshot.Threads.Length)
+        Assert.Equal(1, host.Snapshot.Sessions.Length)
 
         model <- fst (update (Rollback threadId) model)
         Assert.Contains("正在进行", feedbackMessage model, StringComparison.OrdinalIgnoreCase)
-        Assert.Equal(1, (requireThread threadId host).Turns.Length)
-        Assert.Equal(TurnStatus.InProgress, (requireThread threadId host).Turns.Head.Status)
+        Assert.Equal(1, (requireSession threadId host).Turns.Length)
+        Assert.Equal(TurnStatus.InProgress, (requireSession threadId host).Turns.Head.Status)
         view model ignore |> ignore
     }
 
@@ -486,12 +486,12 @@ let elmishShellWalksDesktopControlPlane () =
         let steerUser = "改 CHANGELOG，不要动 README"
         let forkOnly = "only on the forked thread"
 
-        let! threadId, newThreadId =
+        let! threadId, newSessionId =
             task {
                 use host = new JanusHost(root, ScriptedTurnEngine())
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                let threadId = Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                let threadId = Option.get model.SelectedSessionId
 
                 model <- { model with Composer.Text = firstUser }
                 model <- fst (update Send model)
@@ -501,14 +501,14 @@ let elmishShellWalksDesktopControlPlane () =
                 model <- { model with Composer.Text = steerUser }
                 model <- fst (update Send model)
                 Assert.Equal("已追加到当前轮次", feedbackMessage model)
-                Assert.Equal<string list>([ firstUser; steerUser ], userTexts (requireThread threadId host).Turns.Head)
+                Assert.Equal<string list>([ firstUser; steerUser ], userTexts (requireSession threadId host).Turns.Head)
 
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn threadId))
-                Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
-                let completedTurnId = (requireThread threadId host).Turns.Head.Id
+                Assert.Equal(TurnStatus.Completed, (requireSession threadId host).Turns.Head.Status)
+                let completedTurnId = (requireSession threadId host).Turns.Head.Id
 
                 model <- { model with Composer.Text = "another turn to cancel" }
                 model <- fst (update Send model)
@@ -516,43 +516,43 @@ let elmishShellWalksDesktopControlPlane () =
                 let lateApproval = pendingId "Write" threadId host
                 model <- fst (update (Cancel threadId) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-                    let thread = requireThread threadId host
+                    let thread = requireSession threadId host
                     thread.Turns.Length = 2 && thread.Turns[1].Status = TurnStatus.Aborted)
                 model <- fst (update (Approve(threadId, lateApproval, true)) model)
                 Assert.Equal("已丢弃过期审批 " + lateApproval + "。", feedbackMessage model)
 
                 model <- fst (update (Fork(threadId, completedTurnId)) model)
                 Assert.Equal("已创建 Fork", feedbackMessage model)
-                let newThreadId = Option.get model.SelectedThreadId
-                Assert.NotEqual<string>(threadId, newThreadId)
-                Assert.Equal<string list>([ firstUser; steerUser ], userTexts (requireThread newThreadId host).Turns.Head)
+                let newSessionId = Option.get model.SelectedSessionId
+                Assert.NotEqual<string>(threadId, newSessionId)
+                Assert.Equal<string list>([ firstUser; steerUser ], userTexts (requireSession newSessionId host).Turns.Head)
 
                 model <- { model with Composer.Text = forkOnly }
                 model <- fst (update Send model)
-                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" newThreadId host)
-                model <- fst (update (Approve(newThreadId, pendingId "Write" newThreadId host, true)) model)
-                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" newThreadId host)
-                model <- fst (update (Approve(newThreadId, pendingId "RunCommand" newThreadId host, true)) model)
-                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn newThreadId))
-                Assert.Equal(2, (requireThread newThreadId host).Turns.Length)
-                Assert.Contains(forkOnly, userTexts (requireThread newThreadId host).Turns[1])
-                Assert.DoesNotContain(forkOnly, (requireThread threadId host).Turns |> List.collect userTexts)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" newSessionId host)
+                model <- fst (update (Approve(newSessionId, pendingId "Write" newSessionId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" newSessionId host)
+                model <- fst (update (Approve(newSessionId, pendingId "RunCommand" newSessionId host, true)) model)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (host.FindActiveTurn newSessionId))
+                Assert.Equal(2, (requireSession newSessionId host).Turns.Length)
+                Assert.Contains(forkOnly, userTexts (requireSession newSessionId host).Turns[1])
+                Assert.DoesNotContain(forkOnly, (requireSession threadId host).Turns |> List.collect userTexts)
 
-                model <- fst (update (SelectThread threadId) model)
+                model <- fst (update (SelectSession threadId) model)
                 model <- fst (update (Rollback threadId) model)
                 Assert.Equal("已回退最近一轮", feedbackMessage model)
-                let source = requireThread threadId host
+                let source = requireSession threadId host
                 Assert.Equal(1, source.Turns.Length)
                 Assert.Equal(TurnStatus.Completed, source.Turns.Head.Status)
                 Assert.Equal<string list>([ firstUser; steerUser ], userTexts source.Turns.Head)
                 view model ignore |> ignore
-                return threadId, newThreadId
+                return threadId, newSessionId
             }
 
         use resumed = new JanusHost(root, ScriptedTurnEngine())
         let resumedModel, _ = init resumed workspace
-        let resumedSource = requireThread threadId resumed
-        let resumedFork = requireThread newThreadId resumed
+        let resumedSource = requireSession threadId resumed
+        let resumedFork = requireSession newSessionId resumed
         Assert.Equal(1, resumedSource.Turns.Length)
         Assert.Equal<string list>([ firstUser; steerUser ], userTexts resumedSource.Turns.Head)
         Assert.Equal(2, resumedFork.Turns.Length)
@@ -561,7 +561,7 @@ let elmishShellWalksDesktopControlPlane () =
     }
 
 let private lastTurn (threadId: string) (client: IAhpClient) =
-    match client.FindThread threadId with
+    match client.FindSession threadId with
     | null -> failwith "Thread missing."
     | thread ->
         match List.tryLast thread.Turns with
@@ -569,7 +569,7 @@ let private lastTurn (threadId: string) (client: IAhpClient) =
         | Some turn -> turn
 
 let private hasAppliedFile threadId (client: IAhpClient) =
-    match client.FindThread threadId with
+    match client.FindSession threadId with
     | null -> false
     | thread ->
         thread.Turns
@@ -579,7 +579,7 @@ let private hasAppliedFile threadId (client: IAhpClient) =
             | _ -> false)
 
 let private hasApprovalKind (kindPart: string) threadId (client: IAhpClient) =
-    match client.FindThread threadId with
+    match client.FindSession threadId with
     | null -> false
     | thread ->
         thread.Turns
@@ -603,9 +603,9 @@ let dualClientWalksTurnApprovalSteerAndCancel () =
         use clientB = host.Subscribe()
         let mutable a, _ = init clientA workspace
         let mutable b, _ = init clientB workspace
-        a <- fst (update NewThread a)
-        let threadId = Option.get a.SelectedThreadId
-        Assert.True(b.SelectedThreadId.IsNone)
+        a <- fst (update NewSession a)
+        let threadId = Option.get a.SelectedSessionId
+        Assert.True(b.SelectedSessionId.IsNone)
 
         a <- { a with Composer.Text = firstUser }
         Assert.NotEqual<string>(a.Composer.Text, b.Composer.Text)
@@ -655,15 +655,15 @@ let coworkWriteSkipsApprovalWhileCodingStillAsks () =
         use host = new JanusHost(root, ScriptedTurnEngine())
         use client = host.Subscribe()
         let mutable model, _ = init client workspace
-        model <- fst (update NewThread model)
-        let codingId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let codingId = Option.get model.SelectedSessionId
 
         model <- fst (update (ModeChanged "cowork") model)
-        model <- fst (update NewThread model)
-        let coworkId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let coworkId = Option.get model.SelectedSessionId
         let coworkRoot = Path.Combine(root, "cowork")
-        Assert.Equal("cowork", (requireThread coworkId client).Mode)
-        Assert.Equal(coworkRoot, (requireThread coworkId client).Workspace)
+        Assert.Equal("cowork", (requireSession coworkId client).Mode)
+        Assert.Equal(coworkRoot, (requireSession coworkId client).Workspace)
 
         model <- { model with Composer.Text = "写一份 notes.md，第一行 janus-0.3-cowork。" }
         model <- fst (update Send model)
@@ -675,7 +675,7 @@ let coworkWriteSkipsApprovalWhileCodingStillAsks () =
         Assert.Equal("hello", File.ReadAllText(Path.Combine(workspace, "README.md")))
 
         model <- fst (update (Cancel coworkId) model)
-        model <- fst (update (SelectThread codingId) model)
+        model <- fst (update (SelectSession codingId) model)
         model <- { model with Composer.Text = "在 README 末尾加一行 janus-0.3。" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" codingId client)
@@ -683,7 +683,7 @@ let coworkWriteSkipsApprovalWhileCodingStillAsks () =
     }
 
 [<Fact>]
-let newCoworkThreadDoesNotNeedGitWorkspace () =
+let newCoworkSessionDoesNotNeedGitWorkspace () =
     task {
         let root = Path.Combine(Path.GetTempPath(), "janus-app-cowork-home-" + Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory root |> ignore
@@ -692,9 +692,9 @@ let newCoworkThreadDoesNotNeedGitWorkspace () =
         let missing = Path.Combine(root, "no-such-git")
         let mutable model, _ = init client missing
         model <- fst (update (ModeChanged "cowork") model)
-        model <- fst (update NewThread model)
+        model <- fst (update NewSession model)
         Assert.Equal("对话已创建", feedbackMessage model)
-        let thread = requireThread (Option.get model.SelectedThreadId) client
+        let thread = requireSession (Option.get model.SelectedSessionId) client
         Assert.Equal("cowork", thread.Mode)
         Assert.Equal(Path.Combine(root, "cowork"), thread.Workspace)
         view model ignore |> ignore
@@ -712,8 +712,8 @@ let scriptedTurnExposesPlanAndChangesetToView () =
         use host = new JanusHost(root, ScriptedTurnEngine())
         use client = host.Subscribe()
         let mutable model, _ = init client workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "先列出计划然后执行。" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId client)
@@ -722,7 +722,7 @@ let scriptedTurnExposesPlanAndChangesetToView () =
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-        let thread = requireThread threadId client
+        let thread = requireSession threadId client
         match thread.Turns.Head.Items |> List.tryFind (function Plan _ -> true | _ -> false) with
         | Some(Plan(_, title, steps)) ->
             Assert.Equal("Edit README", title)
@@ -748,8 +748,8 @@ let dualClientSeesSamePlanAndChangeset () =
         use clientB = host.Subscribe()
         let mutable a, _ = init clientA workspace
         let mutable b, _ = init clientB workspace
-        a <- fst (update NewThread a)
-        let threadId = Option.get a.SelectedThreadId
+        a <- fst (update NewSession a)
+        let threadId = Option.get a.SelectedSessionId
         a <- { a with Composer.Text = "先列出计划然后执行。" }
         a <- fst (update Send a)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId clientA && hasPending "Write" threadId clientB)
@@ -759,8 +759,8 @@ let dualClientSeesSamePlanAndChangeset () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
             isNull (clientA.FindActiveTurn threadId) && isNull (clientB.FindActiveTurn threadId))
 
-        let planA = (requireThread threadId clientA).Turns.Head.Items |> List.pick (function Plan(_, title, steps) -> Some(title, steps) | _ -> None)
-        let planB = (requireThread threadId clientB).Turns.Head.Items |> List.pick (function Plan(_, title, steps) -> Some(title, steps) | _ -> None)
+        let planA = (requireSession threadId clientA).Turns.Head.Items |> List.pick (function Plan(_, title, steps) -> Some(title, steps) | _ -> None)
+        let planB = (requireSession threadId clientB).Turns.Head.Items |> List.pick (function Plan(_, title, steps) -> Some(title, steps) | _ -> None)
         Assert.Equal(planA, planB)
         Assert.Equal<string list>(
             (clientA.Snapshot.ChangesetsFor threadId) |> List.collect (fun cs -> cs.Files |> List.map (fun file -> file.Path)),
@@ -785,9 +785,9 @@ let externalModeWalksAcpLoopback () =
         use client = host.Subscribe()
         let mutable model, _ = init client workspace
         model <- fst (update (ModeChanged "external") model)
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
-        Assert.Equal("external", (requireThread threadId client).Mode)
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
+        Assert.Equal("external", (requireSession threadId client).Mode)
 
         model <- { model with Composer.Text = "do 0.6" }
         model <- fst (update Send model)
@@ -795,7 +795,7 @@ let externalModeWalksAcpLoopback () =
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-        let turn = (requireThread threadId client).Turns.Head
+        let turn = (requireSession threadId client).Turns.Head
         Assert.Equal(TurnStatus.Completed, turn.Status)
         match turn.Items |> List.tryFindBack (function AgentMessage _ -> true | _ -> false) with
         | Some(AgentMessage(_, text)) -> Assert.Equal("janus-0.6", text)
@@ -835,8 +835,8 @@ let codewordMemoryWalksFakeRuntime () =
         use host = new JanusHost(root, new CodingLiteTurnEngine(new CodewordChatClient()))
         use client = host.Subscribe()
         let mutable model, _ = init client root
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "remember the codeword janus-0.7, do not write a file" }
         model <- fst (update Send model)
@@ -846,7 +846,7 @@ let codewordMemoryWalksFakeRuntime () =
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
-        let turn = (requireThread threadId client).Turns |> List.item 1
+        let turn = (requireSession threadId client).Turns |> List.item 1
         match turn.Items |> List.tryFindBack (function AgentMessage _ -> true | _ -> false) with
         | Some(AgentMessage(_, text)) -> Assert.Contains("janus-0.7", text)
         | other -> failwithf "expected codeword, got %A" other
@@ -867,8 +867,8 @@ let compactionRendersOnTurnAndSecondClient () =
         use clientB = host.Subscribe()
         let mutable a, _ = init clientA workspace
         let mutable b, _ = init clientB workspace
-        a <- fst (update NewThread a)
-        let threadId = Option.get a.SelectedThreadId
+        a <- fst (update NewSession a)
+        let threadId = Option.get a.SelectedSessionId
 
         a <- { a with Composer.Text = "edit readme" }
         a <- fst (update Send a)
@@ -888,11 +888,11 @@ let compactionRendersOnTurnAndSecondClient () =
             isNull (clientA.FindActiveTurn threadId) && isNull (clientB.FindActiveTurn threadId))
 
         let compactionA =
-            (requireThread threadId clientA).Turns
+            (requireSession threadId clientA).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
         let compactionB =
-            (requireThread threadId clientB).Turns
+            (requireSession threadId clientB).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.pick (function Compaction(_, summary, _) -> Some summary | _ -> None)
         Assert.Equal("summary janus-0.7", compactionA)
@@ -911,8 +911,8 @@ let compactionRendersWithoutInjectedSummary () =
         use host = new JanusHost(root, new CodingLiteTurnEngine(new CodewordChatClient(), compact = compact))
         use client = host.Subscribe()
         let mutable model, _ = init client root
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "remember janus-0.7 " + String('x', 40) }
         model <- fst (update Send model)
@@ -923,7 +923,7 @@ let compactionRendersWithoutInjectedSummary () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (client.FindActiveTurn threadId))
 
         let summary =
-            (requireThread threadId client).Turns
+            (requireSession threadId client).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.pick (function Compaction(_, text, _) -> Some text | _ -> None)
         Assert.False(String.IsNullOrWhiteSpace summary)
@@ -938,8 +938,8 @@ let queueThenSteerThenSecondTurn () =
         let workspace = harness.Workspace
         use client = host.Subscribe()
         let mutable model, _ = init client workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
@@ -949,29 +949,29 @@ let queueThenSteerThenSecondTurn () =
         model <- fst (update Queue model)
         Assert.Equal("已加入下一轮队列", feedbackMessage model)
         Assert.Equal("", model.Composer.Text)
-        Assert.Equal(1, (requireThread threadId client).Turns.Length)
-        Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId client).QueuedTextOrNull)
-        let queued = requireThread threadId client
-        Assert.Contains("(queued)", threadLabel client.Snapshot queued)
+        Assert.Equal(1, (requireSession threadId client).Turns.Length)
+        Assert.Equal("remember janus-0.8, do not write a file", (requireSession threadId client).QueuedTextOrNull)
+        let queued = requireSession threadId client
+        Assert.Contains("(queued)", sessionLabel client.Snapshot queued)
 
         model <- { model with Composer.Text = "also CHANGELOG" }
         model <- fst (update Send model)
         Assert.Equal("已追加到当前轮次", feedbackMessage model)
-        Assert.Equal(1, (requireThread threadId client).Turns.Length)
+        Assert.Equal(1, (requireSession threadId client).Turns.Length)
 
         model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
         model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            (requireThread threadId client).Turns.Length = 2
-            && isNull (client.FindActiveTurn threadId) = false || (requireThread threadId client).Turns.Length = 2)
+            (requireSession threadId client).Turns.Length = 2
+            && isNull (client.FindActiveTurn threadId) = false || (requireSession threadId client).Turns.Length = 2)
 
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
-            let thread = requireThread threadId client
+            let thread = requireSession threadId client
             thread.Turns.Length >= 2 && String.IsNullOrEmpty thread.QueuedTextOrNull)
 
-        let consumed = requireThread threadId client
-        Assert.DoesNotContain("(queued)", threadLabel client.Snapshot consumed)
+        let consumed = requireSession threadId client
+        Assert.DoesNotContain("(queued)", sessionLabel client.Snapshot consumed)
         let second = consumed.Turns |> List.item 1
         match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
         | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.8", text)
@@ -992,9 +992,9 @@ let dualClientAgreesOnQueuedSecondTurn () =
         use clientB = host.Subscribe()
         let mutable a, _ = init clientA workspace
         let mutable b, _ = init clientB workspace
-        a <- fst (update NewThread a)
-        let threadId = Option.get a.SelectedThreadId
-        b <- { b with SelectedThreadId = Some threadId }
+        a <- fst (update NewSession a)
+        let threadId = Option.get a.SelectedSessionId
+        b <- { b with SelectedSessionId = Some threadId }
 
         a <- { a with Composer.Text = "edit readme" }
         a <- fst (update Send a)
@@ -1002,9 +1002,9 @@ let dualClientAgreesOnQueuedSecondTurn () =
 
         a <- { a with Composer.Text = "remember janus-0.8, do not write a file" }
         a <- fst (update Queue a)
-        Assert.Equal("remember janus-0.8, do not write a file", (requireThread threadId clientB).QueuedTextOrNull)
-        Assert.Equal(1, (requireThread threadId clientA).Turns.Length)
-        Assert.Equal(1, (requireThread threadId clientB).Turns.Length)
+        Assert.Equal("remember janus-0.8, do not write a file", (requireSession threadId clientB).QueuedTextOrNull)
+        Assert.Equal(1, (requireSession threadId clientA).Turns.Length)
+        Assert.Equal(1, (requireSession threadId clientB).Turns.Length)
 
         a <- { a with Composer.Text = "also CHANGELOG" }
         a <- fst (update Send a)
@@ -1014,16 +1014,16 @@ let dualClientAgreesOnQueuedSecondTurn () =
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId clientA)
         a <- fst (update (Approve(threadId, pendingId "RunCommand" threadId clientA, true)) a)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
-            let ta = requireThread threadId clientA
-            let tb = requireThread threadId clientB
+            let ta = requireSession threadId clientA
+            let tb = requireSession threadId clientB
             ta.Turns.Length = 2 && tb.Turns.Length = 2 && String.IsNullOrEmpty ta.QueuedTextOrNull && String.IsNullOrEmpty tb.QueuedTextOrNull)
 
         let textA =
-            (requireThread threadId clientA).Turns
+            (requireSession threadId clientA).Turns
             |> List.item 1
             |> fun turn -> turn.Items |> List.pick (function UserMessage(_, text) -> Some text | _ -> None)
         let textB =
-            (requireThread threadId clientB).Turns
+            (requireSession threadId clientB).Turns
             |> List.item 1
             |> fun turn -> turn.Items |> List.pick (function UserMessage(_, text) -> Some text | _ -> None)
         Assert.Contains("janus-0.8", textA)
@@ -1040,13 +1040,13 @@ let firstSendRenamesSidebarTitleToJanus011 () =
         Directory.CreateDirectory workspace |> ignore
         use host = new JanusHost(root, ScriptedTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
-        Assert.Equal("Thread", (requireThread threadId host).Title)
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
+        Assert.Equal("Thread", (requireSession threadId host).Title)
         model <- { model with Composer.Text = "remember janus-0.11, do not write a file" }
         model <- fst (update Send model)
         Assert.Equal("已开始新一轮", feedbackMessage model)
-        let title = (requireThread threadId host).Title
+        let title = (requireSession threadId host).Title
         Assert.Contains("janus-0.11", title)
         Assert.NotEqual<string>("Thread", title)
         view model ignore |> ignore
@@ -1061,16 +1061,16 @@ let failedTurnShowsErrorInView () =
         Directory.CreateDirectory workspace |> ignore
         use host = new JanusHost(root, FailingTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "hello" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed && thread.Turns.Head.Error = Some FailingTurnEngine.Message)
-        Assert.Equal(Some FailingTurnEngine.Message, (requireThread threadId host).Turns.Head.Error)
+        Assert.Equal(Some FailingTurnEngine.Message, (requireSession threadId host).Turns.Head.Error)
         Dispatcher.UIThread.Invoke(fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             let turn = thread.Turns.Head
             let messages = ResizeArray<Msg>()
             let render state current =
@@ -1092,51 +1092,51 @@ let failedTurnShowsErrorInView () =
     }
 
 [<Fact>]
-let initSelectsFocusedThreadNotLaterEmptyThread () =
+let initSelectsFocusedSessionNotLaterEmptySession () =
     task {
         let root = Path.Combine(Path.GetTempPath(), "janus-app-focus-" + Guid.NewGuid().ToString("N"))
         let workspace = Path.Combine(root, "ws")
         Directory.CreateDirectory workspace |> ignore
         use host = new JanusHost(root, FailingTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadA = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let sessionA = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "hello" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            let thread = requireThread threadA host
+            let thread = requireSession sessionA host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
-        model <- fst (update NewThread model)
-        let threadB = Option.get model.SelectedThreadId
-        Assert.NotEqual<string>(threadA, threadB)
-        Assert.Equal(Some threadB, model.SelectedThreadId)
-        Assert.Equal(Some threadA, host.Snapshot.FocusedThreadId)
+        model <- fst (update NewSession model)
+        let sessionB = Option.get model.SelectedSessionId
+        Assert.NotEqual<string>(sessionA, sessionB)
+        Assert.Equal(Some sessionB, model.SelectedSessionId)
+        Assert.Equal(Some sessionA, host.Snapshot.FocusedSessionId)
 
-        model <- fst (update (SelectThread threadB) model)
-        Assert.Equal(Some threadB, model.SelectedThreadId)
-        Assert.Equal(Some threadA, host.Snapshot.FocusedThreadId)
+        model <- fst (update (SelectSession sessionB) model)
+        Assert.Equal(Some sessionB, model.SelectedSessionId)
+        Assert.Equal(Some sessionA, host.Snapshot.FocusedSessionId)
 
         let reinit, _ = init host workspace
-        Assert.Equal(Some threadA, reinit.SelectedThreadId)
+        Assert.Equal(Some sessionA, reinit.SelectedSessionId)
         view reinit ignore |> ignore
     }
 
 [<Fact>]
-let initFallsBackToLastThreadWhenNeverTurned () =
+let initFallsBackToLastSessionWhenNeverTurned () =
     task {
         let root = Path.Combine(Path.GetTempPath(), "janus-app-focus-tryLast-" + Guid.NewGuid().ToString("N"))
         let workspace = Path.Combine(root, "ws")
         Directory.CreateDirectory workspace |> ignore
         use host = new JanusHost(root, FailingTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadA = Option.get model.SelectedThreadId
-        model <- fst (update NewThread model)
-        let threadB = Option.get model.SelectedThreadId
-        Assert.NotEqual<string>(threadA, threadB)
-        Assert.Equal(None, host.Snapshot.FocusedThreadId)
+        model <- fst (update NewSession model)
+        let sessionA = Option.get model.SelectedSessionId
+        model <- fst (update NewSession model)
+        let sessionB = Option.get model.SelectedSessionId
+        Assert.NotEqual<string>(sessionA, sessionB)
+        Assert.Equal(None, host.Snapshot.FocusedSessionId)
         let reinit, _ = init host workspace
-        Assert.Equal(Some threadB, reinit.SelectedThreadId)
+        Assert.Equal(Some sessionB, reinit.SelectedSessionId)
     }
 
 let private readShared path =
@@ -1153,8 +1153,8 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         let rollout = Path.Combine(root, "rollout.jsonl")
         let host = new JanusHost(root, ScriptedTurnEngine())
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "hello" }
         model <- fst (update Send model)
         Assert.Equal("已开始新一轮", feedbackMessage model)
@@ -1165,73 +1165,73 @@ let resumeAfterUnfinishedTurnAllowsSendWithoutRetryButton () =
         File.WriteAllText(rollout, crashJsonl)
         use resumed = new JanusHost(root, ScriptedTurnEngine())
         let mutable resumedModel, _ = init resumed workspace
-        Assert.Equal(Some threadId, resumedModel.SelectedThreadId)
-        Assert.Equal(TurnStatus.Aborted, (requireThread threadId resumed).Turns.Head.Status)
-        Assert.Equal(Some "leftover", (requireThread threadId resumed).Turns.Head.Error)
-        Assert.Contains("leftover", text (requireThread threadId resumed).Turns.Head)
+        Assert.Equal(Some threadId, resumedModel.SelectedSessionId)
+        Assert.Equal(TurnStatus.Aborted, (requireSession threadId resumed).Turns.Head.Status)
+        Assert.Equal(Some "leftover", (requireSession threadId resumed).Turns.Head.Error)
+        Assert.Contains("leftover", text (requireSession threadId resumed).Turns.Head)
         Assert.True(isNull (resumed.FindActiveTurn threadId))
         resumedModel <- { resumedModel with Composer.Text = "again after crash" }
         resumedModel <- fst (update Send resumedModel)
         Assert.Equal("已开始新一轮", feedbackMessage resumedModel)
-        Assert.Equal(2, (requireThread threadId resumed).Turns.Length)
+        Assert.Equal(2, (requireSession threadId resumed).Turns.Length)
         view resumedModel ignore |> ignore
         resumedModel <- fst (update (Cancel threadId) resumedModel)
     }
 
 [<Fact>]
-let userCanSetThreadTitle () =
+let userCanSetSessionTitle () =
     task {
         use harness = new Harness("janus-app-title-", FailingTurnEngine())
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "remember janus-0.11, do not write a file" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
-        Assert.Equal("remember janus-0.11, do not write a file", (requireThread threadId host).Title)
-        Assert.Contains("remember janus-0.11", threadLabel host.Snapshot (requireThread threadId host))
+        Assert.Equal("remember janus-0.11, do not write a file", (requireSession threadId host).Title)
+        Assert.Contains("remember janus-0.11", sessionLabel host.Snapshot (requireSession threadId host))
 
         model <- fst (update (TitleDraftChanged "janus-0.21") model)
         model <- fst (update SetTitle model)
         Assert.Equal("对话标题已更新", feedbackMessage model)
-        Assert.Equal("janus-0.21", (requireThread threadId host).Title)
-        Assert.Contains("janus-0.21", threadLabel host.Snapshot (requireThread threadId host))
+        Assert.Equal("janus-0.21", (requireSession threadId host).Title)
+        Assert.Contains("janus-0.21", sessionLabel host.Snapshot (requireSession threadId host))
 
         use other = host.Subscribe()
-        Assert.Equal("janus-0.21", (requireThread threadId other).Title)
+        Assert.Equal("janus-0.21", (requireSession threadId other).Title)
 
         model <- fst (update (TitleDraftChanged "   ") model)
         model <- fst (update SetTitle model)
         Assert.Contains("不能为空", feedbackMessage model)
-        Assert.Equal("janus-0.21", (requireThread threadId host).Title)
+        Assert.Equal("janus-0.21", (requireSession threadId host).Title)
 
         model <- { model with Composer.Text = "second prompt" }
         model <- fst (update Send model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
-        Assert.Equal("janus-0.21", (requireThread threadId host).Title)
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireSession threadId host).Turns.Length = 2)
+        Assert.Equal("janus-0.21", (requireSession threadId host).Title)
         view model ignore |> ignore
     }
 
 [<Fact>]
-let userCanDeleteIdleThread () =
+let userCanDeleteIdleSession () =
     task {
         use harness = new Harness("janus-app-delete-", ScriptedTurnEngine())
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let keepId = Option.get model.SelectedThreadId
-        model <- fst (update NewThread model)
-        let dropId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let keepId = Option.get model.SelectedSessionId
+        model <- fst (update NewSession model)
+        let dropId = Option.get model.SelectedSessionId
         model <- fst (update (Delete dropId) model)
         Assert.Equal("对话已删除", feedbackMessage model)
-        Assert.Null(host.FindThread dropId)
-        Assert.NotNull(host.FindThread keepId)
-        Assert.Equal(Some keepId, model.SelectedThreadId)
+        Assert.Null(host.FindSession dropId)
+        Assert.NotNull(host.FindSession keepId)
+        Assert.Equal(Some keepId, model.SelectedSessionId)
         view model ignore |> ignore
 
         model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
@@ -1239,7 +1239,7 @@ let userCanDeleteIdleThread () =
         Assert.Equal("已开始新一轮", feedbackMessage model)
         model <- fst (update (Delete keepId) model)
         Assert.Contains("正在进行", feedbackMessage model)
-        Assert.NotNull(host.FindThread keepId)
+        Assert.NotNull(host.FindSession keepId)
         model <- fst (update (Cancel keepId) model)
     }
 
@@ -1250,21 +1250,21 @@ let retryFailedTurnStartsWithOriginalPrompt () =
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "remember janus-0.22, do not write a file" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = Failed)
         model <- fst (update (Retry threadId) model)
         Assert.Equal("已开始新一轮", feedbackMessage model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
-        let thread = requireThread threadId host
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireSession threadId host).Turns.Length = 2)
+        let thread = requireSession threadId host
         Assert.Equal(Failed, thread.Turns.Head.Status)
         Assert.Equal<string list>([ "remember janus-0.22, do not write a file" ], userTexts thread.Turns[1])
         use other = host.Subscribe()
-        Assert.Equal(2, (requireThread threadId other).Turns.Length)
+        Assert.Equal(2, (requireSession threadId other).Turns.Length)
         view model ignore |> ignore
     }
 
@@ -1275,8 +1275,8 @@ let retryAbortedTurnIgnoresSteerText () =
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "original janus-0.22 prompt" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
@@ -1285,12 +1285,12 @@ let retryAbortedTurnIgnoresSteerText () =
         Assert.Equal("已追加到当前轮次", feedbackMessage model)
         model <- fst (update (Cancel threadId) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length = 1 && thread.Turns.Head.Status = TurnStatus.Aborted)
         model <- fst (update (Retry threadId) model)
         Assert.Equal("已开始新一轮", feedbackMessage model)
-        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
-        let second = (requireThread threadId host).Turns[1]
+        do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireSession threadId host).Turns.Length = 2)
+        let second = (requireSession threadId host).Turns[1]
         Assert.Equal<string list>([ "original janus-0.22 prompt" ], userTexts second)
         Assert.DoesNotContain("steer should not retry", userTexts second)
         view model ignore |> ignore
@@ -1307,24 +1307,24 @@ let retryCompletedTurnStartsWithOriginalPrompt () =
                 let host = harness.Host
                 data <- harness.Root
                 let mutable model, _ = init host harness.Workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
                 model <- fst (update Send model)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
-                Assert.Equal(TurnStatus.Completed, (requireThread threadId host).Turns.Head.Status)
+                Assert.Equal(TurnStatus.Completed, (requireSession threadId host).Turns.Head.Status)
                 model <- fst (update (Retry threadId) model)
                 Assert.Equal("已开始新一轮", feedbackMessage model)
-                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireThread threadId host).Turns.Length = 2)
+                do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> (requireSession threadId host).Turns.Length = 2)
                 Assert.Equal<string list>(
                     [ "Add janus-0.1 to README and show git diff." ],
-                    userTexts (requireThread threadId host).Turns[1])
+                    userTexts (requireSession threadId host).Turns[1])
                 use other = host.Subscribe()
-                Assert.Equal(2, (requireThread threadId other).Turns.Length)
+                Assert.Equal(2, (requireSession threadId other).Turns.Length)
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        Assert.Equal(2, (requireHostThread resumed threadId).Turns.Length)
+        Assert.Equal(2, (requireHostSession resumed threadId).Turns.Length)
     }
 
 
@@ -1335,8 +1335,8 @@ let queueTwoPromptsRunsFifo () =
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
@@ -1346,15 +1346,15 @@ let queueTwoPromptsRunsFifo () =
         model <- { model with Composer.Text = "queue-two" }
         model <- fst (update Queue model)
         Assert.Equal("已加入下一轮队列", feedbackMessage model)
-        Assert.Equal(2, (requireThread threadId host).QueuedText.Length)
-        Assert.Contains("(queued)", threadLabel host.Snapshot (requireThread threadId host))
+        Assert.Equal(2, (requireSession threadId host).QueuedText.Length)
+        Assert.Contains("(queued)", sessionLabel host.Snapshot (requireSession threadId host))
         use other = host.Subscribe()
-        Assert.Equal(2, (requireThread threadId other).QueuedText.Length)
+        Assert.Equal(2, (requireSession threadId other).QueuedText.Length)
         do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length = 3 && String.IsNullOrEmpty thread.QueuedTextOrNull)
-        let thread = requireThread threadId host
-        Assert.DoesNotContain("(queued)", threadLabel host.Snapshot thread)
+        let thread = requireSession threadId host
+        Assert.DoesNotContain("(queued)", sessionLabel host.Snapshot thread)
         let text1 =
             thread.Turns
             |> List.item 1
@@ -1370,14 +1370,14 @@ let queueTwoPromptsRunsFifo () =
 
 
 [<Fact>]
-let compactIdleShortThreadShowsCompaction () =
+let compactIdleShortSessionShowsCompaction () =
     task {
         use harness = new Harness("janus-app-compact-", ScriptedTurnEngine(CompactSettings(CompactSettings.DefaultChars, "summary janus-0.24")))
         let host = harness.Host
         let workspace = harness.Workspace
         let mutable model, _ = init host workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- { model with Composer.Text = "edit readme" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId host)
@@ -1388,14 +1388,14 @@ let compactIdleShortThreadShowsCompaction () =
         model <- fst (update (Compact threadId) model)
         Assert.Equal("已开始压缩上下文", feedbackMessage model)
         do! waitForDraining (TimeSpan.FromSeconds 12.0) threadId host (fun () ->
-            let thread = requireThread threadId host
+            let thread = requireSession threadId host
             thread.Turns.Length >= 2
             && (thread.Turns
                 |> List.exists (fun turn ->
                     turn.Items |> List.exists (function Compaction _ -> true | _ -> false))))
         use other = host.Subscribe()
         Assert.True(
-            (requireThread threadId other).Turns
+            (requireSession threadId other).Turns
             |> List.exists (fun turn ->
                 turn.Items |> List.exists (function Compaction _ -> true | _ -> false)))
         view model ignore |> ignore
@@ -1439,19 +1439,19 @@ type DesktopEchoChatClient() =
             channel.Reader.ReadAllAsync(ct)
 
 let private reviewAndTrustMcp name (model: Model) =
-    let threadId = Option.get model.SelectedThreadId
-    let binding = (requireThread threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
+    let threadId = Option.get model.SelectedSessionId
+    let binding = (requireSession threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
     let model =
         if binding.Trust = McpTrust.Missing then
             fst (update Attach { model with Workbench.McpName = name; Workbench.McpCommand = "echo"; Workbench.McpArgs = "" })
         else model
-    let binding = (requireThread threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
+    let binding = (requireSession threadId model.Client).McpBindings |> List.find (fun item -> item.Name = name)
     Assert.Equal(McpTrust.Pending, binding.Trust)
-    let refused = fst (update (SetThreadMcpTrust(threadId, name, binding.DefinitionId, true)) model)
+    let refused = fst (update (SetSessionMcpTrust(threadId, name, binding.DefinitionId, true)) model)
     Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage refused)
-    let reviewed = fst (update (ReviewThreadMcp(threadId, name, binding.DefinitionId)) model)
+    let reviewed = fst (update (ReviewSessionMcp(threadId, name, binding.DefinitionId)) model)
     Assert.True(reviewed.Workbench.McpReview.IsSome)
-    let confirmed = fst (update (SetThreadMcpTrust(threadId, name, binding.DefinitionId, true)) reviewed)
+    let confirmed = fst (update (SetSessionMcpTrust(threadId, name, binding.DefinitionId, true)) reviewed)
     Assert.Equal("MCP 已信任并启动", feedbackMessage confirmed)
     Assert.True(confirmed.Workbench.McpReview.IsNone)
     confirmed
@@ -1461,18 +1461,18 @@ let userCannotReuseMcpReviewAfterClearingBinding () =
     task {
         use harness = new Harness("janus-app-mcp-review-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- fst (update Attach { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" })
-        let binding = (requireThread threadId model.Client).McpBindings.Head
-        model <- fst (update (ReviewThreadMcp(threadId, "desk", binding.DefinitionId)) model)
+        let binding = (requireSession threadId model.Client).McpBindings.Head
+        model <- fst (update (ReviewSessionMcp(threadId, "desk", binding.DefinitionId)) model)
         Assert.True(model.Workbench.McpReview.IsSome)
         model <- fst (update ClearMcp model)
         Assert.True(model.Workbench.McpReview.IsNone)
         model <- fst (update Attach { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" })
-        model <- fst (update (SetThreadMcpTrust(threadId, "desk", binding.DefinitionId, true)) model)
+        model <- fst (update (SetSessionMcpTrust(threadId, "desk", binding.DefinitionId, true)) model)
         Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage model)
-        Assert.Equal(McpTrust.Pending, (requireThread threadId model.Client).McpBindings.Head.Trust)
+        Assert.Equal(McpTrust.Pending, (requireSession threadId model.Client).McpBindings.Head.Trust)
     }
 
 [<Fact>]
@@ -1480,45 +1480,45 @@ let mcpReviewSurvivesUnrelatedSnapshotsButNotBindingOrWorkspaceChanges () =
     task {
         use harness = new Harness("janus-app-mcp-review-validity-", ScriptedTurnEngine())
         let host = harness.Host
-        let threadId = host.CreateThread("Review", harness.Workspace)
-        let otherId = host.CreateThread("Other", harness.Workspace)
+        let threadId = host.CreateSession("Review", harness.Workspace)
+        let otherId = host.CreateSession("Other", harness.Workspace)
         let mutable model, _ = init host harness.Workspace
-        model <- fst (update (SelectThread threadId) model)
+        model <- fst (update (SelectSession threadId) model)
         let mutable error = null
-        Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "first", &error), error)
-        let binding = (requireThread threadId host).McpBindings.Head
-        model <- fst (update (ReviewThreadMcp(threadId, "desk", binding.DefinitionId)) model)
+        Assert.True(host.AttachSessionMcp(threadId, "desk", "echo", "first", &error), error)
+        let binding = (requireSession threadId host).McpBindings.Head
+        model <- fst (update (ReviewSessionMcp(threadId, "desk", binding.DefinitionId)) model)
         let review = model.Workbench.McpReview
         Assert.True(review.IsSome)
-        Assert.True(host.SetThreadTitle(otherId, "Other changed", &error), error)
+        Assert.True(host.SetSessionTitle(otherId, "Other changed", &error), error)
         model <- fst (update Snapshot model)
         Assert.Equal(review, model.Workbench.McpReview)
-        Assert.True(host.SetThreadTitle(threadId, "Review changed", &error), error)
+        Assert.True(host.SetSessionTitle(threadId, "Review changed", &error), error)
         model <- fst (update Snapshot model)
         Assert.Equal(review, model.Workbench.McpReview)
 
-        Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "replacement", &error), error)
+        Assert.True(host.AttachSessionMcp(threadId, "desk", "echo", "replacement", &error), error)
         let stale = model
         model <- fst (update Snapshot model)
         Assert.True(model.Workbench.McpReview.IsNone)
-        let denied = fst (update (SetThreadMcpTrust(threadId, "desk", binding.DefinitionId, true)) stale)
+        let denied = fst (update (SetSessionMcpTrust(threadId, "desk", binding.DefinitionId, true)) stale)
         Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage denied)
-        let replacement = (requireThread threadId host).McpBindings.Head
-        model <- fst (update (ReviewThreadMcp(threadId, "desk", replacement.DefinitionId)) model)
+        let replacement = (requireSession threadId host).McpBindings.Head
+        model <- fst (update (ReviewSessionMcp(threadId, "desk", replacement.DefinitionId)) model)
         Assert.True(model.Workbench.McpReview.IsSome)
         let otherWorkspace = Path.Combine(harness.Root, "other-workspace")
         Directory.CreateDirectory(otherWorkspace) |> ignore
-        Assert.True(host.SetThreadWorkspace(threadId, otherWorkspace, &error), error)
+        Assert.True(host.SetSessionWorkspace(threadId, otherWorkspace, &error), error)
         let staleWorkspace = model
         model <- fst (update Snapshot model)
         Assert.True(model.Workbench.McpReview.IsNone)
-        let deniedWorkspace = fst (update (SetThreadMcpTrust(threadId, "desk", replacement.DefinitionId, true)) staleWorkspace)
+        let deniedWorkspace = fst (update (SetSessionMcpTrust(threadId, "desk", replacement.DefinitionId, true)) staleWorkspace)
         Assert.Equal("请先查看 MCP 启动命令。", feedbackMessage deniedWorkspace)
-        Assert.Equal(McpTrust.Pending, (requireThread threadId host).McpBindings.Head.Trust)
+        Assert.Equal(McpTrust.Pending, (requireSession threadId host).McpBindings.Head.Trust)
     }
 
 [<Fact>]
-let userCanAttachLocalMcpOnSelectedThread () =
+let userCanAttachLocalMcpOnSelectedSession () =
     task {
         let mutable data = ""
         let mutable threadId = ""
@@ -1528,8 +1528,8 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 let host = harness.Host
                 data <- harness.Root
                 let mutable model, _ = init host harness.Workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
                 Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
@@ -1540,7 +1540,7 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> hasPending "Mcp" threadId host)
                 model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
-                match (requireThread threadId host).Turns.Head.Items
+                match (requireSession threadId host).Turns.Head.Items
                       |> List.tryPick (function
                           | ToolCall(_, server, name, _, _, output) -> Some(server, name, output)
                           | _ -> None) with
@@ -1551,24 +1551,24 @@ let userCanAttachLocalMcpOnSelectedThread () =
                 | None -> failwith "expected ToolCall"
                 use other = host.Subscribe()
                 Assert.True(
-                    (requireThread threadId other).Turns.Head.Items
+                    (requireSession threadId other).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
                 model <- { model with Workbench.McpCommand = "/nonexistent/janus-mcp-does-not-exist" }
                 model <- fst (update Attach model)
                 Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
-                let bad = (requireThread threadId host).McpBindings |> List.find (fun b -> b.Name = "desktop")
-                model <- fst (update (ReviewThreadMcp(threadId, bad.Name, bad.DefinitionId)) model)
-                model <- fst (update (SetThreadMcpTrust(threadId, bad.Name, bad.DefinitionId, true)) model)
+                let bad = (requireSession threadId host).McpBindings |> List.find (fun b -> b.Name = "desktop")
+                model <- fst (update (ReviewSessionMcp(threadId, bad.Name, bad.DefinitionId)) model)
+                model <- fst (update (SetSessionMcpTrust(threadId, bad.Name, bad.DefinitionId, true)) model)
                 Assert.Equal("无法启动 MCP。", feedbackMessage model)
-                Assert.NotNull(host.FindThread threadId)
+                Assert.NotNull(host.FindSession threadId)
                 Assert.True(
-                    (requireThread threadId host).Turns.Head.Items
+                    (requireSession threadId host).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
         Assert.True(
-            (requireThread threadId resumed).Turns.Head.Items
+            (requireSession threadId resumed).Turns.Head.Items
             |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
     }
 
@@ -1585,8 +1585,8 @@ let userCanCallDesktopMcpAfterHostResumeWithConfirmation () =
                 data <- harness.Root
                 workspace <- harness.Workspace
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
                 Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
@@ -1597,12 +1597,12 @@ let userCanCallDesktopMcpAfterHostResumeWithConfirmation () =
                 model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
                 Assert.True(
-                    (requireThread threadId host).Turns.Head.Items
+                    (requireSession threadId host).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
             }
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new DesktopEchoChatClient()))
         let mutable model, _ = init resumed workspace
-        model <- fst (update (SelectThread threadId) model)
+        model <- fst (update (SelectSession threadId) model)
         model <- reviewAndTrustMcp "desk" model
         model <- { model with Composer.Text = "echo again" }
         model <- fst (update Send model)
@@ -1611,7 +1611,7 @@ let userCanCallDesktopMcpAfterHostResumeWithConfirmation () =
         model <- fst (update (Approve(threadId, pendingId "Mcp" threadId resumed, true)) model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let calls =
-            (requireThread threadId resumed).Turns
+            (requireSession threadId resumed).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Equal(2, calls.Length)
@@ -1675,8 +1675,8 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
                 data <- harness.Root
                 workspace <- harness.Workspace
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
                 Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
@@ -1687,7 +1687,7 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
                 model <- fst (update (Approve(threadId, pendingId "Mcp" threadId host, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
                 Assert.True(
-                    (requireThread threadId host).Turns.Head.Items
+                    (requireSession threadId host).Turns.Head.Items
                     |> List.exists (function ToolCall(_, "desk", _, _, _, _) -> true | _ -> false))
                 model <- fst (update ClearMcp model)
                 Assert.Equal("MCP 已清空", feedbackMessage model)
@@ -1696,7 +1696,7 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
                 Assert.Equal("已开始新一轮", feedbackMessage model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (host.FindActiveTurn threadId))
                 let servers =
-                    (requireThread threadId host).Turns
+                    (requireSession threadId host).Turns
                     |> List.collect (fun turn -> turn.Items)
                     |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
                 Assert.Equal<string list>([ "desk" ], servers)
@@ -1704,12 +1704,12 @@ let userCanClearDesktopMcpSoLaterTurnsDoNotCallIt () =
             }
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new DeskEchoWhenPresentChatClient()))
         let mutable model, _ = init resumed workspace
-        model <- fst (update (SelectThread threadId) model)
+        model <- fst (update (SelectSession threadId) model)
         model <- { model with Composer.Text = "echo after resume" }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let servers =
-            (requireThread threadId resumed).Turns
+            (requireSession threadId resumed).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Equal<string list>([ "desk" ], servers)
@@ -1789,8 +1789,8 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
                 data <- harness.Root
                 workspace <- harness.Workspace
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
                 Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
@@ -1804,7 +1804,7 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
                 let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
                 model <- next
                 let servers =
-                    (requireThread threadId host).Turns.Head.Items
+                    (requireSession threadId host).Turns.Head.Items
                     |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
                     |> List.sort
                 Assert.Equal<string list>([ "desk"; "desk2" ], servers)
@@ -1812,7 +1812,7 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
             }
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
         let mutable model, _ = init resumed workspace
-        model <- fst (update (SelectThread threadId) model)
+        model <- fst (update (SelectSession threadId) model)
         model <- reviewAndTrustMcp "desk" model
         model <- reviewAndTrustMcp "desk2" model
         model <- { model with Composer.Text = "echo both again" }
@@ -1820,7 +1820,7 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
         let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
         model <- next
         let servers =
-            (requireThread threadId resumed).Turns
+            (requireSession threadId resumed).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
             |> List.sort
@@ -1833,7 +1833,7 @@ let userCanAttachTwoDesktopMcpsAndKeepThemAfterResume () =
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let afterClear =
-            (requireThread threadId resumed).Turns
+            (requireSession threadId resumed).Turns
             |> List.collect (fun turn -> turn.Items)
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
         Assert.Equal(4, afterClear.Length)
@@ -1852,8 +1852,8 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
                 data <- harness.Root
                 workspace <- harness.Workspace
                 let mutable model, _ = init host workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- { model with Workbench.McpName = "desk"; Workbench.McpCommand = "echo" }
                 model <- fst (update Attach model)
                 Assert.Equal("MCP 已登记，等待信任确认", feedbackMessage model)
@@ -1870,7 +1870,7 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
                 let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
                 model <- next
                 let first =
-                    (requireThread threadId host).Turns.Head.Items
+                    (requireSession threadId host).Turns.Head.Items
                     |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
                     |> List.sort
                 Assert.Equal<string list>([ "desk"; "desk2" ], first)
@@ -1882,7 +1882,7 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
                 let! afterDetach = drainMcp (TimeSpan.FromSeconds 8.0) threadId host model
                 model <- afterDetach
                 let second =
-                    (requireThread threadId host).Turns
+                    (requireSession threadId host).Turns
                     |> List.last
                     |> fun turn -> turn.Items
                     |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
@@ -1891,14 +1891,14 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
             }
         use resumed = new JanusHost(data, new CodingLiteTurnEngine(new TwoDeskEchoChatClient()))
         let mutable model, _ = init resumed workspace
-        model <- fst (update (SelectThread threadId) model)
+        model <- fst (update (SelectSession threadId) model)
         model <- reviewAndTrustMcp "desk" model
         model <- { model with Composer.Text = "echo after resume" }
         model <- fst (update Send model)
         let! next = drainMcp (TimeSpan.FromSeconds 8.0) threadId resumed model
         model <- next
         let last =
-            (requireThread threadId resumed).Turns
+            (requireSession threadId resumed).Turns
             |> List.last
             |> fun turn -> turn.Items
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
@@ -1909,7 +1909,7 @@ let userCanDetachOneDesktopMcpByNameAndKeepTheOtherAfterResume () =
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (resumed.FindActiveTurn threadId))
         let afterClear =
-            (requireThread threadId resumed).Turns
+            (requireSession threadId resumed).Turns
             |> List.last
             |> fun turn -> turn.Items
             |> List.choose (function ToolCall(_, server, _, _, _, _) -> Some server | _ -> None)
@@ -1928,8 +1928,8 @@ let userCanClearQueuedNextTurnWithoutAbortingCurrent () =
                 data <- harness.Root
                 use client = host.Subscribe()
                 let mutable model, _ = init client harness.Workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- fst (update ClearQueue model)
                 Assert.Equal("队列已清空", feedbackMessage model)
                 model <- { model with Composer.Text = "edit readme" }
@@ -1938,24 +1938,24 @@ let userCanClearQueuedNextTurnWithoutAbortingCurrent () =
                 model <- { model with Composer.Text = "remember janus-0.42, do not write a file" }
                 model <- fst (update Queue model)
                 Assert.Equal("已加入下一轮队列", feedbackMessage model)
-                Assert.Equal("remember janus-0.42, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+                Assert.Equal("remember janus-0.42, do not write a file", (requireSession threadId client).QueuedTextOrNull)
                 model <- fst (update ClearQueue model)
                 Assert.Equal("队列已清空", feedbackMessage model)
-                Assert.True(String.IsNullOrEmpty (requireThread threadId client).QueuedTextOrNull)
+                Assert.True(String.IsNullOrEmpty (requireSession threadId client).QueuedTextOrNull)
                 Assert.False(isNull (client.FindActiveTurn threadId))
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () -> isNull (client.FindActiveTurn threadId))
-                let doneThread = requireThread threadId client
-                Assert.Equal(1, doneThread.Turns.Length)
-                Assert.True(String.IsNullOrEmpty doneThread.QueuedTextOrNull)
+                let doneSession = requireSession threadId client
+                Assert.Equal(1, doneSession.Turns.Length)
+                Assert.True(String.IsNullOrEmpty doneSession.QueuedTextOrNull)
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        let resumedThread = requireHostThread resumed threadId
-        Assert.Equal(1, resumedThread.Turns.Length)
-        Assert.True(String.IsNullOrEmpty resumedThread.QueuedTextOrNull)
+        let resumedSession = requireHostSession resumed threadId
+        Assert.Equal(1, resumedSession.Turns.Length)
+        Assert.True(String.IsNullOrEmpty resumedSession.QueuedTextOrNull)
         let mutable error = null
         Assert.True(resumed.TryStartTurn(threadId, "hello after resume", &error), error)
     }
@@ -1972,8 +1972,8 @@ let userCanDropQueuedHeadAndKeepTheRest () =
                 data <- harness.Root
                 use client = host.Subscribe()
                 let mutable model, _ = init client harness.Workspace
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
                 model <- fst (update DropQueue model)
                 Assert.Equal("队列已丢弃", feedbackMessage model)
                 model <- { model with Composer.Text = "edit readme" }
@@ -1985,43 +1985,43 @@ let userCanDropQueuedHeadAndKeepTheRest () =
                 model <- { model with Composer.Text = "remember second-janus-0.43, do not write a file" }
                 model <- fst (update Queue model)
                 Assert.Equal("已加入下一轮队列", feedbackMessage model)
-                Assert.Equal("remember first-janus-0.43, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+                Assert.Equal("remember first-janus-0.43, do not write a file", (requireSession threadId client).QueuedTextOrNull)
                 model <- fst (update DropQueue model)
                 Assert.Equal("队列已丢弃", feedbackMessage model)
-                Assert.Equal("remember second-janus-0.43, do not write a file", (requireThread threadId client).QueuedTextOrNull)
+                Assert.Equal("remember second-janus-0.43, do not write a file", (requireSession threadId client).QueuedTextOrNull)
                 Assert.False(isNull (client.FindActiveTurn threadId))
                 model <- fst (update (Approve(threadId, pendingId "Write" threadId client, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId client)
                 model <- fst (update (Approve(threadId, pendingId "RunCommand" threadId client, true)) model)
                 do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
-                    let thread = requireThread threadId client
+                    let thread = requireSession threadId client
                     thread.Turns.Length >= 2 && hasPending "Write" threadId client)
-                let second = requireThread threadId client |> fun t -> t.Turns |> List.item 1
+                let second = requireSession threadId client |> fun t -> t.Turns |> List.item 1
                 match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
                 | Some(UserMessage(_, text)) ->
                     Assert.Contains("second-janus-0.43", text)
                     Assert.DoesNotContain("first-janus-0.43", text)
                 | other -> failwithf "expected second queued user message, got %A" other
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId client (fun () -> isNull (client.FindActiveTurn threadId))
-                Assert.Equal(2, (requireThread threadId client).Turns.Length)
+                Assert.Equal(2, (requireSession threadId client).Turns.Length)
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        let resumedThread = requireHostThread resumed threadId
-        Assert.Equal(2, resumedThread.Turns.Length)
+        let resumedSession = requireHostSession resumed threadId
+        Assert.Equal(2, resumedSession.Turns.Length)
         let secondText =
-            resumedThread.Turns
+            resumedSession.Turns
             |> List.item 1
             |> fun turn ->
                 turn.Items
                 |> List.choose (function UserMessage(_, text) -> Some text | _ -> None)
         Assert.Contains("second-janus-0.43", String.concat " " secondText)
         Assert.DoesNotContain("first-janus-0.43", String.concat " " secondText)
-        Assert.True(String.IsNullOrEmpty resumedThread.QueuedTextOrNull)
+        Assert.True(String.IsNullOrEmpty resumedSession.QueuedTextOrNull)
     }
 
 [<Fact>]
-let userCanSetExistingThreadWorkspaceAndWriteThere () =
+let userCanSetExistingSessionWorkspaceAndWriteThere () =
     task {
         let mutable data = ""
         let mutable threadId = ""
@@ -2036,20 +2036,20 @@ let userCanSetExistingThreadWorkspaceAndWriteThere () =
                 Directory.CreateDirectory folderB |> ignore
                 File.WriteAllText(Path.Combine(folderB, "README.md"), "other")
                 let mutable model, _ = init host folderA
-                model <- fst (update NewThread model)
-                threadId <- Option.get model.SelectedThreadId
-                Assert.Equal(folderA, (requireThread threadId host).Workspace)
+                model <- fst (update NewSession model)
+                threadId <- Option.get model.SelectedSessionId
+                Assert.Equal(folderA, (requireSession threadId host).Workspace)
                 model <- { model with Workspace = "" }
                 model <- fst (update SetWorkspace model)
                 Assert.Equal("请先选择现有的工作区文件夹。", feedbackMessage model)
-                Assert.Equal(folderA, (requireThread threadId host).Workspace)
+                Assert.Equal(folderA, (requireSession threadId host).Workspace)
                 model <- { model with Workspace = Path.Combine(harness.Root, "missing-ws") }
                 model <- fst (update SetWorkspace model)
                 Assert.Equal("请先选择现有的工作区文件夹。", feedbackMessage model)
                 model <- { model with Workspace = folderB }
                 model <- fst (update SetWorkspace model)
                 Assert.Equal("工作区已更新", feedbackMessage model)
-                Assert.Equal(folderB, (requireThread threadId host).Workspace)
+                Assert.Equal(folderB, (requireSession threadId host).Workspace)
                 model <- { model with Composer.Text = "edit readme" }
                 model <- fst (update Send model)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
@@ -2061,21 +2061,21 @@ let userCanSetExistingThreadWorkspaceAndWriteThere () =
                 model <- { model with Workspace = folderA }
                 model <- fst (update SetWorkspace model)
                 Assert.Equal("当前已有正在进行的轮次。", feedbackMessage model)
-                Assert.Equal(folderB, (requireThread threadId host).Workspace)
+                Assert.Equal(folderB, (requireSession threadId host).Workspace)
                 do! waitForDraining (TimeSpan.FromSeconds 8.0) threadId host (fun () -> isNull (host.FindActiveTurn threadId))
                 model <- { model with Preferences.Mode = "cowork"; Workspace = "" }
                 model <- fst (update (ModeChanged "cowork") model)
-                model <- fst (update NewThread model)
+                model <- fst (update NewSession model)
                 Assert.Equal("对话已创建", feedbackMessage model)
-                let coworkId = Option.get model.SelectedThreadId
-                let coworkWs = (requireThread coworkId host).Workspace
+                let coworkId = Option.get model.SelectedSessionId
+                let coworkWs = (requireSession coworkId host).Workspace
                 Assert.NotEqual<string>(folderA, coworkWs)
                 Assert.NotEqual<string>(folderB, coworkWs)
                 view model ignore |> ignore
             }
         use resumed = new JanusHost(data, ScriptedTurnEngine())
-        let resumedThread = requireHostThread resumed threadId
-        Assert.Equal(folderB, resumedThread.Workspace)
+        let resumedSession = requireHostSession resumed threadId
+        Assert.Equal(folderB, resumedSession.Workspace)
     }
 
 [<Fact>]
@@ -2085,8 +2085,8 @@ let userCanStopCurrentTurnAndKeepQueuedNext () =
         let host = harness.Host
         use client = host.Subscribe()
         let mutable model, _ = init client harness.Workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- fst (update StopTurn model)
         Assert.Equal("当前没有正在进行的轮次。", feedbackMessage model)
         model <- { model with Composer.Text = "edit readme" }
@@ -2098,9 +2098,9 @@ let userCanStopCurrentTurnAndKeepQueuedNext () =
         model <- fst (update StopTurn model)
         Assert.Equal("已停止当前轮次", feedbackMessage model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
-            let thread = requireThread threadId client
+            let thread = requireSession threadId client
             thread.Turns.Length >= 2 && thread.Turns.Head.Status = TurnStatus.Aborted)
-        let second = requireThread threadId client |> fun t -> t.Turns |> List.item 1
+        let second = requireSession threadId client |> fun t -> t.Turns |> List.item 1
         match second.Items |> List.tryFind (function UserMessage _ -> true | _ -> false) with
         | Some(UserMessage(_, text)) -> Assert.Contains("janus-0.46", text)
         | other -> failwithf "expected queued user message, got %A" other

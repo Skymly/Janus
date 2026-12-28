@@ -66,7 +66,7 @@ public sealed partial class WorkspaceTools : IDisposable
             Reports.Declined++;
             _toolOutcome = ToolOutcome.Declined;
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty)).ConfigureAwait(false);
+                _request.SessionId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty)).ConfigureAwait(false);
             return denial ?? "User declined the background command.";
         }
 
@@ -84,7 +84,7 @@ public sealed partial class WorkspaceTools : IDisposable
             Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
+                _request.SessionId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, ex.Message)).ConfigureAwait(false);
             return "Failed to start background command: " + ex.Message;
         }
 
@@ -93,7 +93,7 @@ public sealed partial class WorkspaceTools : IDisposable
             reservation?.Dispose();
             Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
+            await _emit(new CommandExecutionEvent(_request.SessionId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Failed, "[启动失败]"));
             return "Failed to start background command.";
         }
@@ -112,7 +112,7 @@ public sealed partial class WorkspaceTools : IDisposable
         }
 
         await _emit(new CommandExecutionEvent(
-            _request.ThreadId, _request.TurnId, itemId, job.Command, CommandExecutionStatus.Running, string.Empty)).ConfigureAwait(false);
+            _request.SessionId, _request.TurnId, itemId, job.Command, CommandExecutionStatus.Running, string.Empty)).ConfigureAwait(false);
 
         return JsonSerializer.Serialize(new { jobId, status = "running", command });
     }
@@ -139,7 +139,7 @@ public sealed partial class WorkspaceTools : IDisposable
             RecheckAfterBatch |= Checks.HasCases;
             var status = snapshot.ExitCode == 0 ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, job.ItemId, job.Command, status, $"[自然退出 {snapshot.ExitCode}]\n" + Truncate(job.FullOutputSnapshot(), _limits.CommandOutputChars))).ConfigureAwait(false);
+                _request.SessionId, _request.TurnId, job.ItemId, job.Command, status, $"[自然退出 {snapshot.ExitCode}]\n" + Truncate(job.FullOutputSnapshot(), _limits.CommandOutputChars))).ConfigureAwait(false);
         }
 
         return JsonSerializer.Serialize(new
@@ -180,7 +180,7 @@ public sealed partial class WorkspaceTools : IDisposable
             if (requested) Reports.Stopped++;
             else Reports.Exited(exitCode);
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, job.ItemId, job.Command,
+                _request.SessionId, _request.TurnId, job.ItemId, job.Command,
                 requested ? CommandExecutionStatus.Aborted : status == "failed" ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
                 $"[{reason} · exit {exitCode?.ToString() ?? "?"}]\n" + output)).ConfigureAwait(false);
         }

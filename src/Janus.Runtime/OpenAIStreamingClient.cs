@@ -30,7 +30,7 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
         })).Value;
     }
 
-    // A fixed client cannot follow a Thread model switch. Consent must describe
+    // A fixed client cannot follow a Session model switch. Consent must describe
     // the actual destination, including fast variants and endpoint overrides.
     internal bool Matches(ModelSettings route, string wireModel)
     {

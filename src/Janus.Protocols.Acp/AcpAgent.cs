@@ -15,7 +15,7 @@ public sealed class AcpAgent : IDisposable
     private readonly SemaphoreSlim _write = new(1, 1);
     private readonly ConcurrentDictionary<string, List<PendingPrompt>> _prompts = new();
     private readonly PromptSource _source;
-    private readonly ConcurrentDictionary<Guid, (string ThreadId, PendingPrompt Pending)> _submissions = new();
+    private readonly ConcurrentDictionary<Guid, (string SessionId, PendingPrompt Pending)> _submissions = new();
     private readonly ConcurrentDictionary<string, object> _sessionGates = new();
     private readonly ConcurrentDictionary<string, byte> _detached = new();
     private readonly Dictionary<string, int> _acpQueueExpect = new();
@@ -23,8 +23,8 @@ public sealed class AcpAgent : IDisposable
     private readonly Dictionary<string, bool> _pendingQueueStartOwnership = new();
     private readonly object _promptGate = new();
     private readonly ConcurrentDictionary<int, (string? PrivateTurnId, TaskCompletionSource<JsonObject> Reply)> _clientReplies = new();
-    private readonly ConcurrentDictionary<(string Thread, string Turn), TurnUpdates> _updates = new();
-    private Janus.Ahp.Session? _lastActionSnapshot;
+    private readonly ConcurrentDictionary<(string Session, string Turn), TurnUpdates> _updates = new();
+    private Janus.Ahp.HostState? _lastActionSnapshot;
     private StreamWriter? _output;
     private bool _initialized;
     private bool _images;
@@ -250,7 +250,7 @@ public sealed class AcpAgent : IDisposable
         }
 
         var mode = ResolveMode(@params["mode"]?.GetValue<string>());
-        var sessionId = _client.CreateThread(title, cwd, mode);
+        var sessionId = _client.CreateSession(title, cwd, mode);
         if (!SessionReconnect.BindMcp(_client, sessionId, @params["mcpServers"], true, out var mcpError))
         {
             await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, mcpError ?? "Could not register MCP."), cancellationToken)
@@ -264,7 +264,7 @@ public sealed class AcpAgent : IDisposable
                     ["modes"] = new JsonObject
                     {
                         ["currentModeId"] = mode,
-                        // Mode is chosen at creation. This Thread cannot be
+                        // Mode is chosen at creation. This Session cannot be
                         // converted to another mode through session/set_mode.
                         ["availableModes"] = new JsonArray(AvailableModes().Single(m => m!["id"]!.GetValue<string>() == mode)!.DeepClone())
                     }
@@ -282,15 +282,15 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        _detached.TryRemove(opened.Thread.Id, out _);
-        foreach (var update in SessionReconnect.Replay(opened.Thread))
+        _detached.TryRemove(opened.Session.Id, out _);
+        foreach (var update in SessionReconnect.Replay(opened.Session))
         {
             await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), cancellationToken)
                 .ConfigureAwait(false);
         }
 
         await WriteAsync(
-                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["title"] = opened.Thread.Title }),
+                JsonRpcNdjson.Success(Clone(id), new JsonObject { ["title"] = opened.Session.Title }),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -305,7 +305,7 @@ public sealed class AcpAgent : IDisposable
         }
 
         var sessionId = @params["sessionId"]!.GetValue<string>();
-        if (_client.FindThread(sessionId) is null)
+        if (_client.FindSession(sessionId) is null)
         {
             await WriteAsync(JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."), cancellationToken)
                 .ConfigureAwait(false);
@@ -445,7 +445,7 @@ public sealed class AcpAgent : IDisposable
             if (turnId != null)
             {
                 pending.TurnId = turnId;
-                Enqueue(submission.ThreadId, pending);
+                Enqueue(submission.SessionId, pending);
                 return;
             }
         }
@@ -457,11 +457,11 @@ public sealed class AcpAgent : IDisposable
     {
         // Neither a receipt nor a terminal action is guaranteed after a disconnect.
         foreach (var request in _submissions.Keys) OnPromptReceipt(request, null);
-        (string ThreadId, string TurnId)[] bound;
+        (string SessionId, string TurnId)[] bound;
         lock (_promptGate)
             bound = _prompts.SelectMany(pair => pair.Value.Where(p => p.TurnId != null)
                 .Select(p => (pair.Key, p.TurnId!))).ToArray();
-        foreach (var (thread, turn) in bound) _ = CompletePromptForTurnAsync(thread, turn, "cancelled");
+        foreach (var (session, turn) in bound) _ = CompletePromptForTurnAsync(session, turn, "cancelled");
     }
 
     private void SessionCancel(JsonNode? raw)
@@ -487,7 +487,7 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        _detached.TryRemove(opened.Thread.Id, out _);
+        _detached.TryRemove(opened.Session.Id, out _);
         await WriteAsync(JsonRpcNdjson.Success(Clone(id), new JsonObject()), cancellationToken).ConfigureAwait(false);
     }
 
@@ -503,8 +503,8 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        var thread = _client.FindThread(sessionId);
-        if (thread is null)
+        var session = _client.FindSession(sessionId);
+        if (session is null)
         {
             await WriteAsync(
                     JsonRpcNdjson.Failure(Clone(id), JsonRpcNdjson.ServerError, "Thread not found."),
@@ -523,7 +523,7 @@ public sealed class AcpAgent : IDisposable
         }
 
         string? turnId = null;
-        foreach (var turn in thread.Turns)
+        foreach (var turn in session.Turns)
         {
             if (turn.Status.IsCompleted)
             {
@@ -540,7 +540,7 @@ public sealed class AcpAgent : IDisposable
             return;
         }
 
-        var forkedId = _client.ForkThread(sessionId, turnId, out var error);
+        var forkedId = _client.ForkSession(sessionId, turnId, out var error);
         if (forkedId is null)
         {
             await WriteAsync(
@@ -575,14 +575,14 @@ public sealed class AcpAgent : IDisposable
         }
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var sessions = new JsonArray();
-        foreach (var thread in _client.Snapshot.Threads)
+        foreach (var session in _client.Snapshot.Sessions)
         {
-            if (filter != null && !string.Equals(WorkspaceKey(thread.Workspace), filter, comparison)) continue;
+            if (filter != null && !string.Equals(WorkspaceKey(session.Workspace), filter, comparison)) continue;
             sessions.Add(new JsonObject
             {
-                ["sessionId"] = thread.Id,
-                ["title"] = thread.Title,
-                ["cwd"] = thread.Workspace
+                ["sessionId"] = session.Id,
+                ["title"] = session.Title,
+                ["cwd"] = session.Workspace
             });
         }
 
@@ -595,7 +595,7 @@ public sealed class AcpAgent : IDisposable
     private void OnActionApplied(object? sender, AhpAction action)
     {
         _lastActionSnapshot = _client.Snapshot;
-        if (ActionProjector.ThreadId(action) is { } id && _detached.ContainsKey(id)) return;
+        if (ActionProjector.SessionId(action) is { } id && _detached.ContainsKey(id)) return;
         _ = HandleActionAsync(action);
     }
 
@@ -607,24 +607,24 @@ public sealed class AcpAgent : IDisposable
 
     // A resubscription may replace the projection without replaying the terminal
     // action. Claim completions by exact IDs through the same path as live events.
-    internal void ReconcileSnapshot(Janus.Ahp.Session snapshot)
+    internal void ReconcileSnapshot(Janus.Ahp.HostState snapshot)
     {
-        (string Thread, string? Turn, string? Input)[] waiting;
+        (string Session, string? Turn, string? Input)[] waiting;
         lock (_promptGate)
             waiting = _prompts.SelectMany(pair => pair.Value.Select(p =>
                 (pair.Key, p.TurnId, p.InputId))).ToArray();
-        foreach (var (threadId, turnId, inputId) in waiting)
+        foreach (var (sessionId, turnId, inputId) in waiting)
         {
-            var thread = snapshot.TryThreadOrNull(threadId);
+            var session = snapshot.TrySessionOrNull(sessionId);
             if (turnId == null)
             {
-                if (inputId != null && thread?.Inputs.Any(i => i.Id == inputId && i.Status == ThreadInputStatus.Cancelled) == true)
-                    _ = CompletePromptForInputAsync(threadId, inputId, "cancelled");
+                if (inputId != null && session?.Inputs.Any(i => i.Id == inputId && i.Status == SessionInputStatus.Cancelled) == true)
+                    _ = CompletePromptForInputAsync(sessionId, inputId, "cancelled");
                 continue;
             }
-            var turn = thread?.Turns.FirstOrDefault(t => t.Id == turnId);
+            var turn = session?.Turns.FirstOrDefault(t => t.Id == turnId);
             if (turn == null || turn.Status.IsInProgress) continue;
-            _ = CompletePromptForTurnAsync(threadId, turnId, turn.Status.IsCompleted ? "end_turn" :
+            _ = CompletePromptForTurnAsync(sessionId, turnId, turn.Status.IsCompleted ? "end_turn" :
                 turn.Status.IsAborted ? "cancelled" : FailureReason(turn, turn.ErrorOrNull));
         }
     }
@@ -646,22 +646,22 @@ public sealed class AcpAgent : IDisposable
             if (!_images)
             {
                 ApplyPromptBookkeeping(action);
-                if (action is AhpAction.ThreadInputCancelled dropped)
-                    await CompletePromptForInputAsync(dropped.threadId, dropped.inputId, "cancelled").ConfigureAwait(false);
+                if (action is AhpAction.SessionInputCancelled dropped)
+                    await CompletePromptForInputAsync(dropped.sessionId, dropped.inputId, "cancelled").ConfigureAwait(false);
             }
 
             if (action is AhpAction.ItemUpserted upsert && ActionProjector.ToPermissionParams(action) is { } permission)
             {
-                var turn = _client.FindActiveTurn(upsert.threadId);
+                var turn = _client.FindActiveTurn(upsert.sessionId);
                 var privateTurn = turn != null && GoalProgress.intent(turn) == ImagePrompt.Intent;
-                var parent = _client.FindThread(upsert.threadId)?.ParentOrNull;
-                if (parent != null && _client.FindActiveTurn(parent.ParentThreadId) is { } owner &&
+                var parent = _client.FindSession(upsert.sessionId)?.ParentOrNull;
+                if (parent != null && _client.FindActiveTurn(parent.ParentSessionId) is { } owner &&
                     owner.Id == parent.ParentTurnId && GoalProgress.intent(owner) == ImagePrompt.Intent)
                     return; // the parent receives the forwarded request
                 PendingPrompt? owned;
                 lock (_promptGate)
                 {
-                    owned = _prompts.GetValueOrDefault(upsert.threadId)?.FirstOrDefault(p => p.TurnId == upsert.turnId);
+                    owned = _prompts.GetValueOrDefault(upsert.sessionId)?.FirstOrDefault(p => p.TurnId == upsert.turnId);
                     if (owned != null && upsert.item is Item.Approval { kind: "SendImage" })
                         owned.AwaitingImageRequest = false;
                 }
@@ -669,12 +669,12 @@ public sealed class AcpAgent : IDisposable
                     _ = RequestPermissionAsync(privateTurn ? upsert.turnId : null, permission);
             }
 
-            var threadId = ActionProjector.ThreadId(action);
-            var workspace = threadId is null ? string.Empty : _client.FindThread(threadId)?.Workspace ?? string.Empty;
+            var sessionId = ActionProjector.SessionId(action);
+            var workspace = sessionId is null ? string.Empty : _client.FindSession(sessionId)?.Workspace ?? string.Empty;
             if (ActionProjector.ToSessionUpdate(action, workspace) is { } update)
             {
                 if (action is AhpAction.ItemUpserted item &&
-                    !_updates.GetOrAdd((item.threadId, item.turnId), _ => new TurnUpdates()).Prepare(update))
+                    !_updates.GetOrAdd((item.sessionId, item.turnId), _ => new TurnUpdates()).Prepare(update))
                     return;
                 await WriteAsync(JsonRpcNdjson.Notification(AcpMethods.SessionUpdate, update), CancellationToken.None)
                     .ConfigureAwait(false);
@@ -682,18 +682,18 @@ public sealed class AcpAgent : IDisposable
 
             if (action is AhpAction.TurnCompleted completed)
             {
-                await CompletePromptForTurnAsync(completed.threadId, completed.turnId, "end_turn")
+                await CompletePromptForTurnAsync(completed.sessionId, completed.turnId, "end_turn")
                     .ConfigureAwait(false);
             }
             else if (action is AhpAction.TurnAborted aborted)
             {
-                await CompletePromptForTurnAsync(aborted.threadId, aborted.turnId, "cancelled")
+                await CompletePromptForTurnAsync(aborted.sessionId, aborted.turnId, "cancelled")
                     .ConfigureAwait(false);
             }
             else if (action is AhpAction.TurnFailed failed)
             {
-                await CompletePromptForTurnAsync(failed.threadId, failed.turnId,
-                    FailureReason(_client.FindThread(failed.threadId)?.Turns.FirstOrDefault(t => t.Id == failed.turnId), failed.error))
+                await CompletePromptForTurnAsync(failed.sessionId, failed.turnId,
+                    FailureReason(_client.FindSession(failed.sessionId)?.Turns.FirstOrDefault(t => t.Id == failed.turnId), failed.error))
                     .ConfigureAwait(false);
             }
             else
@@ -764,45 +764,45 @@ public sealed class AcpAgent : IDisposable
     {
         switch (action)
         {
-            case AhpAction.ThreadPromptQueued queued:
-                OnThreadPromptQueued(queued.threadId);
+            case AhpAction.SessionPromptQueued queued:
+                OnSessionPromptQueued(queued.sessionId);
                 break;
-            case AhpAction.ThreadInputSubmitted submitted when submitted.kind == ThreadInputKind.Queue:
-                OnThreadInputSubmitted(submitted.threadId, submitted.inputId);
+            case AhpAction.SessionInputSubmitted submitted when submitted.kind == SessionInputKind.Queue:
+                OnSessionInputSubmitted(submitted.sessionId, submitted.inputId);
                 break;
-            case AhpAction.ThreadPromptConsumed consumed:
-                OnThreadPromptConsumed(consumed.threadId);
+            case AhpAction.SessionPromptConsumed consumed:
+                OnSessionPromptConsumed(consumed.sessionId);
                 break;
-            case AhpAction.ThreadInputDelivered delivered when
-                _client.FindThread(delivered.threadId)?.Inputs.Any(input => input.Id == delivered.inputId) == true:
-                BindDeliveredPrompt(delivered.threadId, delivered.inputId);
+            case AhpAction.SessionInputDelivered delivered when
+                _client.FindSession(delivered.sessionId)?.Inputs.Any(input => input.Id == delivered.inputId) == true:
+                BindDeliveredPrompt(delivered.sessionId, delivered.inputId);
                 break;
             case AhpAction.TurnStartedFromInput input:
-                OnTurnStarted(input.threadId, input.turnId);
-                BindDeliveredPrompt(input.threadId, input.inputId);
+                OnTurnStarted(input.sessionId, input.turnId);
+                BindDeliveredPrompt(input.sessionId, input.inputId);
                 break;
             case AhpAction.TurnStartedWithIntent resumed:
-                OnTurnStarted(resumed.threadId, resumed.turnId);
+                OnTurnStarted(resumed.sessionId, resumed.turnId);
                 break;
             case AhpAction.TurnStarted started:
-                OnTurnStarted(started.threadId, started.turnId);
+                OnTurnStarted(started.sessionId, started.turnId);
                 break;
             case AhpAction.TurnCompleted completed:
-                ClearStaleQueueStart(completed.threadId);
+                ClearStaleQueueStart(completed.sessionId);
                 break;
             case AhpAction.TurnAborted aborted:
-                ClearStaleQueueStart(aborted.threadId);
+                ClearStaleQueueStart(aborted.sessionId);
                 break;
             case AhpAction.TurnFailed failed:
-                ClearStaleQueueStart(failed.threadId);
+                ClearStaleQueueStart(failed.sessionId);
                 break;
-            case AhpAction.ThreadPromptCleared cleared:
-                ClearQueueOwnership(cleared.threadId);
+            case AhpAction.SessionPromptCleared cleared:
+                ClearQueueOwnership(cleared.sessionId);
                 break;
         }
     }
 
-    private void OnThreadPromptQueued(string sessionId)
+    private void OnSessionPromptQueued(string sessionId)
     {
         lock (_promptGate)
         {
@@ -818,7 +818,7 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private void OnThreadInputSubmitted(string sessionId, string inputId)
+    private void OnSessionInputSubmitted(string sessionId, string inputId)
     {
         lock (_promptGate)
         {
@@ -833,7 +833,7 @@ public sealed class AcpAgent : IDisposable
         }
     }
 
-    private void OnThreadPromptConsumed(string sessionId)
+    private void OnSessionPromptConsumed(string sessionId)
     {
         lock (_promptGate)
         {
@@ -892,7 +892,7 @@ public sealed class AcpAgent : IDisposable
     {
         lock (_promptGate)
         {
-            // DropQueue emits ThreadPromptConsumed without TurnStarted. That latch must not
+            // DropQueue emits SessionPromptConsumed without TurnStarted. That latch must not
             // attach to a later direct TryStartTurn.
             _pendingQueueStartOwnership.Remove(sessionId);
         }
@@ -906,10 +906,10 @@ public sealed class AcpAgent : IDisposable
             return null;
         }
 
-        var inputId = _client.FindThread(sessionId)?.Inputs
+        var inputId = _client.FindSession(sessionId)?.Inputs
             .FirstOrDefault(input =>
-                input.Kind == ThreadInputKind.Queue &&
-                input.Status == ThreadInputStatus.Pending)
+                input.Kind == SessionInputKind.Queue &&
+                input.Status == SessionInputStatus.Pending)
             ?.Id;
         if (inputId is null)
         {

@@ -32,27 +32,27 @@ type ComposerLayout() =
             extras.MaxHeight <- max 0. (room - reserve)
         base.MeasureOverride(available)
 
-let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) =
+let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (selected: Session option) =
     match selected with
     | None -> []
-    | Some thread ->
-        let files = Inspector.files model.Client.Snapshot thread.Id
-        let dismissed = Map.tryFind thread.Id model.Workbench.DismissedChangesetFingerprints
+    | Some session ->
+        let files = Inspector.files model.Client.Snapshot session.Id
+        let dismissed = Map.tryFind session.Id model.Workbench.DismissedChangesetFingerprints
         match Inspector.changesetStrip files dismissed with
         | None -> []
         | Some strip ->
             let present =
-                match WorkbenchActions.currentReview model thread.Id with
+                match WorkbenchActions.currentReview model session.Id with
                 | Some r when r.ExistingRecorded.HasValue ->
                     Some r.ExistingRecorded.Value
                 | _ ->
                     model.Workbench.ExistingFiles
-                    |> Option.bind (fun (key,count) -> if Some key = WorkbenchActions.fileCheck model.Client.Snapshot thread then count else None)
-            let history = if files |> List.exists (fun f -> f.ThreadId <> thread.Id) then "历史含子代理" else "历史"
-            let sameRoot = thread.Turns |> List.forall (fun t -> isNull t.PreviousWorkspaceOrNull || t.PreviousWorkspaceOrNull = thread.Workspace)
+                    |> Option.bind (fun (key,count) -> if Some key = WorkbenchActions.fileCheck model.Client.Snapshot session then count else None)
+            let history = if files |> List.exists (fun f -> f.SessionId <> session.Id) then "历史含子代理" else "历史"
+            let sameRoot = session.Turns |> List.forall (fun t -> isNull t.PreviousWorkspaceOrNull || t.PreviousWorkspaceOrNull = session.Workspace)
             let current =
                 match present with
-                | Some n when sameRoot && thread.ActiveTurn.IsNone -> sprintf "现存 %d 个" n
+                | Some n when sameRoot && session.ActiveTurn.IsNone -> sprintf "现存 %d 个" n
                 | _ -> "现存未知"
             [ Border.create [
                   Border.horizontalAlignment HorizontalAlignment.Stretch
@@ -76,8 +76,8 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
                                   Control.tip "收起变更摘要"
                                   automationName<Button> "收起变更摘要"
                                   Button.onClick (
-                                      (fun _ -> dispatch (DismissChangesetStrip(thread.Id, strip.Fingerprint))),
-                                      SubPatchOptions.OnChangeOf (thread.Id, strip.Fingerprint))
+                                      (fun _ -> dispatch (DismissChangesetStrip(session.Id, strip.Fingerprint))),
+                                      SubPatchOptions.OnChangeOf (session.Id, strip.Fingerprint))
                               ]
                               Button.create [
                                   DockPanel.dock Dock.Right
@@ -151,7 +151,7 @@ let private primaryCtaButton enterToSend (action: ComposerBar.PrimaryAction) dis
         ]
         |> iview
 
-let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (pendingOverlay: IView list) =
+let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (pendingOverlay: IView list) =
     let primary = ComposerBar.primary selected
     let action = ComposerBar.primaryAction selected model.Composer.Text
     let queued = ComposerBar.queued selected
@@ -160,8 +160,8 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
 
     let aboveInput, footerModes =
         match selected with
-        | Some thread when Reducer.canSwitchModeInPlace thread && not workModePicker.IsEmpty ->
-            [ ComposerSelectors.newThreadSelectors model thread dispatch workModePicker ], []
+        | Some session when Reducer.canSwitchModeInPlace session && not workModePicker.IsEmpty ->
+            [ ComposerSelectors.newSessionSelectors model session dispatch workModePicker ], []
         | _ -> [], workModePicker
 
     let contextStrip =
@@ -293,9 +293,9 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                     MenuItem.header "中断当前轮次"
                     MenuItem.isEnabled (ComposerBar.canStop selected)
                     MenuItem.onClick ((fun _ ->
-                        match model.SelectedThreadId with
-                        | Some threadId -> dispatch (Cancel threadId)
-                        | None -> ()), SubPatchOptions.OnChangeOf (model.SelectedThreadId |> Option.defaultValue ""))
+                        match model.SelectedSessionId with
+                        | Some sessionId -> dispatch (Cancel sessionId)
+                        | None -> ()), SubPatchOptions.OnChangeOf (model.SelectedSessionId |> Option.defaultValue ""))
                 ]
             ]
         ]
@@ -321,14 +321,14 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                         modelPicker
                         @ [ if ComposerBar.canImplementPlan selected then
                                 match selected with
-                                | Some thread ->
+                                | Some session ->
                                     subtleButton "切到 Code 执行" [
                                         Button.content "切到 Code 执行"
                                         Button.fontSize Theme.typeScaleCaption.Size
                                         Button.height 28.
                                         Button.padding (Thickness(9., 0.))
                                         Control.tip "切到 Code 并执行计划"
-                                        Button.onClick ((fun _ -> dispatch (ImplementPlan thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                                        Button.onClick ((fun _ -> dispatch (ImplementPlan session.Id)), SubPatchOptions.OnChangeOf session.Id)
                                     ]
                                     |> iview
                                 | None -> ()
@@ -361,26 +361,26 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
     let telemetryFooter =
         match selected with
         | None -> []
-        | Some thread ->
+        | Some session ->
             let resolvedContext =
-                thread.ContextWindowTokens
+                session.ContextWindowTokens
                 |> Option.orElseWith (fun () ->
                     model.Catalog.ModelDescriptors
                     |> List.tryFind (fun d ->
-                        match thread.Model with
+                        match session.Model with
                         | Some m -> String.Equals(d.Id, m, StringComparison.OrdinalIgnoreCase)
                         | None -> d.IsDefault)
                     |> Option.bind (fun d ->
                         if d.Capabilities.DefaultContextWindowTokens > 0 then Some d.Capabilities.DefaultContextWindowTokens
                         else None))
             let elapsedMs =
-                thread.ActiveTurn
+                session.ActiveTurn
                 |> Option.bind (fun active -> Map.tryFind active.Id model.Timeline.ActiveTurnStartedUtcMs)
                 |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started))
-            match TaskBoardCard.telemetrySummaryWithElapsed thread resolvedContext elapsedMs with
+            match TaskBoardCard.telemetrySummaryWithElapsed session resolvedContext elapsedMs with
             | None -> []
             | Some line ->
-                let key = "usage:" + thread.Id
+                let key = "usage:" + session.Id
                 let expanded = model.Timeline.ExpandedTurnActivities.Contains key
                 [ Button.create [
                       Button.classes [ "btn-ghost" ]
@@ -402,7 +402,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                               ]
                               if expanded then
                                   TextBlock.create [
-                                      TextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot thread)
+                                      TextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot session)
                                       TextBlock.textWrapping TextWrapping.Wrap
                                       TextBlock.foreground p.TextSecondary
                                       TextBlock.fontSize Theme.typeScaleCaption.Size
@@ -428,7 +428,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Thread option
                           StackPanel.spacing 4.
                           StackPanel.children extraViews
                       ])
-              ] |> View.withKey (sprintf "extras:%A:%b" model.SelectedThreadId pendingOverlay.IsEmpty) |> iview ]
+              ] |> View.withKey (sprintf "extras:%A:%b" model.SelectedSessionId pendingOverlay.IsEmpty) |> iview ]
             @ (if compact then [] else changesStrip)
             @ aboveInput
             @ [ Border.create [

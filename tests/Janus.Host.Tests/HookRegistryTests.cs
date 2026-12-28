@@ -16,7 +16,7 @@ public class HookRegistryTests
         files.Local("hooks/broken.json", """{"event":"BeforeTurnStart","command":"pwsh","command":"other"}""");
         files.Local("hooks/escape.json", """{"event":"BeforeTurnStart","command":"../outside"}""");
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(new HookTurnTests.HookModel()));
-        var thread = host.CreateThread("Hooks", files.Workspace);
+        var thread = host.CreateSession("Hooks", files.Workspace);
 
         var initial = Discover(host, thread);
         Assert.Equal(2, initial.Diagnostics.Length);
@@ -43,10 +43,10 @@ public class HookRegistryTests
         Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "RunHook"), true));
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
         Assert.Equal("original-arg", File.ReadAllText(Path.Combine(files.Workspace, "launch-arg.txt")));
-        Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out error), error);
         Assert.True(host.TryStartTurn(thread, "check again", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        Assert.Empty(HookTurnTests.HookItems(host.FindThread(thread)!.Turns.Last()));
+        Assert.Empty(HookTurnTests.HookItems(host.FindSession(thread)!.Turns.Last()));
         Assert.True(host.SetHookOverride(thread, "check", HookOverride.Inherit, out error), error);
         Assert.Equal(HookAvailability.Disabled, Discover(host, thread).Definitions[0].Availability);
     }
@@ -61,19 +61,19 @@ public class HookRegistryTests
         using var files = new KnowledgeFixture();
         HookTestFiles.Add(files, "only-code", HookStage.BeforeTurnStart, "exit 2", global: true, modes: ["coding"]);
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(new HookTurnTests.HookModel()));
-        var thread = host.CreateThread("Mode", files.Workspace, mode);
-        if (workMode is not null) Assert.True(host.SetThreadWorkMode(thread, workMode, out _));
+        var thread = host.CreateSession("Mode", files.Workspace, mode);
+        if (workMode is not null) Assert.True(host.SetSessionWorkMode(thread, workMode, out _));
         HookTestFiles.TrustAll(host, thread);
         Assert.True(host.SetHookOverride(thread, "only-code", HookOverride.Enable, out var error), error);
         Assert.Equal(unavailable, Assert.Single(Discover(host, thread).Definitions).Availability);
-        if (mode != "external") Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out error), error);
+        if (mode != "external") Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out error), error);
         Assert.True(host.TryStartTurn(thread, "check", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        Assert.Empty(HookTurnTests.HookItems(host.FindThread(thread)!.Turns.Last()));
+        Assert.Empty(HookTurnTests.HookItems(host.FindSession(thread)!.Turns.Last()));
     }
 
     [Fact]
-    public async Task TrustAndThreadOverridesPersistAndForkCopiesTheOverride()
+    public async Task TrustAndSessionOverridesPersistAndForkCopiesTheOverride()
     {
         using var files = new KnowledgeFixture();
         HookTestFiles.Add(files, "check", HookStage.BeforeTurnStart, "", "ARG-FOR-PREVIEW");
@@ -81,17 +81,17 @@ public class HookRegistryTests
         string fork;
         await using (var host = new JanusHost(files.Data, new ScriptedTurnEngine()))
         {
-            thread = host.CreateThread("Source", files.Workspace);
+            thread = host.CreateSession("Source", files.Workspace);
             HookTestFiles.TrustAll(host, thread);
             Assert.True(host.SetHookOverride(thread, "check", HookOverride.Disable, out var error), error);
-            Assert.True(host.SetThreadWorkMode(thread, "ask", out error), error);
+            Assert.True(host.SetSessionWorkMode(thread, "ask", out error), error);
             Assert.True(host.TryStartTurn(thread, "inspect", out error), error);
             await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-            var turn = Assert.Single(host.FindThread(thread)!.Turns);
-            fork = host.ForkThread(thread, turn.Id, out error)!;
+            var turn = Assert.Single(host.FindSession(thread)!.Turns);
+            fork = host.ForkSession(thread, turn.Id, out error)!;
             Assert.False(string.IsNullOrEmpty(fork), error);
             Assert.Equal(HookOverride.Disable, Assert.Single(Discover(host, fork).Definitions).Override);
-            Assert.True(host.SetThreadWorkMode(thread, "code", out error), error);
+            Assert.True(host.SetSessionWorkMode(thread, "code", out error), error);
         }
 
         await using var reopened = new JanusHost(files.Data, new ScriptedTurnEngine());

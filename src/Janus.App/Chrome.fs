@@ -100,8 +100,8 @@ type Header =
       Workspace: string
       Empty: bool }
 
-let header (thread: Thread option) =
-    match thread with
+let header (session: Session option) =
+    match session with
     | None -> { Title = ""; Mode = ""; Workspace = ""; Empty = true }
     | Some t -> { Title = t.Title; Mode = t.Mode; Workspace = t.Workspace; Empty = false }
 

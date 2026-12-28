@@ -14,13 +14,13 @@ internal sealed class RolloutStore : IDisposable
         Converters = { new JsonStringEnumConverter() }
     };
 
-    private readonly record struct Key(string Thread, string Turn, string Id, string Kind);
+    private readonly record struct Key(string Session, string Turn, string Id, string Kind);
     private sealed record Frame(Key Key, string Text, AhpAction Action, long? Time, string? Command = null)
     {
         public static Frame? From(AhpAction action, long? time)
         {
             if (action is not AhpAction.ItemUpserted a) return null;
-            Key Id(string id, string kind) => new(a.threadId, a.turnId, id, kind);
+            Key Id(string id, string kind) => new(a.sessionId, a.turnId, id, kind);
             return a.item switch
             {
                 Item.Reasoning r => new(Id(r.id, "Reasoning"), r.text, action, time),
@@ -40,7 +40,7 @@ internal sealed class RolloutStore : IDisposable
                 "AgentMessage" => Item.NewAgentMessage(Key.Id, text),
                 _ => Item.NewCommandExecution(Key.Id, Command!, CommandStatus.Running, text)
             };
-            return new(Key, text, AhpAction.NewItemUpserted(Key.Thread, Key.Turn, item), time, Command);
+            return new(Key, text, AhpAction.NewItemUpserted(Key.Session, Key.Turn, item), time, Command);
         }
     }
 
@@ -99,7 +99,7 @@ internal sealed class RolloutStore : IDisposable
             if (EndsTurn(dto))
             {
                 // Seal incomplete delta chains with a self-contained, legacy-readable final version.
-                foreach (var (key, frame) in _streams.Where(p => p.Key.Thread == dto.ThreadId && p.Key.Turn == dto.TurnId).ToArray())
+                foreach (var (key, frame) in _streams.Where(p => p.Key.Session == dto.ThreadId && p.Key.Turn == dto.TurnId).ToArray())
                 {
                     if (frame.Last.Text.Length != frame.Checkpoint) WriteFull(frame.Last.Action, frame.Last.Time);
                     _streams.Remove(key);
@@ -137,7 +137,7 @@ internal sealed class RolloutStore : IDisposable
         {
             Write(JsonSerializer.Serialize(new
             {
-                type = "StreamDelta", threadId = key.Thread, turnId = key.Turn, itemId = key.Id,
+                type = "StreamDelta", threadId = key.Session, turnId = key.Turn, itemId = key.Id,
                 itemKind = key.Kind, count = offset, itemText = frame.Text[offset..], timestampUtc = frame.Time
             }));
         }
@@ -180,7 +180,7 @@ internal sealed class RolloutStore : IDisposable
         {
             if (entry.Action is AhpAction.ItemUpserted { item:Item.ModelAttempt attempt } update)
             {
-                var key=new Key(update.threadId,update.turnId,attempt.id,"ModelAttempt");
+                var key=new Key(update.sessionId,update.turnId,attempt.id,"ModelAttempt");
                 if (pending is { } previous && previous.Key!=key)
                     yield return (previous.Action,previous.Time);
                 pending=(key,entry.Action,entry.Time ?? (pending?.Key==key ? pending?.Time : null));
@@ -194,7 +194,7 @@ internal sealed class RolloutStore : IDisposable
     }
 
     // Coalesce adjacent versions before reducing. Do not move an update past another Item,
-    // a Fork, a Rollback, a timestamped action or a change in Turn/Thread.
+    // a Fork, a Rollback, a timestamped action or a change in Turn/Session.
     internal static IEnumerable<(AhpAction Action, long? Time)> Decode(TextReader reader, bool strict = false,
         TextWriter? export = null, bool merge = true)
     {
@@ -240,7 +240,7 @@ internal sealed class RolloutStore : IDisposable
                 continue;
             }
             if (EndsTurn(dto))
-                foreach (var key in streams.Keys.Where(k => k.Thread == dto.ThreadId && k.Turn == dto.TurnId).ToArray())
+                foreach (var key in streams.Keys.Where(k => k.Session == dto.ThreadId && k.Turn == dto.TurnId).ToArray())
                     streams.Remove(key);
             else if (dto.Type == "ItemUpserted" && dto.ItemKind == "CommandExecution")
                 streams.Remove(new(dto.ThreadId, dto.TurnId, dto.ItemId, dto.ItemKind));

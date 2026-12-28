@@ -4,39 +4,39 @@ open Xunit
 open Janus.Ahp
 
 [<Fact>]
-let threadMcpLegacyAndRedactedCodecCompatibility () =
+let sessionMcpLegacyAndRedactedCodecCompatibility () =
     let legacy =
         { Codec.emptyDto with Type = "ThreadMcpAttached"; ThreadId = "t"; Title = "desk"; Command = "old-command"; Text = "secret-args" }
     match Codec.ofDto legacy with
-    | ThreadMcpAttached("t", "desk", "old-command", "secret-args") -> ()
+    | SessionMcpAttached("t", "desk", "old-command", "secret-args") -> ()
     | other -> failwithf "legacy: %A" other
-    let id = ThreadMcp.definitionId "desk" "old-command" "secret-args"
+    let id = SessionMcp.definitionId "desk" "old-command" "secret-args"
     let sanitized = Codec.toDto (Codec.ofDto legacy)
     Assert.Equal("ThreadMcpRegistered", sanitized.Type)
     Assert.Equal(id, sanitized.DefinitionId)
     Assert.Equal("", sanitized.Command)
     Assert.Equal("", sanitized.Text)
     for trust in [ McpTrust.Pending; McpTrust.Trusted; McpTrust.Missing ] do
-        match Codec.ofDto (Codec.toDto (ThreadMcpTrustChanged("t", "desk", id, trust))) with
-        | ThreadMcpTrustChanged("t", "desk", actualId, actual) ->
+        match Codec.ofDto (Codec.toDto (SessionMcpTrustChanged("t", "desk", id, trust))) with
+        | SessionMcpTrustChanged("t", "desk", actualId, actual) ->
             Assert.Equal(id, actualId)
             Assert.Equal(trust, actual)
         | other -> failwithf "trust: %A" other
-    let unknown = { Codec.toDto (ThreadMcpTrustChanged("t", "desk", id, McpTrust.Trusted)) with Status = "unknown" }
+    let unknown = { Codec.toDto (SessionMcpTrustChanged("t", "desk", id, McpTrust.Trusted)) with Status = "unknown" }
     match Codec.ofDto unknown with
-    | ThreadMcpTrustChanged(_, _, _, McpTrust.Pending) -> ()
+    | SessionMcpTrustChanged(_, _, _, McpTrust.Pending) -> ()
     | other -> failwithf "unknown trust: %A" other
 
-    let baseSession = Reducer.replay [ ThreadCreated("t", "T", "ws", "coding") ] |> Codec.sessionToDto
+    let baseSession = Reducer.replay [ SessionCreated("t", "T", "ws", "coding") ] |> Codec.hostStateToDto
     let old = baseSession.Threads[0]
     let triple = { old with McpName = "desk"; McpCommand = "old-command"; McpArgs = "secret-args" }
-    let decode dto = Codec.sessionFromDto { baseSession with Threads = [| dto |] }
+    let decode dto = Codec.hostStateFromDto { baseSession with Threads = [| dto |] }
     let fromTriple = decode triple
-    Assert.Equal(id, (Option.get (fromTriple.TryThread "t")).McpBindings.Head.DefinitionId)
+    Assert.Equal(id, (Option.get (fromTriple.TrySession "t")).McpBindings.Head.DefinitionId)
     let row = { Name = "desk"; DefinitionId = null; Trust = null; Command = "old-command"; Args = "secret-args" } : Codec.ThreadMcpBindingDto
     let fromRows = decode { old with McpBindings = [| row |] }
-    Assert.Equal(McpTrust.Pending, (Option.get (fromRows.TryThread "t")).McpBindings.Head.Trust)
-    let json = System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto fromRows)
+    Assert.Equal(McpTrust.Pending, (Option.get (fromRows.TrySession "t")).McpBindings.Head.Trust)
+    let json = System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto fromRows)
     Assert.DoesNotContain("old-command", json)
     Assert.DoesNotContain("secret-args", json)
 
@@ -81,26 +81,26 @@ let itemDtoRoundtripsQueueToolCallAndPlan () =
         Assert.Equal("s1", steps.Head.Id)
         Assert.True(steps.Head.Status.IsCompleted)
     | other -> failwithf "plan: %A" other
-    match Codec.ofDto (Codec.toDto (ThreadPromptQueued("t1", "next please"))) with
-    | ThreadPromptQueued("t1", "next please") -> ()
+    match Codec.ofDto (Codec.toDto (SessionPromptQueued("t1", "next please"))) with
+    | SessionPromptQueued("t1", "next please") -> ()
     | other -> failwithf "queue: %A" other
 
 [<Fact>]
-let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
-    match Codec.ofDto (Codec.toDto (ThreadWorkModeSet("t1", Some "ask"))) with
-    | ThreadWorkModeSet("t1", Some "ask") -> ()
+let sessionWorkModeRoundtripsActionSessionAndLegacyJson () =
+    match Codec.ofDto (Codec.toDto (SessionWorkModeSet("t1", Some "ask"))) with
+    | SessionWorkModeSet("t1", Some "ask") -> ()
     | other -> failwithf "action: %A" other
 
-    match Codec.ofDto (Codec.toDto (ThreadWorkModeSet("t1", None))) with
-    | ThreadWorkModeSet("t1", None) -> ()
+    match Codec.ofDto (Codec.toDto (SessionWorkModeSet("t1", None))) with
+    | SessionWorkModeSet("t1", None) -> ()
     | other -> failwithf "clear action: %A" other
 
-    let session =
+    let hostState =
         Reducer.replay
-            [ ThreadCreated("t1", "Work", "ws", "coding")
-              ThreadWorkModeSet("t1", Some "plan") ]
-    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
-    Assert.Equal(Some "plan", (Option.get (roundtripped.TryThread "t1")).WorkMode)
+            [ SessionCreated("t1", "Work", "ws", "coding")
+              SessionWorkModeSet("t1", Some "plan") ]
+    let roundtripped = Codec.hostStateFromDto (Codec.hostStateToDto hostState)
+    Assert.Equal(Some "plan", (Option.get (roundtripped.TrySession "t1")).WorkMode)
 
     let legacyDto =
         { Codec.emptySessionDto with
@@ -132,28 +132,28 @@ let threadWorkModeRoundtripsActionThreadAndLegacyJson () =
                      Turns = [||] } |] }
     for rows in [ [||]; Unchecked.defaultof<Codec.ThreadInputDto array> ] do
         let legacy = { legacyDto.Threads[0] with Inputs=rows; QueuedText="next" }
-        let restored = Codec.sessionFromDto { legacyDto with Threads=[|legacy|] }
-        let input = Assert.Single(restored.Threads.Head.Inputs)
+        let restored = Codec.hostStateFromDto { legacyDto with Threads=[|legacy|] }
+        let input = Assert.Single(restored.Sessions.Head.Inputs)
         Assert.Equal("next", input.Text)
-        Assert.Equal(ThreadInputStatus.Pending, input.Status)
-        Assert.Equal(ThreadInputKind.Queue, input.Kind)
-    let legacySession = Codec.sessionFromDto legacyDto
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).WorkMode)
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ApprovalPolicy)
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ThinkingLevel)
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).ContextWindowTokens)
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).FastMode)
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).CreatedAtUtc)
-    Assert.Equal(None, (Option.get (legacySession.TryThread "legacy")).UpdatedAtUtc)
+        Assert.Equal(SessionInputStatus.Pending, input.Status)
+        Assert.Equal(SessionInputKind.Queue, input.Kind)
+    let legacySession = Codec.hostStateFromDto legacyDto
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).WorkMode)
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).ApprovalPolicy)
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).ThinkingLevel)
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).ContextWindowTokens)
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).FastMode)
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).CreatedAtUtc)
+    Assert.Equal(None, (Option.get (legacySession.TrySession "legacy")).UpdatedAtUtc)
 
 [<Fact>]
-let threadApprovalPolicyAndEvaluatedStatusesRoundtripCodec () =
-    match Codec.ofDto (Codec.toDto (ThreadApprovalPolicySet("t1", Some "assist"))) with
-    | ThreadApprovalPolicySet("t1", Some "assist") -> ()
+let sessionApprovalPolicyAndEvaluatedStatusesRoundtripCodec () =
+    match Codec.ofDto (Codec.toDto (SessionApprovalPolicySet("t1", Some "assist"))) with
+    | SessionApprovalPolicySet("t1", Some "assist") -> ()
     | other -> failwithf "action: %A" other
 
-    match Codec.ofDto (Codec.toDto (ThreadApprovalPolicySet("t1", None))) with
-    | ThreadApprovalPolicySet("t1", None) -> ()
+    match Codec.ofDto (Codec.toDto (SessionApprovalPolicySet("t1", None))) with
+    | SessionApprovalPolicySet("t1", None) -> ()
     | other -> failwithf "clear action: %A" other
 
     for status in [ ApprovalStatus.AutoApproved; ApprovalStatus.AssistApproved ] do
@@ -162,45 +162,45 @@ let threadApprovalPolicyAndEvaluatedStatusesRoundtripCodec () =
         | Approval("ap1", "ap1", "WriteFile", "Write a.txt", decoded) -> Assert.Equal(status, decoded)
         | other -> failwithf "approval: %A" other
 
-    let session =
+    let hostState =
         Reducer.replay
-            [ ThreadCreated("t1", "Work", "ws", "coding")
-              ThreadApprovalPolicySet("t1", Some "bypass") ]
-    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
-    Assert.Equal(Some "bypass", (Option.get (roundtripped.TryThread "t1")).ApprovalPolicy)
+            [ SessionCreated("t1", "Work", "ws", "coding")
+              SessionApprovalPolicySet("t1", Some "bypass") ]
+    let roundtripped = Codec.hostStateFromDto (Codec.hostStateToDto hostState)
+    Assert.Equal(Some "bypass", (Option.get (roundtripped.TrySession "t1")).ApprovalPolicy)
 
 [<Fact>]
-let threadModelOptionsRoundtripCodec () =
-    match Codec.ofDto (Codec.toDto (ThreadModelOptionsSet("t1", Some "high", Some 500_000, Some true))) with
-    | ThreadModelOptionsSet("t1", Some "high", Some 500_000, Some true) -> ()
+let sessionModelOptionsRoundtripCodec () =
+    match Codec.ofDto (Codec.toDto (SessionModelOptionsSet("t1", Some "high", Some 500_000, Some true))) with
+    | SessionModelOptionsSet("t1", Some "high", Some 500_000, Some true) -> ()
     | other -> failwithf "action: %A" other
 
-    match Codec.ofDto (Codec.toDto (ThreadModelOptionsSet("t1", None, None, None))) with
-    | ThreadModelOptionsSet("t1", None, None, None) -> ()
+    match Codec.ofDto (Codec.toDto (SessionModelOptionsSet("t1", None, None, None))) with
+    | SessionModelOptionsSet("t1", None, None, None) -> ()
     | other -> failwithf "clear action: %A" other
 
-    let session =
+    let hostState =
         Reducer.replay
-            [ ThreadCreated("t1", "Work", "ws", "coding")
-              ThreadModelOptionsSet("t1", Some "xhigh", Some 500_000, Some true) ]
-    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
-    let thread = Option.get (roundtripped.TryThread "t1")
+            [ SessionCreated("t1", "Work", "ws", "coding")
+              SessionModelOptionsSet("t1", Some "xhigh", Some 500_000, Some true) ]
+    let roundtripped = Codec.hostStateFromDto (Codec.hostStateToDto hostState)
+    let thread = Option.get (roundtripped.TrySession "t1")
     Assert.Equal(Some "xhigh", thread.ThinkingLevel)
     Assert.Equal(Some 500_000, thread.ContextWindowTokens)
     Assert.Equal(Some true, thread.FastMode)
 
 [<Fact>]
-let timestampedActionsAndThreadDtoRoundtripCodec () =
-    let dto = Codec.toDtoAt (System.Nullable 1700000000123L) (ThreadCreated("t1", "Work", "ws", "coding"))
+let timestampedActionsAndSessionDtoRoundtripCodec () =
+    let dto = Codec.toDtoAt (System.Nullable 1700000000123L) (SessionCreated("t1", "Work", "ws", "coding"))
     Assert.Equal(System.Nullable 1700000000123L, dto.TimestampUtc)
-    Assert.Equal(System.Nullable(), (Codec.toDto (ThreadCreated("t1", "Work", "ws", "coding"))).TimestampUtc)
+    Assert.Equal(System.Nullable(), (Codec.toDto (SessionCreated("t1", "Work", "ws", "coding"))).TimestampUtc)
 
-    let session =
+    let hostState =
         Reducer.replayStamped
-            [ ThreadCreated("t1", "Work", "ws", "coding"), Some 1000L
+            [ SessionCreated("t1", "Work", "ws", "coding"), Some 1000L
               TurnStarted("t1", "turn1", "hello"), Some 2500L ]
-    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
-    let thread = Option.get (roundtripped.TryThread "t1")
+    let roundtripped = Codec.hostStateFromDto (Codec.hostStateToDto hostState)
+    let thread = Option.get (roundtripped.TrySession "t1")
     Assert.Equal(Some 1000L, thread.CreatedAtUtc)
     Assert.Equal(Some 2500L, thread.UpdatedAtUtc)
 
@@ -271,53 +271,53 @@ let turnUsageRoundtripsActionSnapshotAndLegacyNull () =
     | TurnUsageUpdated("t1", "turn1", decoded) -> Assert.Equal(usage, decoded)
     | other -> failwithf "expected TurnUsageUpdated, got %A" other
 
-    let session =
+    let hostState =
         Reducer.replay
-            [ ThreadCreated("t1", "Work", "ws", "coding")
+            [ SessionCreated("t1", "Work", "ws", "coding")
               TurnStarted("t1", "turn1", "go")
               TurnUsageUpdated("t1", "turn1", usage)
               TurnCompleted("t1", "turn1") ]
-    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
-    let turn = (Option.get (roundtripped.TryThread "t1")).Turns.Head
+    let roundtripped = Codec.hostStateFromDto (Codec.hostStateToDto hostState)
+    let turn = (Option.get (roundtripped.TrySession "t1")).Turns.Head
     Assert.Equal(Some usage, turn.Usage)
 
-    let snapDto = Codec.sessionToDto session
+    let snapDto = Codec.hostStateToDto hostState
     let legacyTurn = { snapDto.Threads[0].Turns[0] with Usage = null }
-    let legacyThread = { snapDto.Threads[0] with Turns = [| legacyTurn |] }
-    let legacySession = Codec.sessionFromDto { snapDto with Threads = [| legacyThread |] }
-    Assert.Equal(None, (Option.get (legacySession.TryThread "t1")).Turns.Head.Usage)
+    let legacySession = { snapDto.Threads[0] with Turns = [| legacyTurn |] }
+    let legacySession = Codec.hostStateFromDto { snapDto with Threads = [| legacySession |] }
+    Assert.Equal(None, (Option.get (legacySession.TrySession "t1")).Turns.Head.Usage)
 
 [<Fact>]
-let subagentThreadRefRoundtripsKeepsParentFocusAndDeletesWithParent () =
+let subagentSessionRefRoundtripsKeepsParentFocusAndDeletesWithParent () =
     let parentRef =
-        { ParentThreadId = "p1"
+        { ParentSessionId = "p1"
           ParentTurnId = "turn1"
           TaskId = Some "t2"
           Role = "explorer" }
-    let created = SubagentThreadCreated("sub1", "Subagent · explorer", "ws", "coding", parentRef)
+    let created = SubagentSessionCreated("sub1", "Subagent · explorer", "ws", "coding", parentRef)
     match Codec.ofDto (Codec.toDto created) with
-    | SubagentThreadCreated("sub1", "Subagent · explorer", "ws", "coding", decodedRef) ->
+    | SubagentSessionCreated("sub1", "Subagent · explorer", "ws", "coding", decodedRef) ->
         Assert.Equal(parentRef, decodedRef)
     | other -> failwithf "expected SubagentThreadCreated, got %A" other
 
-    let session =
+    let hostState =
         Reducer.replay
-            [ ThreadCreated("p1", "Parent", "ws", "coding")
+            [ SessionCreated("p1", "Parent", "ws", "coding")
               TurnStarted("p1", "turn1", "orchestrate")
               created
               TurnStarted("sub1", "sub-turn1", "inspect")
               TurnCompleted("sub1", "sub-turn1")
               TurnCompleted("p1", "turn1") ]
-    Assert.Equal(Some "p1", session.FocusedThreadId)
-    let roundtripped = Codec.sessionFromDto (Codec.sessionToDto session)
-    Assert.Equal(Some parentRef, (Option.get (roundtripped.TryThread "sub1")).Parent)
+    Assert.Equal(Some "p1", hostState.FocusedSessionId)
+    let roundtripped = Codec.hostStateFromDto (Codec.hostStateToDto hostState)
+    Assert.Equal(Some parentRef, (Option.get (roundtripped.TrySession "sub1")).Parent)
     Assert.Equal(1, (roundtripped.SubagentsFor "p1").Length)
 
     let afterDelete =
-        match Reducer.reduce roundtripped (ThreadDeleted "p1") with
+        match Reducer.reduce roundtripped (SessionDeleted "p1") with
         | Ok next -> next
         | Error err -> failwithf "delete failed: %A" err
-    Assert.Empty(afterDelete.Threads)
+    Assert.Empty(afterDelete.Sessions)
 
 
 [<Fact>]

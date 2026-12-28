@@ -7,7 +7,7 @@ open Janus.App
 let private row id path patch status = ItemUpserted("t","a",FileChange(id,path,patch,status))
 let private applied id path patch = row id path patch FileChangeStatus.Applied
 let private replay root events =
-    Reducer.replay ([ThreadCreated("t","example",root,"coding");TurnStarted("t","a","edit")] @ events @ [TurnCompleted("t","a")])
+    Reducer.replay ([SessionCreated("t","example",root,"coding");TurnStarted("t","a","edit")] @ events @ [TurnCompleted("t","a")])
 
 [<Fact>]
 let parentIncludesOnlyRetainedChildWorkAndKeepsItsOwnTurnMetrics () =
@@ -15,15 +15,15 @@ let parentIncludesOnlyRetainedChildWorkAndKeepsItsOwnTurnMetrics () =
         { InputTokens=input; OutputTokens=40L; CachedInputTokens=100L; ContextTokens=50L
           ElapsedMs=1000L; Iterations=2; Metrics=None }
     let child id parentTurn =
-        let parent = { ParentThreadId="t"; ParentTurnId=parentTurn; Role="worker"; TaskId=None }
-        [ SubagentThreadCreated(id,"UI","/ws","coding",parent)
+        let parent = { ParentSessionId="t"; ParentTurnId=parentTurn; Role="worker"; TaskId=None }
+        [ SubagentSessionCreated(id,"UI","/ws","coding",parent)
           TurnStarted(id,"c","work")
           ItemUpserted(id,"c",FileChange("edit","a.txt","+two\n+three",Applied))
           ItemUpserted(id,"c",FileChange("new","ui.fs","+code",Applied))
           TurnUsageUpdated(id,"c",usage 300L)
           TurnCompleted(id,"c") ]
     let snapshot = replay "/ws" ([applied "ok" "a.txt" "+one";TurnUsageUpdated("t","a",usage 200L)] @ child "ui" "a" @ child "orphan" "removed")
-    let parent = snapshot.Threads.Head
+    let parent = snapshot.Sessions.Head
     let rows = Inspector.files snapshot parent.Id
     Assert.Equal(3, rows.Length)
     Assert.Equal(2, Inspector.distinctFileCount snapshot parent.Id)
@@ -31,9 +31,9 @@ let parentIncludesOnlyRetainedChildWorkAndKeepsItsOwnTurnMetrics () =
     Assert.Equal(2, (Inspector.files snapshot "ui").Length)
     Assert.Contains("本轮 240 tok", (TaskBoard.telemetrySummary parent None).Value)
     Assert.Contains("580 tok", TaskBoard.telemetryWithSubagents snapshot parent)
-    let rollback = Reducer.apply snapshot (ThreadRolledBack("t",1))
+    let rollback = Reducer.apply snapshot (SessionRolledBack("t",1))
     Assert.Empty(Inspector.files rollback "t")
-    Assert.DoesNotContain("580 tok",TaskBoard.telemetryWithSubagents rollback rollback.Threads.Head)
+    Assert.DoesNotContain("580 tok",TaskBoard.telemetryWithSubagents rollback rollback.Sessions.Head)
 
 [<Fact>]
 let declinedAttemptsRemainInTraceAndCannotOverwriteSuccessfulEdits () =
@@ -42,7 +42,7 @@ let declinedAttemptsRemainInTraceAndCannotOverwriteSuccessfulEdits () =
     for events in [[proposed];[proposed;rejected;rejected]] do
         let snap = replay "/ws" events
         Assert.Empty(Inspector.files snap "t")
-        let thread = snap.Threads.Head
+        let thread = snap.Sessions.Head
         let blocks = (Conversation.section thread thread.Turns.Head).Blocks.Tail
         Assert.DoesNotContain("修改了",ConversationTimeline.beatSummary blocks)
     let ok = applied "ok" "a.txt" "+one"
@@ -51,11 +51,11 @@ let declinedAttemptsRemainInTraceAndCannotOverwriteSuccessfulEdits () =
     Assert.Equal(2,rows.Length)
     Assert.Equal(2,(Inspector.diffTotals rows).Added)
     Assert.Equal("+one",rows.Head.Patch)
-    let restored = Codec.sessionFromDto (Codec.sessionToDto snap)
+    let restored = Codec.hostStateFromDto (Codec.hostStateToDto snap)
     Assert.Equal<Inspector.FileRow list>(rows, Inspector.files restored "t")
-    let forked = Reducer.reduce restored (ThreadForked("copy","t","a")) |> Result.defaultWith (failwithf "%A")
+    let forked = Reducer.reduce restored (SessionForked("copy","t","a")) |> Result.defaultWith (failwithf "%A")
     Assert.Equal(2,(Inspector.files forked "copy").Length)
-    let rolled = Reducer.reduce forked (ThreadRolledBack("t",1)) |> Result.defaultWith (failwithf "%A")
+    let rolled = Reducer.reduce forked (SessionRolledBack("t",1)) |> Result.defaultWith (failwithf "%A")
     Assert.Empty(Inspector.files rolled "t")
     Assert.Equal(2,(Inspector.files rolled "copy").Length)
 
@@ -69,8 +69,8 @@ let pathIdentityUsesWorkspaceAndDismissalUsesOrderedContent () =
     let unix = files "/project" [applied "a" "A" "+abc";applied "b" "a" "+xyz"]
     Assert.Equal(2,unix.Length)
     let switched =
-        Reducer.replay [ThreadCreated("t","example","/first","coding");TurnStarted("t","a","edit")
-                        applied "f" "a" "+first";TurnCompleted("t","a");ThreadWorkspaceSet("t","/second")
+        Reducer.replay [SessionCreated("t","example","/first","coding");TurnStarted("t","a","edit")
+                        applied "f" "a" "+first";TurnCompleted("t","a");SessionWorkspaceSet("t","/second")
                         TurnStarted("t","b","edit");ItemUpserted("t","b",FileChange("g","a","+second",Applied))]
     Assert.Equal(2,Inspector.distinctFileCount switched "t")
     let before = (Inspector.changesetStrip unix None).Value
@@ -83,11 +83,11 @@ let pathIdentityUsesWorkspaceAndDismissalUsesOrderedContent () =
 let dismissalsAreIsolatedAndExpireOnRollbackEvenIfTheSameEditIsReapplied () =
     let events = [applied "f" "a" "+first"]
     let snapshot = replay "/project" events
-    let forked = Reducer.apply snapshot (ThreadForked("other","t","a"))
+    let forked = Reducer.apply snapshot (SessionForked("other","t","a"))
     let fingerprint id = (Inspector.changesetStrip (Inspector.files forked id) None).Value.Fingerprint
     let dismissed = Map.ofList ["t",fingerprint "t"; "other",fingerprint "other"]
     Assert.True(Inspector.retainDismissals forked dismissed = dismissed)
-    let rollback = Reducer.apply forked (ThreadRolledBack("t",1))
+    let rollback = Reducer.apply forked (SessionRolledBack("t",1))
     let left = Inspector.retainDismissals rollback dismissed
     Assert.True(left.ContainsKey "other")
     Assert.False(left.ContainsKey "t")

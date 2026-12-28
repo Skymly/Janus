@@ -8,14 +8,14 @@ namespace Janus.Host.Tests;
 public class HostSessionGrantTests
 {
     [Fact]
-    public async Task AcceptForSessionSkipsLaterWriteOnSameThread()
+    public async Task AcceptForSessionSkipsLaterWriteOnSameSession()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-grant-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
 
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
@@ -38,14 +38,14 @@ public class HostSessionGrantTests
     }
 
     [Fact]
-    public async Task NewThreadStillRequiresWriteApproval()
+    public async Task NewSessionStillRequiresWriteApproval()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-grant-new-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var first = host.CreateThread("First", workspace);
+        var first = host.CreateSession("First", workspace);
         Assert.True(host.TryStartTurn(first, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, first, "Write"));
         Assert.True(host.ResolveApproval(first, FindApproval(host, first, "Write"), ApprovalDecision.AcceptForSession));
@@ -53,7 +53,7 @@ public class HostSessionGrantTests
         Assert.True(host.Interrupt(first, out _));
         await WaitFor(() => host.FindActiveTurn(first) is null);
 
-        var second = host.CreateThread("Second", workspace);
+        var second = host.CreateSession("Second", workspace);
         Assert.True(host.TryStartTurn(second, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, second, "Write") || HasApprovalKind(host, second, "RunCommand"));
         Assert.True(HasApprovalKind(host, second, "Write"));
@@ -61,7 +61,7 @@ public class HostSessionGrantTests
     }
 
     [Fact]
-    public async Task ResumeKeepsThreadGrant()
+    public async Task ResumeKeepsSessionGrant()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-grant-resume-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
@@ -70,7 +70,7 @@ public class HostSessionGrantTests
 
         await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
             await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
             Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Write"), ApprovalDecision.AcceptForSession));
@@ -96,7 +96,7 @@ public class HostSessionGrantTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         var approvalId = FindApproval(host, threadId, "Write");
@@ -105,10 +105,10 @@ public class HostSessionGrantTests
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), ApprovalDecision.Accept));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-        var before = SnapshotItems(host.FindThread(threadId)!.Turns[0]);
+        var before = SnapshotItems(host.FindSession(threadId)!.Turns[0]);
         Assert.False(host.ResolveApproval(threadId, approvalId, ApprovalDecision.AcceptForSession));
         Assert.Contains(approvalId, host.DiscardedApprovals);
-        Assert.Equal(before, SnapshotItems(host.FindThread(threadId)!.Turns[0]));
+        Assert.Equal(before, SnapshotItems(host.FindSession(threadId)!.Turns[0]));
         Assert.Empty(GrantedKinds(host, threadId));
     }
 
@@ -120,20 +120,20 @@ public class HostSessionGrantTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         var approvalId = FindApproval(host, threadId, "Write");
 
         Assert.True(host.Interrupt(threadId, out _));
-        await WaitFor(() => host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        await WaitFor(() => host.FindSession(threadId)!.Turns[0].Status.IsAborted);
 
-        var before = SnapshotItems(host.FindThread(threadId)!.Turns[0]);
+        var before = SnapshotItems(host.FindSession(threadId)!.Turns[0]);
         Assert.False(host.ResolveApproval(threadId, approvalId, ApprovalDecision.AcceptForSession));
         Assert.Contains(approvalId, host.DiscardedApprovals);
-        Assert.Equal(before, SnapshotItems(host.FindThread(threadId)!.Turns[0]));
+        Assert.Equal(before, SnapshotItems(host.FindSession(threadId)!.Turns[0]));
         Assert.Empty(GrantedKinds(host, threadId));
-        Assert.True(host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.True(host.FindSession(threadId)!.Turns[0].Status.IsAborted);
     }
 
     [Fact]
@@ -146,14 +146,14 @@ public class HostSessionGrantTests
         string threadId;
         await using (var host = new JanusHost(data, new HangAfterApprovalEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
             await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
             Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Write"), ApprovalDecision.AcceptForSession));
             Assert.Equal(new[] { "WriteFile" }, GrantedKinds(host, threadId));
 
             Assert.True(host.Interrupt(threadId, out _));
-            await WaitFor(() => host.FindThread(threadId)!.Turns[0].Status.IsAborted);
+            await WaitFor(() => host.FindSession(threadId)!.Turns[0].Status.IsAborted);
             Assert.Equal(new[] { "WriteFile" }, GrantedKinds(host, threadId));
         }
 
@@ -166,7 +166,7 @@ public class HostSessionGrantTests
     }
 
     private static string[] GrantedKinds(JanusHost host, string threadId) =>
-        [.. ThreadGrants.live(host.FindThread(threadId)!)];
+        [.. SessionGrants.live(host.FindSession(threadId)!)];
 
     private static string SnapshotItems(Turn turn) =>
         string.Join("|", turn.Items.Select(item => item.ToString()));
@@ -237,10 +237,10 @@ public class HostSessionGrantTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             _ = mailbox;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             var approvalId = request.TurnId + ":write";
             yield return new ApprovalRequestedEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 approvalId,
                 approvalId,
@@ -250,7 +250,7 @@ public class HostSessionGrantTests
             var canceled = false;
             try
             {
-                _ = await approvals.WaitAsync(request.ThreadId, ApprovalKind.WriteFile, approvalId, cancellationToken);
+                _ = await approvals.WaitAsync(request.SessionId, ApprovalKind.WriteFile, approvalId, cancellationToken);
                 await Task.Delay(Timeout.Infinite, cancellationToken);
             }
             catch (OperationCanceledException)
@@ -260,7 +260,7 @@ public class HostSessionGrantTests
 
             if (canceled)
             {
-                yield return new TurnAbortedEvent(request.ThreadId, request.TurnId);
+                yield return new TurnAbortedEvent(request.SessionId, request.TurnId);
             }
         }
     }

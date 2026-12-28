@@ -96,24 +96,24 @@ let composerPrimaryIsSteerDuringTurnAndQueueNeedsBusyComposer () =
     Assert.Equal(None, ComposerBar.restore "still typing" [ "hi" ])
 
 [<Fact>]
-let threadRailMarksRunningQueuedAndSelected () =
+let sessionRailMarksRunningQueuedAndSelected () =
     let running =
         thread "Alpha" "coding" [ turn "n1" InProgress [] ] []
     let queued = { running with Id = "q"; Title = "Beta"; Turns = []; QueuedText = [ "next" ] }
-    let session = { Session.empty with Threads = [ running; queued ] }
-    let allRows = ThreadRail.rows session (Some "q") "" false
-    Assert.Equal("running", ThreadRail.badge allRows[0])
-    Assert.Equal("queued", ThreadRail.badge allRows[1])
+    let hostState = { HostState.empty with Sessions = [ running; queued ] }
+    let allRows = SessionRail.rows hostState (Some "q") "" false
+    Assert.Equal("running", SessionRail.badge allRows[0])
+    Assert.Equal("queued", SessionRail.badge allRows[1])
     Assert.False(allRows[0].Selected)
     Assert.True(allRows[1].Selected)
     Assert.Equal("coding", allRows[0].Mode)
-    let alpha = ThreadRail.rows session (Some "q") "Alpha" false
+    let alpha = SessionRail.rows hostState (Some "q") "Alpha" false
     Assert.Equal("Alpha", alpha.Head.Title)
     Assert.Equal(1, alpha.Length)
-    Assert.Equal(1, (ThreadRail.rows session (Some "q") "be" false).Length)
-    Assert.True(ThreadRail.canDelete allRows[1])
-    Assert.False(ThreadRail.canDelete allRows[0])
-    Assert.Equal<string list>([ "coding"; "cowork"; "external" ], ThreadRail.modeIds)
+    Assert.Equal(1, (SessionRail.rows hostState (Some "q") "be" false).Length)
+    Assert.True(SessionRail.canDelete allRows[1])
+    Assert.False(SessionRail.canDelete allRows[0])
+    Assert.Equal<string list>([ "coding"; "cowork"; "external" ], SessionRail.modeIds)
 
 [<Fact>]
 let conversationPendingAndRetryFollowActiveTurn () =
@@ -143,15 +143,15 @@ let inspectorListsChangesetFilesAndMcpBindings () =
     let t =
         { thread "Alpha" "coding" [] [] with
             McpBindings = [ { Name = "desk"; DefinitionId = "id"; Trust = McpTrust.Pending } ] }
-    let session =
-        { Session.empty with
-            Threads = [ t ]
+    let hostState =
+        { HostState.empty with
+            Sessions = [ t ]
             Changesets =
                 [ { Id = "cs"
-                    ThreadId = "t"
+                    SessionId = "t"
                     TurnId = "n1"
                     Files = [ { Path = "README.md"; Patch = "+x"; Status = FileChangeStatus.Applied } ] } ] }
-    let files = Inspector.files session "t"
+    let files = Inspector.files hostState "t"
     Assert.Equal("README.md", files.Head.Path)
     Assert.Equal("Applied", files.Head.Status)
     Assert.Equal("n1:README.md", Inspector.fileKey files.Head)
@@ -206,22 +206,22 @@ let taskBoardCardSummarizesCountsElapsedAndPulse () =
     Assert.Contains("输出 2,000", TaskBoard.telemetryDetails t)
 
 [<Fact>]
-let threadRailHidesSubagentsAndInspectorListsSubagentRows () =
+let sessionRailHidesSubagentsAndInspectorListsSubagentRows () =
     let parent = thread "Parent" "coding" [ turn "n1" InProgress [] ] []
     let child =
         { thread "Subagent · explorer" "coding" [ turn "sn1" InProgress [] ] [] with
             Id = "sub-1"
             Parent =
                 Some
-                    { ParentThreadId = parent.Id
+                    { ParentSessionId = parent.Id
                       ParentTurnId = "n1"
                       TaskId = Some "t1"
                       Role = "explorer" } }
-    let session = { Session.empty with Threads = [ parent; child ] }
-    let railRows = ThreadRail.rows session (Some parent.Id) "" false
+    let hostState = { HostState.empty with Sessions = [ parent; child ] }
+    let railRows = SessionRail.rows hostState (Some parent.Id) "" false
     Assert.Equal(1, railRows.Length)
     Assert.Equal(parent.Id, railRows.Head.Id)
-    let subs = Inspector.subagents session parent.Id
+    let subs = Inspector.subagents hostState parent.Id
     Assert.Equal(1, subs.Length)
     Assert.Equal("explorer", subs.Head.Role)
     Assert.Equal("Running", subs.Head.Status)
@@ -234,7 +234,7 @@ let initComposerIsEmptyAndViewRendersEmptyAndBusySurfaces () =
         let mutable model, _ = init harness.Host harness.Workspace
         Assert.Equal("", model.Composer.Text)
         view model ignore |> ignore
-        model <- fst (update NewThread model)
+        model <- fst (update NewSession model)
         view model ignore |> ignore
         model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
@@ -251,24 +251,24 @@ let pinSortsSidebarAndArchiveLeavesTheDefaultRows () =
             Title = "Gamma"
             Pinned = true
             Turns = [ turn "n1" Completed [ UserMessage("u", "keep") ] ] }
-    let session = { Session.empty with Threads = [ alpha; beta; gamma ] }
-    let rows = ThreadRail.rows session None "" false
+    let hostState = { HostState.empty with Sessions = [ alpha; beta; gamma ] }
+    let rows = SessionRail.rows hostState None "" false
     Assert.Equal<string list>([ "c"; "a"; "b" ], rows |> List.map (fun row -> row.Id))
-    Assert.Equal<string list>([ "a"; "b"; "c" ], session.Threads |> List.map (fun item -> item.Id))
-    Assert.Equal(1, (Option.get (session.TryThread "c")).Turns.Length)
-    Assert.Equal("pinned", ThreadRail.markText rows.Head)
-    let filtered = ThreadRail.rows session None "Alpha" false
+    Assert.Equal<string list>([ "a"; "b"; "c" ], hostState.Sessions |> List.map (fun item -> item.Id))
+    Assert.Equal(1, (Option.get (hostState.TrySession "c")).Turns.Length)
+    Assert.Equal("pinned", SessionRail.markText rows.Head)
+    let filtered = SessionRail.rows hostState None "Alpha" false
     Assert.Equal<string list>([ "a" ], filtered |> List.map (fun row -> row.Id))
-    let archived = { session with Threads = [ alpha; { beta with Archived = true }; gamma ] }
-    let visible = ThreadRail.rows archived None "" false
+    let archived = { hostState with Sessions = [ alpha; { beta with Archived = true }; gamma ] }
+    let visible = SessionRail.rows archived None "" false
     Assert.Equal<string list>([ "c"; "a" ], visible |> List.map (fun row -> row.Id))
-    Assert.Empty(ThreadRail.rows archived None "Beta" false)
-    let archivedView = ThreadRail.rows archived None "" true
+    Assert.Empty(SessionRail.rows archived None "Beta" false)
+    let archivedView = SessionRail.rows archived None "" true
     Assert.Equal<string list>([ "b" ], archivedView |> List.map (fun row -> row.Id))
-    Assert.Equal(Strings.menuPinThread true, ThreadRail.pinLabel true)
-    Assert.Equal(Strings.menuArchiveThread false, ThreadRail.archiveLabel false)
-    Assert.Equal(Strings.menuArchivedView true, ThreadRail.archivedViewLabel true)
-    Assert.Equal(Strings.menuArchivedView false, ThreadRail.archivedViewLabel false)
+    Assert.Equal(Strings.menuPinSession true, SessionRail.pinLabel true)
+    Assert.Equal(Strings.menuArchiveSession false, SessionRail.archiveLabel false)
+    Assert.Equal(Strings.menuArchivedView true, SessionRail.archivedViewLabel true)
+    Assert.Equal(Strings.menuArchivedView false, SessionRail.archivedViewLabel false)
 
 
 [<Fact>]
@@ -276,24 +276,24 @@ let sidebarNeighborFollowsFilterPinAndArchive () =
     let alpha = { thread "Alpha" "coding" [] [] with Id = "a" }
     let beta = { alpha with Id = "b"; Title = "Beta"; Pinned = true; Archived = true }
     let gamma = { alpha with Id = "c"; Title = "Gamma" }
-    let session = { Session.empty with Threads = [ alpha; beta; gamma ] }
-    let rows = ThreadRail.rows session (Some "a") "" false
+    let hostState = { HostState.empty with Sessions = [ alpha; beta; gamma ] }
+    let rows = SessionRail.rows hostState (Some "a") "" false
     Assert.Equal<string list>([ "a"; "c" ], rows |> List.map (fun row -> row.Id))
-    Assert.Equal(Some "c", ThreadRail.neighbor rows (Some "a") 1)
-    Assert.Equal(Some "a", ThreadRail.neighbor rows (Some "c") 1)
-    Assert.Equal(Some "c", ThreadRail.neighbor rows (Some "a") -1)
+    Assert.Equal(Some "c", SessionRail.neighbor rows (Some "a") 1)
+    Assert.Equal(Some "a", SessionRail.neighbor rows (Some "c") 1)
+    Assert.Equal(Some "c", SessionRail.neighbor rows (Some "a") -1)
     let red = { alpha with Id = "r"; Title = "Red" }
     let blue = { alpha with Id = "u"; Title = "Blue" }
     let green = { alpha with Id = "g"; Title = "Green" }
-    let named = { Session.empty with Threads = [ red; blue; green ] }
-    let filtered = ThreadRail.rows named (Some "u") "r" false
+    let named = { HostState.empty with Sessions = [ red; blue; green ] }
+    let filtered = SessionRail.rows named (Some "u") "r" false
     Assert.Equal<string list>([ "r"; "g" ], filtered |> List.map (fun row -> row.Id))
-    Assert.Equal(Some "g", ThreadRail.neighbor filtered (Some "r") 1)
-    Assert.Equal(Some "r", ThreadRail.neighbor filtered (Some "u") 1)
-    Assert.Equal(Some "g", ThreadRail.neighbor filtered None -1)
-    let archived = ThreadRail.rows session None "" true
-    Assert.Equal(Some "b", ThreadRail.neighbor archived None 1)
-    Assert.Equal(None, ThreadRail.neighbor [] None 1)
+    Assert.Equal(Some "g", SessionRail.neighbor filtered (Some "r") 1)
+    Assert.Equal(Some "r", SessionRail.neighbor filtered (Some "u") 1)
+    Assert.Equal(Some "g", SessionRail.neighbor filtered None -1)
+    let archived = SessionRail.rows hostState None "" true
+    Assert.Equal(Some "b", SessionRail.neighbor archived None 1)
+    Assert.Equal(None, SessionRail.neighbor [] None 1)
 
 
 [<Fact>]
@@ -303,11 +303,11 @@ let chineseShellsKeepCodingNamesInEnglish () =
     Assert.Equal("计划", Chrome.tabLabel Chrome.Plan)
     Assert.Equal("浏览器", Chrome.tabLabel Chrome.Browser)
     Assert.Equal("模式", Chrome.modeShell)
-    Assert.Equal("Coding", ThreadRail.modeLabel "coding")
-    Assert.Equal("CoWork", ThreadRail.modeLabel "cowork")
-    Assert.Equal("External", ThreadRail.modeLabel "external")
+    Assert.Equal("Coding", SessionRail.modeLabel "coding")
+    Assert.Equal("CoWork", SessionRail.modeLabel "cowork")
+    Assert.Equal("External", SessionRail.modeLabel "external")
     let shown = Chrome.header (Some (thread "Alpha" "coding" [] []))
-    Assert.Equal("模式 · Coding · ws", Chrome.headerLine shown (ThreadRail.modeLabel shown.Mode))
+    Assert.Equal("模式 · Coding · ws", Chrome.headerLine shown (SessionRail.modeLabel shown.Mode))
     Assert.Equal("", Chrome.headerLine (Chrome.header None) "Coding")
     Assert.Equal("追加", ComposerBar.label ComposerBar.Steer)
     Assert.Equal("Send", ComposerBar.label ComposerBar.Send)
@@ -318,8 +318,8 @@ let repeatedNoticesExpireIndependentlyAndFailuresStayUntilDismissed () =
     task {
         use harness = new Harness("janus-status-toast-", Janus.Runtime.ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
-        let created, _ = update NewThread initial
-        let repeated, _ = update NewThread created
+        let created, _ = update NewSession initial
+        let repeated, _ = update NewSession created
         let token (model: Model) =
             match FeedbackState.activeTransient model.Feedback with
             | Some notice -> notice.Id
@@ -340,7 +340,7 @@ let repeatedNoticesExpireIndependentlyAndFailuresStayUntilDismissed () =
         let afterSuccessTimer, _ = update (ExpireFeedback latest) failed
         Assert.DoesNotContain(afterSuccessTimer.Feedback.Visible, fun notice -> notice.Id = latest)
         Assert.Contains(afterSuccessTimer.Feedback.Visible, fun notice -> notice.Id = failure.Id)
-        let afterSuccess, _ = update NewThread afterSuccessTimer
+        let afterSuccess, _ = update NewSession afterSuccessTimer
         Assert.Contains(afterSuccess.Feedback.Visible, fun notice -> notice.Id = failure.Id)
         Assert.Equal("对话已创建", feedbackMessage afterSuccess)
         let dismissed, _ = update (DismissFeedback failure.Id) afterSuccess

@@ -15,9 +15,14 @@ type ApprovalStatus =
     | AssistApproved
     | AcceptedForTurn
     | TurnGrant
-    | ThreadGrant
+    | SessionGrant
     | ModeGrant
     | FullAccess
+
+module ApprovalStatus =
+    let wireName = function
+        | SessionGrant -> "ThreadGrant"
+        | status -> string status
 
 type CommandStatus =
     | Running
@@ -97,7 +102,7 @@ module PlanStep =
     let normalize (step: PlanStep) =
         normalizeWithStatus (hasMetadata step || step.Status <> PlanStepStatus.Pending) step
 
-/// A Janus build, independent of the Thread's workspace revision.
+/// A Janus build, independent of the Session's workspace revision.
 type JanusBuild =
     { Version: string
       Configuration: string
@@ -114,20 +119,20 @@ type TurnOrigin =
 module TurnOrigin =
     let empty = { Intent = ""; Build = None; PreviousWorkspace = None; FirstPlan = [] }
 
-type ThreadInputKind =
+type SessionInputKind =
     | Steer
     | Queue
 
-type ThreadInputStatus =
+type SessionInputStatus =
     | Pending
     | Delivered
     | Cancelled
 
-type ThreadInput =
+type SessionInput =
     { Id: string
-      Kind: ThreadInputKind
+      Kind: SessionInputKind
       Text: string
-      Status: ThreadInputStatus
+      Status: SessionInputStatus
       MediaId: string option }
 
     member this.MediaIdOrNull = Option.toObj this.MediaId
@@ -205,7 +210,7 @@ module Item =
         | FileChange(id, path, patch, status) ->
             { Id = id; Role = FileEdit; Title = path; Detail = patch; Status = string status; Kind = ""; Path = path; ApprovalId = "" }
         | Approval(id, approvalId, kind, summary, status) ->
-            { Id = id; Role = ApprovalView; Title = summary; Detail = summary; Status = string status; Kind = kind; Path = ""; ApprovalId = approvalId }
+            { Id = id; Role = ApprovalView; Title = summary; Detail = summary; Status = ApprovalStatus.wireName status; Kind = kind; Path = ""; ApprovalId = approvalId }
         | Plan(id, title, steps) ->
             let steps = steps |> List.map PlanStep.normalize
             let rendered =
@@ -290,20 +295,20 @@ type Turn =
 [<RequireQualifiedAccess>]
 type McpTrust = Pending | Trusted | Missing
 
-type ThreadMcpBinding =
+type SessionMcpBinding =
     { Name: string
       DefinitionId: string
       Trust: McpTrust }
 
 type SubagentRef =
-    { ParentThreadId: string
+    { ParentSessionId: string
       ParentTurnId: string
       TaskId: string option
       Role: string }
 
     member this.TaskIdOrNull = Option.toObj this.TaskId
 
-type Thread =
+type Session =
     { Id: string
       Title: string
       Workspace: string
@@ -322,8 +327,8 @@ type Thread =
       UpdatedAtUtc: int64 option
       Turns: Turn list
       QueuedText: string list
-      Inputs: ThreadInput list
-      McpBindings: ThreadMcpBinding list
+      Inputs: SessionInput list
+      McpBindings: SessionMcpBinding list
       ForgottenKinds: string list }
 
     member this.ForkedFromOrNull =
@@ -336,7 +341,7 @@ type Thread =
 
     member this.UpdatedAtUtcOrNull = Option.toNullable this.UpdatedAtUtc
 
-    member this.QueuedTextOrNull = ThreadQueue.head this.QueuedText
+    member this.QueuedTextOrNull = SessionQueue.head this.QueuedText
 
     member this.WorkModeOrNull = Option.toObj this.WorkMode
 
@@ -386,125 +391,125 @@ type ChangesetFile =
 
 type Changeset =
     { Id: string
-      ThreadId: string
+      SessionId: string
       TurnId: string
       Files: ChangesetFile list }
 
 type Terminal =
     { Id: string }
 
-type Session =
+type HostState =
     { Id: string
-      Threads: Thread list
+      Sessions: Session list
       Changesets: Changeset list
       Terminals: Terminal list
-      FocusedThreadId: string option }
+      FocusedSessionId: string option }
 
-    member this.TryThread threadId =
-        this.Threads |> List.tryFind (fun thread -> thread.Id = threadId)
+    member this.TrySession sessionId =
+        this.Sessions |> List.tryFind (fun session -> session.Id = sessionId)
 
-    member this.TryThreadOrNull threadId =
-        this.TryThread threadId |> Option.toObj
+    member this.TrySessionOrNull sessionId =
+        this.TrySession sessionId |> Option.toObj
 
-    member this.ChangesetsFor threadId =
-        this.Changesets |> List.filter (fun changeset -> changeset.ThreadId = threadId)
+    member this.ChangesetsFor sessionId =
+        this.Changesets |> List.filter (fun changeset -> changeset.SessionId = sessionId)
 
-    member this.SubagentsFor parentThreadId =
-        this.Threads
-        |> List.filter (fun thread ->
-            match thread.Parent with
-            | Some parent -> parent.ParentThreadId = parentThreadId
+    member this.SubagentsFor parentSessionId =
+        this.Sessions
+        |> List.filter (fun session ->
+            match session.Parent with
+            | Some parent -> parent.ParentSessionId = parentSessionId
             | None -> false)
 
     /// Only follow delegation from a retained Turn. Rollback can leave detached
     /// children in history; forks and unrelated workspace peers are separate.
-    member this.ContributorsFor threadId =
-        match this.TryThread threadId with
+    member this.ContributorsFor sessionId =
+        match this.TrySession sessionId with
         | None -> []
         | Some root ->
             let children =
-                this.Threads
-                |> List.choose (fun t -> t.Parent |> Option.map (fun p -> (p.ParentThreadId,p.ParentTurnId),t))
+                this.Sessions
+                |> List.choose (fun t -> t.Parent |> Option.map (fun p -> (p.ParentSessionId,p.ParentTurnId),t))
                 |> List.groupBy fst |> Map.ofList
             let seen = System.Collections.Generic.HashSet<string>()
-            let rec visit (thread: Thread) =
-                [ if seen.Add thread.Id then
-                      yield thread
-                      for turn in thread.Turns do
-                          match children.TryFind (thread.Id,turn.Id) with
+            let rec visit (session: Session) =
+                [ if seen.Add session.Id then
+                      yield session
+                      for turn in session.Turns do
+                          match children.TryFind (session.Id,turn.Id) with
                           | None -> ()
                           | Some rows ->
-                              let workspace = turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace
+                              let workspace = turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue session.Workspace
                               for _,child in rows do
                                   if child.Workspace = workspace then yield! visit child ]
             if children.IsEmpty then [root] else visit root
 
-    member this.RecordedChangesFor threadId =
+    member this.RecordedChangesFor sessionId =
         let roots =
-            this.ContributorsFor threadId
-            |> List.collect (fun thread -> thread.Turns |> List.map (fun turn ->
-                (thread.Id,turn.Id), (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace)))
+            this.ContributorsFor sessionId
+            |> List.collect (fun session -> session.Turns |> List.map (fun turn ->
+                (session.Id,turn.Id), (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue session.Workspace)))
             |> Map.ofList
         this.Changesets |> List.choose (fun changes ->
-            let workspace = roots.TryFind (changes.ThreadId,changes.TurnId)
+            let workspace = roots.TryFind (changes.SessionId,changes.TurnId)
             // Older snapshots may retain a direct Changeset without the originating
             // Turn. Display its history, but do not use it for disk attribution.
-            if changes.ThreadId = threadId || workspace.IsSome then Some(workspace, changes) else None)
+            if changes.SessionId = sessionId || workspace.IsSome then Some(workspace, changes) else None)
 
-module Session =
+module HostState =
     let empty =
         { Id = "default"
-          Threads = []
+          Sessions = []
           Changesets = []
           Terminals = []
-          FocusedThreadId = None }
+          FocusedSessionId = None }
 
 type Action =
-    | ThreadCreated of threadId: string * title: string * workspace: string * mode: string
-    | SubagentThreadCreated of threadId: string * title: string * workspace: string * mode: string * parent: SubagentRef
-    | TurnStartedWithIntent of threadId: string * turnId: string * userText: string * intent: string * build: JanusBuild option
-    | TurnStartedFromInput of threadId: string * turnId: string * userText: string * intent: string * build: JanusBuild option * inputId: string
-    | TurnStarted of threadId: string * turnId: string * userText: string
-    | ItemUpserted of threadId: string * turnId: string * item: Item
-    | ApprovalResolved of threadId: string * turnId: string * approvalId: string * decision: ApprovalDecision
-    | ApprovalDiscarded of threadId: string * turnId: string * approvalId: string
-    | TurnCompleted of threadId: string * turnId: string
-    | TurnFailed of threadId: string * turnId: string * error: string
-    | TurnAborted of threadId: string * turnId: string * error: string
-    | TurnUsageUpdated of threadId: string * turnId: string * usage: TurnUsage
-    | ThreadForked of threadId: string * sourceThreadId: string * sourceTurnId: string
-    | ThreadRolledBack of threadId: string * count: int
-    | ThreadPromptQueued of threadId: string * text: string
-    | ThreadPromptCleared of threadId: string
-    | ThreadPromptConsumed of threadId: string
-    | ThreadInputSubmitted of threadId: string * inputId: string * kind: ThreadInputKind * text: string * mediaId: string option
-    | ThreadInputDelivered of threadId: string * inputId: string
-    | ThreadInputCancelled of threadId: string * inputId: string
-    | ThreadTitleSet of threadId: string * title: string
-    | ThreadModeSwitched of sourceThreadId: string * threadId: string * title: string * workspace: string * mode: string * workMode: string option
-    | ThreadWorkModeSet of threadId: string * workMode: string option
-    | ThreadApprovalPolicySet of threadId: string * approvalPolicy: string option
-    | ThreadModelSet of threadId: string * modelId: string option
-    | ThreadModelOptionsSet of threadId: string * thinkingLevel: string option * contextWindowTokens: int option * fastMode: bool option
-    | ThreadPinnedSet of threadId: string * pinned: bool
-    | ThreadArchivedSet of threadId: string * archived: bool
-    | ThreadWorkspaceSet of threadId: string * workspace: string
-    | ThreadDeleted of threadId: string
-    | ThreadMcpAttached of threadId: string * name: string * command: string * arguments: string
-    | ThreadMcpRegistered of threadId: string * name: string * definitionId: string
-    | ThreadMcpTrustChanged of threadId: string * name: string * definitionId: string * trust: McpTrust
-    | ThreadMcpCleared of threadId: string
-    | ThreadMcpDetached of threadId: string * name: string
+    | SessionCreated of sessionId: string * title: string * workspace: string * mode: string
+    | SubagentSessionCreated of sessionId: string * title: string * workspace: string * mode: string * parent: SubagentRef
+    | TurnStartedWithIntent of sessionId: string * turnId: string * userText: string * intent: string * build: JanusBuild option
+    | TurnStartedFromInput of sessionId: string * turnId: string * userText: string * intent: string * build: JanusBuild option * inputId: string
+    | TurnStarted of sessionId: string * turnId: string * userText: string
+    | ItemUpserted of sessionId: string * turnId: string * item: Item
+    | ApprovalResolved of sessionId: string * turnId: string * approvalId: string * decision: ApprovalDecision
+    | ApprovalDiscarded of sessionId: string * turnId: string * approvalId: string
+    | TurnCompleted of sessionId: string * turnId: string
+    | TurnFailed of sessionId: string * turnId: string * error: string
+    | TurnAborted of sessionId: string * turnId: string * error: string
+    | TurnUsageUpdated of sessionId: string * turnId: string * usage: TurnUsage
+    | SessionForked of sessionId: string * sourceSessionId: string * sourceTurnId: string
+    | SessionRolledBack of sessionId: string * count: int
+    | SessionPromptQueued of sessionId: string * text: string
+    | SessionPromptCleared of sessionId: string
+    | SessionPromptConsumed of sessionId: string
+    | SessionInputSubmitted of sessionId: string * inputId: string * kind: SessionInputKind * text: string * mediaId: string option
+    | SessionInputDelivered of sessionId: string * inputId: string
+    | SessionInputCancelled of sessionId: string * inputId: string
+    | SessionTitleSet of sessionId: string * title: string
+    | SessionModeSwitched of sourceSessionId: string * sessionId: string * title: string * workspace: string * mode: string * workMode: string option
+    | SessionWorkModeSet of sessionId: string * workMode: string option
+    | SessionApprovalPolicySet of sessionId: string * approvalPolicy: string option
+    | SessionModelSet of sessionId: string * modelId: string option
+    | SessionModelOptionsSet of sessionId: string * thinkingLevel: string option * contextWindowTokens: int option * fastMode: bool option
+    | SessionPinnedSet of sessionId: string * pinned: bool
+    | SessionArchivedSet of sessionId: string * archived: bool
+    | SessionWorkspaceSet of sessionId: string * workspace: string
+    | SessionDeleted of sessionId: string
+    | SessionMcpAttached of sessionId: string * name: string * command: string * arguments: string
+    | SessionMcpRegistered of sessionId: string * name: string * definitionId: string
+    | SessionMcpTrustChanged of sessionId: string * name: string * definitionId: string * trust: McpTrust
+    | SessionMcpCleared of sessionId: string
+    | SessionMcpDetached of sessionId: string * name: string
     | CustomizationsChanged
-    | ThreadGrantRevoked of threadId: string * kind: string
+    | SessionGrantRevoked of sessionId: string * kind: string
 
 type ReduceError =
-    | ThreadNotFound of threadId: string
-    | TurnNotFound of threadId: string * turnId: string
-    | TurnAlreadyActive of threadId: string
-    | TurnNotActive of threadId: string * turnId: string
+    | SessionNotFound of sessionId: string
+    | TurnNotFound of sessionId: string * turnId: string
+    | TurnAlreadyActive of sessionId: string
+    | TurnNotActive of sessionId: string * turnId: string
     | ApprovalNotPending of approvalId: string
-    | CannotRollbackPastStart of threadId: string
-    | EmptyTitle of threadId: string
-    | InputNotFound of threadId: string * inputId: string
-    | InputConflict of threadId: string * inputId: string
+    | CannotRollbackPastStart of sessionId: string
+    | EmptyTitle of sessionId: string
+    | InputNotFound of sessionId: string * inputId: string
+    | InputConflict of sessionId: string * inputId: string

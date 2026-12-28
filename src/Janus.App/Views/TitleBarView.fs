@@ -12,63 +12,63 @@ open Janus.App.Design.Controls
 open Janus.App.ShellModel
 open Janus.App.ShellServices
 
-let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (changeCount: int) =
+let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (changeCount: int) =
     let headerInfo = Chrome.header selected
-    let displayTitle = Strings.displayThreadTitle headerInfo.Title
+    let displayTitle = Strings.displaySessionTitle headerInfo.Title
     let traceTotal = selected |> Option.map Inspector.traceCount |> Option.defaultValue 0
     let headerMenuFlyout =
         MenuFlyout.create [
             MenuFlyout.viewItems (
                 match selected with
                 | None -> []
-                | Some thread ->
-                    let busy = thread.ActiveTurn.IsSome
+                | Some session ->
+                    let busy = session.ActiveTurn.IsSome
                     [ MenuItem.create [
-                          MenuItem.header Strings.menuRenameThread
+                          MenuItem.header Strings.menuRenameSession
                           MenuItem.onClick (fun _ -> dispatch EditTitle)
                       ]
                       |> iview
                       MenuItem.create [
-                          MenuItem.header (ThreadRail.pinLabel thread.Pinned)
-                          MenuItem.onClick ((fun _ -> dispatch (SetPinned(thread.Id, not thread.Pinned))), SubPatchOptions.OnChangeOf (thread.Id, thread.Pinned))
+                          MenuItem.header (SessionRail.pinLabel session.Pinned)
+                          MenuItem.onClick ((fun _ -> dispatch (SetPinned(session.Id, not session.Pinned))), SubPatchOptions.OnChangeOf (session.Id, session.Pinned))
                       ]
                       |> iview
                       MenuItem.create [
-                          MenuItem.header (ThreadRail.archiveLabel thread.Archived)
-                          MenuItem.onClick ((fun _ -> dispatch (SetArchived(thread.Id, not thread.Archived))), SubPatchOptions.OnChangeOf (thread.Id, thread.Archived))
+                          MenuItem.header (SessionRail.archiveLabel session.Archived)
+                          MenuItem.onClick ((fun _ -> dispatch (SetArchived(session.Id, not session.Archived))), SubPatchOptions.OnChangeOf (session.Id, session.Archived))
                       ]
                       |> iview
                       Separator.create [] |> iview
-                      match Inspector.lastCompleted thread with
+                      match Inspector.lastCompleted session with
                       | Some lastCompleted ->
                           MenuItem.create [
                               MenuItem.header Strings.menuForkLastTurn
                               MenuItem.isEnabled (not busy)
-                              MenuItem.onClick ((fun _ -> dispatch (Fork(thread.Id, lastCompleted.Id))), SubPatchOptions.OnChangeOf (thread.Id, lastCompleted.Id))
+                              MenuItem.onClick ((fun _ -> dispatch (Fork(session.Id, lastCompleted.Id))), SubPatchOptions.OnChangeOf (session.Id, lastCompleted.Id))
                           ]
                           |> iview
                       | None -> ()
                       MenuItem.create [
                           MenuItem.header Strings.menuRollbackOne
-                          MenuItem.isEnabled (not busy && not thread.Turns.IsEmpty)
-                          MenuItem.onClick ((fun _ -> dispatch (Rollback thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                          MenuItem.isEnabled (not busy && not session.Turns.IsEmpty)
+                          MenuItem.onClick ((fun _ -> dispatch (Rollback session.Id)), SubPatchOptions.OnChangeOf session.Id)
                       ]
                       |> iview
                       MenuItem.create [
                           MenuItem.header Strings.menuRollbackTwo
-                          MenuItem.isEnabled (not busy && thread.Turns.Length >= 2)
-                          MenuItem.onClick ((fun _ -> dispatch (RollbackTwo thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                          MenuItem.isEnabled (not busy && session.Turns.Length >= 2)
+                          MenuItem.onClick ((fun _ -> dispatch (RollbackTwo session.Id)), SubPatchOptions.OnChangeOf session.Id)
                       ]
                       |> iview
                       MenuItem.create [
                           MenuItem.header Strings.menuCompact
-                          MenuItem.isEnabled (not busy && not thread.Turns.IsEmpty)
-                          MenuItem.onClick ((fun _ -> dispatch (Compact thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                          MenuItem.isEnabled (not busy && not session.Turns.IsEmpty)
+                          MenuItem.onClick ((fun _ -> dispatch (Compact session.Id)), SubPatchOptions.OnChangeOf session.Id)
                       ]
                       |> iview
                       MenuItem.create [
                           MenuItem.header Strings.menuRevokeGrant
-                          MenuItem.isEnabled (not (List.isEmpty (ThreadGrants.effective thread)))
+                          MenuItem.isEnabled (not (List.isEmpty (SessionGrants.effective session)))
                           MenuItem.onClick (fun _ -> dispatch ForgetGrant)
                       ]
                       |> iview
@@ -85,10 +85,10 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                       |> iview
                       Separator.create [] |> iview
                       MenuItem.create [
-                          MenuItem.header Strings.menuDeleteThread
+                          MenuItem.header Strings.menuDeleteSession
                           MenuItem.foreground p.Danger
                           MenuItem.isEnabled (not busy)
-                          MenuItem.onClick ((fun _ -> dispatch (Delete thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                          MenuItem.onClick ((fun _ -> dispatch (Delete session.Id)), SubPatchOptions.OnChangeOf session.Id)
                       ]
                       |> iview ]
             )
@@ -96,7 +96,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
 
     let actionsKey =
         match selected with
-        | Some thread -> "thread-actions:" + thread.Id
+        | Some session -> "thread-actions:" + session.Id
         | None -> "no-thread-actions"
 
     let headerActions =
@@ -169,8 +169,8 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
         | None -> []
         | Some parentRef ->
             let parentTitle =
-                model.Client.Snapshot.TryThread parentRef.ParentThreadId
-                |> Option.map (fun pt -> Strings.displayThreadTitle pt.Title)
+                model.Client.Snapshot.TrySession parentRef.ParentSessionId
+                |> Option.map (fun pt -> Strings.displaySessionTitle pt.Title)
                 |> Option.defaultValue "父对话"
             [ Button.create [
                   DockPanel.dock Dock.Left
@@ -182,7 +182,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                   Button.verticalAlignment VerticalAlignment.Center
                   Control.tip ("返回父对话：" + parentTitle)
                   Design.Controls.automationName<Button> "顶栏返回父对话"
-                  Button.onClick ((fun _ -> dispatch (SelectThread parentRef.ParentThreadId)), SubPatchOptions.OnChangeOf parentRef.ParentThreadId)
+                  Button.onClick ((fun _ -> dispatch (SelectSession parentRef.ParentSessionId)), SubPatchOptions.OnChangeOf parentRef.ParentSessionId)
               ]
               |> iview ]
 
@@ -233,7 +233,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                         TextBlock.textTrimming TextTrimming.CharacterEllipsis
                     ]
                     |> iview
-            let wsLeaf = ThreadRail.workspaceName headerInfo.Workspace headerInfo.Mode
+            let wsLeaf = SessionRail.workspaceName headerInfo.Workspace headerInfo.Mode
             Grid.create [
                 Grid.columnDefinitions "*,Auto,Auto"
                 Grid.columnSpacing 6.
@@ -242,7 +242,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) (c
                     titleEditor
                     TextBlock.create [
                         Grid.column 1
-                        TextBlock.text (ThreadRail.modeLabel headerInfo.Mode)
+                        TextBlock.text (SessionRail.modeLabel headerInfo.Mode)
                         TextBlock.foreground p.Muted
                         TextBlock.fontSize Theme.typeScaleCaption.Size
                         TextBlock.verticalAlignment VerticalAlignment.Center

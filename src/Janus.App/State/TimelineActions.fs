@@ -21,13 +21,13 @@ let setTraceFilter filter model =
     { model with Timeline.TraceFilter = filter }, Cmd.none
 
 
-let toggleTaskBoard threadId model =
-    { model with Timeline.CollapsedTaskBoards = toggleSetKey threadId model.Timeline.CollapsedTaskBoards }, Cmd.none
+let toggleTaskBoard sessionId model =
+    { model with Timeline.CollapsedTaskBoards = toggleSetKey sessionId model.Timeline.CollapsedTaskBoards }, Cmd.none
 
 
 let syncActiveTurnClocks (nowUtcMs: int64) (model: Model) =
     let liveTurnIds =
-        model.Client.Snapshot.Threads
+        model.Client.Snapshot.Sessions
         |> List.choose (fun t -> t.ActiveTurn |> Option.map (fun turn -> turn.Id))
         |> Set.ofList
     let updated =

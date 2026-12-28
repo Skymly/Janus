@@ -11,18 +11,18 @@ let route (model: Model) (key: Key) (modifiers: KeyModifiers) =
     elif CommandMenu.isSettings key modifiers then Some (OpenSettings SettingsContract.General)
     elif model.Overlay.CommandMenuOpen && CommandMenu.isEscape key then Some CloseCommandMenu
     elif CommandMenu.isCommandMenu key modifiers then Some ToggleCommandMenu
-    elif CommandMenu.isNewThread key modifiers then Some NewThread
-    elif CommandMenu.isSearchThreads key modifiers then Some ToggleSearch
-    elif CommandMenu.isPrevThread key modifiers then Some PrevThread
-    elif CommandMenu.isNextThread key modifiers then Some NextThread
+    elif CommandMenu.isNewSession key modifiers then Some NewSession
+    elif CommandMenu.isSearchSessions key modifiers then Some ToggleSearch
+    elif CommandMenu.isPrevSession key modifiers then Some PrevSession
+    elif CommandMenu.isNextSession key modifiers then Some NextSession
     elif CommandMenu.isToggleBottom key modifiers then Some ToggleBottom
     elif Chrome.isToggleRail key modifiers then Some ToggleRail
     elif Chrome.isToggleWorkspace key modifiers then Some ToggleWorkspace
     elif CommandMenu.isTogglePin key modifiers then
-        model.SelectedThreadId |> Option.map TogglePin
+        model.SelectedSessionId |> Option.map TogglePin
     elif CommandMenu.isRename key modifiers then Some OpenRenameMenu
     else
-        CommandMenu.jumpIndex key modifiers |> Option.map JumpThread
+        CommandMenu.jumpIndex key modifiers |> Option.map JumpSession
 
 let handleKeyDown model dispatch (args: KeyEventArgs) =
     // FuncUI also forwards the tunnel phase, before the focused control has had its turn.

@@ -127,7 +127,7 @@ public sealed partial class WorkspaceTools
             _verified==null ? null : $"首次运行验证 {_verified}",$"收尾 {end}"];
         var data=JsonSerializer.Serialize(new { Found=_found,Change=_change,Diagnostic=_diagnostic,
             Built=_built,Verified=_verified,Finish=end });
-        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,_request.TurnId+":feedback",
+        await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,_request.TurnId+":feedback",
             CheckResult.Server,"Feedback",data,CommandExecutionStatus.Completed,
             string.Join(" · ",labels.Where(x=>x!=null))),settles:false);
     }

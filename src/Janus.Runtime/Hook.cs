@@ -26,8 +26,8 @@ internal sealed record TurnHook(string DefinitionId, string Name, HookStage Stag
 
 public enum HookOutcome { Running, Completed, Blocked, Failed, TimedOut, OutputLimitExceeded, Declined, Revoked, Cancelled }
 
-public sealed record HookRunEvent(string ThreadId, string TurnId, string ItemId, string DefinitionId, string Name, HookStage Stage,
-    string? Tool, HookOutcome Outcome, int? ExitCode = null) : RuntimeEvent(ThreadId, TurnId)
+public sealed record HookRunEvent(string SessionId, string TurnId, string ItemId, string DefinitionId, string Name, HookStage Stage,
+    string? Tool, HookOutcome Outcome, int? ExitCode = null) : RuntimeEvent(SessionId, TurnId)
 {
     public const string ItemPrefix = "hook:";
     public const string ItemServer = "hooks";

@@ -26,10 +26,10 @@ public class WorkspaceCommitReplayTests
         string id;
         await using (var host = new JanusHost(files.Data, barrier))
         {
-            id = host.CreateThread("cancel", files.Workspace);
+            id = host.CreateSession("cancel", files.Workspace);
             Assert.True(host.TryStartTurn(id, "write", out var error), error);
-            await HostTurns.WaitFor(() => host.FindThread(id)!.Turns.Single().Items.OfType<Item.Approval>().Any(a => a.status.IsPending));
-            var approval = host.FindThread(id)!.Turns.Single().Items.OfType<Item.Approval>().Single();
+            await HostTurns.WaitFor(() => host.FindSession(id)!.Turns.Single().Items.OfType<Item.Approval>().Any(a => a.status.IsPending));
+            var approval = host.FindSession(id)!.Turns.Single().Items.OfType<Item.Approval>().Single();
             if (conflict) File.WriteAllText(target, "external");
             Assert.True(host.ResolveApproval(id, approval.approvalId, true));
             await barrier.Saved.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -37,11 +37,11 @@ public class WorkspaceCommitReplayTests
             Assert.Equal(conflict ? "external" : "one", File.ReadAllText(target));
             Assert.True(host.Interrupt(id, out error), error);
             await HostTurns.WaitFor(() => !host.IsTurnActive(id));
-            Assert.True(host.FindThread(id)!.Turns.Single().Status.IsAborted);
+            Assert.True(host.FindSession(id)!.Turns.Single().Status.IsAborted);
         }
         await using var recovered = new JanusHost(files.Data, new ScriptedTurnEngine());
         Assert.False(File.Exists(Path.Combine(files.Workspace, "two.txt")));
-        var thread = recovered.FindThread(id)!;
+        var thread = recovered.FindSession(id)!;
         if (conflict)
         {
             Assert.Single(thread.Turns.Single().Items.OfType<Item.ToolCall>(), e => e.name == "WriteConflict");
@@ -83,7 +83,7 @@ public class WorkspaceCommitReplayTests
             var pass = new CheckResult("test", "suite", 0, ["example"], [], true);
             var checks = new VerificationLedger();
             checks.Record(pass);
-            yield return new ToolCallEvent(request.ThreadId, request.TurnId, "verified:check", CheckResult.Server,
+            yield return new ToolCallEvent(request.SessionId, request.TurnId, "verified:check", CheckResult.Server,
                 "Verification", JsonSerializer.Serialize(pass), Janus.Runtime.CommandExecutionStatus.Completed, pass.Summary);
             await foreach (var ev in inner.RunAsync(request with { InitialChecks = checks }, approvals, mailbox, cancellationToken))
                 yield return ev;
@@ -111,7 +111,7 @@ public class WorkspaceCommitReplayTests
         string id;
         await using (var host = new JanusHost(files.Data, new CodingLiteTurnEngine(model)))
         {
-            id = host.CreateThread("commit", files.Workspace);
+            id = host.CreateSession("commit", files.Workspace);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var notices = System.Threading.Channels.Channel.CreateUnbounded<string>();
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -133,7 +133,7 @@ public class WorkspaceCommitReplayTests
         if (whilePending) Assert.Contains("conflict", results[1]);
         Assert.Equal("new\nexternal", File.ReadAllText(path));
         await using var restarted = new JanusHost(files.Data, new ScriptedTurnEngine());
-        var thread = restarted.FindThread(id)!;
+        var thread = restarted.FindSession(id)!;
         var changes = Assert.Single(thread.Turns).Items.OfType<Item.FileChange>().Where(f => f.status.IsApplied).ToList();
         Assert.Equal(2, TurnRecovery.Checks(thread).Version);
         Assert.Equal(2, changes.Count);
@@ -168,12 +168,12 @@ public class WorkspaceCommitReplayTests
             harness: new HarnessRuntimeSettings(3, null, null, MaxCompletionNudges: 0));
         await using (var host = new JanusHost(files.Data, new CheckedEdit(engine)))
         {
-            id = host.CreateThread("commit", files.Workspace);
+            id = host.CreateSession("commit", files.Workspace);
             var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             host.SnapshotChanged += (_, _) =>
             {
-                var turn = host.FindThread(id)?.Turns.LastOrDefault();
+                var turn = host.FindSession(id)?.Turns.LastOrDefault();
                 if (turn?.Items.OfType<Item.Approval>().FirstOrDefault(a => a.status.IsPending) is { } approval)
                     pending.TrySetResult(approval.approvalId);
                 if (turn?.Status.IsCompleted == true) finished.TrySetResult();
@@ -200,7 +200,7 @@ public class WorkspaceCommitReplayTests
         }
 
         await using var restarted = new JanusHost(files.Data, new ScriptedTurnEngine());
-        var thread = restarted.FindThread(id)!;
+        var thread = restarted.FindSession(id)!;
         var changes = Assert.Single(thread.Turns).Items.OfType<Item.FileChange>().Where(f => f.status.IsApplied);
         Assert.Equal(saveWhilePending ? 0 : 1, TurnRecovery.Checks(thread).Version);
         Assert.True(TurnRecovery.Checks(thread).Open);

@@ -268,9 +268,9 @@ internal sealed class CustomHeadersPolicy(IReadOnlyDictionary<string, string> he
 
 internal static class OpenCodeSession
 {
-    public static string ForThread(string threadId)
+    public static string ForSession(string sessionId)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes("Janus.OpenCodeSession/v1/" + threadId));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes("Janus.OpenCodeSession/v1/" + sessionId));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 }

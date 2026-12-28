@@ -79,7 +79,7 @@ public sealed partial class WorkspaceTools
                     .Select(s=>new { s.Id,previous=old[s.Id].Label,s.Label }) });
         }
         if (removed.Length>0)
-            await EmitToolCallAsync(new(_request.ThreadId,_request.TurnId,NewOperation()+":retired","janus.plan",
+            await EmitToolCallAsync(new(_request.SessionId,_request.TurnId,NewOperation()+":retired","janus.plan",
                 "Retired",JsonSerializer.Serialize(removed),CommandExecutionStatus.Completed,"失效任务 ID · "+string.Join(", ",removed)),settles:false);
         await EmitTaskBoardAsync(resolvedTitle,next);
         return reply;

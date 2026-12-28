@@ -22,10 +22,10 @@ public class Slice3SubagentHostTests
             await using var engine = new CodingLiteTurnEngine(chatClient, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Parent", workspace, "coding");
+            var parentId = host.CreateSession("Parent", workspace, "coding");
             Assert.True(host.TryStartTurn(parentId, "investigate alpha and beta", out var err), err);
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
 
             var subagents = host.Snapshot.SubagentsFor(parentId);
             Assert.Equal(2, subagents.Length);
@@ -62,11 +62,11 @@ public class Slice3SubagentHostTests
             await using var engine = new CodingLiteTurnEngine(chatClient, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Parent Plan", workspace, "coding");
-            Assert.True(host.SetThreadWorkMode(parentId, "plan", out var wmErr), wmErr);
+            var parentId = host.CreateSession("Parent Plan", workspace, "coding");
+            Assert.True(host.SetSessionWorkMode(parentId, "plan", out var wmErr), wmErr);
             Assert.True(host.TryStartTurn(parentId, "try spawning worker", out var err), err);
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
 
             var child = Assert.Single(host.Snapshot.SubagentsFor(parentId));
             Assert.Equal("plan", child.WorkModeOrNull);
@@ -85,7 +85,7 @@ public class Slice3SubagentHostTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ChildApprovalForwardsToParentThreadAndResumesChildOnAccept(bool durable)
+    public async Task ChildApprovalForwardsToParentSessionAndResumesChildOnAccept(bool durable)
     {
         var (dataDir, workspace) = NewTempDirs("janus-sub-approve-");
         try
@@ -95,13 +95,13 @@ public class Slice3SubagentHostTests
             await using var engine = new CodingLiteTurnEngine(chatClient, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Parent Approve", workspace, "coding");
+            var parentId = host.CreateSession("Parent Approve", workspace, "coding");
             Assert.True(host.TryStartTurn(parentId, "delegate edit", out var err), err);
 
             Item.Approval? forwarded = null;
             await WaitForAsync(() =>
             {
-                var turn = host.Snapshot.TryThreadOrNull(parentId)?.ActiveTurnOrNull;
+                var turn = host.Snapshot.TrySessionOrNull(parentId)?.ActiveTurnOrNull;
                 forwarded = turn?.Items.OfType<Item.Approval>().FirstOrDefault(a => a.status.IsPending);
                 return forwarded is not null;
             });
@@ -112,14 +112,14 @@ public class Slice3SubagentHostTests
             Assert.True(host.ResolveApproval(parentId, forwarded.approvalId, durable
                 ? Janus.Runtime.ApprovalDecision.AcceptForSession : Janus.Runtime.ApprovalDecision.Accept));
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
             Assert.Equal("after", File.ReadAllText(Path.Combine(workspace, "note.txt")));
             if (durable)
             {
-                Assert.Contains("WriteFile", ThreadGrants.live(host.FindThread(parentId)!));
+                Assert.Contains("WriteFile", SessionGrants.live(host.FindSession(parentId)!));
                 Assert.True(host.ForgetGrantKind(parentId, "WriteFile", out var error), error);
-                Assert.True(host.Snapshot.Threads.Length > 1);
-                Assert.All(host.Snapshot.Threads, thread => Assert.Empty(ThreadGrants.effective(thread)));
+                Assert.True(host.Snapshot.Sessions.Length > 1);
+                Assert.All(host.Snapshot.Sessions, thread => Assert.Empty(SessionGrants.effective(thread)));
             }
         }
         finally
@@ -140,13 +140,13 @@ public class Slice3SubagentHostTests
             await using var engine = new CodingLiteTurnEngine(chatClient, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Parent Approve", workspace, "coding");
+            var parentId = host.CreateSession("Parent Approve", workspace, "coding");
             Assert.True(host.TryStartTurn(parentId, "delegate edit", out var err), err);
 
             Item.Approval? forwarded = null;
             await WaitForAsync(() =>
             {
-                var turn = host.Snapshot.TryThreadOrNull(parentId)?.ActiveTurnOrNull;
+                var turn = host.Snapshot.TrySessionOrNull(parentId)?.ActiveTurnOrNull;
                 forwarded = turn?.Items.OfType<Item.Approval>().FirstOrDefault(a => a.status.IsPending);
                 return forwarded is not null;
             });
@@ -155,11 +155,11 @@ public class Slice3SubagentHostTests
             Assert.Contains("[仅本次]", forwarded!.summary);
             Assert.False(host.ResolveApproval(parentId, forwarded.approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession));
             Assert.False(host.ResolveApproval(parentId, forwarded.approvalId, Janus.Runtime.ApprovalDecision.AcceptForTurn));
-            Assert.Empty(ThreadGrants.live(host.Snapshot.TryThreadOrNull(parentId)!));
+            Assert.Empty(SessionGrants.live(host.Snapshot.TrySessionOrNull(parentId)!));
 
             Assert.True(host.ResolveApproval(parentId, forwarded.approvalId, accept: true));
 
-            await WaitForAsync(() => host.Snapshot.TryThreadOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
+            await WaitForAsync(() => host.Snapshot.TrySessionOrNull(parentId)?.Turns is { Length: 1 } t && t[0].Status.IsCompleted);
             Assert.Equal("after", File.ReadAllText(Path.Combine(workspace, ".env")));
         }
         finally
@@ -180,7 +180,7 @@ public class Slice3SubagentHostTests
             await using var engine = new CodingLiteTurnEngine(chatClient, new CodingLiteMode());
             await using var host = new JanusHost(dataDir, engine);
 
-            var parentId = host.CreateThread("Parent Cancel", workspace, "coding");
+            var parentId = host.CreateSession("Parent Cancel", workspace, "coding");
             Assert.True(host.TryStartTurn(parentId, "spawn long child", out var err), err);
 
             await childStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -188,7 +188,7 @@ public class Slice3SubagentHostTests
 
             await WaitForAsync(() =>
             {
-                var parentTurn = host.Snapshot.TryThreadOrNull(parentId)?.Turns.FirstOrDefault();
+                var parentTurn = host.Snapshot.TrySessionOrNull(parentId)?.Turns.FirstOrDefault();
                 var childTurn = host.Snapshot.SubagentsFor(parentId).FirstOrDefault()?.Turns.FirstOrDefault();
                 return parentTurn is not null && parentTurn.Status.IsAborted
                     && childTurn is not null && childTurn.Status.IsAborted;

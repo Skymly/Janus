@@ -6,7 +6,7 @@ open Janus.Runtime
 open Janus.App.SettingsContract
 
 type McpLaunchReview =
-    { ThreadId: string
+    { SessionId: string
       Workspace: string
       Name: string
       DefinitionId: string
@@ -18,12 +18,12 @@ type ComposerState =
       PromptHistory: string list }
 
 type FileCheck =
-    { ThreadId: string
+    { SessionId: string
       Workspace: string
       Contributors: (string * string option * int64 option) list }
 
 type ReviewScope =
-    { ThreadId: string
+    { SessionId: string
       Workspace: string
       LatestTurns: (string * Turn option) list }
 
@@ -63,9 +63,9 @@ type RailUiState =
       ShowArchived: bool
       ModeFilter: string option
       WorkspaceFilter: string option
-      CreatedFilter: ThreadRail.TimeRange
-      UpdatedFilter: ThreadRail.TimeRange
-      StatusFilter: ThreadRail.StatusFilter
+      CreatedFilter: SessionRail.TimeRange
+      UpdatedFilter: SessionRail.TimeRange
+      StatusFilter: SessionRail.StatusFilter
       NowUtcMs: int64
       SearchOpen: bool
       RenamingId: string option
@@ -104,7 +104,7 @@ type CatalogState =
 type Model =
     { Client: IAhpClient
       Workspace: string
-      SelectedThreadId: string option
+      SelectedSessionId: string option
       Revision: int
       Chrome: Chrome.State
       RailUi: RailUiState
@@ -119,36 +119,36 @@ type Model =
 type Msg =
     | Snapshot
     | CustomizationsInvalidated
-    | CustomizationsLoaded of threadId: string option * catalog: CatalogState * prior: CustomizationReview option * review: CustomizationReview option
+    | CustomizationsLoaded of sessionId: string option * catalog: CatalogState * prior: CustomizationReview option * review: CustomizationReview option
     | WorkspaceChanged of string
     | ComposerChanged of string
     | ChooseSkill of bool
     | ModeChanged of string
-    | SelectThread of string
+    | SelectSession of string
     | TitleDraftChanged of string
     | SetTitle
-    | SetModel of threadId: string * modelId: string option
-    | SetWorkMode of threadId: string * workMode: string
+    | SetModel of sessionId: string * modelId: string option
+    | SetWorkMode of sessionId: string * workMode: string
     | CycleWorkMode
-    | ImplementPlan of threadId: string
-    | SetApprovalPolicy of threadId: string * policy: string
-    | SetThinkingLevel of threadId: string * level: string
-    | ResetThinkingLevel of threadId: string
-    | SetContextWindow of threadId: string * tokens: int
-    | ToggleFastMode of threadId: string
+    | ImplementPlan of sessionId: string
+    | SetApprovalPolicy of sessionId: string * policy: string
+    | SetThinkingLevel of sessionId: string * level: string
+    | ResetThinkingLevel of sessionId: string
+    | SetContextWindow of sessionId: string * tokens: int
+    | ToggleFastMode of sessionId: string
     | RefreshModelCatalog
     | SetModelRoute of role: string * id: string option
     | SetWorkspace
     | McpNameChanged of string
     | McpCommandChanged of string
     | McpArgsChanged of string
-    | ReviewThreadMcp of threadId: string * name: string * definitionId: string
-    | SetThreadMcpTrust of threadId: string * name: string * definitionId: string * trusted: bool
+    | ReviewSessionMcp of sessionId: string * name: string * definitionId: string
+    | SetSessionMcpTrust of sessionId: string * name: string * definitionId: string * trusted: bool
     | Attach
     | ClearMcp
     | Detach
-    | Delete of threadId: string
-    | NewThread
+    | Delete of sessionId: string
+    | NewSession
     | Send
     | Queue
     | ClearQueue
@@ -157,16 +157,16 @@ type Msg =
     | ForgetGrant
     | RevokeKind of string * string
     | AcceptForTurn of string * string
-    | Cancel of threadId: string
-    | Approve of threadId: string * approvalId: string * accepted: bool
-    | AcceptForThread of threadId: string * approvalId: string
-    | Fork of threadId: string * turnId: string
-    | Rollback of threadId: string
-    | RollbackTwo of threadId: string
-    | Retry of threadId: string
-    | ContinueTurn of threadId: string * turnId: string
-    | RetryTurn of threadId: string * turnId: string
-    | Compact of threadId: string
+    | Cancel of sessionId: string
+    | Approve of sessionId: string * approvalId: string * accepted: bool
+    | AcceptForSession of sessionId: string * approvalId: string
+    | Fork of sessionId: string * turnId: string
+    | Rollback of sessionId: string
+    | RollbackTwo of sessionId: string
+    | Retry of sessionId: string
+    | ContinueTurn of sessionId: string * turnId: string
+    | RetryTurn of sessionId: string * turnId: string
+    | Compact of sessionId: string
     | ToggleRail
     | ToggleWorkspace
     | ConsoleSpaceChanged of float
@@ -175,7 +175,7 @@ type Msg =
     | SetRailWidth of float
     | SetWorkspaceWidth of float
     | RailFilterChanged of string
-    | StartRename of threadId: string
+    | StartRename of sessionId: string
     | CancelRename
     | EditTitle
     | RestorePrompt
@@ -183,27 +183,27 @@ type Msg =
     | SelectCenterView of Chrome.CenterView
     | SetTraceFilter of TraceFilter
     | ToggleBeat of string
-    | ShowArtifactFolder of threadId: string * workspace: string * path: string
+    | ShowArtifactFolder of sessionId: string * workspace: string * path: string
     | FilesCounted of FileCheck * int option
-    | OpenArtifact of threadId: string * workspace: string * path: string
+    | OpenArtifact of sessionId: string * workspace: string * path: string
     | RefreshWorkspaceReview of string
     | WorkspaceReviewed of string * System.Guid * WorkspaceReview
-    | OpenFrame of threadId:string * turnId:string * artifactId:string
-    | FrameLoaded of threadId:string * turnId:string * png:byte[] option
+    | OpenFrame of sessionId:string * turnId:string * artifactId:string
+    | FrameLoaded of sessionId:string * turnId:string * png:byte[] option
     | TogglePatch of string
-    | DismissChangesetStrip of threadId: string * fingerprint: string
+    | DismissChangesetStrip of sessionId: string * fingerprint: string
     | OpenRenameMenu
     | ToggleCommandMenu
     | CloseCommandMenu
     | CommandQueryChanged of string
     | RunCommand of string
-    | NextThread
-    | PrevThread
-    | JumpThread of int
+    | NextSession
+    | PrevSession
+    | JumpSession of int
     | ToggleBottom
-    | TogglePin of threadId: string
-    | SetPinned of threadId: string * pinned: bool
-    | SetArchived of threadId: string * archived: bool
+    | TogglePin of sessionId: string
+    | SetPinned of sessionId: string * pinned: bool
+    | SetArchived of sessionId: string * archived: bool
     | ToggleArchivedView
     | ToggleTheme
     | SetTheme of Theme.Mode
@@ -211,16 +211,16 @@ type Msg =
     | OpenSettings of Section
     | CloseSettings
     | CustomizationAction of Action
-    | InstallPluginFolder of threadId: string * workspace: string * scope: KnowledgeScope * path: string
+    | InstallPluginFolder of sessionId: string * workspace: string * scope: KnowledgeScope * path: string
     | ToggleGroupByWorkspace
     | SetWorkspaceGrouping of bool
-    | SetWorkspaceSort of ThreadRail.SortOrder option
-    | SetSortOrder of ThreadRail.SortOrder
-    | SetStatusFilter of ThreadRail.StatusFilter
+    | SetWorkspaceSort of SessionRail.SortOrder option
+    | SetSortOrder of SessionRail.SortOrder
+    | SetStatusFilter of SessionRail.StatusFilter
     | SetWorkspaceFilter of string option
-    | SetCreatedFilter of ThreadRail.TimeRange
-    | SetUpdatedFilter of ThreadRail.TimeRange
-    | SetVisibleProperties of Set<ThreadRail.RowProperty>
+    | SetCreatedFilter of SessionRail.TimeRange
+    | SetUpdatedFilter of SessionRail.TimeRange
+    | SetVisibleProperties of Set<SessionRail.RowProperty>
     | ToggleForks
     | ToggleWorkspaceVisibility of string
     | MoveWorkspace of key: string * neighbor: string
@@ -244,8 +244,8 @@ type Msg =
     | ToggleTaskBoard of string
     | ExpandAllPatches of string list
     | CollapseAllPatches
-    | NewThreadInWorkspace of string
-    | ChooseDraftWorkspace of threadId: string * path: string * save: bool
+    | NewSessionInWorkspace of string
+    | ChooseDraftWorkspace of sessionId: string * path: string * save: bool
     | ApplyWorkspaceFolder of string
     | DetachMcpByName of string
     | ClipboardWritten of Result<unit, string>

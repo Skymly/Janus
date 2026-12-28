@@ -275,7 +275,7 @@ let private itemToParts item =
         "CommandExecution", id, "", command, string status, output, "", "", ""
     | FileChange(id, path, patch, status) -> "FileChange", id, "", "", string status, "", path, patch, ""
     | Approval(id, approvalId, kind, summary, status) ->
-        "Approval", id, summary, "", string status, "", "", "", approvalId + "|" + kind
+        "Approval", id, summary, "", ApprovalStatus.wireName status, "", "", "", approvalId + "|" + kind
     | ModelAttempt(id, phase, metadata, status, summary) ->
         "ToolCall", id, metadata, phase, string status, summary, "", "", "janus.stream"
     | ToolCall(id, server, name, arguments, status, output) ->
@@ -315,7 +315,7 @@ let itemToDto item =
             Kind = "Approval"
             Id = id
             Text = summary
-            Status = string status
+            Status = ApprovalStatus.wireName status
             ApprovalId = approvalId
             ApprovalKind = kind }
     | ModelAttempt(id, phase, metadata, status, summary) ->
@@ -358,7 +358,7 @@ let private parseApprovalStatus value =
     | "AutoApproved" -> ApprovalStatus.AutoApproved
     | "AcceptedForTurn" -> ApprovalStatus.AcceptedForTurn
     | "TurnGrant" -> ApprovalStatus.TurnGrant
-    | "ThreadGrant" -> ApprovalStatus.ThreadGrant
+    | "ThreadGrant" -> ApprovalStatus.SessionGrant
     | "ModeGrant" -> ApprovalStatus.ModeGrant
     | "FullAccess" -> ApprovalStatus.FullAccess
     | "AssistApproved" -> ApprovalStatus.AssistApproved
@@ -422,29 +422,29 @@ let actionDtoFromItem (dto: ActionDto) : ItemDto =
 
 let toDto action =
     match action with
-    | ThreadCreated(threadId, title, workspace, mode) ->
-        { emptyDto with Type = "ThreadCreated"; ThreadId = threadId; Title = title; Workspace = workspace; Mode = mode }
-    | SubagentThreadCreated(threadId, title, workspace, mode, parent) ->
+    | SessionCreated(sessionId, title, workspace, mode) ->
+        { emptyDto with Type = "ThreadCreated"; ThreadId = sessionId; Title = title; Workspace = workspace; Mode = mode }
+    | SubagentSessionCreated(sessionId, title, workspace, mode, parent) ->
         { emptyDto with
             Type = "SubagentThreadCreated"
-            ThreadId = threadId
+            ThreadId = sessionId
             Title = title
             Workspace = workspace
             Mode = mode
             Parent =
-                { ParentThreadId = parent.ParentThreadId
+                { ParentThreadId = parent.ParentSessionId
                   ParentTurnId = parent.ParentTurnId
                   TaskId = Option.toObj parent.TaskId
                   Role = parent.Role } }
-    | TurnStartedFromInput(threadId, turnId, userText, intent, build, inputId) ->
-        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText
+    | TurnStartedFromInput(sessionId, turnId, userText, intent, build, inputId) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = sessionId; TurnId = turnId; Text = userText
                         Intent = intent; JanusBuild = Option.toObj build; InputId = inputId }
-    | TurnStartedWithIntent(threadId, turnId, userText, intent, build) ->
-        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText
+    | TurnStartedWithIntent(sessionId, turnId, userText, intent, build) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = sessionId; TurnId = turnId; Text = userText
                         Intent = intent; JanusBuild = Option.toObj build }
-    | TurnStarted(threadId, turnId, userText) ->
-        { emptyDto with Type = "TurnStarted"; ThreadId = threadId; TurnId = turnId; Text = userText }
-    | ItemUpserted(threadId, turnId, item) ->
+    | TurnStarted(sessionId, turnId, userText) ->
+        { emptyDto with Type = "TurnStarted"; ThreadId = sessionId; TurnId = turnId; Text = userText }
+    | ItemUpserted(sessionId, turnId, item) ->
         let itemDto = itemToDto item
         let extraKind =
             match item with
@@ -454,7 +454,7 @@ let toDto action =
             | _ -> ""
         { emptyDto with
             Type = "ItemUpserted"
-            ThreadId = threadId
+            ThreadId = sessionId
             TurnId = turnId
             ItemKind = itemDto.Kind
             ItemId = itemDto.Id
@@ -468,27 +468,27 @@ let toDto action =
             Steps = itemDto.Steps
             StepsJson = itemDto.StepsJson
             CompactedThroughTurnId = itemDto.CompactedThroughTurnId }
-    | ApprovalResolved(threadId, turnId, approvalId, decision) ->
+    | ApprovalResolved(sessionId, turnId, approvalId, decision) ->
         let accepted, name = decisionParts decision
         { emptyDto with
             Type = "ApprovalResolved"
-            ThreadId = threadId
+            ThreadId = sessionId
             TurnId = turnId
             ApprovalId = approvalId
             Accepted = accepted
             Decision = name }
-    | ApprovalDiscarded(threadId, turnId, approvalId) ->
-        { emptyDto with Type = "ApprovalDiscarded"; ThreadId = threadId; TurnId = turnId; ApprovalId = approvalId }
-    | TurnCompleted(threadId, turnId) ->
-        { emptyDto with Type = "TurnCompleted"; ThreadId = threadId; TurnId = turnId }
-    | TurnFailed(threadId, turnId, error) ->
-        { emptyDto with Type = "TurnFailed"; ThreadId = threadId; TurnId = turnId; Text = error }
-    | TurnAborted(threadId, turnId, error) ->
-        { emptyDto with Type = "TurnAborted"; ThreadId = threadId; TurnId = turnId; Text = error }
-    | TurnUsageUpdated(threadId, turnId, usage) ->
+    | ApprovalDiscarded(sessionId, turnId, approvalId) ->
+        { emptyDto with Type = "ApprovalDiscarded"; ThreadId = sessionId; TurnId = turnId; ApprovalId = approvalId }
+    | TurnCompleted(sessionId, turnId) ->
+        { emptyDto with Type = "TurnCompleted"; ThreadId = sessionId; TurnId = turnId }
+    | TurnFailed(sessionId, turnId, error) ->
+        { emptyDto with Type = "TurnFailed"; ThreadId = sessionId; TurnId = turnId; Text = error }
+    | TurnAborted(sessionId, turnId, error) ->
+        { emptyDto with Type = "TurnAborted"; ThreadId = sessionId; TurnId = turnId; Text = error }
+    | TurnUsageUpdated(sessionId, turnId, usage) ->
         { emptyDto with
             Type = "TurnUsageUpdated"
-            ThreadId = threadId
+            ThreadId = sessionId
             TurnId = turnId
             Usage =
                 { InputTokens = usage.InputTokens
@@ -498,80 +498,80 @@ let toDto action =
                   ElapsedMs = usage.ElapsedMs
                   Iterations = usage.Iterations
                   Metrics = Option.toObj usage.Metrics } }
-    | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
+    | SessionForked(sessionId, sourceSessionId, sourceTurnId) ->
         { emptyDto with
             Type = "ThreadForked"
-            ThreadId = threadId
-            SourceThreadId = sourceThreadId
+            ThreadId = sessionId
+            SourceThreadId = sourceSessionId
             TurnId = sourceTurnId }
-    | ThreadRolledBack(threadId, count) ->
-        { emptyDto with Type = "ThreadRolledBack"; ThreadId = threadId; Count = count }
-    | ThreadPromptQueued(threadId, text) ->
-        { emptyDto with Type = "ThreadPromptQueued"; ThreadId = threadId; Text = text }
-    | ThreadPromptCleared(threadId) ->
-        { emptyDto with Type = "ThreadPromptCleared"; ThreadId = threadId }
-    | ThreadPromptConsumed(threadId) ->
-        { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = threadId }
-    | ThreadInputSubmitted(threadId, inputId, kind, text, mediaId) ->
+    | SessionRolledBack(sessionId, count) ->
+        { emptyDto with Type = "ThreadRolledBack"; ThreadId = sessionId; Count = count }
+    | SessionPromptQueued(sessionId, text) ->
+        { emptyDto with Type = "ThreadPromptQueued"; ThreadId = sessionId; Text = text }
+    | SessionPromptCleared(sessionId) ->
+        { emptyDto with Type = "ThreadPromptCleared"; ThreadId = sessionId }
+    | SessionPromptConsumed(sessionId) ->
+        { emptyDto with Type = "ThreadPromptConsumed"; ThreadId = sessionId }
+    | SessionInputSubmitted(sessionId, inputId, kind, text, mediaId) ->
         { emptyDto with
             Type = "ThreadInputSubmitted"
-            ThreadId = threadId
+            ThreadId = sessionId
             InputId = inputId
             InputKind = string kind
             Text = text
             MediaId = Option.toObj mediaId }
-    | ThreadInputDelivered(threadId, inputId) ->
-        { emptyDto with Type = "ThreadInputDelivered"; ThreadId = threadId; InputId = inputId }
-    | ThreadInputCancelled(threadId, inputId) ->
-        { emptyDto with Type = "ThreadInputCancelled"; ThreadId = threadId; InputId = inputId }
-    | ThreadTitleSet(threadId, title) ->
-        { emptyDto with Type = "ThreadTitleSet"; ThreadId = threadId; Title = title }
-    | ThreadModeSwitched(source, id, title, workspace, mode, workMode) ->
+    | SessionInputDelivered(sessionId, inputId) ->
+        { emptyDto with Type = "ThreadInputDelivered"; ThreadId = sessionId; InputId = inputId }
+    | SessionInputCancelled(sessionId, inputId) ->
+        { emptyDto with Type = "ThreadInputCancelled"; ThreadId = sessionId; InputId = inputId }
+    | SessionTitleSet(sessionId, title) ->
+        { emptyDto with Type = "ThreadTitleSet"; ThreadId = sessionId; Title = title }
+    | SessionModeSwitched(source, id, title, workspace, mode, workMode) ->
         { emptyDto with Type = "ThreadModeSwitched"; SourceThreadId = source; ThreadId = id
                         Title = title; Workspace = workspace; Mode = mode; WorkMode = Option.toObj workMode }
-    | ThreadWorkModeSet(threadId, workMode) ->
-        { emptyDto with Type = "ThreadWorkModeSet"; ThreadId = threadId; WorkMode = Option.toObj workMode }
-    | ThreadApprovalPolicySet(threadId, approvalPolicy) ->
-        { emptyDto with Type = "ThreadApprovalPolicySet"; ThreadId = threadId; ApprovalPolicy = Option.toObj approvalPolicy }
-    | ThreadModelSet(threadId, modelId) ->
-        { emptyDto with Type = "ThreadModelSet"; ThreadId = threadId; Model = Option.toObj modelId }
-    | ThreadModelOptionsSet(threadId, thinkingLevel, contextWindowTokens, fastMode) ->
+    | SessionWorkModeSet(sessionId, workMode) ->
+        { emptyDto with Type = "ThreadWorkModeSet"; ThreadId = sessionId; WorkMode = Option.toObj workMode }
+    | SessionApprovalPolicySet(sessionId, approvalPolicy) ->
+        { emptyDto with Type = "ThreadApprovalPolicySet"; ThreadId = sessionId; ApprovalPolicy = Option.toObj approvalPolicy }
+    | SessionModelSet(sessionId, modelId) ->
+        { emptyDto with Type = "ThreadModelSet"; ThreadId = sessionId; Model = Option.toObj modelId }
+    | SessionModelOptionsSet(sessionId, thinkingLevel, contextWindowTokens, fastMode) ->
         { emptyDto with
             Type = "ThreadModelOptionsSet"
-            ThreadId = threadId
+            ThreadId = sessionId
             ThinkingLevel = Option.toObj thinkingLevel
             ContextWindowTokens = Option.toNullable contextWindowTokens
             FastMode = Option.toNullable fastMode }
-    | ThreadPinnedSet(threadId, pinned) ->
-        { emptyDto with Type = "ThreadPinnedSet"; ThreadId = threadId; Pinned = Nullable pinned }
-    | ThreadArchivedSet(threadId, archived) ->
-        { emptyDto with Type = "ThreadArchivedSet"; ThreadId = threadId; Archived = Nullable archived }
-    | ThreadWorkspaceSet(threadId, workspace) ->
-        { emptyDto with Type = "ThreadWorkspaceSet"; ThreadId = threadId; Workspace = workspace }
-    | ThreadDeleted threadId ->
-        { emptyDto with Type = "ThreadDeleted"; ThreadId = threadId }
-    | ThreadMcpAttached(threadId, name, command, arguments) ->
+    | SessionPinnedSet(sessionId, pinned) ->
+        { emptyDto with Type = "ThreadPinnedSet"; ThreadId = sessionId; Pinned = Nullable pinned }
+    | SessionArchivedSet(sessionId, archived) ->
+        { emptyDto with Type = "ThreadArchivedSet"; ThreadId = sessionId; Archived = Nullable archived }
+    | SessionWorkspaceSet(sessionId, workspace) ->
+        { emptyDto with Type = "ThreadWorkspaceSet"; ThreadId = sessionId; Workspace = workspace }
+    | SessionDeleted sessionId ->
+        { emptyDto with Type = "ThreadDeleted"; ThreadId = sessionId }
+    | SessionMcpAttached(sessionId, name, command, arguments) ->
         { emptyDto with
             Type = "ThreadMcpRegistered"
-            ThreadId = threadId
+            ThreadId = sessionId
             Title = name
-            DefinitionId = ThreadMcp.definitionId name command arguments }
-    | ThreadMcpRegistered(threadId, name, definitionId) ->
-        { emptyDto with Type = "ThreadMcpRegistered"; ThreadId = threadId; Title = name; DefinitionId = definitionId }
-    | ThreadMcpTrustChanged(threadId, name, definitionId, trust) ->
+            DefinitionId = SessionMcp.definitionId name command arguments }
+    | SessionMcpRegistered(sessionId, name, definitionId) ->
+        { emptyDto with Type = "ThreadMcpRegistered"; ThreadId = sessionId; Title = name; DefinitionId = definitionId }
+    | SessionMcpTrustChanged(sessionId, name, definitionId, trust) ->
         { emptyDto with
             Type = "ThreadMcpTrustChanged"
-            ThreadId = threadId
+            ThreadId = sessionId
             Title = name
             DefinitionId = definitionId
             Status = match trust with McpTrust.Trusted -> "trusted" | McpTrust.Missing -> "missing" | _ -> "pending" }
     | CustomizationsChanged -> { emptyDto with Type = "CustomizationsChanged" }
-    | ThreadMcpCleared threadId ->
-        { emptyDto with Type = "ThreadMcpCleared"; ThreadId = threadId }
-    | ThreadMcpDetached(threadId, name) ->
-        { emptyDto with Type = "ThreadMcpDetached"; ThreadId = threadId; Title = name }
-    | ThreadGrantRevoked(threadId, kind) ->
-        { emptyDto with Type = "ThreadGrantRevoked"; ThreadId = threadId; Kind = kind }
+    | SessionMcpCleared sessionId ->
+        { emptyDto with Type = "ThreadMcpCleared"; ThreadId = sessionId }
+    | SessionMcpDetached(sessionId, name) ->
+        { emptyDto with Type = "ThreadMcpDetached"; ThreadId = sessionId; Title = name }
+    | SessionGrantRevoked(sessionId, kind) ->
+        { emptyDto with Type = "ThreadGrantRevoked"; ThreadId = sessionId; Kind = kind }
 
 let toDtoAt (timestampUtc: Nullable<int64>) (action: Janus.Ahp.Action) : ActionDto =
     { toDto action with TimestampUtc = timestampUtc }
@@ -585,18 +585,18 @@ let ofDto dto =
     match dto.Type with
     | "ThreadCreated" ->
         let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
-        ThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode)
+        SessionCreated(dto.ThreadId, dto.Title, dto.Workspace, mode)
     | "SubagentThreadCreated" ->
         let mode = if System.String.IsNullOrWhiteSpace dto.Mode then "coding" else dto.Mode
         let parent: SubagentRef =
             match dto.Parent with
-            | null -> { ParentThreadId = ""; ParentTurnId = ""; TaskId = None; Role = "worker" }
+            | null -> { ParentSessionId = ""; ParentTurnId = ""; TaskId = None; Role = "worker" }
             | p ->
-                { ParentThreadId = textOrEmpty p.ParentThreadId
+                { ParentSessionId = textOrEmpty p.ParentThreadId
                   ParentTurnId = textOrEmpty p.ParentTurnId
                   TaskId = Option.ofObj p.TaskId
                   Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
-        SubagentThreadCreated(dto.ThreadId, dto.Title, dto.Workspace, mode, parent)
+        SubagentSessionCreated(dto.ThreadId, dto.Title, dto.Workspace, mode, parent)
     | "TurnStarted" when not (String.IsNullOrWhiteSpace dto.InputId) ->
         TurnStartedFromInput(dto.ThreadId, dto.TurnId, textOrEmpty dto.Text, textOrEmpty dto.Intent, Option.ofObj dto.JanusBuild, dto.InputId)
     | "TurnStarted" ->
@@ -630,41 +630,41 @@ let ofDto dto =
                   Iterations = u.Iterations
                   Metrics = Option.ofObj u.Metrics }
         TurnUsageUpdated(dto.ThreadId, dto.TurnId, usage)
-    | "ThreadForked" -> ThreadForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
-    | "ThreadRolledBack" -> ThreadRolledBack(dto.ThreadId, dto.Count)
-    | "ThreadPromptQueued" -> ThreadPromptQueued(dto.ThreadId, textOrEmpty dto.Text)
-    | "ThreadPromptCleared" -> ThreadPromptCleared(dto.ThreadId)
-    | "ThreadPromptConsumed" -> ThreadPromptConsumed(dto.ThreadId)
+    | "ThreadForked" -> SessionForked(dto.ThreadId, dto.SourceThreadId, dto.TurnId)
+    | "ThreadRolledBack" -> SessionRolledBack(dto.ThreadId, dto.Count)
+    | "ThreadPromptQueued" -> SessionPromptQueued(dto.ThreadId, textOrEmpty dto.Text)
+    | "ThreadPromptCleared" -> SessionPromptCleared(dto.ThreadId)
+    | "ThreadPromptConsumed" -> SessionPromptConsumed(dto.ThreadId)
     | "ThreadInputSubmitted" ->
-        let kind = if dto.InputKind = "Steer" then ThreadInputKind.Steer else ThreadInputKind.Queue
-        ThreadInputSubmitted(dto.ThreadId, textOrEmpty dto.InputId, kind, textOrEmpty dto.Text, Option.ofObj dto.MediaId)
-    | "ThreadInputDelivered" -> ThreadInputDelivered(dto.ThreadId, textOrEmpty dto.InputId)
-    | "ThreadInputCancelled" -> ThreadInputCancelled(dto.ThreadId, textOrEmpty dto.InputId)
-    | "ThreadTitleSet" -> ThreadTitleSet(dto.ThreadId, dto.Title)
+        let kind = if dto.InputKind = "Steer" then SessionInputKind.Steer else SessionInputKind.Queue
+        SessionInputSubmitted(dto.ThreadId, textOrEmpty dto.InputId, kind, textOrEmpty dto.Text, Option.ofObj dto.MediaId)
+    | "ThreadInputDelivered" -> SessionInputDelivered(dto.ThreadId, textOrEmpty dto.InputId)
+    | "ThreadInputCancelled" -> SessionInputCancelled(dto.ThreadId, textOrEmpty dto.InputId)
+    | "ThreadTitleSet" -> SessionTitleSet(dto.ThreadId, dto.Title)
     | "ThreadModeSwitched" ->
-        ThreadModeSwitched(dto.SourceThreadId, dto.ThreadId, dto.Title, dto.Workspace, dto.Mode, Option.ofObj dto.WorkMode)
-    | "ThreadWorkModeSet" -> ThreadWorkModeSet(dto.ThreadId, Option.ofObj dto.WorkMode)
-    | "ThreadApprovalPolicySet" -> ThreadApprovalPolicySet(dto.ThreadId, Option.ofObj dto.ApprovalPolicy)
-    | "ThreadModelSet" -> ThreadModelSet(dto.ThreadId, Option.ofObj dto.Model)
+        SessionModeSwitched(dto.SourceThreadId, dto.ThreadId, dto.Title, dto.Workspace, dto.Mode, Option.ofObj dto.WorkMode)
+    | "ThreadWorkModeSet" -> SessionWorkModeSet(dto.ThreadId, Option.ofObj dto.WorkMode)
+    | "ThreadApprovalPolicySet" -> SessionApprovalPolicySet(dto.ThreadId, Option.ofObj dto.ApprovalPolicy)
+    | "ThreadModelSet" -> SessionModelSet(dto.ThreadId, Option.ofObj dto.Model)
     | "ThreadModelOptionsSet" ->
-        ThreadModelOptionsSet(
+        SessionModelOptionsSet(
             dto.ThreadId,
             Option.ofObj dto.ThinkingLevel,
             Option.ofNullable dto.ContextWindowTokens,
             Option.ofNullable dto.FastMode)
-    | "ThreadPinnedSet" -> ThreadPinnedSet(dto.ThreadId, dto.Pinned.Value)
-    | "ThreadArchivedSet" -> ThreadArchivedSet(dto.ThreadId, dto.Archived.Value)
-    | "ThreadWorkspaceSet" -> ThreadWorkspaceSet(dto.ThreadId, dto.Workspace)
-    | "ThreadDeleted" -> ThreadDeleted dto.ThreadId
-    | "ThreadMcpAttached" -> ThreadMcpAttached(dto.ThreadId, dto.Title, dto.Command, textOrEmpty dto.Text)
-    | "ThreadMcpRegistered" -> ThreadMcpRegistered(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId)
+    | "ThreadPinnedSet" -> SessionPinnedSet(dto.ThreadId, dto.Pinned.Value)
+    | "ThreadArchivedSet" -> SessionArchivedSet(dto.ThreadId, dto.Archived.Value)
+    | "ThreadWorkspaceSet" -> SessionWorkspaceSet(dto.ThreadId, dto.Workspace)
+    | "ThreadDeleted" -> SessionDeleted dto.ThreadId
+    | "ThreadMcpAttached" -> SessionMcpAttached(dto.ThreadId, dto.Title, dto.Command, textOrEmpty dto.Text)
+    | "ThreadMcpRegistered" -> SessionMcpRegistered(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId)
     | "ThreadMcpTrustChanged" ->
         let trust = match dto.Status with "trusted" -> McpTrust.Trusted | "missing" -> McpTrust.Missing | _ -> McpTrust.Pending
-        ThreadMcpTrustChanged(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId, trust)
+        SessionMcpTrustChanged(dto.ThreadId, dto.Title, textOrEmpty dto.DefinitionId, trust)
     | "CustomizationsChanged" -> CustomizationsChanged
-    | "ThreadMcpCleared" -> ThreadMcpCleared dto.ThreadId
-    | "ThreadMcpDetached" -> ThreadMcpDetached(dto.ThreadId, dto.Title)
-    | "ThreadGrantRevoked" -> ThreadGrantRevoked(dto.ThreadId, dto.Kind)
+    | "ThreadMcpCleared" -> SessionMcpCleared dto.ThreadId
+    | "ThreadMcpDetached" -> SessionMcpDetached(dto.ThreadId, dto.Title)
+    | "ThreadGrantRevoked" -> SessionGrantRevoked(dto.ThreadId, dto.Kind)
     | other -> failwithf "Unknown action type %s" other
 
 let tryApproval item =
@@ -833,46 +833,46 @@ let private turnFromDto (dto: TurnDto) : Turn =
                   Metrics = Option.ofObj u.Metrics }
             Some parsed }
 
-let private threadToDto (thread: Thread) : ThreadDto =
-    { Id = thread.Id
-      Title = thread.Title
-      Workspace = thread.Workspace
-      Mode = thread.Mode
-      WorkMode = thread.WorkModeOrNull
-      ApprovalPolicy = thread.ApprovalPolicyOrNull
-      Model = thread.ModelOrNull
-      ThinkingLevel = thread.ThinkingLevelOrNull
-      ContextWindowTokens = thread.ContextWindowTokensOrNull
-      FastMode = thread.FastModeOrNull
-      Pinned = thread.Pinned
-      Archived = thread.Archived
-      ForkedFrom = Option.toObj thread.ForkedFrom
+let private sessionToDto (session: Session) : ThreadDto =
+    { Id = session.Id
+      Title = session.Title
+      Workspace = session.Workspace
+      Mode = session.Mode
+      WorkMode = session.WorkModeOrNull
+      ApprovalPolicy = session.ApprovalPolicyOrNull
+      Model = session.ModelOrNull
+      ThinkingLevel = session.ThinkingLevelOrNull
+      ContextWindowTokens = session.ContextWindowTokensOrNull
+      FastMode = session.FastModeOrNull
+      Pinned = session.Pinned
+      Archived = session.Archived
+      ForkedFrom = Option.toObj session.ForkedFrom
       Parent =
-        match thread.Parent with
+        match session.Parent with
         | None -> null
         | Some parent ->
-            { ParentThreadId = parent.ParentThreadId
+            { ParentThreadId = parent.ParentSessionId
               ParentTurnId = parent.ParentTurnId
               TaskId = Option.toObj parent.TaskId
               Role = parent.Role }
-      CreatedAtUtc = thread.CreatedAtUtcOrNull
-      UpdatedAtUtc = thread.UpdatedAtUtcOrNull
-      QueuedText = match ThreadQueue.head thread.QueuedText with null -> "" | text -> text
-      QueuedTexts = ThreadQueue.encode thread.QueuedText
+      CreatedAtUtc = session.CreatedAtUtcOrNull
+      UpdatedAtUtc = session.UpdatedAtUtcOrNull
+      QueuedText = match SessionQueue.head session.QueuedText with null -> "" | text -> text
+      QueuedTexts = SessionQueue.encode session.QueuedText
       McpName = ""
       McpCommand = ""
       McpArgs = ""
       McpBindings =
-        ThreadMcp.encode thread.McpBindings
+        SessionMcp.encode session.McpBindings
         |> Array.map (fun binding ->
             { Name = binding.Name
               DefinitionId = binding.DefinitionId
               Trust = match binding.Trust with McpTrust.Trusted -> "trusted" | McpTrust.Missing -> "missing" | _ -> "pending"
               Command = null
               Args = null })
-      ForgottenKinds = thread.ForgottenKinds |> List.toArray
+      ForgottenKinds = session.ForgottenKinds |> List.toArray
       Inputs =
-        thread.Inputs
+        session.Inputs
         |> List.map (fun input ->
             ({ Id = input.Id
                Kind = string input.Kind
@@ -880,21 +880,21 @@ let private threadToDto (thread: Thread) : ThreadDto =
                Status = string input.Status
                MediaId = Option.toObj input.MediaId } : ThreadInputDto))
         |> List.toArray
-      Turns = thread.Turns |> List.map turnToDto |> List.toArray }
+      Turns = session.Turns |> List.map turnToDto |> List.toArray }
 
-let private threadFromDto (dto: ThreadDto) : Thread =
-    let legacyQueue = ThreadQueue.decode (arr dto.QueuedTexts) dto.QueuedText
-    let inputs : ThreadInput array =
+let private sessionFromDto (dto: ThreadDto) : Session =
+    let legacyQueue = SessionQueue.decode (arr dto.QueuedTexts) dto.QueuedText
+    let inputs : SessionInput array =
         // Older snapshots may omit Inputs or encode an empty array.
         match arr dto.Inputs with
         | [||] ->
             legacyQueue
             |> List.mapi (fun index text ->
                 ({ Id = dto.Id + ":legacy-queue:" + string index
-                   Kind = ThreadInputKind.Queue
+                   Kind = SessionInputKind.Queue
                    Text = text
-                   Status = ThreadInputStatus.Pending
-                   MediaId = None } : ThreadInput))
+                   Status = SessionInputStatus.Pending
+                   MediaId = None } : SessionInput))
             |> List.toArray
         | rows ->
             rows
@@ -902,23 +902,23 @@ let private threadFromDto (dto: ThreadDto) : Thread =
                 if isNull (box row) || String.IsNullOrWhiteSpace row.Id then
                     None
                 else
-                    let kind = if row.Kind = "Steer" then ThreadInputKind.Steer else ThreadInputKind.Queue
+                    let kind = if row.Kind = "Steer" then SessionInputKind.Steer else SessionInputKind.Queue
                     let status =
                         match row.Status with
-                        | "Delivered" -> ThreadInputStatus.Delivered
-                        | "Cancelled" -> ThreadInputStatus.Cancelled
-                        | _ -> ThreadInputStatus.Pending
+                        | "Delivered" -> SessionInputStatus.Delivered
+                        | "Cancelled" -> SessionInputStatus.Cancelled
+                        | _ -> SessionInputStatus.Pending
                     Some
                         ({ Id = row.Id
                            Kind = kind
                            Text = textOrEmpty row.Text
                            Status = status
-                           MediaId = Option.ofObj row.MediaId } : ThreadInput))
+                           MediaId = Option.ofObj row.MediaId } : SessionInput))
             |> Array.ofSeq
     let queueProjection =
         inputs
         |> Array.filter (fun input ->
-            input.Kind = ThreadInputKind.Queue && input.Status = ThreadInputStatus.Pending)
+            input.Kind = SessionInputKind.Queue && input.Status = SessionInputStatus.Pending)
         |> Array.map _.Text
         |> Array.toList
     { Id = dto.Id
@@ -943,7 +943,7 @@ let private threadFromDto (dto: ThreadDto) : Thread =
         | p when String.IsNullOrWhiteSpace p.ParentThreadId -> None
         | p ->
             let parentRef: SubagentRef =
-                { ParentThreadId = p.ParentThreadId
+                { ParentSessionId = p.ParentThreadId
                   ParentTurnId = textOrEmpty p.ParentTurnId
                   TaskId = Option.ofObj p.TaskId
                   Role = if String.IsNullOrWhiteSpace p.Role then "worker" else p.Role }
@@ -958,17 +958,17 @@ let private threadFromDto (dto: ThreadDto) : Thread =
             arr dto.McpBindings
             |> Array.map (fun row ->
                 if System.String.IsNullOrWhiteSpace row.DefinitionId then
-                    ThreadMcp.binding row.Name (textOrEmpty row.Command) (textOrEmpty row.Args)
+                    SessionMcp.binding row.Name (textOrEmpty row.Command) (textOrEmpty row.Args)
                 else
                     { Name = textOrEmpty row.Name
                       DefinitionId = textOrEmpty row.DefinitionId
                       Trust = match row.Trust with "trusted" -> McpTrust.Trusted | "missing" -> McpTrust.Missing | _ -> McpTrust.Pending })
-        ThreadMcp.decode rows dto.McpName dto.McpCommand dto.McpArgs
+        SessionMcp.decode rows dto.McpName dto.McpCommand dto.McpArgs
       ForgottenKinds = arr dto.ForgottenKinds |> Array.toList }
 
 let private changesetToDto (changeset: Changeset) : ChangesetDto =
     { Id = changeset.Id
-      ThreadId = changeset.ThreadId
+      ThreadId = changeset.SessionId
       TurnId = changeset.TurnId
       Files =
         changeset.Files
@@ -980,7 +980,7 @@ let private changesetToDto (changeset: Changeset) : ChangesetDto =
 
 let private changesetFromDto (dto: ChangesetDto) : Changeset =
     { Id = dto.Id
-      ThreadId = dto.ThreadId
+      SessionId = dto.ThreadId
       TurnId = dto.TurnId
       Files =
         arr dto.Files
@@ -990,18 +990,18 @@ let private changesetFromDto (dto: ChangesetDto) : Changeset =
               Status = parseFileStatus row.Status } : ChangesetFile)
         |> Array.toList }
 
-let sessionToDto (session: Session) : SessionDto =
-    { Id = session.Id
-      FocusedThreadId = Option.toObj session.FocusedThreadId
-      Threads = session.Threads |> List.map threadToDto |> List.toArray
-      Changesets = session.Changesets |> List.map changesetToDto |> List.toArray }
+let hostStateToDto (hostState: HostState) : SessionDto =
+    { Id = hostState.Id
+      FocusedThreadId = Option.toObj hostState.FocusedSessionId
+      Threads = hostState.Sessions |> List.map sessionToDto |> List.toArray
+      Changesets = hostState.Changesets |> List.map changesetToDto |> List.toArray }
 
 // Older snapshots could replace an applied file with a later rejected attempt.
-let private restoreChangeset (threads: Thread list) (changeset: Changeset) =
+let private restoreChangeset (sessions: Session list) (changeset: Changeset) =
     let turn =
-        threads |> List.tryFind (fun thread -> thread.Id=changeset.ThreadId)
-        |> Option.bind (fun thread -> thread.Turns |> List.tryFind (fun t -> t.Id=changeset.TurnId)
-                                      |> Option.map (fun turn -> (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue thread.Workspace),turn))
+        sessions |> List.tryFind (fun session -> session.Id=changeset.SessionId)
+        |> Option.bind (fun session -> session.Turns |> List.tryFind (fun t -> t.Id=changeset.TurnId)
+                                      |> Option.map (fun turn -> (turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue session.Workspace),turn))
     let files =
         changeset.Files |> List.choose (fun file ->
             match file.Status, turn with
@@ -1014,16 +1014,16 @@ let private restoreChangeset (threads: Thread list) (changeset: Changeset) =
             | _ -> None)
     if files.IsEmpty then None else Some { changeset with Files=files }
 
-let sessionFromDto (dto: SessionDto) : Session =
+let hostStateFromDto (dto: SessionDto) : HostState =
     if isNull (box dto) then
-        Session.empty
+        HostState.empty
     else
-        let threads = arr dto.Threads |> Array.map threadFromDto |> Array.toList
+        let sessions = arr dto.Threads |> Array.map sessionFromDto |> Array.toList
         { Id = if System.String.IsNullOrWhiteSpace dto.Id then "default" else dto.Id
-          Threads = threads
-          Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.choose (restoreChangeset threads) |> Array.toList
+          Sessions = sessions
+          Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.choose (restoreChangeset sessions) |> Array.toList
           Terminals = []
-          FocusedThreadId =
+          FocusedSessionId =
             match dto.FocusedThreadId with
             | null | "" -> None
             | focused -> Some focused }

@@ -10,7 +10,7 @@ namespace Janus.Host.Tests;
 public class HostMcpProcessLeakTests
 {
     [Fact]
-    public async Task RevokingThreadMcpKillsChildButKeepsPendingBinding()
+    public async Task RevokingSessionMcpKillsChildButKeepsPendingBinding()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-revoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
@@ -19,16 +19,16 @@ public class HostMcpProcessLeakTests
         {
             await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
             {
-                var thread = host.CreateThread("Demo", data);
-                Assert.True(host.AttachThreadMcp(thread, "desk", command, args, out var error), error);
+                var thread = host.CreateSession("Demo", data);
+                Assert.True(host.AttachSessionMcp(thread, "desk", command, args, out var error), error);
                 Assert.False(File.Exists(pidFile));
                 Confirm(host, thread);
                 using var child = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(pidFile));
                 Assert.False(child.HasExited);
-                var binding = Assert.Single(host.FindThread(thread)!.McpBindings);
-                Assert.True(host.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, false, out error), error);
+                var binding = Assert.Single(host.FindSession(thread)!.McpBindings);
+                Assert.True(host.SetSessionMcpTrust(thread, binding.Name, binding.DefinitionId, false, out error), error);
                 Assert.True(child.HasExited, "The MCP child survived revocation.");
-                var pending = Assert.Single(host.FindThread(thread)!.McpBindings);
+                var pending = Assert.Single(host.FindSession(thread)!.McpBindings);
                 Assert.Equal(binding.DefinitionId, pending.DefinitionId);
                 Assert.Equal(Janus.Ahp.McpTrust.Pending, pending.Trust);
             }
@@ -61,40 +61,40 @@ public class HostMcpProcessLeakTests
     }
 
     [Fact]
-    public async Task ClearThreadMcpKillsStdioChild()
+    public async Task ClearSessionMcpKillsStdioChild()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-clear-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         var (command, args, pidFile) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", data);
+        var threadId = host.CreateSession("Demo", data);
 
-        Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
+        Assert.True(host.AttachSessionMcp(threadId, "desk", command, args, out var error), error);
         Assert.False(File.Exists(pidFile));
         Confirm(host, threadId);
         var pid = await McpHangCommand.WaitForPidAsync(pidFile);
         Assert.True(McpHangCommand.IsAlive(pid));
 
-        Assert.True(host.ClearThreadMcp(threadId, out error), error);
+        Assert.True(host.ClearSessionMcp(threadId, out error), error);
         Assert.False(McpHangCommand.IsAlive(pid));
     }
 
     [Fact]
-    public async Task DeleteThreadKillsStdioChild()
+    public async Task DeleteSessionKillsStdioChild()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-delete-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         var (command, args, pidFile) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", data);
+        var threadId = host.CreateSession("Demo", data);
 
-        Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
+        Assert.True(host.AttachSessionMcp(threadId, "desk", command, args, out var error), error);
         Assert.False(File.Exists(pidFile));
         Confirm(host, threadId);
         var pid = await McpHangCommand.WaitForPidAsync(pidFile);
         Assert.True(McpHangCommand.IsAlive(pid));
 
-        Assert.True(host.DeleteThread(threadId, out error), error);
+        Assert.True(host.DeleteSession(threadId, out error), error);
         Assert.False(McpHangCommand.IsAlive(pid));
     }
 
@@ -126,21 +126,21 @@ public class HostMcpProcessLeakTests
     }
 
     [Fact]
-    public async Task DetachThreadMcpKillsStdioChild()
+    public async Task DetachSessionMcpKillsStdioChild()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mcp-detach-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         var (command, args, pidFile) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", data);
+        var threadId = host.CreateSession("Demo", data);
 
-        Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
+        Assert.True(host.AttachSessionMcp(threadId, "desk", command, args, out var error), error);
         Assert.False(File.Exists(pidFile));
         Confirm(host, threadId);
         var pid = await McpHangCommand.WaitForPidAsync(pidFile);
         Assert.True(McpHangCommand.IsAlive(pid));
 
-        Assert.True(host.DetachThreadMcp(threadId, "desk", out error), error);
+        Assert.True(host.DetachSessionMcp(threadId, "desk", out error), error);
         Assert.False(McpHangCommand.IsAlive(pid));
     }
 
@@ -153,8 +153,8 @@ public class HostMcpProcessLeakTests
         int pid;
         await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
         {
-            var threadId = host.CreateThread("Demo", data);
-            Assert.True(host.AttachThreadMcp(threadId, "desk", command, args, out var error), error);
+            var threadId = host.CreateSession("Demo", data);
+            Assert.True(host.AttachSessionMcp(threadId, "desk", command, args, out var error), error);
             Assert.False(File.Exists(pidFile));
             Confirm(host, threadId);
             pid = await McpHangCommand.WaitForPidAsync(pidFile);
@@ -172,15 +172,15 @@ public class HostMcpProcessLeakTests
         var (command, args1, pidFile1) = McpHangCommand.Create();
         var (_, args2, pidFile2) = McpHangCommand.Create();
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", data);
+        var threadId = host.CreateSession("Demo", data);
 
-        Assert.True(host.AttachThreadMcp(threadId, "desk", command, args1, out var error), error);
+        Assert.True(host.AttachSessionMcp(threadId, "desk", command, args1, out var error), error);
         Assert.False(File.Exists(pidFile1));
         Confirm(host, threadId);
         var first = await McpHangCommand.WaitForPidAsync(pidFile1);
         Assert.True(McpHangCommand.IsAlive(first));
 
-        Assert.True(host.AttachThreadMcp(threadId, "desk", command, args2, out error), error);
+        Assert.True(host.AttachSessionMcp(threadId, "desk", command, args2, out error), error);
         Assert.False(McpHangCommand.IsAlive(first));
         Assert.False(File.Exists(pidFile2));
         Confirm(host, threadId);
@@ -189,7 +189,7 @@ public class HostMcpProcessLeakTests
         Assert.False(McpHangCommand.IsAlive(first));
         Assert.NotEqual(first, second);
 
-        Assert.True(host.ClearThreadMcp(threadId, out error), error);
+        Assert.True(host.ClearSessionMcp(threadId, out error), error);
         Assert.False(McpHangCommand.IsAlive(second));
     }
 
@@ -229,9 +229,9 @@ public class HostMcpProcessLeakTests
 
     private static void Confirm(JanusHost host, string threadId)
     {
-        var binding = Assert.Single(host.FindThread(threadId)!.McpBindings);
+        var binding = Assert.Single(host.FindSession(threadId)!.McpBindings);
         Assert.Equal(Janus.Ahp.McpTrust.Pending, binding.Trust);
-        Assert.True(host.SetThreadMcpTrust(threadId, binding.Name, binding.DefinitionId, true, out var error), error);
+        Assert.True(host.SetSessionMcpTrust(threadId, binding.Name, binding.DefinitionId, true, out var error), error);
     }
 
     private sealed class NoOpChatClient : IChatClient

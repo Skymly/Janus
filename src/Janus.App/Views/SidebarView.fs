@@ -17,28 +17,28 @@ open Janus.App.ShellServices
 open Janus.App.SidebarRowsView
 open Janus.App.SidebarOptionsView
 
-let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
+let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
     let hasFilterOrArchive = hasRailFilter model || model.RailUi.ShowArchived
-    let workspaces = workspaceChoicesFor session model
+    let workspaces = workspaceChoicesFor hostState model
     let workspaceLabel key = workspaces |> List.tryFind (fst >> (=) key) |> Option.map snd |> Option.defaultValue key
-    let rangeLabel range = ThreadRail.timeRanges |> List.find (fst >> (=) range) |> snd
+    let rangeLabel range = SessionRail.timeRanges |> List.find (fst >> (=) range) |> snd
     let activeFilters =
         [ if model.RailUi.RailFilter.Trim() <> "" then "搜索 · " + model.RailUi.RailFilter.Trim(), RailFilterChanged ""
           if model.RailUi.ShowArchived then "已归档", ToggleArchivedView
           match model.RailUi.ModeFilter with
-          | Some mode -> ThreadRail.modeLabel mode, SetModeFilter None
+          | Some mode -> SessionRail.modeLabel mode, SetModeFilter None
           | None -> ()
           match model.RailUi.WorkspaceFilter with
           | Some key -> workspaceLabel key, SetWorkspaceFilter None
           | None -> ()
-          if model.RailUi.StatusFilter <> ThreadRail.AllStatus then ThreadRail.statusFilterLabel model.RailUi.StatusFilter, SetStatusFilter ThreadRail.AllStatus
-          if model.RailUi.CreatedFilter <> ThreadRail.AnyTime then "创建 · " + rangeLabel model.RailUi.CreatedFilter, SetCreatedFilter ThreadRail.AnyTime
-          if model.RailUi.UpdatedFilter <> ThreadRail.AnyTime then "更新 · " + rangeLabel model.RailUi.UpdatedFilter, SetUpdatedFilter ThreadRail.AnyTime ]
+          if model.RailUi.StatusFilter <> SessionRail.AllStatus then SessionRail.statusFilterLabel model.RailUi.StatusFilter, SetStatusFilter SessionRail.AllStatus
+          if model.RailUi.CreatedFilter <> SessionRail.AnyTime then "创建 · " + rangeLabel model.RailUi.CreatedFilter, SetCreatedFilter SessionRail.AnyTime
+          if model.RailUi.UpdatedFilter <> SessionRail.AnyTime then "更新 · " + rangeLabel model.RailUi.UpdatedFilter, SetUpdatedFilter SessionRail.AnyTime ]
     let railOptionsFlyout = railOptions model p dispatch workspaces rangeLabel activeFilters.Length
 
     let hasCustomizationAlert =
         customizationAlert model.Catalog
-        || (session.Threads
+        || (hostState.Sessions
             |> List.exists (fun t ->
                 t.Parent.IsNone
                 && t.McpBindings |> List.exists (fun b -> b.Trust <> McpTrust.Trusted)))
@@ -48,7 +48,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
     let railModeFlyout =
         MenuFlyout.create [
             MenuFlyout.viewItems [
-                for m in ThreadRail.modes do
+                for m in SessionRail.modes do
                     let active = String.Equals(model.Preferences.Mode, m.Id, StringComparison.OrdinalIgnoreCase)
                     MenuItem.create [
                         MenuItem.header m.Label
@@ -197,9 +197,9 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                                                 Button.fontSize Theme.typeScaleControl.Size
                                                 Button.fontWeight FontWeight.Medium
                                                 Design.Controls.automationName<Button> "新对话"
-                                                Control.tip ("新建对话 (Ctrl+N) · 当前默认 " + ThreadRail.modeLabel model.Preferences.Mode)
+                                                Control.tip ("新建对话 (Ctrl+N) · 当前默认 " + SessionRail.modeLabel model.Preferences.Mode)
                                                 Button.content (Icons.label Icons.plus "新对话")
-                                                Button.onClick (fun _ -> dispatch NewThread)
+                                                Button.onClick (fun _ -> dispatch NewSession)
                                             ]
                                             Border.create [
                                                 Grid.column 1
@@ -214,7 +214,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                                                 Button.cornerRadius (CornerRadius(0., Theme.RadiusMd, Theme.RadiusMd, 0.))
                                                 Button.padding (Thickness(0.))
                                                 Design.Controls.automationName<Button> "选择默认模式"
-                                                Control.tip (Chrome.modeShell + " · " + ThreadRail.modeLabel model.Preferences.Mode)
+                                                Control.tip (Chrome.modeShell + " · " + SessionRail.modeLabel model.Preferences.Mode)
                                                 Button.content (Icons.viewSized 12. Icons.chevronDown)
                                                 Button.flyout railModeFlyout
                                             ]
@@ -369,7 +369,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (session: Session) =
                             StackPanel.create [
                                 StackPanel.spacing 2.
                                 StackPanel.margin (Thickness(0., 4., 0., 0.))
-                                StackPanel.children (railRows model p dispatch session)
+                                StackPanel.children (railRows model p dispatch hostState)
                             ]
                         )
                     ]

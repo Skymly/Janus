@@ -57,12 +57,12 @@ public sealed class PelicanJourneyTests(ITestOutputHelper output)
             await using (var owner = await LocalAhp.ListenAsync(data,engine,port))
             {
                 var host = owner.Client;
-                id = host.CreateThread("synthetic",ws,"coding");
-                Assert.True(host.SetThreadApprovalPolicy(id,"auto",out var error),error);
+                id = host.CreateSession("synthetic",ws,"coding");
+                Assert.True(host.SetSessionApprovalPolicy(id,"auto",out var error),error);
                 await using var observer = await LocalAhp.ListenOrAttachAsync(data,new ScriptedTurnEngine(),port);
                 var other = observer.Client;
                 Assert.True(host.TryStartTurn(id,"verify",out error),error);
-                Item.Approval? Pending() => other.FindThread(id)?.ActiveTurnOrNull?.Items.OfType<Item.Approval>().FirstOrDefault(a => a.status.IsPending);
+                Item.Approval? Pending() => other.FindSession(id)?.ActiveTurnOrNull?.Items.OfType<Item.Approval>().FirstOrDefault(a => a.status.IsPending);
                 await Until(() => Pending() != null);
                 var first = Pending()!.approvalId;
                 Assert.True(other.ResolveApproval(id,first,Decision.AcceptForSession));
@@ -70,20 +70,20 @@ public sealed class PelicanJourneyTests(ITestOutputHelper output)
                 var danger = Pending()!;
                 Assert.Contains("[仅本次]",danger.summary);
                 Assert.Equal(0,intercepted);
-                Assert.Contains("RunCommand",ThreadGrants.live(other.FindThread(id)!));
+                Assert.Contains("RunCommand",SessionGrants.live(other.FindSession(id)!));
                 Assert.False(host.ResolveApproval(id,danger.approvalId,Decision.AcceptForSession));
                 Assert.True(other.ForgetGrantKind(id,"RunCommand",out error),error);
-                Assert.Empty(ThreadGrants.effective(host.FindThread(id)!));
+                Assert.Empty(SessionGrants.effective(host.FindSession(id)!));
                 Assert.True(host.ResolveApproval(id,danger.approvalId,Decision.Decline));
                 await Until(() => Pending() is { } a && a.approvalId != danger.approvalId);
                 Assert.Equal(0,intercepted);
                 var approve = Pending()!.approvalId;
                 Assert.True(other.ResolveApproval(id,approve,Decision.AcceptForTurn));
                 Assert.False(host.ResolveApproval(id,approve,Decision.AcceptForSession));
-                await Until(() => other.FindThread(id)?.Turns.Last().Status.IsCompleted == true);
-                expected = host.FindThread(id)!.Turns.Single();
-                Assert.Equal(expected,other.FindThread(id)!.Turns.Single());
-                Assert.Empty(ThreadGrants.effective(other.FindThread(id)!));
+                await Until(() => other.FindSession(id)?.Turns.Last().Status.IsCompleted == true);
+                expected = host.FindSession(id)!.Turns.Single();
+                Assert.Equal(expected,other.FindSession(id)!.Turns.Single());
+                Assert.Empty(SessionGrants.effective(other.FindSession(id)!));
                 Assert.Contains(expected.Items.OfType<Item.Approval>(),a => a.status.IsTurnGrant);
                 Assert.Contains(expected.Items.OfType<Item.Approval>(),a => a.status.IsAutoApproved);
                 Assert.Equal(6,expected.Items.OfType<Item.Plan>().Single().steps.Length);
@@ -104,26 +104,26 @@ public sealed class PelicanJourneyTests(ITestOutputHelper output)
                 Assert.Equal(isolated ? 1 : 9,expected.Items.OfType<Item.FileChange>().Count(f => f.status.IsApplied));
                 Assert.Equal(isolated ? 1 : 0,model.Reminders);
                 await using var again = await LocalAhp.ListenOrAttachAsync(data,new ScriptedTurnEngine(),port);
-                Assert.Equal(expected,again.Client.FindThread(id)!.Turns.Single());
+                Assert.Equal(expected,again.Client.FindSession(id)!.Turns.Single());
             }
             var bytes = new FileInfo(Path.Combine(data,"rollout.jsonl")).Length;
             output.WriteLine($"isolated={isolated} bytes={bytes} attempts={model.Calls} reminders={model.Reminders} items={expected.Items.Length} steps={expected.Usage!.Value.Iterations}");
             Assert.Equal(expected.Usage!.Value.Iterations + 1,model.Calls);
             await using var restarted = new JanusHost(data,new CodingLiteTurnEngine(model));
-            Assert.Equal(expected,restarted.FindThread(id)!.Turns.Single());
-            Assert.Empty(ThreadGrants.effective(restarted.FindThread(id)!));
+            Assert.Equal(expected,restarted.FindSession(id)!.Turns.Single());
+            Assert.Empty(SessionGrants.effective(restarted.FindSession(id)!));
             foreach (var retry in new[]{false,true,false})
             {
-                Assert.True(restarted.TryRecoverTurn(id,restarted.FindThread(id)!.Turns.Last().Id,retry,out var error),error);
+                Assert.True(restarted.TryRecoverTurn(id,restarted.FindSession(id)!.Turns.Last().Id,retry,out var error),error);
                 await Until(() => restarted.FindActiveTurn(id) == null);
-                Assert.Contains("bell",restarted.FindThread(id)!.Turns.Last().Items.OfType<Item.AgentMessage>().Last().text);
+                Assert.Contains("bell",restarted.FindSession(id)!.Turns.Last().Items.OfType<Item.AgentMessage>().Last().text);
             }
             Assert.True(restarted.TryStartTurn(id, GoalProgress.LegacyContinue, out var legacyError), legacyError);
             await Until(() => restarted.FindActiveTurn(id) == null);
-            Assert.False(TurnRecovery.Checks(restarted.FindThread(id)!).Open);
+            Assert.False(TurnRecovery.Checks(restarted.FindSession(id)!).Open);
             Assert.True(restarted.TryStartTurn(id,"unrelated",out var startError),startError);
             await Until(() => restarted.FindActiveTurn(id) == null);
-            Assert.Equal("finish",restarted.FindThread(id)!.Turns.Last().Items.OfType<Item.AgentMessage>().Last().text);
+            Assert.Equal("finish",restarted.FindSession(id)!.Turns.Last().Items.OfType<Item.AgentMessage>().Last().text);
         }
         finally { root.Delete(true); }
     }

@@ -92,7 +92,7 @@ public class WorkspaceReviewTests
         await using (var owner = await LocalAhp.ListenAsync(fixture.Data, new FailingTurnEngine(), port))
         {
             var client = owner.Client;
-            id = client.CreateThread("review",fixture.Workspace);
+            id = client.CreateSession("review",fixture.Workspace);
             Assert.True(client.TryStartTurn(id, "first", out _));
             File.WriteAllText(PathOf("edit.txt"),"one\nintermediate");
             File.WriteAllText(PathOf("restore.txt"),"new");
@@ -153,13 +153,13 @@ public class WorkspaceReviewTests
         string id, first;
         await using (var host = new JanusHost(files.Data, new FailingTurnEngine()))
         {
-            id = host.CreateThread("review", files.Workspace);
+            id = host.CreateSession("review", files.Workspace);
             var folder = Directory.CreateDirectory(Path.Combine(files.Data, "workspace-snapshots"));
             var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id)));
             // Block just the destination of the atomic rename, independently of scheduler timing.
             var blocked = folder.CreateSubdirectory(key + ".json");
             Assert.True(host.TryStartTurn(id, "edit", out _));
-            first = host.Snapshot.TryThreadOrNull(id)!.Turns.First().Id;
+            first = host.Snapshot.TrySessionOrNull(id)!.Turns.First().Id;
             File.WriteAllText(path, "different");
             var live = host.ReviewWorkspace(id);
             Assert.True(live.BaselineKnown);
@@ -167,7 +167,7 @@ public class WorkspaceReviewTests
             Assert.True(Directory.Exists(blocked.FullName));
         }
         await using var reopened = new JanusHost(files.Data, new FailingTurnEngine());
-        Assert.Equal(first, reopened.Snapshot.TryThreadOrNull(id)!.Turns.First().Id);
+        Assert.Equal(first, reopened.Snapshot.TrySessionOrNull(id)!.Turns.First().Id);
         var recovered = reopened.ReviewWorkspace(id);
         Assert.True(recovered.BaselineKnown, recovered.Issue.ToString());
         Assert.True(recovered.SnapshotRecovered && recovered.Partial);
@@ -191,7 +191,7 @@ public class WorkspaceReviewTests
         string id;
         await using (var host = new JanusHost(files.Data, new FailingTurnEngine()))
         {
-            id = host.CreateThread("review", files.Workspace);
+            id = host.CreateSession("review", files.Workspace);
             Assert.True(host.TryStartTurn(id, "edit", out _));
             File.WriteAllText(path, "after");
             var live = host.ReviewWorkspace(id);
@@ -206,13 +206,13 @@ public class WorkspaceReviewTests
                 // The Host keeps four full baselines. The fifth forces the oldest out.
                 for (var i = 0; i < 4; i++)
                 {
-                    var other = host.CreateThread("another", files.Workspace);
+                    var other = host.CreateSession("another", files.Workspace);
                     Assert.True(host.TryStartTurn(other, "read", out _));
                 }
             }
             if (checkpoint != "shutdown")
             {
-                var first = host.Snapshot.TryThreadOrNull(id)!.Turns.First().Id;
+                var first = host.Snapshot.TrySessionOrNull(id)!.Turns.First().Id;
                 var persisted = new WorkspaceReviews(files.Data).Review(id, files.Workspace, [], first);
                 Assert.True(persisted.BaselineKnown && persisted.SnapshotRecovered);
                 Assert.Equal("modified", Assert.Single(persisted.Changes).Kind);

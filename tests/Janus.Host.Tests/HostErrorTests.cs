@@ -16,18 +16,18 @@ public class HostErrorTests
         await using var host = new JanusHost(data, new FailingTurnEngine());
         using var a = host.Subscribe();
         using var b = host.Subscribe();
-        var threadId = a.CreateThread("Demo", workspace);
+        var threadId = a.CreateSession("Demo", workspace);
         Assert.True(a.TryStartTurn(threadId, "hello", out _));
         await WaitFor(() => a.FindActiveTurn(threadId) is null);
 
-        var turnA = a.FindThread(threadId)!.Turns[0];
+        var turnA = a.FindSession(threadId)!.Turns[0];
         Assert.True(turnA.Status.IsFailed);
         Assert.Equal("boom janus-0.12", turnA.ErrorOrNull);
-        Assert.Equal(turnA.ErrorOrNull, b.FindThread(threadId)!.Turns[0].ErrorOrNull);
+        Assert.Equal(turnA.ErrorOrNull, b.FindSession(threadId)!.Turns[0].ErrorOrNull);
 
         Assert.True(host.TryStartTurn(threadId, "again", out _));
-        await WaitFor(() => host.FindThread(threadId)!.Turns.Length == 2);
-        Assert.Equal(2, host.FindThread(threadId)!.Turns.Length);
+        await WaitFor(() => host.FindSession(threadId)!.Turns.Length == 2);
+        Assert.Equal(2, host.FindSession(threadId)!.Turns.Length);
     }
 
     [Fact]
@@ -39,15 +39,15 @@ public class HostErrorTests
         string threadId;
         await using (var host = new JanusHost(data, new FailingTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "hello", out _));
             await WaitFor(() => host.FindActiveTurn(threadId) is null);
-            Assert.Equal("boom janus-0.12", host.FindThread(threadId)!.Turns[0].ErrorOrNull);
+            Assert.Equal("boom janus-0.12", host.FindSession(threadId)!.Turns[0].ErrorOrNull);
         }
 
         await using var resumed = new JanusHost(data, new FailingTurnEngine());
-        Assert.Equal("boom janus-0.12", resumed.FindThread(threadId)!.Turns[0].ErrorOrNull);
-        Assert.True(resumed.FindThread(threadId)!.Turns[0].Status.IsFailed);
+        Assert.Equal("boom janus-0.12", resumed.FindSession(threadId)!.Turns[0].ErrorOrNull);
+        Assert.True(resumed.FindSession(threadId)!.Turns[0].Status.IsFailed);
     }
 
     private sealed class FailingTurnEngine : ITurnEngine
@@ -58,8 +58,8 @@ public class HostErrorTests
             SteerMailbox mailbox,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-            yield return new TurnFailedEvent(request.ThreadId, request.TurnId, "boom janus-0.12");
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
+            yield return new TurnFailedEvent(request.SessionId, request.TurnId, "boom janus-0.12");
             await Task.CompletedTask;
         }
     }

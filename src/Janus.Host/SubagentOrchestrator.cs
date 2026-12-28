@@ -1,14 +1,13 @@
 using System.Diagnostics;
 using Janus.Ahp;
 using Janus.Runtime;
-using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Host;
 
 internal sealed class HostSubagentOrchestrator(
     TurnDirector director,
     SemaphoreSlim hostGate,
-    string parentThreadId,
+    string parentSessionId,
     string parentTurnId,
     int parentDepth) : ISubagentOrchestrator
 {
@@ -19,7 +18,7 @@ internal sealed class HostSubagentOrchestrator(
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!director.TrySpawnSubagents(parentThreadId, parentTurnId, parentDepth, [spec], out var statuses, out var error)
+            if (!director.TrySpawnSubagents(parentSessionId, parentTurnId, parentDepth, [spec], out var statuses, out var error)
                 || statuses is null
                 || statuses.Count == 0)
             {
@@ -39,7 +38,7 @@ internal sealed class HostSubagentOrchestrator(
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!director.TrySpawnSubagents(parentThreadId, parentTurnId, parentDepth, specs, out var statuses, out var error)
+            if (!director.TrySpawnSubagents(parentSessionId, parentTurnId, parentDepth, specs, out var statuses, out var error)
                 || statuses is null)
             {
                 throw new InvalidOperationException(error ?? "Unable to spawn subagents.");
@@ -79,8 +78,8 @@ internal sealed class HostSubagentOrchestrator(
             maxConcurrency = director.MaxConcurrentSubagents;
             targetIds = subagentIds is { Count: > 0 }
                 ? subagentIds
-                : director.GetSubagentIds(parentThreadId, parentTurnId);
-            waitTasks = director.GetSubagentCompletionTasks(parentThreadId, parentTurnId, targetIds, out anyAlreadyFinished);
+                : director.GetSubagentIds(parentSessionId, parentTurnId);
+            waitTasks = director.GetSubagentCompletionTasks(parentSessionId, parentTurnId, targetIds, out anyAlreadyFinished);
         }
         finally
         {
@@ -115,7 +114,7 @@ internal sealed class HostSubagentOrchestrator(
         {
             var statuses = targetIds.Count == 0
                 ? Array.Empty<SubagentStatus>()
-                : director.ReadSubagentStatuses(parentThreadId, parentTurnId, targetIds);
+                : director.ReadSubagentStatuses(parentSessionId, parentTurnId, targetIds);
             return SubagentBatchSummary.FromStatuses(statuses, timedOut, maxConcurrency);
         }
         finally
@@ -129,7 +128,7 @@ internal sealed class HostSubagentOrchestrator(
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!director.TrySteerSubagent(parentThreadId, parentTurnId, subagentId, message, out var status, out var error) || status is null)
+            if (!director.TrySteerSubagent(parentSessionId, parentTurnId, subagentId, message, out var status, out var error) || status is null)
             {
                 throw new InvalidOperationException(error ?? "Unable to steer subagent.");
             }
@@ -147,7 +146,7 @@ internal sealed class HostSubagentOrchestrator(
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!director.TryCancelSubagent(parentThreadId, parentTurnId, subagentId, out var error))
+            if (!director.TryCancelSubagent(parentSessionId, parentTurnId, subagentId, out var error))
             {
                 throw new InvalidOperationException(error ?? "Unable to cancel subagent.");
             }
@@ -163,7 +162,7 @@ internal sealed class HostSubagentOrchestrator(
         await hostGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return director.ListSubagents(parentThreadId, parentTurnId);
+            return director.ListSubagents(parentSessionId, parentTurnId);
         }
         finally
         {
@@ -174,7 +173,7 @@ internal sealed class HostSubagentOrchestrator(
     internal static bool IsReadOnlyRole(string role) =>
         role is "explorer" or "researcher";
 
-    internal static WorkModeDescriptor ResolveChildWorkMode(AhpThread parent, SubagentSpec spec, out string resolvedMode)
+    internal static WorkModeDescriptor ResolveChildWorkMode(Session parent, SubagentSpec spec, out string resolvedMode)
     {
         var parentIsCoWork = string.Equals(parent.Mode, "cowork", StringComparison.OrdinalIgnoreCase);
         var parentRank = parentIsCoWork
@@ -228,7 +227,7 @@ internal sealed class HostSubagentOrchestrator(
         string.IsNullOrWhiteSpace(role) ? "explorer" : role.Trim().ToLowerInvariant();
 
     internal static SubagentStatus ProjectStatus(
-        AhpThread? thread,
+        Session? session,
         string fallbackId,
         string fallbackRole,
         string? fallbackTaskId,
@@ -250,15 +249,15 @@ internal sealed class HostSubagentOrchestrator(
             return new SubagentStatus(fallbackId, fallbackRole, fallbackTaskId, "queued", note, 0, 0, paths, queuePosition);
         }
 
-        if (thread is null)
+        if (session is null)
         {
             return new SubagentStatus(fallbackId, fallbackRole, fallbackTaskId, "unknown", null, 0, watch?.ElapsedMilliseconds ?? 0, paths);
         }
 
-        var parentRef = thread.ParentOrNull;
+        var parentRef = session.ParentOrNull;
         var role = parentRef?.Role ?? fallbackRole;
         var taskId = parentRef?.TaskIdOrNull ?? fallbackTaskId;
-        var latestTurn = thread.Turns.Length > 0 ? thread.Turns[^1] : null;
+        var latestTurn = session.Turns.Length > 0 ? session.Turns[^1] : null;
         var state = latestTurn is null
             ? "queued"
             : latestTurn.Status.IsInProgress ? "running"
@@ -291,7 +290,7 @@ internal sealed class HostSubagentOrchestrator(
 
         var steps = latestTurn?.UsageOrNull?.Iterations ?? 0;
         var elapsed = latestTurn?.UsageOrNull?.ElapsedMs ?? watch?.ElapsedMilliseconds ?? 0;
-        return new SubagentStatus(thread.Id, role, taskId, state, summary, steps, elapsed, paths);
+        return new SubagentStatus(session.Id, role, taskId, state, summary, steps, elapsed, paths);
     }
 
     private static string? SummarizeLiveProgress(Turn turn)

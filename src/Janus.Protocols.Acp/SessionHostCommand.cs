@@ -36,11 +36,11 @@ internal static class SessionHostCommand
         {
             AcpInbound.SessionSetCwd => SetCwd(client, sessionId, raw),
             AcpInbound.SessionCompact => Host(
-                client.CompactThread(sessionId, out var compactError),
+                client.CompactSession(sessionId, out var compactError),
                 compactError,
                 "Could not compact."),
             AcpInbound.SessionForgetGrant => Host(
-                client.ForgetThreadGrant(sessionId, out var forgetError),
+                client.ForgetSessionGrant(sessionId, out var forgetError),
                 forgetError,
                 "Could not forget grant."),
             AcpInbound.SessionRetry => Retry(client, sessionId),
@@ -52,9 +52,9 @@ internal static class SessionHostCommand
             AcpInbound.SessionClearMcp => ClearMcp(client, sessionId),
             AcpInbound.SessionAttachMcp => AttachMcp(client, sessionId, raw),
             AcpInbound.SessionSetTitle => SetTitle(client, sessionId, raw),
-            AcpInbound.SessionClose => Host(client.CloseThread(sessionId, out var closeError), closeError, "Could not close."),
+            AcpInbound.SessionClose => Host(client.CloseSession(sessionId, out var closeError), closeError, "Could not close."),
             AcpInbound.SessionRollback => Host(
-                client.RollbackThread(sessionId, 1, out var rollbackError),
+                client.RollbackSession(sessionId, 1, out var rollbackError),
                 rollbackError,
                 "Could not rollback."),
             _ => Fail(JsonRpcNdjson.ServerError, "Unsupported host command.")
@@ -69,9 +69,9 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.InvalidParams, "title is required.");
         }
 
-        if (!client.SetThreadTitle(sessionId, title, out var error))
+        if (!client.SetSessionTitle(sessionId, title, out var error))
             return Host(false, error, "Could not set title.");
-        var stored = client.FindThread(sessionId)?.Title;
+        var stored = client.FindSession(sessionId)?.Title;
         return stored is null ? Fail(JsonRpcNdjson.ServerError, "Thread not found.")
             : new(true, 0, null, new JsonObject { ["title"] = stored });
     }
@@ -84,7 +84,7 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.InvalidParams, "cwd is required.");
         }
 
-        return Host(client.SetThreadWorkspace(sessionId, cwd, out var error), error, "Could not set workspace.");
+        return Host(client.SetSessionWorkspace(sessionId, cwd, out var error), error, "Could not set workspace.");
     }
 
 
@@ -106,13 +106,13 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.InvalidParams, "command is required.");
         }
 
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
 
         return Host(
-            client.AttachThreadMcp(sessionId, name, command, JoinArgs((raw as JsonObject)?["args"]), out var error),
+            client.AttachSessionMcp(sessionId, name, command, JoinArgs((raw as JsonObject)?["args"]), out var error),
             error,
             "Could not attach MCP.");
     }
@@ -129,12 +129,12 @@ internal static class SessionHostCommand
 
     private static SessionHostOutcome ClearMcp(IAhpClient client, string sessionId)
     {
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
 
-        return Host(client.ClearThreadMcp(sessionId, out var error), error, "Could not clear MCP.");
+        return Host(client.ClearSessionMcp(sessionId, out var error), error, "Could not clear MCP.");
     }
 
     private static SessionHostOutcome DetachMcp(IAhpClient client, string sessionId, JsonNode? raw)
@@ -145,17 +145,17 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.InvalidParams, "name is required.");
         }
 
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
 
-        return Host(client.DetachThreadMcp(sessionId, name, out var error), error, "Could not detach MCP.");
+        return Host(client.DetachSessionMcp(sessionId, name, out var error), error, "Could not detach MCP.");
     }
 
     private static SessionHostOutcome DropQueue(IAhpClient client, string sessionId)
     {
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
@@ -165,7 +165,7 @@ internal static class SessionHostCommand
 
     private static SessionHostOutcome ClearQueue(IAhpClient client, string sessionId)
     {
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
@@ -175,7 +175,7 @@ internal static class SessionHostCommand
 
     private static SessionHostOutcome Stop(IAhpClient client, string sessionId)
     {
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
@@ -191,7 +191,7 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.InvalidParams, "text is required.");
         }
 
-        if (client.FindThread(sessionId) is null)
+        if (client.FindSession(sessionId) is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
@@ -201,8 +201,8 @@ internal static class SessionHostCommand
 
     private static SessionHostOutcome Retry(IAhpClient client, string sessionId)
     {
-        var thread = client.FindThread(sessionId);
-        if (thread is null)
+        var session = client.FindSession(sessionId);
+        if (session is null)
         {
             return Fail(JsonRpcNdjson.ServerError, "Thread not found.");
         }
@@ -212,12 +212,12 @@ internal static class SessionHostCommand
             return Fail(JsonRpcNdjson.ServerError, "A turn is already in progress.");
         }
 
-        if (thread.Turns.Length == 0)
+        if (session.Turns.Length == 0)
         {
             return Fail(JsonRpcNdjson.ServerError, "Nothing to retry.");
         }
 
-        var last = thread.Turns[^1];
+        var last = session.Turns[^1];
         if (!(last.Status.IsCompleted || last.Status.IsFailed || last.Status.IsAborted))
         {
             return Fail(JsonRpcNdjson.ServerError, "Nothing to retry.");

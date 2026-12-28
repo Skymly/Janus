@@ -30,7 +30,7 @@ public class HostHistoryTests
             var capture = new CapturingEngine(new CodewordChatClient());
             await using (var host = new JanusHost(data, capture))
             {
-                var threadId = host.CreateThread("Rules", workspace, mode);
+                var threadId = host.CreateSession("Rules", workspace, mode);
                 Assert.True(host.TryStartTurn(threadId, "first", out var firstError), firstError);
                 var first = capture.Last!.Rules;
                 Assert.Equal(mode == "external" ? "" : "GLOBAL-RULE-MARKER\n\nFIRST-WORKSPACE-MARKER", first.Text);
@@ -71,7 +71,7 @@ public class HostHistoryTests
             var engine = new BlockingCapturingEngine();
             await using (var host = new JanusHost(data, engine))
             {
-                var threadId = host.CreateThread("Rules", workspace);
+                var threadId = host.CreateSession("Rules", workspace);
                 Assert.True(host.TryStartTurn(threadId, "first", out var firstError), firstError);
                 Assert.True(host.QueueTurn(threadId, "queued", out var queueError), queueError);
                 File.WriteAllText(rulesPath, "AFTER");
@@ -95,7 +95,7 @@ public class HostHistoryTests
         Directory.CreateDirectory(data);
         var capture = new CapturingEngine(new CodewordChatClient());
         await using var host = new JanusHost(data, capture);
-        var threadId = host.CreateThread("Demo", data);
+        var threadId = host.CreateSession("Demo", data);
 
         Assert.True(host.TryStartTurn(threadId, "remember the codeword janus-0.7, do not write a file", out _));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
@@ -105,7 +105,7 @@ public class HostHistoryTests
         Assert.Contains(capture.Last.Prior, item => item is UserMessageHistory remembered && remembered.Text.Contains("janus-0.7"));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-        var turn2 = host.FindThread(threadId)!.Turns[1];
+        var turn2 = host.FindSession(threadId)!.Turns[1];
         var agent = turn2.Items.OfType<Item.AgentMessage>().Last();
         Assert.Contains("janus-0.7", agent.text);
         Assert.DoesNotContain(
@@ -122,18 +122,18 @@ public class HostHistoryTests
         string threadId;
         await using (var host = new JanusHost(data, new CodingLiteTurnEngine(new CodewordChatClient(), compact: compact)))
         {
-            threadId = host.CreateThread("Demo", data);
+            threadId = host.CreateSession("Demo", data);
             Assert.True(host.TryStartTurn(threadId, new string('x', 40), out _));
             await WaitFor(() => host.FindActiveTurn(threadId) is null);
             Assert.True(host.TryStartTurn(threadId, "continue", out _));
             await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-            var compaction = host.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
+            var compaction = host.FindSession(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
             Assert.Equal("summary janus-0.7", compaction.summary);
         }
 
         await using var resumed = new JanusHost(data, new CodingLiteTurnEngine(new CodewordChatClient(), compact: compact));
-        var replayed = resumed.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
+        var replayed = resumed.FindSession(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
         Assert.Equal("summary janus-0.7", replayed.summary);
     }
 
@@ -146,18 +146,18 @@ public class HostHistoryTests
         string threadId;
         await using (var host = new JanusHost(data, new CodingLiteTurnEngine(new SummarizingChatClient(), compact: compact)))
         {
-            threadId = host.CreateThread("Demo", data);
+            threadId = host.CreateSession("Demo", data);
             Assert.True(host.TryStartTurn(threadId, "remember janus-0.9 " + new string('x', 40), out _));
             await WaitFor(() => host.FindActiveTurn(threadId) is null);
             Assert.True(host.TryStartTurn(threadId, "what is the codeword?", out _));
             await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-            var compaction = host.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
+            var compaction = host.FindSession(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
             Assert.Equal("summary janus-0.9", compaction.summary);
         }
 
         await using var resumed = new JanusHost(data, new CodingLiteTurnEngine(new SummarizingChatClient(), compact: compact));
-        var replayed = resumed.FindThread(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
+        var replayed = resumed.FindSession(threadId)!.Turns[1].Items.OfType<Item.Compaction>().Single();
         Assert.Equal("summary janus-0.9", replayed.summary);
     }
 
@@ -208,9 +208,9 @@ public class HostHistoryTests
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Requests.Enqueue(request);
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             await _release.Task.WaitAsync(cancellationToken);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 

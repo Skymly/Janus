@@ -6,7 +6,7 @@ open Janus.Host
 type Section = General | Sidebar | Models | Providers | Customizations | Shortcuts
 
 type CustomizationReview =
-    { ThreadId: string
+    { SessionId: string
       Workspace: string
       DefinitionId: string
       ConfigHash: string
@@ -20,11 +20,11 @@ type Action =
     | SetDefaultMode of string
     | SetEnterToSend of bool
     | SetWorkspaceGrouping of bool
-    | SetSortOrder of ThreadRail.SortOrder
+    | SetSortOrder of SessionRail.SortOrder
     | ToggleCompactRail
     | ToggleRecentSection
     | ToggleForks
-    | SetVisibleProperties of Set<ThreadRail.RowProperty>
+    | SetVisibleProperties of Set<SessionRail.RowProperty>
     | ToggleArchivedView
     | ResetRailView
     | RefreshModels

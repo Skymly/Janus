@@ -43,7 +43,7 @@ public sealed partial class WorkspaceTools
         // An external read may be the only operation in a Turn. Avoid adding
         // an unrelated tool result when no workspace change was observed.
         if (DeliverableVersion==0 && !HasProcess && !HasBackgroundLaunch && Audit is { Known:true,Net:0,Entries.Length:0 }) return;
-        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,_request.TurnId+":workspace",
+        await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,_request.TurnId+":workspace",
             CheckResult.Server,"Workspace",JsonSerializer.Serialize(Audit),CommandExecutionStatus.Completed,
             Audit.Summary),settles:false);
     }
@@ -121,7 +121,7 @@ public sealed partial class WorkspaceTools
         {
             _toolOutcome = ToolOutcome.Declined;
             await EmitToolCallAsync(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
+                _request.SessionId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Declined, projection.Output(denial ?? string.Empty)));
             var message = denial ?? "User declined the MCP tool.";
             return (message, McpToolResult.Text(message, isError: true));
         }
@@ -138,7 +138,7 @@ public sealed partial class WorkspaceTools
             var failed = result?.IsError == true;
             if (failed) _toolOutcome = ToolOutcome.Failed;
             await EmitToolCallAsync(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text,
+                _request.SessionId, _request.TurnId, itemId, safeServer, safeName, text,
                 failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed, projection.Output(output)));
             return (output, projected);
         }
@@ -146,7 +146,7 @@ public sealed partial class WorkspaceTools
         {
             _toolOutcome = ToolOutcome.Failed;
             await EmitToolCallAsync(new ToolCallEvent(
-                _request.ThreadId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
+                _request.SessionId, _request.TurnId, itemId, safeServer, safeName, text, CommandExecutionStatus.Failed, projection.Output(ex.Message)));
             var message = projection.ErrorForModel(ex.Message);
             return (McpFunction.Error(message), McpToolResult.Text(message, isError: true));
         }
@@ -190,7 +190,7 @@ public sealed partial class WorkspaceTools
             {
                 _toolOutcome = ToolOutcome.Declined;
                 await _emit(new FileChangeEvent(
-                    _request.ThreadId, _request.TurnId, approvalId + ":file", target, stepPatch, FileChangeStatus.Declined));
+                    _request.SessionId, _request.TurnId, approvalId + ":file", target, stepPatch, FileChangeStatus.Declined));
                 return denial ?? "User declined the write.";
             }
 
@@ -218,7 +218,7 @@ public sealed partial class WorkspaceTools
     {
         _toolOutcome = ToolOutcome.Failed;
         if (Checks.Invalidate())
-            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, OperationId + ":conflict",
+            await EmitToolCallAsync(new ToolCallEvent(_request.SessionId, _request.TurnId, OperationId + ":conflict",
                 CheckResult.Server, "WriteConflict", "", CommandExecutionStatus.Failed, "无法确认文件版本，原有检查待复测。"), settles: false);
         return failure;
     }
@@ -253,7 +253,7 @@ public sealed partial class WorkspaceTools
         var patch = UnifiedDiff.Build(target, baseline, contents).Patch;
         if (rebased) patch = "文件已被外部修改，仅显示此后的变更。\n" + patch;
         await _emit(new FileChangeEvent(
-            _request.ThreadId, _request.TurnId, approvalId + ":file", target, patch, FileChangeStatus.Applied));
+            _request.SessionId, _request.TurnId, approvalId + ":file", target, patch, FileChangeStatus.Applied));
         return null;
     }
 
@@ -375,7 +375,7 @@ public sealed partial class WorkspaceTools
         var blocked = Checks.BlockedPasses(check);
         var feedback = check.Summary + (blocked.Length > 0 ? blocked : Checks.RetestHint(check)) + resolution + detail;
         var failed = !check.Complete || check.Failed.Length > 0 || check.Excluded is { Length: > 0 } || check.Unobserved != null;
-        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, id + ":check",
+        await EmitToolCallAsync(new ToolCallEvent(_request.SessionId, _request.TurnId, id + ":check",
             CheckResult.Server, "Verification", JsonSerializer.Serialize(check),
             failed || blocked.Length > 0 ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
             feedback), settles: false);
@@ -407,7 +407,7 @@ public sealed partial class WorkspaceTools
             if (!project.Missing || project.Stamp?.Workspace!=target.Stamp!.Workspace) continue;
             var removal=new InputDrift(target.Stamp,VerificationLedger.RemovedProject,BuildRun:target.Run);
             if (Checks.Retire(removal))
-                await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,NewOperation()+":drift",
+                await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,NewOperation()+":drift",
                     CheckResult.Server,"InputDrift",JsonSerializer.Serialize(removal),CommandExecutionStatus.Completed,
                     $"{target.Id}/{target.Scope} · {removal.Reason}，原构建不计通过"),settles:false);
         }
@@ -447,7 +447,7 @@ public sealed partial class WorkspaceTools
             var reason=change.Reason;
             if (!Checks.Invalidate(change)) continue;
             var detail = change.Problem == null ? "" : result.SamplingDetail(change.Problem);
-            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,NewOperation()+":drift",
+            await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,NewOperation()+":drift",
                 CheckResult.Server,"InputDrift",JsonSerializer.Serialize(change),CommandExecutionStatus.Completed,
                 $"{result.Id}/{result.Scope} · {reason}{detail} · 历史证据不代表当前版本"), settles:false);
         }
@@ -461,7 +461,7 @@ public sealed partial class WorkspaceTools
         var invalid = declaration.Error;
         _toolOutcome = ToolOutcome.Failed;
         var id = OperationId;
-        await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId,
+        await _emit(new CommandExecutionEvent(_request.SessionId, _request.TurnId,
             id + ":cmd", command, CommandExecutionStatus.Failed, invalid ?? reason));
         if (invalid == null) await RecordCheckAsync(id, declaration.Evaluate(command, Checks.Version) is { } pending ? pending with { Execution = "未启动" } : null);
         return "Invalid command: " + (invalid ?? reason);
@@ -493,7 +493,7 @@ public sealed partial class WorkspaceTools
             Reports.NotStarted++;
             _toolOutcome=ToolOutcome.Unverified;
             const string reason="Not executed: build inputs or artifact changed or unverified. Check checkPaths, rebuild the same target with build=true and artifact, then retry the original checkId/scope.";
-            await _emit(new CommandExecutionEvent(_request.ThreadId,_request.TurnId,itemId,command,CommandExecutionStatus.Unknown,reason));
+            await _emit(new CommandExecutionEvent(_request.SessionId,_request.TurnId,itemId,command,CommandExecutionStatus.Unknown,reason));
             return reason;
         }
         // Don't request consent for known stale output. Consent can take time,
@@ -512,7 +512,7 @@ public sealed partial class WorkspaceTools
             _toolOutcome = ToolOutcome.Declined;
             Reports.Declined++;
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty));
+                _request.SessionId, _request.TurnId, itemId, command, CommandExecutionStatus.Declined, denial ?? string.Empty));
             await Unverified("未获授权");
             return denial ?? "User declined the command.";
         }
@@ -541,7 +541,7 @@ public sealed partial class WorkspaceTools
         {
             Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
+            await _emit(new CommandExecutionEvent(_request.SessionId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Failed, "[启动失败] " + error.Message));
             await Unverified();
             return "Failed to start command: " + error.Message;
@@ -551,7 +551,7 @@ public sealed partial class WorkspaceTools
         {
             Reports.NotStarted++;
             _toolOutcome = ToolOutcome.Failed;
-            await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
+            await _emit(new CommandExecutionEvent(_request.SessionId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Failed, "[启动失败]"));
             await Unverified();
             return "Failed to start command.";
@@ -562,7 +562,7 @@ public sealed partial class WorkspaceTools
         RecheckAfterBatch |= Checks.HasCases;
         var lastEmitTick = _request.Clock.GetTimestamp();
         await _emit(new CommandExecutionEvent(
-            _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, string.Empty));
+            _request.SessionId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, string.Empty));
 
         var effectiveTimeoutMs = timeoutMs is int requested && requested > 0
             ? Math.Clamp(requested, 100, _limits.MaxCommandTimeoutMs)
@@ -634,7 +634,7 @@ public sealed partial class WorkspaceTools
                         try
                         {
                             await _emit(new CommandExecutionEvent(
-                                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, toEmit)).ConfigureAwait(false);
+                                _request.SessionId, _request.TurnId, itemId, command, CommandExecutionStatus.Running, toEmit)).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException)
                         {
@@ -730,7 +730,7 @@ public sealed partial class WorkspaceTools
             var message = "Command timed out after " + effectiveTimeoutMs + "ms."
                 + (timedOut.Length == 0 ? " [等待期间无输出]" : " [已收到输出]" + Environment.NewLine + timedOut);
             await _emit(new CommandExecutionEvent(
-                _request.ThreadId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, message));
+                _request.SessionId, _request.TurnId, itemId, command, CommandExecutionStatus.Failed, message));
             await RecordInterruptedAsync();
             return structured ? Report(null, true) : message;
         }
@@ -744,7 +744,7 @@ public sealed partial class WorkspaceTools
                 native.Finish(forced,process.HasExited);
             }
             await WaitBrieflyAsync(stdoutTask, stderrTask).ConfigureAwait(false);
-            await _emit(new CommandExecutionEvent(_request.ThreadId, _request.TurnId, itemId, command,
+            await _emit(new CommandExecutionEvent(_request.SessionId, _request.TurnId, itemId, command,
                 CommandExecutionStatus.Aborted, "[已取消]"));
             await RecordInterruptedAsync();
             throw;
@@ -803,7 +803,7 @@ public sealed partial class WorkspaceTools
         var status = process.ExitCode == 0 && assertionPassed != false ? CommandExecutionStatus.Completed : CommandExecutionStatus.Failed;
         if (status == CommandExecutionStatus.Failed) _toolOutcome = ToolOutcome.Failed;
         await _emit(new CommandExecutionEvent(
-            _request.ThreadId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " +
+            _request.SessionId, _request.TurnId, itemId, command, status, $"[进程退出 {process.ExitCode}] " +
             (outerOnly ? "仅外层退出码，管道上游未核实 · " : "") + (!captureComplete ? "采集不完整 · " : "") +
             (verification ?? "未声明验证") + "\n" + output));
         if (process.ExitCode == 0 && captureComplete) completedOutput?.Invoke(captured);
@@ -826,10 +826,10 @@ public sealed partial class WorkspaceTools
         var risk = explicitConsent || ApprovalRules.IsCatastrophic(ctx, out _);
         var source = !explicitConsent && _request.ApprovalPolicy == ApprovalPolicyKind.Bypass
             ? ApprovalOutcomeStatus.FullAccess
-            : risk ? null : _approvals.Source(_request.ThreadId, ctx.Kind);
+            : risk ? null : _approvals.Source(_request.SessionId, ctx.Kind);
         if (source is { } grant)
         {
-            await _emit(new ApprovalEvaluatedEvent(_request.ThreadId, _request.TurnId, approvalId + ":approval",
+            await _emit(new ApprovalEvaluatedEvent(_request.SessionId, _request.TurnId, approvalId + ":approval",
                 approvalId, ctx.Kind, ctx.Kind.ToString(), grant));
             return (true, null);
         }
@@ -845,7 +845,7 @@ public sealed partial class WorkspaceTools
             if (evaluation.Verdict == ApprovalVerdictKind.Allow)
             {
                 await _emit(new ApprovalEvaluatedEvent(
-                    _request.ThreadId,
+                    _request.SessionId,
                     _request.TurnId,
                     approvalId + ":approval",
                     approvalId,
@@ -869,7 +869,7 @@ public sealed partial class WorkspaceTools
                 if (evaluation.Verdict == ApprovalVerdictKind.Allow)
                 {
                     await _emit(new ApprovalEvaluatedEvent(
-                        _request.ThreadId,
+                        _request.SessionId,
                         _request.TurnId,
                         approvalId + ":approval",
                         approvalId,
@@ -882,7 +882,7 @@ public sealed partial class WorkspaceTools
                 if (evaluation.Verdict == ApprovalVerdictKind.Deny)
                 {
                     await _emit(new ApprovalEvaluatedEvent(
-                        _request.ThreadId,
+                        _request.SessionId,
                         _request.TurnId,
                         approvalId + ":approval",
                         approvalId,
@@ -899,12 +899,12 @@ public sealed partial class WorkspaceTools
         ApprovalDecision decision;
         using (Timer.Approval())
         {
-            var wait = _approvals.WaitAsync(_request.ThreadId, ctx.Kind, approvalId, _cancellationToken, risk, requirePrompt: true);
+            var wait = _approvals.WaitAsync(_request.SessionId, ctx.Kind, approvalId, _cancellationToken, risk, requirePrompt: true);
             await _emit(new ApprovalRequestedEvent(
-                _request.ThreadId, _request.TurnId, approvalId, approvalId, ctx.Kind, promptSummary, risk));
+                _request.SessionId, _request.TurnId, approvalId, approvalId, ctx.Kind, promptSummary, risk));
             decision = await wait;
         }
-        await _emit(new ApprovalResolvedEvent(_request.ThreadId, _request.TurnId, approvalId, decision));
+        await _emit(new ApprovalResolvedEvent(_request.SessionId, _request.TurnId, approvalId, decision));
         return (decision != ApprovalDecision.Decline, null);
     }
 

@@ -1,4 +1,4 @@
-module Janus.App.ThreadInspectorView
+module Janus.App.SessionInspectorView
 
 open Avalonia
 open Avalonia.Controls
@@ -10,12 +10,12 @@ open Janus.Ahp
 open Janus.App.Design.Controls
 open Janus.App.ShellModel
 
-let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
-    let session = model.Client.Snapshot
-    let planDetails = Inspector.planDetails thread
-    let currentPlan = Inspector.latestPlan thread
-    let scope = GoalProgress.current thread
-    let subagents = Inspector.subagents session thread.Id
+let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (session: Session) =
+    let hostState = model.Client.Snapshot
+    let planDetails = Inspector.planDetails session
+    let currentPlan = Inspector.latestPlan session
+    let scope = GoalProgress.current session
+    let subagents = Inspector.subagents hostState session.Id
     let planViews =
         let renderSubagentChip (sub: Inspector.SubagentRow) =
             let detail =
@@ -28,7 +28,7 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                 Button.padding (Thickness(6., 3.))
                 Design.Controls.automationName<Button> ("计划子代理 · " + sub.Id)
                 Control.tip ("进入子对话：" + sub.Title)
-                Button.onClick ((fun _ -> dispatch (SelectThread sub.Id)), SubPatchOptions.OnChangeOf sub.Id)
+                Button.onClick ((fun _ -> dispatch (SelectSession sub.Id)), SubPatchOptions.OnChangeOf sub.Id)
                 Button.content (
                     StackPanel.create [
                         StackPanel.spacing 1.
@@ -92,7 +92,7 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                         if plan.TotalCount = 0 then 0.
                         else float plan.CompletedCount / float plan.TotalCount
                     let current = currentPlan |> Option.exists (fun cur -> cur.TurnNumber=plan.TurnNumber && cur.PlanId=plan.PlanId)
-                    let running = current && thread.ActiveTurn.IsSome
+                    let running = current && session.ActiveTurn.IsSome
                     let readyHint = if running then TaskBoard.readinessSummary plan.Steps else None
                     let caption =
                         if current then
@@ -152,7 +152,7 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
                                        plan.Steps
                                        |> List.map (fun step ->
                                            let readiness = TaskBoard.evaluateStep plan.Steps step
-                                           let linked = TaskBoard.linkSubagents step (subagents |> List.filter (fun s -> s.ParentTurnId = thread.Turns[plan.TurnNumber-1].Id))
+                                           let linked = TaskBoard.linkSubagents step (subagents |> List.filter (fun s -> s.ParentTurnId = session.Turns[plan.TurnNumber-1].Id))
                                            let marker, markerBrush : Geometry * IBrush =
                                                match readiness with
                                                | TaskBoard.Done -> Icons.check, (p.Success :> IBrush)
@@ -242,6 +242,6 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (thread: Thread
         cards @ subagentSection
 
     match model.Chrome.WorkspaceTab with
-    | Chrome.Changes -> ChangeReviewView.view model p dispatch thread
+    | Chrome.Changes -> ChangeReviewView.view model p dispatch session
     | Chrome.Plan -> planViews
     | Chrome.Files | Chrome.Browser -> []

@@ -1,6 +1,5 @@
 using Janus.Ahp;
 using AhpAction = Janus.Ahp.Action;
-using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
@@ -8,7 +7,7 @@ namespace Janus.Host;
 public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
 {
     private readonly JanusHost _host;
-    private Session _snapshot = SessionModule.empty;
+    private HostState _snapshot = HostStateModule.empty;
     private bool _disposed;
 
     internal InProcessAhpClient(JanusHost host)
@@ -17,74 +16,74 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
     }
 
     public string DefaultCoworkWorkspace => _host.DefaultCoworkWorkspace;
-    public Session Snapshot => _snapshot;
+    public HostState Snapshot => _snapshot;
     public JanusBuild HostBuild => _host.HostBuild;
 
     public event EventHandler? SnapshotChanged;
 
     public event EventHandler<AhpAction>? ActionApplied;
 
-    public string CreateThread(string title, string workspace, string? mode = null) =>
-        _host.CreateThread(title, workspace, mode);
+    public string CreateSession(string title, string workspace, string? mode = null) =>
+        _host.CreateSession(title, workspace, mode);
 
-    public bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error) =>
-        _host.TryCreateThread(title, workspace, mode, out threadId, out error);
+    public bool TryCreateSession(string title, string workspace, string? mode, out string? sessionId, out string? error) =>
+        _host.TryCreateSession(title, workspace, mode, out sessionId, out error);
 
-    public bool TryStartTurn(string threadId, string text, out string? error) =>
-        _host.TryStartTurn(threadId, text, out error);
+    public bool TryStartTurn(string sessionId, string text, out string? error) =>
+        _host.TryStartTurn(sessionId, text, out error);
 
     public bool SupportsImagePrompts => _host.SupportsImagePrompts;
 
-    public bool TrySubmitPrompt(string threadId, string text, Janus.Runtime.ImagePrompt? images, Guid request, PromptSource source, out string? error) =>
-        _host.TrySubmitPrompt(threadId, text, images, request, source, out error);
+    public bool TrySubmitPrompt(string sessionId, string text, Janus.Runtime.ImagePrompt? images, Guid request, PromptSource source, out string? error) =>
+        _host.TrySubmitPrompt(sessionId, text, images, request, source, out error);
 
-    public bool ResolvePromptApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, PromptSource source) =>
-        _host.ResolvePromptApproval(threadId, approvalId, decision, source);
+    public bool ResolvePromptApproval(string sessionId, string approvalId, Janus.Runtime.ApprovalDecision decision, PromptSource source) =>
+        _host.ResolvePromptApproval(sessionId, approvalId, decision, source);
 
-    public WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false) => _host.ReviewWorkspace(threadId, existingOnly);
-    public byte[]? ReadFrame(string threadId,string turnId,string artifactId) => _host.ReadFrame(threadId,turnId,artifactId);
+    public WorkspaceReview ReviewWorkspace(string sessionId, bool existingOnly = false) => _host.ReviewWorkspace(sessionId, existingOnly);
+    public byte[]? ReadFrame(string sessionId,string turnId,string artifactId) => _host.ReadFrame(sessionId,turnId,artifactId);
 
-    public bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error) =>
-        _host.TryRecoverTurn(threadId, expectedTurnId, retry, out error);
+    public bool TryRecoverTurn(string sessionId, string expectedTurnId, bool retry, out string? error) =>
+        _host.TryRecoverTurn(sessionId, expectedTurnId, retry, out error);
 
-    public bool QueueTurn(string threadId, string text, out string? error) =>
-        _host.QueueTurn(threadId, text, out error);
+    public bool QueueTurn(string sessionId, string text, out string? error) =>
+        _host.QueueTurn(sessionId, text, out error);
 
-    public bool QueueTurn(string threadId, string text, out string? error, string? inputId) =>
-        _host.QueueTurn(threadId, text, out error, inputId);
+    public bool QueueTurn(string sessionId, string text, out string? error, string? inputId) =>
+        _host.QueueTurn(sessionId, text, out error, inputId);
 
-    public bool Steer(string threadId, string text, out string? error) =>
-        _host.Steer(threadId, text, out error);
+    public bool Steer(string sessionId, string text, out string? error) =>
+        _host.Steer(sessionId, text, out error);
 
-    public bool Steer(string threadId, string text, out string? error, string? inputId) =>
-        _host.Steer(threadId, text, out error, inputId);
+    public bool Steer(string sessionId, string text, out string? error, string? inputId) =>
+        _host.Steer(sessionId, text, out error, inputId);
 
-    public bool Interrupt(string threadId, out string? error) =>
-        _host.Interrupt(threadId, out error);
+    public bool Interrupt(string sessionId, out string? error) =>
+        _host.Interrupt(sessionId, out error);
 
-    public bool StopTurn(string threadId, out string? error) =>
-        _host.StopTurn(threadId, out error);
+    public bool StopTurn(string sessionId, out string? error) =>
+        _host.StopTurn(sessionId, out error);
 
-    public bool ClearQueue(string threadId, out string? error) =>
-        _host.ClearQueue(threadId, out error);
+    public bool ClearQueue(string sessionId, out string? error) =>
+        _host.ClearQueue(sessionId, out error);
 
-    public bool DropQueue(string threadId, out string? error) =>
-        _host.DropQueue(threadId, out error);
+    public bool DropQueue(string sessionId, out string? error) =>
+        _host.DropQueue(sessionId, out error);
 
-    public bool ResolveApproval(string threadId, string approvalId, bool accept) =>
-        _host.ResolveApproval(threadId, approvalId, accept);
+    public bool ResolveApproval(string sessionId, string approvalId, bool accept) =>
+        _host.ResolveApproval(sessionId, approvalId, accept);
 
-    public bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision) =>
-        _host.ResolveApproval(threadId, approvalId, decision);
+    public bool ResolveApproval(string sessionId, string approvalId, Janus.Runtime.ApprovalDecision decision) =>
+        _host.ResolveApproval(sessionId, approvalId, decision);
 
-    public string? ForkThread(string threadId, string turnId, out string? error) =>
-        _host.ForkThread(threadId, turnId, out error);
+    public string? ForkSession(string sessionId, string turnId, out string? error) =>
+        _host.ForkSession(sessionId, turnId, out error);
 
-    public bool RollbackThread(string threadId, int n, out string? error) =>
-        _host.RollbackThread(threadId, n, out error);
+    public bool RollbackSession(string sessionId, int n, out string? error) =>
+        _host.RollbackSession(sessionId, n, out error);
 
-    public bool SetThreadTitle(string threadId, string title, out string? error) =>
-        _host.SetThreadTitle(threadId, title, out error);
+    public bool SetSessionTitle(string sessionId, string title, out string? error) =>
+        _host.SetSessionTitle(sessionId, title, out error);
 
     public bool TryListModels(out string[] modelIds, out string? error) =>
         _host.TryListModels(out modelIds, out error);
@@ -98,122 +97,122 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
     public bool TryListModelDescriptors(out Janus.Runtime.ModelDescriptor[] descriptors, out string? error) =>
         _host.TryListModelDescriptors(out descriptors, out error);
 
-    public bool SetThreadModel(string threadId, string? modelId, out string? error) =>
-        _host.SetThreadModel(threadId, modelId, out error);
+    public bool SetSessionModel(string sessionId, string? modelId, out string? error) =>
+        _host.SetSessionModel(sessionId, modelId, out error);
 
-    public bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
-        _host.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, out error);
+    public bool SetSessionModelOptions(string sessionId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error) =>
+        _host.SetSessionModelOptions(sessionId, thinkingLevel, contextWindowTokens, fastMode, out error);
 
-    public string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error) =>
-        _host.SwitchThreadMode(threadId, choice, workspace, title, out error);
+    public string? SwitchSessionMode(string sessionId, string choice, string workspace, string title, out string? error) =>
+        _host.SwitchSessionMode(sessionId, choice, workspace, title, out error);
 
-    public bool SetThreadWorkMode(string threadId, string? workMode, out string? error) =>
-        _host.SetThreadWorkMode(threadId, workMode, out error);
+    public bool SetSessionWorkMode(string sessionId, string? workMode, out string? error) =>
+        _host.SetSessionWorkMode(sessionId, workMode, out error);
 
-    public bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error) =>
-        _host.SetThreadApprovalPolicy(threadId, approvalPolicy, out error);
+    public bool SetSessionApprovalPolicy(string sessionId, string? approvalPolicy, out string? error) =>
+        _host.SetSessionApprovalPolicy(sessionId, approvalPolicy, out error);
 
-    public bool SetThreadPinned(string threadId, bool pinned, out string? error) =>
-        _host.SetThreadPinned(threadId, pinned, out error);
+    public bool SetSessionPinned(string sessionId, bool pinned, out string? error) =>
+        _host.SetSessionPinned(sessionId, pinned, out error);
 
-    public bool SetThreadArchived(string threadId, bool archived, out string? error) =>
-        _host.SetThreadArchived(threadId, archived, out error);
+    public bool SetSessionArchived(string sessionId, bool archived, out string? error) =>
+        _host.SetSessionArchived(sessionId, archived, out error);
 
-    public bool SetThreadWorkspace(string threadId, string workspace, out string? error) =>
-        _host.SetThreadWorkspace(threadId, workspace, out error);
+    public bool SetSessionWorkspace(string sessionId, string workspace, out string? error) =>
+        _host.SetSessionWorkspace(sessionId, workspace, out error);
 
-    public bool DeleteThread(string threadId, out string? error) =>
-        _host.DeleteThread(threadId, out error);
+    public bool DeleteSession(string sessionId, out string? error) =>
+        _host.DeleteSession(sessionId, out error);
 
-    public bool CloseThread(string threadId, out string? error) =>
-        _host.CloseThread(threadId, out error);
+    public bool CloseSession(string sessionId, out string? error) =>
+        _host.CloseSession(sessionId, out error);
 
-    public bool CompactThread(string threadId, out string? error) =>
-        _host.CompactThread(threadId, out error);
+    public bool CompactSession(string sessionId, out string? error) =>
+        _host.CompactSession(sessionId, out error);
 
-    public bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error) =>
-        _host.AttachThreadMcp(threadId, name, command, arguments, out error);
+    public bool AttachSessionMcp(string sessionId, string name, string command, string? arguments, out string? error) =>
+        _host.AttachSessionMcp(sessionId, name, command, arguments, out error);
 
-    public bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error) =>
-        _host.ReconcileThreadMcp(threadId, declarations, out error);
+    public bool ReconcileSessionMcp(string sessionId, SessionMcpDeclaration[] declarations, out string? error) =>
+        _host.ReconcileSessionMcp(sessionId, declarations, out error);
 
-    public bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error) =>
-        _host.TryDescribeThreadMcp(threadId, name, definitionId, out preview, out error);
+    public bool TryDescribeSessionMcp(string sessionId, string name, string definitionId, out string preview, out string? error) =>
+        _host.TryDescribeSessionMcp(sessionId, name, definitionId, out preview, out error);
 
-    public bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error) =>
-        _host.TryDiscoverThreadMcp(threadId, out discovery, out error);
+    public bool TryDiscoverSessionMcp(string sessionId, out McpDiscoveryResult discovery, out string? error) =>
+        _host.TryDiscoverSessionMcp(sessionId, out discovery, out error);
 
-    public bool TryDiscoverKnowledge(string threadId, out Janus.Runtime.KnowledgeDiscovery discovery, out string? error) =>
-        _host.TryDiscoverKnowledge(threadId, out discovery, out error);
+    public bool TryDiscoverKnowledge(string sessionId, out Janus.Runtime.KnowledgeDiscovery discovery, out string? error) =>
+        _host.TryDiscoverKnowledge(sessionId, out discovery, out error);
 
-    public bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error) =>
-        _host.TryDiscoverPlugins(threadId, out discovery, out error);
+    public bool TryDiscoverPlugins(string sessionId, out PluginDiscovery discovery, out string? error) =>
+        _host.TryDiscoverPlugins(sessionId, out discovery, out error);
 
-    public bool InstallPlugin(string threadId, Janus.Runtime.KnowledgeScope scope, string sourceDirectory, out string? error) =>
-        _host.InstallPlugin(threadId, scope, sourceDirectory, out error);
+    public bool InstallPlugin(string sessionId, Janus.Runtime.KnowledgeScope scope, string sourceDirectory, out string? error) =>
+        _host.InstallPlugin(sessionId, scope, sourceDirectory, out error);
 
-    public bool SetPluginEnabled(string threadId, Janus.Runtime.KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
-        _host.SetPluginEnabled(threadId, scope, id, revision, enabled, out error);
+    public bool SetPluginEnabled(string sessionId, Janus.Runtime.KnowledgeScope scope, string id, string revision, bool enabled, out string? error) =>
+        _host.SetPluginEnabled(sessionId, scope, id, revision, enabled, out error);
 
-    public bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
-        _host.TryDescribeHook(threadId, definitionId, configHash, out preview, out error);
+    public bool TryDescribeHook(string sessionId, string definitionId, string configHash, out string preview, out string? error) =>
+        _host.TryDescribeHook(sessionId, definitionId, configHash, out preview, out error);
 
-    public bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
-        _host.SetHookTrust(threadId, definitionId, configHash, trusted, out error);
+    public bool SetHookTrust(string sessionId, string definitionId, string configHash, bool trusted, out string? error) =>
+        _host.SetHookTrust(sessionId, definitionId, configHash, trusted, out error);
 
-    public bool SetHookOverride(string threadId, string name, Janus.Runtime.HookOverride value, out string? error) =>
-        _host.SetHookOverride(threadId, name, value, out error);
+    public bool SetHookOverride(string sessionId, string name, Janus.Runtime.HookOverride value, out string? error) =>
+        _host.SetHookOverride(sessionId, name, value, out error);
 
-    public bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
-        _host.ChangeHookCredential(threadId, definitionId, configHash, variable, secret, out error);
+    public bool ChangeHookCredential(string sessionId, string definitionId, string configHash, string variable, string? secret, out string? error) =>
+        _host.ChangeHookCredential(sessionId, definitionId, configHash, variable, secret, out error);
 
-    public bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error) =>
-        _host.TryDescribeMcpDefinition(threadId, definitionId, configHash, out preview, out error);
+    public bool TryDescribeMcpDefinition(string sessionId, string definitionId, string configHash, out string preview, out string? error) =>
+        _host.TryDescribeMcpDefinition(sessionId, definitionId, configHash, out preview, out error);
 
-    public bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error) =>
-        _host.SetMcpDefinitionTrust(threadId, definitionId, configHash, trusted, out error);
+    public bool SetMcpDefinitionTrust(string sessionId, string definitionId, string configHash, bool trusted, out string? error) =>
+        _host.SetMcpDefinitionTrust(sessionId, definitionId, configHash, trusted, out error);
 
-    public bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error) =>
-        _host.SetMcpDefinitionEnabled(threadId, definitionId, configHash, enabled, out error);
+    public bool SetMcpDefinitionEnabled(string sessionId, string definitionId, string configHash, bool enabled, out string? error) =>
+        _host.SetMcpDefinitionEnabled(sessionId, definitionId, configHash, enabled, out error);
 
-    public bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error) =>
-        _host.SaveMcpCredential(threadId, definitionId, configHash, variable, secret, out error);
+    public bool SaveMcpCredential(string sessionId, string definitionId, string configHash, string variable, string secret, out string? error) =>
+        _host.SaveMcpCredential(sessionId, definitionId, configHash, variable, secret, out error);
 
-    public bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error) =>
-        _host.ForgetMcpCredential(threadId, definitionId, configHash, variable, out error);
+    public bool ForgetMcpCredential(string sessionId, string definitionId, string configHash, string variable, out string? error) =>
+        _host.ForgetMcpCredential(sessionId, definitionId, configHash, variable, out error);
 
-    public bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error) =>
-        _host.SetMcpOverride(threadId, name, value, out error);
+    public bool SetMcpOverride(string sessionId, string name, McpOverride value, out string? error) =>
+        _host.SetMcpOverride(sessionId, name, value, out error);
 
-    public bool ReloadCustomizations(string threadId, out string? error) => _host.ReloadCustomizations(threadId, out error);
+    public bool ReloadCustomizations(string sessionId, out string? error) => _host.ReloadCustomizations(sessionId, out error);
 
-    public bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error) =>
-        _host.TryGetCustomizationsDirectory(threadId, workspace, out path, out error);
+    public bool TryGetCustomizationsDirectory(string sessionId, bool workspace, out string path, out string? error) =>
+        _host.TryGetCustomizationsDirectory(sessionId, workspace, out path, out error);
 
-    public bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error) =>
-        _host.SetThreadMcpTrust(threadId, name, definitionId, trusted, out error);
+    public bool SetSessionMcpTrust(string sessionId, string name, string definitionId, bool trusted, out string? error) =>
+        _host.SetSessionMcpTrust(sessionId, name, definitionId, trusted, out error);
 
-    public bool ClearThreadMcp(string threadId, out string? error) =>
-        _host.ClearThreadMcp(threadId, out error);
+    public bool ClearSessionMcp(string sessionId, out string? error) =>
+        _host.ClearSessionMcp(sessionId, out error);
 
-    public bool DetachThreadMcp(string threadId, string name, out string? error) =>
-        _host.DetachThreadMcp(threadId, name, out error);
+    public bool DetachSessionMcp(string sessionId, string name, out string? error) =>
+        _host.DetachSessionMcp(sessionId, name, out error);
 
-    public bool ForgetGrantKind(string threadId, string kind, out string? error) =>
-        _host.ForgetGrantKind(threadId, kind, out error);
+    public bool ForgetGrantKind(string sessionId, string kind, out string? error) =>
+        _host.ForgetGrantKind(sessionId, kind, out error);
 
-    public bool ForgetThreadGrant(string threadId, out string? error) =>
-        _host.ForgetThreadGrant(threadId, out error);
+    public bool ForgetSessionGrant(string sessionId, out string? error) =>
+        _host.ForgetSessionGrant(sessionId, out error);
 
-    public bool IsTurnActive(string threadId) => FindActiveTurn(threadId) is not null;
+    public bool IsTurnActive(string sessionId) => FindActiveTurn(sessionId) is not null;
 
-    public AhpThread? FindThread(string threadId) => _snapshot.TryThreadOrNull(threadId);
+    public Session? FindSession(string sessionId) => _snapshot.TrySessionOrNull(sessionId);
 
-    public AhpTurn? FindActiveTurn(string threadId) => FindThread(threadId)?.ActiveTurnOrNull;
+    public AhpTurn? FindActiveTurn(string sessionId) => FindSession(sessionId)?.ActiveTurnOrNull;
 
-    internal void ReplaceSnapshot(Session snapshot) => _snapshot = snapshot;
+    internal void ReplaceSnapshot(HostState snapshot) => _snapshot = snapshot;
 
-    internal void Receive(AhpAction action, Session snapshot)
+    internal void Receive(AhpAction action, HostState snapshot)
     {
         _snapshot = snapshot;
         ActionApplied?.Invoke(this, action);

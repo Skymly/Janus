@@ -2,31 +2,31 @@ module Janus.Ahp.Reducer
 
 open Janus.Ahp
 
-let private replaceThread (session: Session) (thread: Thread) =
-    { session with
-        Threads =
-            session.Threads
-            |> List.map (fun existing -> if existing.Id = thread.Id then thread else existing) }
+let private replaceSession (hostState: HostState) (session: Session) =
+    { hostState with
+        Sessions =
+            hostState.Sessions
+            |> List.map (fun existing -> if existing.Id = session.Id then session else existing) }
 
-let private replaceTurn (thread: Thread) (turn: Turn) =
-    { thread with
+let private replaceTurn (session: Session) (turn: Turn) =
+    { session with
         Turns =
-            thread.Turns
+            session.Turns
             |> List.map (fun existing -> if existing.Id = turn.Id then turn else existing) }
 
-let private requireThread (session: Session) threadId =
-    match session.TryThread threadId with
-    | Some thread -> Ok thread
-    | None -> Error(ThreadNotFound threadId)
+let private requireSession (hostState: HostState) sessionId =
+    match hostState.TrySession sessionId with
+    | Some session -> Ok session
+    | None -> Error(SessionNotFound sessionId)
 
-let private requireTurn (thread: Thread) turnId =
-    match thread.Turns |> List.tryFind (fun turn -> turn.Id = turnId) with
+let private requireTurn (session: Session) turnId =
+    match session.Turns |> List.tryFind (fun turn -> turn.Id = turnId) with
     | Some turn -> Ok turn
-    | None -> Error(TurnNotFound(thread.Id, turnId))
+    | None -> Error(TurnNotFound(session.Id, turnId))
 
-let private remapId threadId oldId = threadId + ":" + oldId
+let private remapId sessionId oldId = sessionId + ":" + oldId
 
-let private changesetId threadId turnId = turnId + ":changeset"
+let private changesetId sessionId turnId = turnId + ":changeset"
 
 let private upsertChangesetFile workspace (files: ChangesetFile list) (file: ChangesetFile) =
     let rec loop acc found rest =
@@ -37,29 +37,29 @@ let private upsertChangesetFile workspace (files: ChangesetFile list) (file: Cha
 
     loop [] false files
 
-let private applyFileChange (session: Session) workspace threadId turnId path patch status =
-    let id = changesetId threadId turnId
+let private applyFileChange (hostState: HostState) workspace sessionId turnId path patch status =
+    let id = changesetId sessionId turnId
     let file = { Path = WorkspaceFile.display workspace path; Patch = patch; Status = status }
 
     let rec loop acc found rest =
         match rest with
         | [] ->
             if found then List.rev acc
-            else List.rev ({ Id = id; ThreadId = threadId; TurnId = turnId; Files = [ file ] } :: acc)
-        | head :: tail when head.ThreadId = threadId && head.TurnId = turnId ->
+            else List.rev ({ Id = id; SessionId = sessionId; TurnId = turnId; Files = [ file ] } :: acc)
+        | head :: tail when head.SessionId = sessionId && head.TurnId = turnId ->
             loop ({ head with Files = upsertChangesetFile workspace head.Files file } :: acc) true tail
         | head :: tail -> loop (head :: acc) found tail
 
-    { session with Changesets = loop [] false session.Changesets }
+    { hostState with Changesets = loop [] false hostState.Changesets }
 
-let private remapChangeset threadId (changeset: Changeset) : Changeset =
-    { Id = remapId threadId changeset.Id
-      ThreadId = threadId
-      TurnId = remapId threadId changeset.TurnId
+let private remapChangeset sessionId (changeset: Changeset) : Changeset =
+    { Id = remapId sessionId changeset.Id
+      SessionId = sessionId
+      TurnId = remapId sessionId changeset.TurnId
       Files = changeset.Files }
 
-let private remapItem threadId item =
-    let mapId = remapId threadId
+let private remapItem sessionId item =
+    let mapId = remapId sessionId
 
     match item with
     | UserMessage(id, text) -> UserMessage(mapId id, text)
@@ -77,10 +77,10 @@ let private remapItem threadId item =
     | Compaction(id, summary, compactedThroughTurnId) ->
         Compaction(mapId id, summary, mapId compactedThroughTurnId)
 
-let private remapTurn threadId (turn: Turn) : Turn =
-    { Id = remapId threadId turn.Id
+let private remapTurn sessionId (turn: Turn) : Turn =
+    { Id = remapId sessionId turn.Id
       Status = turn.Status
-      Items = turn.Items |> List.map (remapItem threadId)
+      Items = turn.Items |> List.map (remapItem sessionId)
       Error = turn.Error
       Usage = turn.Usage
       Origin = turn.Origin }
@@ -115,53 +115,53 @@ let private titleFromUserText (userText: string) =
     if oneLine.Length <= 60 then oneLine
     else oneLine.Substring(0, 60)
 
-let private touch (ts: int64 option) (thread: Thread) =
+let private touch (ts: int64 option) (session: Session) =
     match ts with
-    | Some now -> { thread with UpdatedAtUtc = Some now }
-    | None -> thread
+    | Some now -> { session with UpdatedAtUtc = Some now }
+    | None -> session
 
-let private pendingQueueInputs (thread: Thread) =
-    thread.Inputs
+let private pendingQueueInputs (session: Session) =
+    session.Inputs
     |> List.filter (fun input ->
-        input.Kind = ThreadInputKind.Queue && input.Status = ThreadInputStatus.Pending)
+        input.Kind = SessionInputKind.Queue && input.Status = SessionInputStatus.Pending)
 
-let private syncQueueProjection (thread: Thread) =
-    { thread with
-        QueuedText = pendingQueueInputs thread |> List.map _.Text }
+let private syncQueueProjection (session: Session) =
+    { session with
+        QueuedText = pendingQueueInputs session |> List.map _.Text }
 
-let private legacyQueueInputId (thread: Thread) =
-    thread.Id + ":legacy-queue:" + string thread.Inputs.Length
+let private legacyQueueInputId (session: Session) =
+    session.Id + ":legacy-queue:" + string session.Inputs.Length
 
-let private replaceInputStatus (thread: Thread) inputId status =
+let private replaceInputStatus (session: Session) inputId status =
     let mutable found = false
     let inputs =
-        thread.Inputs
+        session.Inputs
         |> List.map (fun input ->
             if input.Id <> inputId then
                 input
             else
                 found <- true
                 match input.Status, status with
-                | ThreadInputStatus.Cancelled, ThreadInputStatus.Delivered
-                | ThreadInputStatus.Delivered, ThreadInputStatus.Cancelled -> input
+                | SessionInputStatus.Cancelled, SessionInputStatus.Delivered
+                | SessionInputStatus.Delivered, SessionInputStatus.Cancelled -> input
                 | _ -> { input with Status = status })
 
     if found then
-        Ok(syncQueueProjection { thread with Inputs = inputs })
+        Ok(syncQueueProjection { session with Inputs = inputs })
     else
-        Error(InputNotFound(thread.Id, inputId))
+        Error(InputNotFound(session.Id, inputId))
 
-let canSwitchModeInPlace (thread: Thread) =
-    thread.Turns.IsEmpty && thread.QueuedText.IsEmpty && thread.Parent.IsNone && thread.ForkedFrom.IsNone
+let canSwitchModeInPlace (session: Session) =
+    session.Turns.IsEmpty && session.QueuedText.IsEmpty && session.Parent.IsNone && session.ForkedFrom.IsNone
 
-let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action) : Result<Session, ReduceError> =
+let rec reduceAt (timestampUtc: int64 option) (hostState: HostState) (action: Action) : Result<HostState, ReduceError> =
     match action with
-    | ThreadCreated(threadId, title, workspace, mode) ->
-        match session.TryThread threadId with
-        | Some _ -> Ok session
+    | SessionCreated(sessionId, title, workspace, mode) ->
+        match hostState.TrySession sessionId with
+        | Some _ -> Ok hostState
         | None ->
-            let thread : Thread =
-                { Id = threadId
+            let session : Session =
+                { Id = sessionId
                   Title = title
                   Workspace = workspace
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
@@ -182,14 +182,14 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                   Inputs = []
                   McpBindings = []
                   ForgottenKinds = [] }
-            Ok { session with Threads = session.Threads @ [ thread ] }
+            Ok { hostState with Sessions = hostState.Sessions @ [ session ] }
 
-    | SubagentThreadCreated(threadId, title, workspace, mode, parent) ->
-        match session.TryThread threadId with
-        | Some _ -> Ok session
+    | SubagentSessionCreated(sessionId, title, workspace, mode, parent) ->
+        match hostState.TrySession sessionId with
+        | Some _ -> Ok hostState
         | None ->
-            let thread : Thread =
-                { Id = threadId
+            let session : Session =
+                { Id = sessionId
                   Title = title
                   Workspace = workspace
                   Mode = if System.String.IsNullOrWhiteSpace mode then "coding" else mode
@@ -210,20 +210,20 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                   Inputs = []
                   McpBindings = []
                   ForgottenKinds = [] }
-            Ok { session with Threads = session.Threads @ [ thread ] }
+            Ok { hostState with Sessions = hostState.Sessions @ [ session ] }
 
-    | TurnStartedFromInput(threadId, turnId, userText, intent, build, inputId) ->
+    | TurnStartedFromInput(sessionId, turnId, userText, intent, build, inputId) ->
         // One durable frame ties the input to its Turn even if the Host stops here.
-        reduceAt timestampUtc session (ThreadInputDelivered(threadId, inputId))
-        |> Result.bind (fun next -> reduceAt timestampUtc next (TurnStartedWithIntent(threadId, turnId, userText, intent, build)))
+        reduceAt timestampUtc hostState (SessionInputDelivered(sessionId, inputId))
+        |> Result.bind (fun next -> reduceAt timestampUtc next (TurnStartedWithIntent(sessionId, turnId, userText, intent, build)))
 
-    | TurnStartedWithIntent(threadId, turnId, userText, _, _)
-    | TurnStarted(threadId, turnId, userText) ->
-        requireThread session threadId
-        |> Result.bind (fun (thread: Thread) ->
-            match thread.ActiveTurn with
-            | Some active when active.Id <> turnId -> Error(TurnAlreadyActive threadId)
-            | Some _ -> Ok session
+    | TurnStartedWithIntent(sessionId, turnId, userText, _, _)
+    | TurnStarted(sessionId, turnId, userText) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun (session: Session) ->
+            match session.ActiveTurn with
+            | Some active when active.Id <> turnId -> Error(TurnAlreadyActive sessionId)
+            | Some _ -> Ok hostState
             | None ->
                 let turn =
                     { Id = turnId
@@ -236,23 +236,23 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                         | TurnStartedWithIntent(_, _, _, intent, build) -> Some { TurnOrigin.empty with Intent = intent; Build = build }
                         | _ -> None }
                 let titled =
-                    if System.String.IsNullOrWhiteSpace thread.Title || thread.Title = "Thread" then
+                    if System.String.IsNullOrWhiteSpace session.Title || session.Title = "Thread" then
                         titleFromUserText userText
                     else
-                        thread.Title
+                        session.Title
                 let nextFocus =
-                    if thread.Parent.IsSome then session.FocusedThreadId
-                    else Some threadId
+                    if session.Parent.IsSome then hostState.FocusedSessionId
+                    else Some sessionId
                 Ok
-                    { replaceThread session (touch timestampUtc { thread with Title = titled; Turns = thread.Turns @ [ turn ] }) with
-                        FocusedThreadId = nextFocus })
+                    { replaceSession hostState (touch timestampUtc { session with Title = titled; Turns = session.Turns @ [ turn ] }) with
+                        FocusedSessionId = nextFocus })
 
-    | ItemUpserted(threadId, turnId, item) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.bind (fun (thread, turn) ->
+    | ItemUpserted(sessionId, turnId, item) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.bind (fun (session, turn) ->
             if turn.Status <> TurnStatus.InProgress then
-                Error(TurnNotActive(threadId, turnId))
+                Error(TurnNotActive(sessionId, turnId))
             else
                 let origin =
                     match item with
@@ -265,20 +265,20 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                             Some { initial with FirstPlan = next }
                         else turn.Origin
                     | _ -> turn.Origin
-                let updatedThread =
-                    touch timestampUtc (replaceTurn thread { turn with Items = Item.upsert turn.Items item; Origin = origin })
-                let next = replaceThread session updatedThread
+                let updatedSession =
+                    touch timestampUtc (replaceTurn session { turn with Items = Item.upsert turn.Items item; Origin = origin })
+                let next = replaceSession hostState updatedSession
                 match item with
                 | FileChange(_, path, patch, FileChangeStatus.Applied) when not (System.String.IsNullOrWhiteSpace path) ->
-                    Ok(applyFileChange next thread.Workspace threadId turnId path patch FileChangeStatus.Applied)
+                    Ok(applyFileChange next session.Workspace sessionId turnId path patch FileChangeStatus.Applied)
                 | _ -> Ok next)
 
-    | ApprovalResolved(threadId, turnId, approvalId, decision) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.bind (fun (thread, turn) ->
+    | ApprovalResolved(sessionId, turnId, approvalId, decision) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.bind (fun (session, turn) ->
             if turn.Status <> TurnStatus.InProgress then
-                Error(TurnNotActive(threadId, turnId))
+                Error(TurnNotActive(sessionId, turnId))
             else
                 let status =
                     match decision with
@@ -288,7 +288,7 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                     | AcceptForSession -> ApprovalStatus.AcceptedForSession
                 applyApproval turn approvalId status
                 |> Result.map (fun updated ->
-                    let next = replaceTurn thread updated
+                    let next = replaceTurn session updated
                     let next =
                         match decision with
                         | AcceptForTurn | AcceptForSession ->
@@ -300,44 +300,44 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                                     | _ -> None)
                             match kind with
                             | Some granted ->
-                                { next with ForgottenKinds = ThreadGrants.remember next.ForgottenKinds (if decision = AcceptForTurn then "turn:" + granted else granted) }
+                                { next with ForgottenKinds = SessionGrants.remember next.ForgottenKinds (if decision = AcceptForTurn then "turn:" + granted else granted) }
                             | None -> next
                         | _ -> next
-                    replaceThread session (touch timestampUtc next)))
+                    replaceSession hostState (touch timestampUtc next)))
 
-    | ApprovalDiscarded(threadId, turnId, approvalId) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.bind (fun (thread, turn) ->
+    | ApprovalDiscarded(sessionId, turnId, approvalId) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.bind (fun (session, turn) ->
             applyApproval turn approvalId ApprovalStatus.Declined
-            |> Result.map (fun updated -> replaceThread session (touch timestampUtc (replaceTurn thread updated))))
+            |> Result.map (fun updated -> replaceSession hostState (touch timestampUtc (replaceTurn session updated))))
 
-    | TurnCompleted(threadId, turnId) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.map (fun (thread, turn) ->
-            replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Completed; Error = None })))
+    | TurnCompleted(sessionId, turnId) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.map (fun (session, turn) ->
+            replaceSession hostState (touch timestampUtc (replaceTurn session { turn with Status = TurnStatus.Completed; Error = None })))
 
-    | TurnFailed(threadId, turnId, error) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.map (fun (thread, turn) ->
-            replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Failed; Error = Some error })))
+    | TurnFailed(sessionId, turnId, error) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.map (fun (session, turn) ->
+            replaceSession hostState (touch timestampUtc (replaceTurn session { turn with Status = TurnStatus.Failed; Error = Some error })))
 
-    | TurnAborted(threadId, turnId, error) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.bind (fun (thread, turn) ->
+    | TurnAborted(sessionId, turnId, error) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.bind (fun (session, turn) ->
             if turn.Status <> TurnStatus.InProgress then
-                Error(TurnNotActive(threadId, turnId))
+                Error(TurnNotActive(sessionId, turnId))
             else
                 let reason = if System.String.IsNullOrEmpty error then None else Some error
-                Ok(replaceThread session (touch timestampUtc (replaceTurn thread { turn with Status = TurnStatus.Aborted; Error = reason }))))
+                Ok(replaceSession hostState (touch timestampUtc (replaceTurn session { turn with Status = TurnStatus.Aborted; Error = reason }))))
 
-    | TurnUsageUpdated(threadId, turnId, usage) ->
-        requireThread session threadId
-        |> Result.bind (fun thread -> requireTurn thread turnId |> Result.map (fun turn -> thread, turn))
-        |> Result.map (fun (thread, turn) ->
+    | TurnUsageUpdated(sessionId, turnId, usage) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session -> requireTurn session turnId |> Result.map (fun turn -> session, turn))
+        |> Result.map (fun (session, turn) ->
             let updated =
                 match turn.Usage, usage.Metrics with
                 | Some previous, None when usage.Iterations > previous.Iterations ->
@@ -350,22 +350,22 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                         else previous.Metrics
                     { usage with Metrics = metrics }
                 | _ -> usage
-            replaceThread session (replaceTurn thread { turn with Usage = Some updated }))
+            replaceSession hostState (replaceTurn session { turn with Usage = Some updated }))
 
-    | ThreadForked(threadId, sourceThreadId, sourceTurnId) ->
-        match session.TryThread threadId with
-        | Some _ -> Ok session
+    | SessionForked(sessionId, sourceSessionId, sourceTurnId) ->
+        match hostState.TrySession sessionId with
+        | Some _ -> Ok hostState
         | None ->
-            requireThread session sourceThreadId
+            requireSession hostState sourceSessionId
             |> Result.bind (fun source ->
                 match source.ActiveTurn with
-                | Some _ -> Error(TurnAlreadyActive sourceThreadId)
+                | Some _ -> Error(TurnAlreadyActive sourceSessionId)
                 | None ->
                     match prefixThrough sourceTurnId source.Turns with
-                    | None -> Error(TurnNotFound(sourceThreadId, sourceTurnId))
+                    | None -> Error(TurnNotFound(sourceSessionId, sourceTurnId))
                     | Some prefix ->
-                        let thread : Thread =
-                            { Id = threadId
+                        let session : Session =
+                            { Id = sessionId
                               Title = source.Title
                               Workspace = source.Workspace
                               Mode = source.Mode
@@ -377,221 +377,221 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                               FastMode = source.FastMode
                               Pinned = false
                               Archived = false
-                              ForkedFrom = Some sourceThreadId
+                              ForkedFrom = Some sourceSessionId
                               Parent = None
                               CreatedAtUtc = timestampUtc
                               UpdatedAtUtc = timestampUtc
-                              Turns = List.map (remapTurn threadId) prefix
+                              Turns = List.map (remapTurn sessionId) prefix
                               QueuedText = []
                               Inputs = []
-                              McpBindings = ThreadMcp.untrust source.McpBindings
-                              ForgottenKinds = List.distinct (source.ForgottenKinds @ ThreadGrants.acceptedKinds prefix) }
+                              McpBindings = SessionMcp.untrust source.McpBindings
+                              ForgottenKinds = List.distinct (source.ForgottenKinds @ SessionGrants.acceptedKinds prefix) }
                         let copied =
                             prefix
                             |> List.collect (fun turn ->
-                                session.Changesets
+                                hostState.Changesets
                                 |> List.filter (fun changeset ->
-                                    changeset.ThreadId = sourceThreadId && changeset.TurnId = turn.Id)
-                                |> List.map (remapChangeset threadId))
+                                    changeset.SessionId = sourceSessionId && changeset.TurnId = turn.Id)
+                                |> List.map (remapChangeset sessionId))
                         Ok
-                            { session with
-                                Threads = session.Threads @ [ thread ]
-                                Changesets = session.Changesets @ copied })
+                            { hostState with
+                                Sessions = hostState.Sessions @ [ session ]
+                                Changesets = hostState.Changesets @ copied })
 
-    | ThreadRolledBack(threadId, count) ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
-            match thread.ActiveTurn with
-            | Some _ -> Error(TurnAlreadyActive threadId)
-            | None when count > thread.Turns.Length -> Error(CannotRollbackPastStart threadId)
-            | None when count < 1 -> Ok session
+    | SessionRolledBack(sessionId, count) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
+            match session.ActiveTurn with
+            | Some _ -> Error(TurnAlreadyActive sessionId)
+            | None when count > session.Turns.Length -> Error(CannotRollbackPastStart sessionId)
+            | None when count < 1 -> Ok hostState
             | None ->
-                let kept = List.take (thread.Turns.Length - count) thread.Turns
+                let kept = List.take (session.Turns.Length - count) session.Turns
                 let keptIds = kept |> List.map (fun turn -> turn.Id) |> Set.ofList
-                let removed = thread.Turns |> List.skip kept.Length |> ThreadGrants.acceptedKinds
-                let forgotten = List.distinct (thread.ForgottenKinds @ removed)
-                let next = replaceThread session (touch timestampUtc { thread with Turns = kept; ForgottenKinds = forgotten })
+                let removed = session.Turns |> List.skip kept.Length |> SessionGrants.acceptedKinds
+                let forgotten = List.distinct (session.ForgottenKinds @ removed)
+                let next = replaceSession hostState (touch timestampUtc { session with Turns = kept; ForgottenKinds = forgotten })
                 Ok
                     { next with
                         Changesets =
                             next.Changesets
                             |> List.filter (fun changeset ->
-                                changeset.ThreadId <> threadId || keptIds.Contains changeset.TurnId) })
+                                changeset.SessionId <> sessionId || keptIds.Contains changeset.TurnId) })
 
-    | ThreadPromptQueued(threadId, text) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
+    | SessionPromptQueued(sessionId, text) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
             let input =
-                { Id = legacyQueueInputId thread
-                  Kind = ThreadInputKind.Queue
+                { Id = legacyQueueInputId session
+                  Kind = SessionInputKind.Queue
                   Text = text
-                  Status = ThreadInputStatus.Pending
+                  Status = SessionInputStatus.Pending
                   MediaId = None }
-            replaceThread session (touch timestampUtc (syncQueueProjection { thread with Inputs = thread.Inputs @ [ input ] })))
+            replaceSession hostState (touch timestampUtc (syncQueueProjection { session with Inputs = session.Inputs @ [ input ] })))
 
-    | ThreadPromptCleared(threadId) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
+    | SessionPromptCleared(sessionId) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
             let inputs =
-                thread.Inputs
+                session.Inputs
                 |> List.map (fun input ->
-                    if input.Kind = ThreadInputKind.Queue && input.Status = ThreadInputStatus.Pending then
-                        { input with Status = ThreadInputStatus.Cancelled }
+                    if input.Kind = SessionInputKind.Queue && input.Status = SessionInputStatus.Pending then
+                        { input with Status = SessionInputStatus.Cancelled }
                     else
                         input)
-            replaceThread session (syncQueueProjection { thread with Inputs = inputs }))
+            replaceSession hostState (syncQueueProjection { session with Inputs = inputs }))
 
-    | ThreadPromptConsumed(threadId) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            match pendingQueueInputs thread with
+    | SessionPromptConsumed(sessionId) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            match pendingQueueInputs session with
             | input :: _ ->
-                match replaceInputStatus thread input.Id ThreadInputStatus.Delivered with
-                | Ok updated -> replaceThread session updated
-                | Error _ -> session
+                match replaceInputStatus session input.Id SessionInputStatus.Delivered with
+                | Ok updated -> replaceSession hostState updated
+                | Error _ -> hostState
             | [] ->
-                match ThreadQueue.head thread.QueuedText with
-                | null -> session
-                | _ -> replaceThread session { thread with QueuedText = ThreadQueue.drop thread.QueuedText })
+                match SessionQueue.head session.QueuedText with
+                | null -> hostState
+                | _ -> replaceSession hostState { session with QueuedText = SessionQueue.drop session.QueuedText })
 
-    | ThreadInputSubmitted(threadId, inputId, kind, text, mediaId) ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
-            match thread.Inputs |> List.tryFind (fun input -> input.Id = inputId) with
+    | SessionInputSubmitted(sessionId, inputId, kind, text, mediaId) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
+            match session.Inputs |> List.tryFind (fun input -> input.Id = inputId) with
             | Some existing when existing.Kind = kind && existing.Text = text && existing.MediaId = mediaId ->
-                Ok session
-            | Some _ -> Error(InputConflict(threadId, inputId))
+                Ok hostState
+            | Some _ -> Error(InputConflict(sessionId, inputId))
             | None ->
                 let input =
                     { Id = inputId
                       Kind = kind
                       Text = text
-                      Status = ThreadInputStatus.Pending
+                      Status = SessionInputStatus.Pending
                       MediaId = mediaId }
-                let updated = syncQueueProjection { thread with Inputs = thread.Inputs @ [ input ] }
-                Ok(replaceThread session (touch timestampUtc updated)))
+                let updated = syncQueueProjection { session with Inputs = session.Inputs @ [ input ] }
+                Ok(replaceSession hostState (touch timestampUtc updated)))
 
-    | ThreadInputDelivered(threadId, inputId) ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
-            replaceInputStatus thread inputId ThreadInputStatus.Delivered
-            |> Result.map (fun updated -> replaceThread session (touch timestampUtc updated)))
+    | SessionInputDelivered(sessionId, inputId) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
+            replaceInputStatus session inputId SessionInputStatus.Delivered
+            |> Result.map (fun updated -> replaceSession hostState (touch timestampUtc updated)))
 
-    | ThreadInputCancelled(threadId, inputId) ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
-            replaceInputStatus thread inputId ThreadInputStatus.Cancelled
-            |> Result.map (fun updated -> replaceThread session (touch timestampUtc updated)))
+    | SessionInputCancelled(sessionId, inputId) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
+            replaceInputStatus session inputId SessionInputStatus.Cancelled
+            |> Result.map (fun updated -> replaceSession hostState (touch timestampUtc updated)))
 
-    | ThreadTitleSet(threadId, title) ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
+    | SessionTitleSet(sessionId, title) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
             let cleaned =
                 title.Replace("\r", "").Replace("\n", "").Trim()
             if System.String.IsNullOrWhiteSpace cleaned then
-                Error(EmptyTitle threadId)
+                Error(EmptyTitle sessionId)
             else
-                Ok(replaceThread session (touch timestampUtc { thread with Title = cleaned })))
+                Ok(replaceSession hostState (touch timestampUtc { session with Title = cleaned })))
 
-    | ThreadModeSwitched(source, id, title, workspace, mode, workMode) ->
+    | SessionModeSwitched(source, id, title, workspace, mode, workMode) ->
         // Publish the destination and its work mode together, including on replay.
         if source <> id then
-            match session.TryThread id with
-            | Some _ -> Ok session
+            match hostState.TrySession id with
+            | Some _ -> Ok hostState
             | None ->
-                reduceAt timestampUtc session (ThreadCreated(id, title, workspace, mode))
-                |> Result.bind (fun created -> reduceAt timestampUtc created (ThreadWorkModeSet(id, workMode)))
+                reduceAt timestampUtc hostState (SessionCreated(id, title, workspace, mode))
+                |> Result.bind (fun created -> reduceAt timestampUtc created (SessionWorkModeSet(id, workMode)))
         else
-            requireThread session id
-            |> Result.bind (fun thread ->
-                if thread.Mode = mode then Ok session
-                elif not (canSwitchModeInPlace thread) then Error(TurnAlreadyActive id)
+            requireSession hostState id
+            |> Result.bind (fun session ->
+                if session.Mode = mode then Ok hostState
+                elif not (canSwitchModeInPlace session) then Error(TurnAlreadyActive id)
                 else
                     let switched =
-                        { thread with Mode = mode; WorkMode = workMode; Workspace = workspace
-                                      ApprovalPolicy = None; McpBindings = ThreadMcp.untrust thread.McpBindings }
-                    Ok(replaceThread session (touch timestampUtc switched)))
+                        { session with Mode = mode; WorkMode = workMode; Workspace = workspace
+                                       ApprovalPolicy = None; McpBindings = SessionMcp.untrust session.McpBindings }
+                    Ok(replaceSession hostState (touch timestampUtc switched)))
 
-    | ThreadWorkModeSet(threadId, workMode) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            if thread.WorkMode = workMode then session
-            else replaceThread session { thread with WorkMode = workMode })
+    | SessionWorkModeSet(sessionId, workMode) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            if session.WorkMode = workMode then hostState
+            else replaceSession hostState { session with WorkMode = workMode })
 
-    | ThreadApprovalPolicySet(threadId, approvalPolicy) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            if thread.ApprovalPolicy = approvalPolicy then session
-            else replaceThread session { thread with ApprovalPolicy = approvalPolicy })
+    | SessionApprovalPolicySet(sessionId, approvalPolicy) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            if session.ApprovalPolicy = approvalPolicy then hostState
+            else replaceSession hostState { session with ApprovalPolicy = approvalPolicy })
 
-    | ThreadModelSet(threadId, modelId) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            if thread.Model = modelId then session
-            else replaceThread session { thread with Model = modelId })
+    | SessionModelSet(sessionId, modelId) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            if session.Model = modelId then hostState
+            else replaceSession hostState { session with Model = modelId })
 
-    | ThreadModelOptionsSet(threadId, thinkingLevel, contextWindowTokens, fastMode) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            if thread.ThinkingLevel = thinkingLevel
-               && thread.ContextWindowTokens = contextWindowTokens
-               && thread.FastMode = fastMode then
-                session
+    | SessionModelOptionsSet(sessionId, thinkingLevel, contextWindowTokens, fastMode) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            if session.ThinkingLevel = thinkingLevel
+               && session.ContextWindowTokens = contextWindowTokens
+               && session.FastMode = fastMode then
+                hostState
             else
-                replaceThread
-                    session
-                    { thread with
+                replaceSession
+                    hostState
+                    { session with
                         ThinkingLevel = thinkingLevel
                         ContextWindowTokens = contextWindowTokens
                         FastMode = fastMode })
 
-    | ThreadPinnedSet(threadId, pinned) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            if thread.Pinned = pinned then session
-            else replaceThread session { thread with Pinned = pinned })
+    | SessionPinnedSet(sessionId, pinned) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            if session.Pinned = pinned then hostState
+            else replaceSession hostState { session with Pinned = pinned })
 
-    | ThreadArchivedSet(threadId, archived) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            if thread.Archived = archived then session
-            else replaceThread session { thread with Archived = archived })
+    | SessionArchivedSet(sessionId, archived) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            if session.Archived = archived then hostState
+            else replaceSession hostState { session with Archived = archived })
 
-    | ThreadWorkspaceSet(threadId, workspace) ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
-            match thread.ActiveTurn with
-            | Some _ -> Error(TurnAlreadyActive threadId)
+    | SessionWorkspaceSet(sessionId, workspace) ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
+            match session.ActiveTurn with
+            | Some _ -> Error(TurnAlreadyActive sessionId)
             | None ->
                 let cleaned = workspace.Trim()
-                let bindings = if cleaned = thread.Workspace then thread.McpBindings else ThreadMcp.untrust thread.McpBindings
+                let bindings = if cleaned = session.Workspace then session.McpBindings else SessionMcp.untrust session.McpBindings
                 let turns =
-                    if cleaned = thread.Workspace then thread.Turns
+                    if cleaned = session.Workspace then session.Turns
                     else
-                        thread.Turns |> List.map (fun turn ->
+                        session.Turns |> List.map (fun turn ->
                             let origin = defaultArg turn.Origin TurnOrigin.empty
-                            let root = origin.PreviousWorkspace |> Option.defaultValue thread.Workspace
+                            let root = origin.PreviousWorkspace |> Option.defaultValue session.Workspace
                             { turn with Origin = Some { origin with PreviousWorkspace = Some root } })
-                Ok(replaceThread session (touch timestampUtc { thread with Workspace = cleaned; McpBindings = bindings; Turns=turns })))
+                Ok(replaceSession hostState (touch timestampUtc { session with Workspace = cleaned; McpBindings = bindings; Turns=turns })))
 
-    | ThreadDeleted threadId ->
-        requireThread session threadId
-        |> Result.bind (fun thread ->
-            match thread.ActiveTurn with
-            | Some _ -> Error(TurnAlreadyActive threadId)
+    | SessionDeleted sessionId ->
+        requireSession hostState sessionId
+        |> Result.bind (fun session ->
+            match session.ActiveTurn with
+            | Some _ -> Error(TurnAlreadyActive sessionId)
             | None ->
                 let removedIds =
-                    session.Threads
+                    hostState.Sessions
                     |> List.choose (fun item ->
-                        if item.Id = threadId then Some item.Id
+                        if item.Id = sessionId then Some item.Id
                         else
                             match item.Parent with
-                            | Some p when p.ParentThreadId = threadId -> Some item.Id
+                            | Some p when p.ParentSessionId = sessionId -> Some item.Id
                             | _ -> None)
                     |> Set.ofList
-                let remaining = session.Threads |> List.filter (fun item -> not (Set.contains item.Id removedIds))
+                let remaining = hostState.Sessions |> List.filter (fun item -> not (Set.contains item.Id removedIds))
                 let focus =
-                    match session.FocusedThreadId with
+                    match hostState.FocusedSessionId with
                     | Some id when Set.contains id removedIds ->
                         remaining
                         |> List.filter (fun item -> item.Parent.IsNone)
@@ -599,58 +599,58 @@ let rec reduceAt (timestampUtc: int64 option) (session: Session) (action: Action
                         |> Option.map (fun item -> item.Id)
                     | other -> other
                 Ok
-                    { session with
-                        Threads = remaining
-                        Changesets = session.Changesets |> List.filter (fun changeset -> not (Set.contains changeset.ThreadId removedIds))
-                        FocusedThreadId = focus })
+                    { hostState with
+                        Sessions = remaining
+                        Changesets = hostState.Changesets |> List.filter (fun changeset -> not (Set.contains changeset.SessionId removedIds))
+                        FocusedSessionId = focus })
 
-    | CustomizationsChanged -> Ok session
+    | CustomizationsChanged -> Ok hostState
 
-    | ThreadMcpAttached(threadId, name, command, arguments) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            replaceThread session
-                { thread with
-                    McpBindings = ThreadMcp.attach thread.McpBindings name command arguments })
+    | SessionMcpAttached(sessionId, name, command, arguments) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            replaceSession hostState
+                { session with
+                    McpBindings = SessionMcp.attach session.McpBindings name command arguments })
 
-    | ThreadMcpRegistered(threadId, name, definitionId) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            replaceThread session { thread with McpBindings = ThreadMcp.register thread.McpBindings name definitionId })
+    | SessionMcpRegistered(sessionId, name, definitionId) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            replaceSession hostState { session with McpBindings = SessionMcp.register session.McpBindings name definitionId })
 
-    | ThreadMcpTrustChanged(threadId, name, definitionId, trust) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            replaceThread session { thread with McpBindings = ThreadMcp.setTrust thread.McpBindings name definitionId trust })
+    | SessionMcpTrustChanged(sessionId, name, definitionId, trust) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            replaceSession hostState { session with McpBindings = SessionMcp.setTrust session.McpBindings name definitionId trust })
 
-    | ThreadMcpCleared threadId ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            replaceThread session
-                { thread with McpBindings = ThreadMcp.clear })
+    | SessionMcpCleared sessionId ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            replaceSession hostState
+                { session with McpBindings = SessionMcp.clear })
 
-    | ThreadMcpDetached(threadId, name) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            replaceThread session
-                { thread with McpBindings = ThreadMcp.detach thread.McpBindings name })
+    | SessionMcpDetached(sessionId, name) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            replaceSession hostState
+                { session with McpBindings = SessionMcp.detach session.McpBindings name })
 
-    | ThreadGrantRevoked(threadId, kind) ->
-        requireThread session threadId
-        |> Result.map (fun thread ->
-            replaceThread session { thread with ForgottenKinds = ThreadGrants.forget (ThreadGrants.forget thread.ForgottenKinds kind) ("turn:" + kind) })
+    | SessionGrantRevoked(sessionId, kind) ->
+        requireSession hostState sessionId
+        |> Result.map (fun session ->
+            replaceSession hostState { session with ForgottenKinds = SessionGrants.forget (SessionGrants.forget session.ForgottenKinds kind) ("turn:" + kind) })
 
-let reduce session action = reduceAt None session action
+let reduce hostState action = reduceAt None hostState action
 
-let applyAt timestampUtc session action =
-    match reduceAt timestampUtc session action with
+let applyAt timestampUtc hostState action =
+    match reduceAt timestampUtc hostState action with
     | Ok next -> next
-    | Error _ -> session
+    | Error _ -> hostState
 
-let apply session action = applyAt None session action
+let apply hostState action = applyAt None hostState action
 
 let replayStamped (entries: (Action * int64 option) list) =
-    (Session.empty, entries) ||> List.fold (fun s (a, ts) -> applyAt ts s a)
+    (HostState.empty, entries) ||> List.fold (fun s (a, ts) -> applyAt ts s a)
 
 let replay actions =
-    (Session.empty, actions) ||> List.fold apply
+    (HostState.empty, actions) ||> List.fold apply

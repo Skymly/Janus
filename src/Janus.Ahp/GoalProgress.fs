@@ -27,9 +27,9 @@ type Progress =
       ReviewOnly: bool
       CanContinue: bool }
 
-let private compute (thread: Thread) =
+let private compute (session: Session) =
     let attempts =
-        thread.Turns
+        session.Turns
         |> List.fold (fun (acc: Turn list) turn ->
             match intent turn with
             | "compact" -> acc
@@ -75,19 +75,19 @@ let private compute (thread: Thread) =
       NeedsReview = missing
       ReviewOnly = unresolved && not remaining
       CanContinue =
-        thread.ActiveTurn.IsNone && not (System.String.IsNullOrWhiteSpace goal)
+        session.ActiveTurn.IsNone && not (System.String.IsNullOrWhiteSpace goal)
         && (remaining || unresolved) }
 
 // Reuse projections for immutable snapshots on composer edits, ticks and per-Turn rendering.
-let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<Thread,Progress>()
+let private cache = System.Runtime.CompilerServices.ConditionalWeakTable<Session,Progress>()
 
-let current (thread: Thread) =
-    cache.GetValue(thread, fun snapshot -> compute snapshot)
+let current (session: Session) =
+    cache.GetValue(session, fun snapshot -> compute snapshot)
 
 // Plan completion does not give a verdict. Read the Runtime's optional state,
 // leaving old summaries and interrupted attempts intact.
-let deliveryStatus (thread: Thread) =
-    let scope = current thread
+let deliveryStatus (session: Session) =
+    let scope = current session
     match scope.Current, List.tryLast scope.Attempts with
     | Some (_,_,steps), Some turn when steps |> List.forall (fun step -> step.Status = PlanStepStatus.Completed) ->
         let verdict =
@@ -96,7 +96,7 @@ let deliveryStatus (thread: Thread) =
                 | _ -> None)
         if turn.Status = Failed || turn.Status = Aborted then Some "本轮已中断，验收未完成"
         elif scope.NeedsReview then Some "原目标待核验"
-        elif thread.ActiveTurn.IsSome then Some "开发已完成，本轮仍在执行或补验"
+        elif session.ActiveTurn.IsSome then Some "开发已完成，本轮仍在执行或补验"
         elif scope.ReviewOnly || verdict = Some "review" then Some "本轮已结束，仍有待核对项"
         elif verdict = Some "verified" then Some "本轮已结束，已声明检查通过"
         elif verdict = Some "previous" then Some "此前通过，当前未复测"

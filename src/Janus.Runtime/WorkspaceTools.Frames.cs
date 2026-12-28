@@ -229,7 +229,7 @@ public sealed partial class WorkspaceTools
             }
             evidence = evidence with { ArtifactId=id, Retention=reason };
         }
-        async Task Publish() => await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId,_request.TurnId,OperationId+":frame",
+        async Task Publish() => await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,OperationId+":frame",
             CheckResult.Server,"Frame",JsonSerializer.Serialize(evidence),CommandExecutionStatus.Completed,evidence.Summary),settles:false);
         if (frame.Inspect)
         {

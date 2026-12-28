@@ -12,8 +12,8 @@ public sealed class FailingTurnEngine : ITurnEngine
         SteerMailbox mailbox,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
-        yield return new TurnFailedEvent(request.ThreadId, request.TurnId, Message);
+        yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
+        yield return new TurnFailedEvent(request.SessionId, request.TurnId, Message);
         await Task.CompletedTask;
     }
 }

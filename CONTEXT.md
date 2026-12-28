@@ -4,16 +4,16 @@
 
 ## Language
 
-**Session**：
-Host 上可被多个 client 同时订阅的权威资源，里面有 Thread、终端、changeset。
-_Avoid_：把一条对话叫 Session；Thread（对话）；Connection
+**HostState**：
+Host 上可被多个 client 同时订阅的权威资源，里面有 Session、终端、changeset。
+_Avoid_：Session（对话）；Connection
 
-**Thread**：
-一条用户可见的对话。对应 Codex Thread、AHP `ahp-chat:`、ACP 连接里的 session。界面中文外壳是「对话」。
-_Avoid_：Chat（对内不用这个词）；Conversation；Session；会话
+**Session**：
+一条持久对话，包括受控子对话。不是连接或执行进程。对应 Codex Thread、AHP `ahp-chat:`、ACP 连接里的 session。界面中文外壳是「对话」。
+_Avoid_：Chat；Conversation；HostState；会话
 
 **Turn**：
-用户一次发起、agent 做到停下来的循环。一个 Thread 同时最多一个前台 Turn。
+用户一次发起、agent 做到停下来的循环。一个 Session 同时最多一个前台 Turn。
 _Avoid_：Task；Run；Prompt（那只是 Turn 的入口）
 
 **Item**：
@@ -21,7 +21,7 @@ Turn 里一条可渲染、可持久化的碎片：用户消息、推理、回复
 _Avoid_：Message（太窄）；Event（那是 Runtime 推送）；ResponsePart（只在 AHP 线协议映射时使用）
 
 **Changeset**：
-Session 上按 Thread+Turn 聚合的文件改动，从 FileChange Item 派生。
+HostState 上按 Session+Turn 聚合的文件改动，从 FileChange Item 派生。
 _Avoid_：把它做成 Item；和 FileChange 各写一份；独立 ChangesetUpserted 动作
 
 **Steer**：
@@ -29,28 +29,28 @@ _Avoid_：把它做成 Item；和 FileChange 各写一份；独立 ChangesetUpse
 _Avoid_：Interrupt（取消当前 Turn）；Queue（还没开始的下一条）；打断
 
 **Fork**：
-从一条 Thread 的某个已完成 Turn 边界复制前缀，得到独立的新 Thread。
-_Avoid_：同一 Thread 上的分支指针；改写 rollout
+从一条 Session 的某个已完成 Turn 边界复制前缀，得到独立的新 Session。
+_Avoid_：同一 Session 上的分支指针；改写 rollout
 
 **Rollback**：
-在同一条 Thread 上截掉最近 N 个已完成 Turn。只追加补偿 action。
+在同一条 Session 上截掉最近 N 个已完成 Turn。只追加补偿 action。
 _Avoid_：改写或删除 jsonl；对进行中的 Turn rollback
 
 **Mode**：
-同一 Runtime 上的策略包，空白主对话可以切换，已有 Turn 或待发送队列时跨模式选择会新建 Thread。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。界面中文外壳是「模式」；Coding / CoWork 保持英文。
-_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Thread 的 Mode；把 Coding / CoWork 译成别的产品名
+同一 Runtime 上的策略包，空白主对话可以切换，已有 Turn 或待发送队列时跨模式选择会新建 Session。Coding 和 CoWork 差的是 workspace 种类、工具目录、审批默认值和指令，不是两套循环。界面中文外壳是「模式」；Coding / CoWork 保持英文。
+_Avoid_：Codex 的 Plan/Default；把 Mode 做成两个 Host；中途改一条 Session 的 Mode；把 Coding / CoWork 译成别的产品名
 
 **Pin**：
-Thread 上的标记。只改变它在侧栏里的位置，不给这条 Thread 增加 context。
-_Avoid_：Project；把 Pin 当成另一条 Thread
+Session 上的标记。只改变它在侧栏里的位置，不给这条 Session 增加 context。
+_Avoid_：Project；把 Pin 当成另一条 Session
 
 **Archive**：
-Thread 上的标记。让它离开默认侧栏。不是 Delete。
+Session 上的标记。让它离开默认侧栏。不是 Delete。
 _Avoid_：Delete；改写或删除 rollout
 
 **Client**：
-订阅同一 Session 的 AHP 端。一个 FuncUI 窗口和 `janus acp` 都是 Client。
-_Avoid_：把 Client 叫 Session；把 ACP 的 session 叫 Client
+订阅同一 HostState 的 AHP 端。一个 FuncUI 窗口和 `janus acp` 都是 Client。
+_Avoid_：把 Client 叫 HostState 或 Session；把 ACP 的 session 叫 Client
 
 **Host**：
 权威状态的所有者。对外讲 AHP，对内收 Runtime 事件并 reduce。
@@ -61,7 +61,7 @@ _Avoid_：Server（太泛）；App（那是 AHP client）
 _Avoid_：Agent（太泛）；Harness（历史 MAF 术语，不要再当领域词）
 
 **Customization**：
-用户为 Janus 定义的规则、流程知识、外部工具、生命周期动作或跨 Thread 记忆的统称。Plugin 是这些能力的分发容器，不是第六种原语。
+用户为 Janus 定义的规则、流程知识、外部工具、生命周期动作或跨 Session 记忆的统称。Plugin 是这些能力的分发容器，不是第六种原语。
 _Avoid_：把 Customization 等同于 Plugin；把它当成新的 Mode
 
 **Plugin**：
@@ -85,5 +85,5 @@ _Avoid_：单个 MCP 工具；Janus Host
 _Avoid_：Rule（给模型的约定）；Skill（按需读取的流程）
 
 **Memory**：
-供不同 Thread 复用的用户偏好或项目经验，作用域为用户全局或单个工作区。
-_Avoid_：单条 Thread 的历史记录；Pin（只改变侧栏位置）
+供不同 Session 复用的用户偏好或项目经验，作用域为用户全局或单个工作区。
+_Avoid_：单条 Session 的历史记录；Pin（只改变侧栏位置）

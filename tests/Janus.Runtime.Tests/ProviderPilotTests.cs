@@ -447,7 +447,7 @@ public class ProviderPilotTests
     }
 
     [Fact]
-    public async Task GoHeadersAreStablePerThreadDistinctAcrossThreadsAndAbsentElsewhere()
+    public async Task GoHeadersAreStablePerSessionDistinctAcrossSessionsAndAbsentElsewhere()
     {
         var handler = new RecordingChatHandler();
         using var http = PilotTransport.CreateClient(handler);

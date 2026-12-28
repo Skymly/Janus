@@ -16,7 +16,7 @@ public enum ApprovalOutcomeStatus
     AutoApproved,
     AssistApproved,
     TurnGrant,
-    ThreadGrant,
+    SessionGrant,
     ModeGrant,
     FullAccess,
     Declined
@@ -48,86 +48,86 @@ public enum PlanStepStatus
     Failed
 }
 
-public abstract record RuntimeEvent(string ThreadId, string TurnId);
+public abstract record RuntimeEvent(string SessionId, string TurnId);
 
-public sealed record TurnStartedEvent(string ThreadId, string TurnId, string UserText)
-    : RuntimeEvent(ThreadId, TurnId);
+public sealed record TurnStartedEvent(string SessionId, string TurnId, string UserText)
+    : RuntimeEvent(SessionId, TurnId);
 
-public sealed record AgentMessageEvent(string ThreadId, string TurnId, string ItemId, string Text)
-    : RuntimeEvent(ThreadId, TurnId);
+public sealed record AgentMessageEvent(string SessionId, string TurnId, string ItemId, string Text)
+    : RuntimeEvent(SessionId, TurnId);
 
-public sealed record ReasoningEvent(string ThreadId, string TurnId, string ItemId, string Text)
-    : RuntimeEvent(ThreadId, TurnId);
+public sealed record ReasoningEvent(string SessionId, string TurnId, string ItemId, string Text)
+    : RuntimeEvent(SessionId, TurnId);
 
 public sealed record CommandExecutionEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string Command,
     CommandExecutionStatus Status,
-    string Output) : RuntimeEvent(ThreadId, TurnId);
+    string Output) : RuntimeEvent(SessionId, TurnId);
 
 public sealed record FileChangeEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string Path,
     string Patch,
-    FileChangeStatus Status) : RuntimeEvent(ThreadId, TurnId);
+    FileChangeStatus Status) : RuntimeEvent(SessionId, TurnId);
 
 public sealed record ApprovalRequestedEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string ApprovalId,
     ApprovalKind Kind,
     string Summary,
-    bool SingleUse = false) : RuntimeEvent(ThreadId, TurnId);
+    bool SingleUse = false) : RuntimeEvent(SessionId, TurnId);
 
 public sealed record ApprovalResolvedEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ApprovalId,
-    ApprovalDecision Decision) : RuntimeEvent(ThreadId, TurnId)
+    ApprovalDecision Decision) : RuntimeEvent(SessionId, TurnId)
 {
     public bool Accepted => Decision != ApprovalDecision.Decline;
 }
 
 public sealed record ApprovalEvaluatedEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string ApprovalId,
     ApprovalKind Kind,
     string Summary,
-    ApprovalOutcomeStatus Status) : RuntimeEvent(ThreadId, TurnId);
+    ApprovalOutcomeStatus Status) : RuntimeEvent(SessionId, TurnId);
 
-public sealed record TurnCompletedEvent(string ThreadId, string TurnId)
-    : RuntimeEvent(ThreadId, TurnId);
+public sealed record TurnCompletedEvent(string SessionId, string TurnId)
+    : RuntimeEvent(SessionId, TurnId);
 
-public sealed record TurnFailedEvent(string ThreadId, string TurnId, string Error)
-    : RuntimeEvent(ThreadId, TurnId);
+public sealed record TurnFailedEvent(string SessionId, string TurnId, string Error)
+    : RuntimeEvent(SessionId, TurnId);
 
 public sealed record ToolCallEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string Server,
     string Name,
     string Arguments,
     CommandExecutionStatus Status,
-    string Output) : RuntimeEvent(ThreadId, TurnId);
+    string Output) : RuntimeEvent(SessionId, TurnId);
 
 public sealed record ToolClaimedEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string Server,
     string Name,
-    string Arguments) : RuntimeEvent(ThreadId, TurnId);
+    string Arguments) : RuntimeEvent(SessionId, TurnId);
 
-public sealed record CustomizationEvent(string ThreadId, string TurnId, string ItemId, string Operation, string Metadata,
-    CommandExecutionStatus Status, string Summary) : RuntimeEvent(ThreadId, TurnId);
+public sealed record CustomizationEvent(string SessionId, string TurnId, string ItemId, string Operation, string Metadata,
+    CommandExecutionStatus Status, string Summary) : RuntimeEvent(SessionId, TurnId);
 
 public sealed record PlanStepState(
     string Id,
@@ -138,31 +138,31 @@ public sealed record PlanStepState(
     string? Note = null);
 
 public sealed record PlanUpdatedEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string Title,
-    IReadOnlyList<PlanStepState> Steps) : RuntimeEvent(ThreadId, TurnId);
+    IReadOnlyList<PlanStepState> Steps) : RuntimeEvent(SessionId, TurnId);
 
-public sealed record TurnAbortedEvent(string ThreadId, string TurnId)
-    : RuntimeEvent(ThreadId, TurnId);
+public sealed record TurnAbortedEvent(string SessionId, string TurnId)
+    : RuntimeEvent(SessionId, TurnId);
 
 public sealed record CompactionEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string ItemId,
     string Summary,
-    string CompactedThroughTurnId) : RuntimeEvent(ThreadId, TurnId);
+    string CompactedThroughTurnId) : RuntimeEvent(SessionId, TurnId);
 
 public sealed record TurnUsageEvent(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     long InputTokens,
     long OutputTokens,
     long CachedInputTokens,
     long ContextTokens,
     long ElapsedMs,
-    int Iterations) : RuntimeEvent(ThreadId, TurnId)
+    int Iterations) : RuntimeEvent(SessionId, TurnId)
 {
     public string Provider { get; init; } = "";
     public string Model { get; init; } = "";

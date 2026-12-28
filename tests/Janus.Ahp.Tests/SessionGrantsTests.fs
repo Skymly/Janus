@@ -1,9 +1,9 @@
-module Janus.Ahp.Tests.ThreadGrantsTests
+module Janus.Ahp.Tests.SessionGrantsTests
 
 open Xunit
 open Janus.Ahp
 
-let private thread turns forgotten : Thread =
+let private thread turns forgotten : Session =
     { Id = "t1"
       Title = "T"
       Workspace = "ws"
@@ -39,19 +39,19 @@ let liveReadsAcceptedForSessionMinusForgotten () =
     let items =
         [ UserMessage("u", "hi")
           Approval("a", "ap1", "WriteFile", "write", ApprovalStatus.AcceptedForSession) ]
-    let granted = thread [ turn items ] ThreadGrants.empty
-    Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.live granted)
-    Assert.Empty(ThreadGrants.live (thread [ turn items ] [ "WriteFile" ]))
+    let granted = thread [ turn items ] SessionGrants.empty
+    Assert.Equal<string list>([ "WriteFile" ], SessionGrants.live granted)
+    Assert.Empty(SessionGrants.live (thread [ turn items ] [ "WriteFile" ]))
 
 [<Fact>]
 let forgetAppendsKindOnce () =
-    let once = ThreadGrants.forget ThreadGrants.empty "WriteFile"
+    let once = SessionGrants.forget SessionGrants.empty "WriteFile"
     Assert.Equal<string list>([ "WriteFile" ], once)
-    Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.forget once "WriteFile")
-    Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.forget once "")
+    Assert.Equal<string list>([ "WriteFile" ], SessionGrants.forget once "WriteFile")
+    Assert.Equal<string list>([ "WriteFile" ], SessionGrants.forget once "")
 
 [<Fact>]
 let rememberRemovesKindSoRegrantWorks () =
-    let forgotten = ThreadGrants.forget ThreadGrants.empty "WriteFile"
-    Assert.Empty(ThreadGrants.remember forgotten "WriteFile")
-    Assert.Equal<string list>([ "WriteFile" ], ThreadGrants.remember forgotten "RunCommand")
+    let forgotten = SessionGrants.forget SessionGrants.empty "WriteFile"
+    Assert.Empty(SessionGrants.remember forgotten "WriteFile")
+    Assert.Equal<string list>([ "WriteFile" ], SessionGrants.remember forgotten "RunCommand")

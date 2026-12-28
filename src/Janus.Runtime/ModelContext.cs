@@ -32,7 +32,7 @@ public static class ModelContext
             }
 
             compaction = new CompactionEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 request.TurnId + ":compaction",
                 displaySummary,

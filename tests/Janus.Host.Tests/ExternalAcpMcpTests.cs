@@ -53,19 +53,19 @@ public class ExternalAcpMcpTests
         async Task RunTurnAsync()
         {
             await using var host = new JanusHost(files.Data, HostEngines.Create(fake: false));
-            var thread = host.CreateThread("External process", files.Workspace, "external");
+            var thread = host.CreateSession("External process", files.Workspace, "external");
             files.Trust(host, thread, "local");
             Assert.True(host.TryStartTurn(thread, "ping", out var error), error);
             await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "McpTool") || !host.IsTurnActive(thread));
             var diagnostic = Path.Combine(files.Workspace, "acp-fixture-error.txt");
             Assert.True(HostTurns.HasKind(host, thread, "McpTool"),
-                File.Exists(diagnostic) ? File.ReadAllText(diagnostic) : host.FindThread(thread)!.Turns.Last().Error?.Value);
+                File.Exists(diagnostic) ? File.ReadAllText(diagnostic) : host.FindSession(thread)!.Turns.Last().Error?.Value);
             local = McpHangCommand.Observe(await McpHangCommand.WaitForPidAsync(pidFile));
             Assert.False(local.HasExited);
             Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "McpTool"), ApprovalDecision.Accept));
             await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
 
-            var turn = host.FindThread(thread)!.Turns.Single();
+            var turn = host.FindSession(thread)!.Turns.Single();
             Assert.True(turn.Status.IsCompleted, turn.Status.ToString());
             var call = Assert.Single(turn.Items.OfType<Item.ToolCall>());
             Assert.Equal("local", call.server);
@@ -97,7 +97,7 @@ public class ExternalAcpMcpTests
             files.Define("coding-only", new { transport = "http", url = upstream.Url(), modes = new[] { "coding" } });
             await using var agent = new Agent(transport);
             await using var host = new JanusHost(files.Data, new ExternalAcpTurnEngine(agent.ConnectAsync));
-            var thread = host.CreateThread("External", files.Workspace, "external");
+            var thread = host.CreateSession("External", files.Workspace, "external");
             files.Trust(host, thread, "desk");
             files.Trust(host, thread, "disabled");
             files.Trust(host, thread, "coding-only");
@@ -137,7 +137,7 @@ public class ExternalAcpMcpTests
             Assert.Equal(JsonValueKind.Null, optional.ValueKind);
             await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
 
-            var turn = host.FindThread(thread)!.Turns.Single();
+            var turn = host.FindSession(thread)!.Turns.Single();
             Assert.True(turn.Status.IsCompleted, turn.Status.ToString());
             var call = Assert.Single(turn.Items.OfType<Item.ToolCall>());
             Assert.Equal("desk", call.server);
@@ -164,7 +164,7 @@ public class ExternalAcpMcpTests
         files.Define("desk", new { transport = "http", url = upstream.Url() });
         await using var agent = new Agent("http");
         await using var host = new JanusHost(files.Data, new ExternalAcpTurnEngine(agent.ConnectAsync));
-        var thread = host.CreateThread("External", files.Workspace, "external");
+        var thread = host.CreateSession("External", files.Workspace, "external");
         var definition = files.Trust(host, thread, "desk");
         Assert.True(host.TryStartTurn(thread, "call", out var error), error);
         await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "McpTool"));
@@ -188,7 +188,7 @@ public class ExternalAcpMcpTests
 
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
         Assert.DoesNotContain(upstream.Requests, item => item.Rpc == "tools/call");
-        var turn = host.FindThread(thread)!.Turns.Single();
+        var turn = host.FindSession(thread)!.Turns.Single();
         if (outcome == "stop") Assert.True(turn.Status.IsAborted, turn.Status.ToString());
         else Assert.Single(turn.Items.OfType<Item.ToolCall>(), item => outcome == "revoke" ? item.status.IsFailed : item.status.IsDeclined);
         await AssertListenerClosedAsync(support!);
@@ -202,12 +202,12 @@ public class ExternalAcpMcpTests
         files.Define("desk", new { transport = "http", url = upstream.Url() });
         await using var agent = new Agent(transport: null);
         await using var host = new JanusHost(files.Data, new ExternalAcpTurnEngine(agent.ConnectAsync));
-        var thread = host.CreateThread("External", files.Workspace, "external");
+        var thread = host.CreateSession("External", files.Workspace, "external");
         files.Trust(host, thread, "desk");
         Assert.True(host.TryStartTurn(thread, "go", out var error), error);
         Assert.Empty(await agent.Servers.Task.WaitAsync(TimeSpan.FromSeconds(8)));
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        Assert.True(host.FindThread(thread)!.Turns.Single().Status.IsCompleted);
+        Assert.True(host.FindSession(thread)!.Turns.Single().Status.IsCompleted);
         Assert.Empty(upstream.Requests);
     }
 

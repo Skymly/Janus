@@ -14,7 +14,7 @@ internal sealed class ToolResultBudget(WorkspaceToolLimits limits, int calls, Co
     internal sealed record Result(object? Value, bool Trace, int Bytes, int Sent, bool Truncated, bool Binary)
     {
         internal ToolCallEvent Event(TurnRequest request, FunctionCallContent call, long elapsed, string itemId, CommandExecutionStatus status) =>
-            new(request.ThreadId, request.TurnId, itemId, Server, call.Name, "", status,
+            new(request.SessionId, request.TurnId, itemId, Server, call.Name, "", status,
                 $"{Bytes} B → {Sent} B · ≈{(Sent + 3L) / 4} tok · {elapsed} ms" +
                 (Binary ? " · binary skipped" : "") + (Truncated ? " · truncated" : ""));
     }

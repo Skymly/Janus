@@ -58,13 +58,13 @@ let restore (scroll: ScrollViewer) position (rows: seq<string * Control>) =
             |> Option.defaultValue position.Offset
         scroll.Offset <- Vector(0.,max 0. offset)
 
-let viewWithPalette threadKey (content: IView) =
+let viewWithPalette sessionKey (content: IView) =
     let attach (grid: Grid) =
         let scroll = grid.Children[0] :?> ScrollViewer
         let pill = grid.Children[1] :?> Border
         let jump = nonNull pill.Child :?> Button
         let cache = positions grid
-        let key = "dialog:" + threadKey
+        let key = "dialog:" + sessionKey
         let rows () =
             seq {
                 match scroll.Content with
@@ -126,7 +126,7 @@ let viewWithPalette threadKey (content: IView) =
             ]
         ]
     ]
-    |> View.withKey threadKey
+    |> View.withKey sessionKey
     |> View.withOutlet (fun grid ->
         let mutable initialized = false
         grid.Loaded.Add(fun _ ->
@@ -134,4 +134,4 @@ let viewWithPalette threadKey (content: IView) =
                 initialized <- true
                 attach grid))
 
-let view threadKey content = viewWithPalette threadKey content
+let view sessionKey content = viewWithPalette sessionKey content

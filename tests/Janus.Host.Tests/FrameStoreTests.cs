@@ -96,9 +96,9 @@ public class FrameStoreTests
         {
             await Task.Yield();
             var frame = Frame(bytes) with { ArtifactId=request.SaveFrame!(bytes) };
-            yield return new ToolCallEvent(request.ThreadId,request.TurnId,"op:test:frame",
+            yield return new ToolCallEvent(request.SessionId,request.TurnId,"op:test:frame",
                 CheckResult.Server,"Frame",JsonSerializer.Serialize(frame),CommandExecutionStatus.Completed,frame.Summary);
-            yield return new TurnCompletedEvent(request.ThreadId,request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId,request.TurnId);
         }
     }
 
@@ -110,11 +110,11 @@ public class FrameStoreTests
         string thread,turn,id;
         await using (var host = new JanusHost(files.Data,new Recorder(bytes)))
         {
-            thread = host.CreateThread("Demo",files.Workspace);
+            thread = host.CreateSession("Demo",files.Workspace);
             Assert.True(host.TryStartTurn(thread,"render",out var error),error);
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (host.IsTurnActive(thread)) await Task.Delay(10,stop.Token);
-            var original = host.FindThread(thread)!.Turns.Single();
+            var original = host.FindSession(thread)!.Turns.Single();
             turn = original.Id;
             var item = original.Items.OfType<Item.ToolCall>().Single(t=>t.name=="Frame");
             id = JsonSerializer.Deserialize<FrameEvidence>(item.arguments)!.ArtifactId!;
@@ -131,12 +131,12 @@ public class FrameStoreTests
         await using var attached = await LocalAhp.ListenOrAttachAsync(files.Data,new ScriptedTurnEngine(),port);
         var client = attached.Client;
         Assert.Equal(bytes,client.ReadFrame(thread,turn,id));
-        var fork = client.ForkThread(thread,turn,out var reason);
+        var fork = client.ForkSession(thread,turn,out var reason);
         Assert.True(fork != null,reason);
         Assert.Null(client.ReadFrame(fork,turn,id));
         Assert.Null(client.ReadFrame(thread,turn,"../"+id));
         Assert.Null(client.ReadFrame(thread,"other",id));
-        Assert.True(client.RollbackThread(thread,1,out reason),reason);
+        Assert.True(client.RollbackSession(thread,1,out reason),reason);
         Assert.Null(client.ReadFrame(thread,turn,id));
     }
 }

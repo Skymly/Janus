@@ -48,7 +48,7 @@ type UiTestFramework(messageSink: IMessageSink) =
 [<assembly: TestFramework("Janus.App.Tests.UiTestFramework", "Janus.App.Tests")>]
 do ()
 
-module ThreadDeleteInteractionTests =
+module SessionDeleteInteractionTests =
 
     let private onUiThread (action: unit -> 'T) : 'T =
         if Dispatcher.UIThread.CheckAccess() then
@@ -204,7 +204,7 @@ module ThreadDeleteInteractionTests =
         match btn.Flyout with
         | :? MenuFlyout as flyout ->
             let items = flyout.Items |> Seq.cast<obj>
-            match tryFindMenuItem Strings.menuDeleteThread items with
+            match tryFindMenuItem Strings.menuDeleteSession items with
             | Some item -> item
             | None -> failwith "Delete thread menu item not found."
         | _ -> failwith "Expected MenuFlyout on header actions button."
@@ -240,8 +240,8 @@ module ThreadDeleteInteractionTests =
             Assert.True(deleteItem.IsEnabled, sprintf "Expected Delete menu item enabled at index %d" index)
             deleteItem.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent)))
 
-    let private threadIds (host: JanusHost) =
-        host.Snapshot.Threads |> List.map (fun thread -> thread.Id)
+    let private sessionIds (host: JanusHost) =
+        host.Snapshot.Sessions |> List.map (fun thread -> thread.Id)
 
     [<Fact>]
     let workspaceToggleIsLastVisibleHeaderAction () =
@@ -264,7 +264,7 @@ module ThreadDeleteInteractionTests =
         task {
             use harness = new Harness("janus-composer-layout-", ScriptedTurnEngine())
             let initial, _ = init harness.Host harness.Workspace
-            let created, _ = update NewThread initial
+            let created, _ = update NewSession initial
             let theme = if dark then Theme.Dark else Theme.Light
             onUiThread (fun () ->
                 let root = VirtualDom.create (view { created with Preferences.ThemeMode = theme } ignore)
@@ -309,7 +309,7 @@ module ThreadDeleteInteractionTests =
     let railPropertyChangesUpdateVisibleRowText (compact: bool) =
         task {
             use harness = new Harness("janus-app-rail-properties-", ScriptedTurnEngine())
-            harness.Host.CreateThread("Review", harness.Workspace) |> ignore
+            harness.Host.CreateSession("Review", harness.Workspace) |> ignore
             let prefs =
                 { RailState.defaults with CompactView = compact; GroupByWorkspace = false; VisibleProperties = Set.empty }
             let initial, _ = initWithRailState harness.Host harness.Workspace prefs None
@@ -329,9 +329,9 @@ module ThreadDeleteInteractionTests =
                 current <- nextView
                 rowText ()
             Assert.DoesNotContain("Coding", rowText ())
-            Assert.Contains("Coding", show [ ThreadRail.Mode ])
+            Assert.Contains("Coding", show [ SessionRail.Mode ])
             let workspace = Path.GetFileName(harness.Workspace)
-            let details = show [ ThreadRail.Workspace; ThreadRail.Status; ThreadRail.Turns ]
+            let details = show [ SessionRail.Workspace; SessionRail.Status; SessionRail.Turns ]
             Assert.Contains(workspace, details)
             Assert.Contains("空闲", details)
             Assert.Contains("0 轮", details)
@@ -344,9 +344,9 @@ module ThreadDeleteInteractionTests =
         task {
             use harness = new Harness("janus-app-del-seq-", ScriptedTurnEngine())
             let host = harness.Host
-            let aId = host.CreateThread("Alpha", harness.Workspace)
-            let bId = host.CreateThread("Beta", harness.Workspace)
-            let cId = host.CreateThread("Keep", harness.Workspace)
+            let aId = host.CreateSession("Alpha", harness.Workspace)
+            let bId = host.CreateSession("Beta", harness.Workspace)
+            let cId = host.CreateSession("Keep", harness.Workspace)
 
             let dispatched = ResizeArray<Msg>()
             let dispatch msg = dispatched.Add msg
@@ -359,9 +359,9 @@ module ThreadDeleteInteractionTests =
             deleteRailRowByTitle "Alpha" rootPanel
             Assert.Equal<Msg list>([ Delete aId ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
-            Assert.Null(host.FindThread aId)
-            Assert.NotNull(host.FindThread bId)
-            Assert.NotNull(host.FindThread cId)
+            Assert.Null(host.FindSession aId)
+            Assert.NotNull(host.FindSession bId)
+            Assert.NotNull(host.FindSession cId)
 
             let nextView = extractRailPanel model dispatch
             updateMounted rootPanel currentView nextView
@@ -371,9 +371,9 @@ module ThreadDeleteInteractionTests =
             Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
 
-            Assert.Equal<string list>([ cId ], threadIds host)
-            Assert.Null(host.FindThread bId)
-            Assert.NotNull(host.FindThread cId)
+            Assert.Equal<string list>([ cId ], sessionIds host)
+            Assert.Null(host.FindSession bId)
+            Assert.NotNull(host.FindSession cId)
         }
 
     [<Fact>]
@@ -381,8 +381,8 @@ module ThreadDeleteInteractionTests =
         task {
             use harness = new Harness("janus-app-del-pin-", ScriptedTurnEngine())
             let host = harness.Host
-            let aId = host.CreateThread("Alpha", harness.Workspace)
-            let bId = host.CreateThread("Beta", harness.Workspace)
+            let aId = host.CreateSession("Alpha", harness.Workspace)
+            let bId = host.CreateSession("Beta", harness.Workspace)
 
             let dispatched = ResizeArray<Msg>()
             let dispatch msg = dispatched.Add msg
@@ -406,9 +406,9 @@ module ThreadDeleteInteractionTests =
             Assert.Equal<Msg list>([ Delete aId ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
 
-            Assert.Equal<string list>([ bId ], threadIds host)
-            Assert.NotNull(host.FindThread bId)
-            Assert.Null(host.FindThread aId)
+            Assert.Equal<string list>([ bId ], sessionIds host)
+            Assert.NotNull(host.FindSession bId)
+            Assert.Null(host.FindSession aId)
         }
 
     [<Fact>]
@@ -416,8 +416,8 @@ module ThreadDeleteInteractionTests =
         task {
             use harness = new Harness("janus-app-del-filter-dup-", ScriptedTurnEngine())
             let host = harness.Host
-            let aId = host.CreateThread("Alpha", harness.Workspace)
-            let bId = host.CreateThread("Beta", harness.Workspace)
+            let aId = host.CreateSession("Alpha", harness.Workspace)
+            let bId = host.CreateSession("Beta", harness.Workspace)
 
             let dispatched = ResizeArray<Msg>()
             let dispatch msg = dispatched.Add msg
@@ -434,13 +434,13 @@ module ThreadDeleteInteractionTests =
             deleteRailRowByIndex 0 "Beta" rootPanel
             Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
-            Assert.Equal<string list>([ aId ], threadIds host)
-            Assert.NotNull(host.FindThread aId)
+            Assert.Equal<string list>([ aId ], sessionIds host)
+            Assert.NotNull(host.FindSession aId)
 
             model <- fst (update (RailFilterChanged "") model)
-            let same1 = host.CreateThread("Same", harness.Workspace)
-            let same2 = host.CreateThread("Same", harness.Workspace)
-            let keepId = host.CreateThread("Keep", harness.Workspace)
+            let same1 = host.CreateSession("Same", harness.Workspace)
+            let same2 = host.CreateSession("Same", harness.Workspace)
+            let keepId = host.CreateSession("Keep", harness.Workspace)
             model <- fst (update Snapshot model)
             let dupView = extractRailPanel model dispatch
             updateMounted rootPanel currentView dupView
@@ -457,8 +457,8 @@ module ThreadDeleteInteractionTests =
             deleteRailRowByIndex sameIndices.Head "Same" rootPanel
             Assert.Equal<Msg list>([ Delete same2 ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
-            Assert.Null(host.FindThread same2)
-            Assert.NotNull(host.FindThread same1)
+            Assert.Null(host.FindSession same2)
+            Assert.NotNull(host.FindSession same1)
 
             let afterFirstDupView = extractRailPanel model dispatch
             updateMounted rootPanel currentView afterFirstDupView
@@ -468,35 +468,35 @@ module ThreadDeleteInteractionTests =
             Assert.Equal<Msg list>([ Delete same1 ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
 
-            Assert.Equal<string list>([ aId; keepId ], threadIds host)
+            Assert.Equal<string list>([ aId; keepId ], sessionIds host)
         }
 
     [<Fact>]
-    let headerDeleteThreadAfterSwitchingSelectionDeletesCurrentOnly () =
+    let headerDeleteSessionAfterSwitchingSelectionDeletesCurrentOnly () =
         task {
             use harness = new Harness("janus-app-del-header-", ScriptedTurnEngine())
             let host = harness.Host
-            let aId = host.CreateThread("Alpha", harness.Workspace)
-            let bId = host.CreateThread("Beta", harness.Workspace)
+            let aId = host.CreateSession("Alpha", harness.Workspace)
+            let bId = host.CreateSession("Beta", harness.Workspace)
 
             let dispatched = ResizeArray<Msg>()
             let dispatch msg = dispatched.Add msg
             let mutable model, _ = init host harness.Workspace
-            model <- fst (update (SelectThread aId) model)
+            model <- fst (update (SelectSession aId) model)
 
             let mutable currentView = extractHeaderActionsPanel model dispatch
             let rootPanel = createMounted currentView
 
-            model <- fst (update (SelectThread bId) model)
+            model <- fst (update (SelectSession bId) model)
             let switchedView = extractHeaderActionsPanel model dispatch
             updateMounted rootPanel currentView switchedView
             currentView <- switchedView
 
             let btnBeforeSnapshot = onUiThread (fun () -> headerActionsMoreButton rootPanel)
             model <- fst (update Snapshot model)
-            let sameThreadView = extractHeaderActionsPanel model dispatch
-            updateMounted rootPanel currentView sameThreadView
-            currentView <- sameThreadView
+            let sameSessionView = extractHeaderActionsPanel model dispatch
+            updateMounted rootPanel currentView sameSessionView
+            currentView <- sameSessionView
             onUiThread (fun () ->
                 let btnAfterSnapshot = headerActionsMoreButton rootPanel
                 Assert.True(obj.ReferenceEquals(btnBeforeSnapshot, btnAfterSnapshot))
@@ -508,20 +508,20 @@ module ThreadDeleteInteractionTests =
             Assert.Equal<Msg list>([ Delete bId ], List.ofSeq dispatched)
             model <- applyDispatched dispatched model
 
-            Assert.Null(host.FindThread bId)
-            Assert.NotNull(host.FindThread aId)
-            Assert.Equal(Some aId, model.SelectedThreadId)
+            Assert.Null(host.FindSession bId)
+            Assert.NotNull(host.FindSession aId)
+            Assert.Equal(Some aId, model.SelectedSessionId)
         }
 
-    type private StaleSnapshotClient(inner: IAhpClient, staleSnapshot: Session) =
+    type private StaleSnapshotClient(inner: IAhpClient, staleSnapshot: HostState) =
         interface IAhpClient with
             member _.Snapshot = staleSnapshot
             member _.add_SnapshotChanged handler = inner.add_SnapshotChanged handler
             member _.remove_SnapshotChanged handler = inner.remove_SnapshotChanged handler
             member _.add_ActionApplied handler = inner.add_ActionApplied handler
             member _.remove_ActionApplied handler = inner.remove_ActionApplied handler
-            member _.CreateThread(title, workspace, mode) = inner.CreateThread(title, workspace, mode)
-            member _.TryCreateThread(title, workspace, mode, threadId, error) = inner.TryCreateThread(title, workspace, mode, &threadId, &error)
+            member _.CreateSession(title, workspace, mode) = inner.CreateSession(title, workspace, mode)
+            member _.TryCreateSession(title, workspace, mode, threadId, error) = inner.TryCreateSession(title, workspace, mode, &threadId, &error)
             member _.TryStartTurn(threadId, text, error) = inner.TryStartTurn(threadId, text, &error)
             member _.QueueTurn(threadId, text, error) = inner.QueueTurn(threadId, text, &error)
             member _.Steer(threadId, text, error) = inner.Steer(threadId, text, &error)
@@ -531,29 +531,29 @@ module ThreadDeleteInteractionTests =
             member _.DropQueue(threadId, error) = inner.DropQueue(threadId, &error)
             member _.ResolveApproval(threadId, approvalId, (accept: bool)) = inner.ResolveApproval(threadId, approvalId, accept)
             member _.ResolveApproval(threadId, approvalId, (decision: Janus.Runtime.ApprovalDecision)) = inner.ResolveApproval(threadId, approvalId, decision)
-            member _.ForkThread(threadId, turnId, error) = inner.ForkThread(threadId, turnId, &error)
-            member _.RollbackThread(threadId, n, error) = inner.RollbackThread(threadId, n, &error)
-            member _.SetThreadTitle(threadId, title, error) = inner.SetThreadTitle(threadId, title, &error)
+            member _.ForkSession(threadId, turnId, error) = inner.ForkSession(threadId, turnId, &error)
+            member _.RollbackSession(threadId, n, error) = inner.RollbackSession(threadId, n, &error)
+            member _.SetSessionTitle(threadId, title, error) = inner.SetSessionTitle(threadId, title, &error)
             member _.TryListModels(modelIds, error) = inner.TryListModels(&modelIds, &error)
             member _.TryGetModelCatalog(catalog, error) = inner.TryGetModelCatalog(&catalog, &error)
             member _.SetModelRoute(role, id, error) = inner.SetModelRoute(role, id, &error)
             member _.TryListModelDescriptors(descriptors, error) = inner.TryListModelDescriptors(&descriptors, &error)
-            member _.SetThreadModel(threadId, modelId, error) = inner.SetThreadModel(threadId, modelId, &error)
-            member _.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, error) = inner.SetThreadModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, &error)
-            member _.SwitchThreadMode(threadId, choice, workspace, title, error) =
-                inner.SwitchThreadMode(threadId, choice, workspace, title, &error)
-            member _.SetThreadWorkMode(threadId, workMode, error) = inner.SetThreadWorkMode(threadId, workMode, &error)
-            member _.SetThreadApprovalPolicy(threadId, approvalPolicy, error) = inner.SetThreadApprovalPolicy(threadId, approvalPolicy, &error)
-            member _.SetThreadPinned(threadId, pinned, error) = inner.SetThreadPinned(threadId, pinned, &error)
-            member _.SetThreadArchived(threadId, archived, error) = inner.SetThreadArchived(threadId, archived, &error)
-            member _.SetThreadWorkspace(threadId, workspace, error) = inner.SetThreadWorkspace(threadId, workspace, &error)
-            member _.DeleteThread(threadId, error) = inner.DeleteThread(threadId, &error)
-            member _.CloseThread(threadId, error) = inner.CloseThread(threadId, &error)
-            member _.CompactThread(threadId, error) = inner.CompactThread(threadId, &error)
-            member _.AttachThreadMcp(threadId, name, command, arguments, error) = inner.AttachThreadMcp(threadId, name, command, arguments, &error)
-            member _.ReconcileThreadMcp(threadId, declarations, error) = inner.ReconcileThreadMcp(threadId, declarations, &error)
-            member _.TryDescribeThreadMcp(threadId, name, definitionId, preview, error) = inner.TryDescribeThreadMcp(threadId, name, definitionId, &preview, &error)
-            member _.TryDiscoverThreadMcp(threadId, discovery, error) = inner.TryDiscoverThreadMcp(threadId, &discovery, &error)
+            member _.SetSessionModel(threadId, modelId, error) = inner.SetSessionModel(threadId, modelId, &error)
+            member _.SetSessionModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, error) = inner.SetSessionModelOptions(threadId, thinkingLevel, contextWindowTokens, fastMode, &error)
+            member _.SwitchSessionMode(threadId, choice, workspace, title, error) =
+                inner.SwitchSessionMode(threadId, choice, workspace, title, &error)
+            member _.SetSessionWorkMode(threadId, workMode, error) = inner.SetSessionWorkMode(threadId, workMode, &error)
+            member _.SetSessionApprovalPolicy(threadId, approvalPolicy, error) = inner.SetSessionApprovalPolicy(threadId, approvalPolicy, &error)
+            member _.SetSessionPinned(threadId, pinned, error) = inner.SetSessionPinned(threadId, pinned, &error)
+            member _.SetSessionArchived(threadId, archived, error) = inner.SetSessionArchived(threadId, archived, &error)
+            member _.SetSessionWorkspace(threadId, workspace, error) = inner.SetSessionWorkspace(threadId, workspace, &error)
+            member _.DeleteSession(threadId, error) = inner.DeleteSession(threadId, &error)
+            member _.CloseSession(threadId, error) = inner.CloseSession(threadId, &error)
+            member _.CompactSession(threadId, error) = inner.CompactSession(threadId, &error)
+            member _.AttachSessionMcp(threadId, name, command, arguments, error) = inner.AttachSessionMcp(threadId, name, command, arguments, &error)
+            member _.ReconcileSessionMcp(threadId, declarations, error) = inner.ReconcileSessionMcp(threadId, declarations, &error)
+            member _.TryDescribeSessionMcp(threadId, name, definitionId, preview, error) = inner.TryDescribeSessionMcp(threadId, name, definitionId, &preview, &error)
+            member _.TryDiscoverSessionMcp(threadId, discovery, error) = inner.TryDiscoverSessionMcp(threadId, &discovery, &error)
             member _.TryDiscoverKnowledge(threadId, discovery, error) = inner.TryDiscoverKnowledge(threadId, &discovery, &error)
             member _.TryDiscoverPlugins(threadId, discovery, error) = inner.TryDiscoverPlugins(threadId, &discovery, &error)
             member _.InstallPlugin(threadId, scope, sourceDirectory, error) = inner.InstallPlugin(threadId, scope, sourceDirectory, &error)
@@ -570,12 +570,12 @@ module ThreadDeleteInteractionTests =
             member _.SetMcpOverride(threadId, name, value, error) = inner.SetMcpOverride(threadId, name, value, &error)
             member _.ReloadCustomizations(threadId, error) = inner.ReloadCustomizations(threadId, &error)
             member _.TryGetCustomizationsDirectory(threadId, workspace, path, error) = inner.TryGetCustomizationsDirectory(threadId, workspace, &path, &error)
-            member _.SetThreadMcpTrust(threadId, name, definitionId, trusted, error) = inner.SetThreadMcpTrust(threadId, name, definitionId, trusted, &error)
-            member _.ClearThreadMcp(threadId, error) = inner.ClearThreadMcp(threadId, &error)
-            member _.DetachThreadMcp(threadId, name, error) = inner.DetachThreadMcp(threadId, name, &error)
-            member _.ForgetThreadGrant(threadId, error) = inner.ForgetThreadGrant(threadId, &error)
+            member _.SetSessionMcpTrust(threadId, name, definitionId, trusted, error) = inner.SetSessionMcpTrust(threadId, name, definitionId, trusted, &error)
+            member _.ClearSessionMcp(threadId, error) = inner.ClearSessionMcp(threadId, &error)
+            member _.DetachSessionMcp(threadId, name, error) = inner.DetachSessionMcp(threadId, name, &error)
+            member _.ForgetSessionGrant(threadId, error) = inner.ForgetSessionGrant(threadId, &error)
             member _.IsTurnActive threadId = inner.IsTurnActive threadId
-            member _.FindThread threadId = inner.FindThread threadId
+            member _.FindSession threadId = inner.FindSession threadId
             member _.FindActiveTurn threadId = inner.FindActiveTurn threadId
 
     [<Fact>]
@@ -583,62 +583,62 @@ module ThreadDeleteInteractionTests =
         task {
             use harness = new Harness("janus-app-del-state-", ScriptedTurnEngine())
             let host = harness.Host
-            let cId = host.CreateThread("Charlie", harness.Workspace)
-            let bId = host.CreateThread("Beta", harness.Workspace)
-            let aId = host.CreateThread("Alpha", harness.Workspace)
+            let cId = host.CreateSession("Charlie", harness.Workspace)
+            let bId = host.CreateSession("Beta", harness.Workspace)
+            let aId = host.CreateSession("Alpha", harness.Workspace)
 
-            // With no Host focus, a newly opened window would select the last Thread (A), not C.
+            // With no Host focus, a newly opened window would select the last Session (A), not C.
             let mutable model, _ = init host harness.Workspace
-            Assert.Equal(Some aId, model.SelectedThreadId)
-            model <- fst (update (SelectThread cId) model)
+            Assert.Equal(Some aId, model.SelectedSessionId)
+            model <- fst (update (SelectSession cId) model)
             model <- { model with RailUi.TitleDraft = "Draft C"; RailUi.EditingTitle = true; RailUi.RenamingId = Some cId }
             model <- fst (update (Delete bId) model)
             Assert.Equal("对话已删除", feedbackMessage model)
-            Assert.Equal(Some cId, model.SelectedThreadId)
+            Assert.Equal(Some cId, model.SelectedSessionId)
             Assert.Equal("Draft C", model.RailUi.TitleDraft)
             Assert.True(model.RailUi.EditingTitle)
             Assert.Equal(Some cId, model.RailUi.RenamingId)
 
             // 2. No selection (None): deleting background thread via rail keeps None.
-            let dId = host.CreateThread("Delta", harness.Workspace)
+            let dId = host.CreateSession("Delta", harness.Workspace)
             let dispatched = ResizeArray<Msg>()
-            let noneModel = { model with SelectedThreadId = None; RailUi.TitleDraft = ""; RailUi.EditingTitle = false; RailUi.RenamingId = None }
+            let noneModel = { model with SelectedSessionId = None; RailUi.TitleDraft = ""; RailUi.EditingTitle = false; RailUi.RenamingId = None }
             let railView = extractRailPanel noneModel dispatched.Add
             let railPanel = createMounted railView
             deleteRailRowByTitle "Delta" railPanel
             Assert.Equal<Msg list>([ Delete dId ], List.ofSeq dispatched)
             let afterNoneDelete = applyDispatched dispatched noneModel
             Assert.Equal("对话已删除", feedbackMessage afterNoneDelete)
-            Assert.Equal<string option>(None, afterNoneDelete.SelectedThreadId)
+            Assert.Equal<string option>(None, afterNoneDelete.SelectedSessionId)
             Assert.Equal("", afterNoneDelete.RailUi.TitleDraft)
 
             // 3. Failed delete (already deleted by another client): selection & draft unchanged.
             use otherClient = host.Subscribe()
             let mutable err = null
-            Assert.True(otherClient.DeleteThread(aId, &err))
-            let beforeFail = { model with SelectedThreadId = Some cId; RailUi.TitleDraft = "Keep Draft"; RailUi.EditingTitle = true; RailUi.RenamingId = Some cId }
+            Assert.True(otherClient.DeleteSession(aId, &err))
+            let beforeFail = { model with SelectedSessionId = Some cId; RailUi.TitleDraft = "Keep Draft"; RailUi.EditingTitle = true; RailUi.RenamingId = Some cId }
             let afterFail = fst (update (Delete aId) beforeFail)
             Assert.Equal("未找到对话。", feedbackMessage afterFail)
             Assert.Equal(beforeFail.Revision, afterFail.Revision)
-            Assert.Equal(Some cId, afterFail.SelectedThreadId)
+            Assert.Equal(Some cId, afterFail.SelectedSessionId)
             Assert.Equal("Keep Draft", afterFail.RailUi.TitleDraft)
             Assert.True(afterFail.RailUi.EditingTitle)
             Assert.Equal(Some cId, afterFail.RailUi.RenamingId)
 
             // 4. Stale-snapshot attach client when deleting currently selected thread:
             // must explicitly exclude deletedId so deletedId is never re-selected, and fall back to C.
-            let eId = host.CreateThread("Echo", harness.Workspace)
-            let staleSnapshot = { host.Snapshot with FocusedThreadId = Some eId }
+            let eId = host.CreateSession("Echo", harness.Workspace)
+            let staleSnapshot = { host.Snapshot with FocusedSessionId = Some eId }
             let staleClient = StaleSnapshotClient(host, staleSnapshot)
             let staleModel =
                 { fst (init staleClient harness.Workspace) with
-                    SelectedThreadId = Some eId
+                    SelectedSessionId = Some eId
                     RailUi.TitleDraft = "Echo"
                     RailUi.EditingTitle = true
                     RailUi.RenamingId = Some eId }
             let afterStaleDelete = fst (update (Delete eId) staleModel)
             Assert.Equal("对话已删除", feedbackMessage afterStaleDelete)
-            Assert.Equal(Some cId, afterStaleDelete.SelectedThreadId)
+            Assert.Equal(Some cId, afterStaleDelete.SelectedSessionId)
             Assert.Equal("Charlie", afterStaleDelete.RailUi.TitleDraft)
             Assert.False(afterStaleDelete.RailUi.EditingTitle)
             Assert.Equal<string option>(None, afterStaleDelete.RailUi.RenamingId)
@@ -646,43 +646,43 @@ module ThreadDeleteInteractionTests =
             // 5. Deleting the last remaining thread transitions to empty state (None, "").
             let lastModel =
                 { fst (init host harness.Workspace) with
-                    SelectedThreadId = Some cId
+                    SelectedSessionId = Some cId
                     RailUi.TitleDraft = "Charlie"
                     RailUi.EditingTitle = true
                     RailUi.RenamingId = Some cId }
             let emptyModel = fst (update (Delete cId) lastModel)
             Assert.Equal("对话已删除", feedbackMessage emptyModel)
-            Assert.Equal<string option>(None, emptyModel.SelectedThreadId)
+            Assert.Equal<string option>(None, emptyModel.SelectedSessionId)
             Assert.Equal("", emptyModel.RailUi.TitleDraft)
             Assert.False(emptyModel.RailUi.EditingTitle)
             Assert.Equal<string option>(None, emptyModel.RailUi.RenamingId)
         }
 
     [<Fact>]
-    let invalidWindowSelectionFallsBackToSurvivingHostFocusBeforeLastThread () =
+    let invalidWindowSelectionFallsBackToSurvivingHostFocusBeforeLastSession () =
         task {
             use harness = new Harness("janus-app-del-focus-", ScriptedTurnEngine())
             let host = harness.Host
-            let focused = host.CreateThread("Focused", harness.Workspace)
-            let target = host.CreateThread("Target", harness.Workspace)
-            let last = host.CreateThread("Last", harness.Workspace)
-            let lost = host.CreateThread("Open in this window", harness.Workspace)
+            let focused = host.CreateSession("Focused", harness.Workspace)
+            let target = host.CreateSession("Target", harness.Workspace)
+            let last = host.CreateSession("Last", harness.Workspace)
+            let lost = host.CreateSession("Open in this window", harness.Workspace)
             let model, _ = init host harness.Workspace
-            Assert.Equal(Some lost, model.SelectedThreadId)
+            Assert.Equal(Some lost, model.SelectedSessionId)
             use other = host.Subscribe()
             let mutable error = null
-            Assert.True(other.DeleteThread(lost, &error))
-            let snapshot = { host.Snapshot with FocusedThreadId = Some focused }
+            Assert.True(other.DeleteSession(lost, &error))
+            let snapshot = { host.Snapshot with FocusedSessionId = Some focused }
             let stale = { model with Client = StaleSnapshotClient(host, snapshot); RailUi.EditingTitle = true }
             let after, _ = update (Delete target) stale
-            Assert.Equal(Some focused, after.SelectedThreadId)
+            Assert.Equal(Some focused, after.SelectedSessionId)
             Assert.Equal("Focused", after.RailUi.TitleDraft)
             Assert.False(after.RailUi.EditingTitle)
-            Assert.Equal<string list>([ focused; last ], threadIds host)
+            Assert.Equal<string list>([ focused; last ], sessionIds host)
         }
 
     [<Fact>]
-    let railDeletePersistedOldThreadAcrossHostRestartsKeepsRemainingAndFiles () =
+    let railDeletePersistedOldSessionAcrossHostRestartsKeepsRemainingAndFiles () =
         task {
             let root = Path.Combine(Path.GetTempPath(), "janus-app-del-persist-" + Guid.NewGuid().ToString("N"))
             let workspace = Path.Combine(root, "ws")
@@ -695,8 +695,8 @@ module ThreadDeleteInteractionTests =
             do!
                 task {
                     use host1 = new JanusHost(root, ScriptedTurnEngine())
-                    oldId <- host1.CreateThread("Old", workspace)
-                    keepId <- host1.CreateThread("Keep", workspace)
+                    oldId <- host1.CreateSession("Old", workspace)
+                    keepId <- host1.CreateSession("Keep", workspace)
                 }
 
             do!
@@ -704,7 +704,7 @@ module ThreadDeleteInteractionTests =
                     use host2 = new JanusHost(root, ScriptedTurnEngine())
                     let dispatched = ResizeArray<Msg>()
                     let mutable model, _ = init host2 workspace
-                    model <- fst (update (SelectThread keepId) model)
+                    model <- fst (update (SelectSession keepId) model)
 
                     let railView = extractRailPanel model dispatched.Add
                     let railPanel = createMounted railView
@@ -713,29 +713,29 @@ module ThreadDeleteInteractionTests =
                     model <- applyDispatched dispatched model
 
                     Assert.Equal("对话已删除", feedbackMessage model)
-                    Assert.Equal(Some keepId, model.SelectedThreadId)
-                    Assert.Null(host2.FindThread oldId)
-                    Assert.NotNull(host2.FindThread keepId)
+                    Assert.Equal(Some keepId, model.SelectedSessionId)
+                    Assert.Null(host2.FindSession oldId)
+                    Assert.NotNull(host2.FindSession keepId)
                 }
 
             use host3 = new JanusHost(root, ScriptedTurnEngine())
-            Assert.Null(host3.FindThread oldId)
-            match host3.FindThread keepId with
+            Assert.Null(host3.FindSession oldId)
+            match host3.FindSession keepId with
             | null -> failwith "Expected kept thread to survive host restart."
             | kept -> Assert.Equal("Keep", kept.Title)
             Assert.Equal("hello", File.ReadAllText(readmePath))
         }
 
     [<Fact>]
-    let busyThreadDisablesDeleteMenusAndHostRejects () =
+    let busySessionDisablesDeleteMenusAndHostRejects () =
         task {
             use harness = new Harness("janus-app-del-busy-", ScriptedTurnEngine())
             let host = harness.Host
             let readmePath = Path.Combine(harness.Workspace, "README.md")
-            let aId = host.CreateThread("Busy", harness.Workspace)
+            let aId = host.CreateSession("Busy", harness.Workspace)
 
             let mutable model, _ = init host harness.Workspace
-            model <- fst (update (SelectThread aId) model)
+            model <- fst (update (SelectSession aId) model)
             model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
             model <- fst (update Send model)
             Assert.Equal("已开始新一轮", feedbackMessage model)
@@ -756,8 +756,8 @@ module ThreadDeleteInteractionTests =
             let draftBefore = model.RailUi.TitleDraft
             let afterBusyDelete = fst (update (Delete aId) model)
             Assert.Contains("正在进行", feedbackMessage afterBusyDelete, StringComparison.OrdinalIgnoreCase)
-            Assert.NotNull(host.FindThread aId)
-            Assert.Equal(Some aId, afterBusyDelete.SelectedThreadId)
+            Assert.NotNull(host.FindSession aId)
+            Assert.Equal(Some aId, afterBusyDelete.SelectedSessionId)
             Assert.Equal(draftBefore, afterBusyDelete.RailUi.TitleDraft)
             Assert.Equal("hello", File.ReadAllText(readmePath))
 

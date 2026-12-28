@@ -102,7 +102,7 @@ public class ScriptedTurnEngineTests
             if (ev is ApprovalRequestedEvent pending)
             {
                 // The Host registers the approval before publishing it to clients.
-                _ = approvals.WaitAsync(pending.ThreadId, pending.Kind, pending.ApprovalId, timeout.Token);
+                _ = approvals.WaitAsync(pending.SessionId, pending.Kind, pending.ApprovalId, timeout.Token);
                 beforeResolve?.Invoke(pending);
                 Assert.True(approvals.TryResolve(pending.ApprovalId, true));
             }

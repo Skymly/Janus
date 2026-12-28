@@ -4,22 +4,22 @@ using Janus.Runtime;
 
 namespace Janus.Host.Tests;
 
-public class HostCreateThreadTests
+public class HostCreateSessionTests
 {
     [Fact]
-    public async Task CreateThreadRejectsMissingCodingWorkspace()
+    public async Task CreateSessionRejectsMissingCodingWorkspace()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-create-ws-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
         var missing = Path.Combine(data, "missing-workspace");
 
-        var before = host.Snapshot.Threads.Select(t => t.Id).ToArray();
+        var before = host.Snapshot.Sessions.Select(t => t.Id).ToArray();
         var log = Path.Combine(data,"rollout.jsonl");
         var bytes = File.Exists(log) ? File.ReadAllBytes(log) : [];
         void AssertUnchanged()
         {
-            Assert.Equal(before,host.Snapshot.Threads.Select(t => t.Id));
+            Assert.Equal(before,host.Snapshot.Sessions.Select(t => t.Id));
             Assert.Equal(bytes, File.Exists(log) ? File.ReadAllBytes(log) : Array.Empty<byte>());
         }
         var missingResult = Create(host, missing, "coding");
@@ -38,12 +38,12 @@ public class HostCreateThreadTests
         var accepted = Create(host, folder, "coding");
         Assert.True(accepted.Ok);
         Assert.False(string.IsNullOrWhiteSpace(accepted.ThreadId));
-        Assert.Equal(folder, host.FindThread(accepted.ThreadId!)!.Workspace);
+        Assert.Equal(folder, host.FindSession(accepted.ThreadId!)!.Workspace);
 
         var cowork = Create(host, "", "cowork");
         Assert.True(cowork.Ok);
         Assert.False(string.IsNullOrWhiteSpace(cowork.ThreadId));
-        Assert.Equal(Path.Combine(data, "cowork"), host.FindThread(cowork.ThreadId!)!.Workspace);
+        Assert.Equal(Path.Combine(data, "cowork"), host.FindSession(cowork.ThreadId!)!.Workspace);
     }
 
     private static ThreadIdResult Create(JanusHost host, string workspace, string mode)
@@ -54,6 +54,6 @@ public class HostCreateThreadTests
             ["workspace"] = workspace,
             ["mode"] = mode
         };
-        return Assert.IsType<ThreadIdResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadCreate, args));
+        return Assert.IsType<ThreadIdResult>(AhpMethods.Dispatch(host, AhpMethods.SessionCreate, args));
     }
 }

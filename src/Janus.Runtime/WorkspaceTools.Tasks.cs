@@ -604,7 +604,7 @@ public sealed partial class WorkspaceTools
     private long? _lastPlanUpdate;
 
     private Task PlanActivity(bool stale) =>
-        EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, _request.TurnId + ":plan-clock",
+        EmitToolCallAsync(new ToolCallEvent(_request.SessionId, _request.TurnId, _request.TurnId + ":plan-clock",
             "janus.plan", stale ? "Stale" : "Updated", _lastPlanUpdate?.ToString() ?? "",
             CommandExecutionStatus.Completed, stale ? "计划较久未更新" : $"计划更新 · 第 {_lastPlanStep} 步"), settles: false);
 
@@ -634,7 +634,7 @@ public sealed partial class WorkspaceTools
         _lastPlanStep = CurrentStep;
         _lastPlanUpdate = _request.Clock.GetUtcNow().ToUnixTimeMilliseconds();
         await _emit(new PlanUpdatedEvent(
-            _request.ThreadId,
+            _request.SessionId,
             _request.TurnId,
             _request.TurnId + ":plan",
             string.IsNullOrWhiteSpace(title) ? "任务" : title,

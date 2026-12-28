@@ -224,7 +224,7 @@ let disabledSwitchesDimWithoutLosingTrackOrBorderColors className track border =
         Assert.True(button.Opacity > 0. && button.Opacity < 1.))
 
 [<Fact>]
-let semanticBrushesAreReadableAcrossTheProjectionAndDispatcherThreads () =
+let semanticBrushesAreReadableAcrossTheProjectionAndDispatcherSessions () =
     let source = Theme.brush "#112233"
     let expected = Color.Parse "#112233"
     let onWorker =

@@ -1,16 +1,15 @@
 using Janus.Ahp;
 using Janus.Runtime;
-using AhpThread = Janus.Ahp.Thread;
 
 namespace Janus.Host;
 
-internal static class ThreadHistory
+internal static class SessionHistory
 {
     // Preserve the transcript on disk. Only carry bounded evidence across the provider boundary.
-    public static IReadOnlyList<HistoryItem> FromCompleted(AhpThread thread)
+    public static IReadOnlyList<HistoryItem> FromCompleted(Session session)
     {
         var history = new List<HistoryItem>();
-        foreach (var turn in thread.Turns.Where(t => t.Status.IsCompleted))
+        foreach (var turn in session.Turns.Where(t => t.Status.IsCompleted))
         {
             var files = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var checks = new Dictionary<string, string>(files.Comparer);
@@ -69,7 +68,7 @@ internal static class ThreadHistory
                 // Keep project dotfiles, omit transient verification scripts when a deliverable was recorded.
                 var hidden = paths.Where(p => Path.GetFileName(p).StartsWith('.') &&
                     (main.Length == 0 || Path.GetExtension(p).ToLowerInvariant() is not (".py" or ".sh" or ".ps1" or ".cmd" or ".tmp" or ".png"))).TakeLast(4);
-                var workspace = turn.PreviousWorkspaceOrNull ?? thread.Workspace;
+                var workspace = turn.PreviousWorkspaceOrNull ?? session.Workspace;
                 history.Add(HistoryItem.FileChange(turn.Id, $"Applied in {workspace} (verify current state): " +
                     string.Join(", ", main.Concat(hidden))));
             }

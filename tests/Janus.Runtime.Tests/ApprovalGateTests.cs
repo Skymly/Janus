@@ -30,7 +30,7 @@ public class ApprovalGateTests
     }
 
     [Fact]
-    public async Task AcceptForSessionAllowsLaterWaitOnSameThreadAndKind()
+    public async Task AcceptForSessionAllowsLaterWaitOnSameSessionAndKind()
     {
         var gate = new ApprovalGate();
         var first = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
@@ -59,17 +59,17 @@ public class ApprovalGateTests
     }
 
     [Fact]
-    public async Task AcceptForSessionDoesNotCoverANewThread()
+    public async Task AcceptForSessionDoesNotCoverANewSession()
     {
         var gate = new ApprovalGate();
         var first = gate.WaitAsync("thread-a", ApprovalKind.WriteFile, "a1", CancellationToken.None);
         Assert.True(gate.TryResolve("a1", ApprovalDecision.AcceptForSession));
         await first;
 
-        var otherThread = gate.WaitAsync("thread-b", ApprovalKind.WriteFile, "a2", CancellationToken.None);
-        Assert.False(otherThread.IsCompleted);
+        var otherSession = gate.WaitAsync("thread-b", ApprovalKind.WriteFile, "a2", CancellationToken.None);
+        Assert.False(otherSession.IsCompleted);
         Assert.True(gate.TryResolve("a2", ApprovalDecision.Decline));
-        Assert.Equal(ApprovalDecision.Decline, await otherThread);
+        Assert.Equal(ApprovalDecision.Decline, await otherSession);
     }
 
     [Fact]

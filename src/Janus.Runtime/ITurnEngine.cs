@@ -8,7 +8,7 @@ public sealed record StaticRulesSnapshot(string Text, bool Truncated = false)
 }
 
 public sealed record TurnRequest(
-    string ThreadId,
+    string SessionId,
     string TurnId,
     string Workspace,
     string UserText,

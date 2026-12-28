@@ -126,9 +126,9 @@ internal sealed class OkResult
 
 internal static class AhpSnapshot
 {
-    public static Codec.SessionDto Write(Session session) => Codec.sessionToDto(session);
+    public static Codec.SessionDto Write(HostState hostState) => Codec.hostStateToDto(hostState);
 
-    public static Session Read(Codec.SessionDto dto) => Codec.sessionFromDto(dto);
+    public static HostState Read(Codec.SessionDto dto) => Codec.hostStateFromDto(dto);
 
     public static AhpAction ReadAction(JsonNode? node)
     {

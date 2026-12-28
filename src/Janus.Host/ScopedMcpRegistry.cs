@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Janus.Runtime;
-using AhpThread = Janus.Ahp.Thread;
+using Janus.Ahp;
 
 namespace Janus.Host;
 
 /// <summary>Only the Host reads definitions, persists decisions, and owns executable connections.</summary>
-internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitions threadDefinitions, Func<McpStartRequest, IMcpClient?> start,
+internal sealed class ScopedMcpRegistry(string dataDirectory, SessionMcpDefinitions sessionDefinitions, Func<McpStartRequest, IMcpClient?> start,
     PluginCatalog plugins) : IAsyncDisposable
 {
     private readonly object _gate = new();
@@ -16,26 +16,26 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
     private readonly List<Task> _cleanup = [];
     private RegistryState? _state;
 
-    internal McpDiscoveryResult Discover(AhpThread thread, IReadOnlyList<PluginPackage>? packages = null)
+    internal McpDiscoveryResult Discover(Session session, IReadOnlyList<PluginPackage>? packages = null)
     {
-        var workspace = Workspace(thread);
+        var workspace = Workspace(session);
         packages ??= plugins.Active(workspace);
-        var scan = Scan(thread, packages);
+        var scan = Scan(session, packages);
         var rules = scan.View.RuntimeSupported ? StaticRuleLoader.Load(dataDirectory, workspace, plugins: packages) : StaticRulesSnapshot.Empty;
-        lock (_gate) return Project(scan, thread) with { RuleCharacters = rules.Text.Length, RulesTruncated = rules.Truncated };
+        lock (_gate) return Project(scan, session) with { RuleCharacters = rules.Text.Length, RulesTruncated = rules.Truncated };
     }
 
-    private McpDiscoveryResult Project(McpScan scan, AhpThread thread)
+    private McpDiscoveryResult Project(McpScan scan, Session session)
     {
         var state = State();
-        var workspace = McpDiscovery.Scope(Workspace(thread));
+        var workspace = McpDiscovery.Scope(Workspace(session));
         var definitions = scan.Definitions.ToDictionary(d => d.Info.DefinitionId, StringComparer.Ordinal);
         var supportsMcp = scan.View.RuntimeSupported || scan.View.ExternalMode;
         return scan.View with
         {
             Definitions = scan.View.Definitions.Select(info =>
             {
-                if (info.Source == McpDefinitionSource.ThreadOverride)
+                if (info.Source == McpDefinitionSource.SessionOverride)
                 {
                     var bindingReason = !supportsMcp ? McpAvailability.UnsupportedRuntime
                         : !scan.View.WorkModeAllowsMcp ? McpAvailability.ReadOnlyWorkMode
@@ -44,21 +44,21 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
                     return info with
                     {
                         Effective = bindingReason == McpAvailability.Ready, Reason = bindingReason,
-                        CanRevokeTrust = info.Trusted || _pool.HasHandles("thread:" + thread.Id + ":" + info.Name),
-                        Connection = _pool.State("thread:" + thread.Id + ":" + info.Name, info.ConfigHash, workspace)
+                        CanRevokeTrust = info.Trusted || _pool.HasHandles("thread:" + session.Id + ":" + info.Name),
+                        Connection = _pool.State("thread:" + session.Id + ":" + info.Name, info.ConfigHash, workspace)
                     };
                 }
                 var preference = state.Definitions.GetValueOrDefault(info.DefinitionId);
                 var enabled = preference?.Enabled ?? info.Enabled;
                 var trusted = preference?.TrustedHash == info.ConfigHash || !state.RequireExplicitTrust && info.Source == McpDefinitionSource.Environment && preference is null;
-                var over = GetOverride(state, thread.Id, info.Name);
+                var over = GetOverride(state, session.Id, info.Name);
                 var modes = definitions[info.DefinitionId].Modes;
                 var credentials = _credentials.Describe(definitions[info.DefinitionId]);
                 var reason = !info.IsPreferred ? McpAvailability.Overridden
                     : !supportsMcp ? McpAvailability.UnsupportedRuntime
                     : !scan.View.WorkModeAllowsMcp ? McpAvailability.ReadOnlyWorkMode
-                    : modes.Length > 0 && !modes.Contains(thread.Mode, StringComparer.Ordinal) ? McpAvailability.ModeExcluded
-                    : over == McpOverride.Disable ? McpAvailability.DisabledForThread
+                    : modes.Length > 0 && !modes.Contains(session.Mode, StringComparer.Ordinal) ? McpAvailability.ModeExcluded
+                    : over == McpOverride.Disable ? McpAvailability.DisabledForSession
                     : !enabled && over != McpOverride.Enable ? McpAvailability.DisabledAtSource
                     : !trusted ? McpAvailability.TrustRequired
                     : credentials.Any(c => !c.Available) ? McpAvailability.CredentialMissing : McpAvailability.Ready;
@@ -77,17 +77,17 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         };
     }
 
-    internal IReadOnlyList<IMcpClient> Snapshot(AhpThread thread, IReadOnlyList<PluginPackage> packages)
+    internal IReadOnlyList<IMcpClient> Snapshot(Session session, IReadOnlyList<PluginPackage> packages)
     {
-        var scan = Scan(thread, packages);
+        var scan = Scan(session, packages);
         lock (_gate)
         {
-            var view = Project(scan, thread);
-            var workspace = McpDiscovery.Scope(Workspace(thread));
+            var view = Project(scan, session);
+            var workspace = McpDiscovery.Scope(Workspace(session));
             var credentials = new Dictionary<string, ResolvedMcpCredentials>(StringComparer.Ordinal);
             foreach (var definition in scan.Definitions)
                 if (_credentials.TryResolve(definition, out var resolved)) credentials[definition.PoolId] = resolved;
-            _pool.RetireObsolete(workspace, scan.Definitions, thread.Id, credentials);
+            _pool.RetireObsolete(workspace, scan.Definitions, session.Id, credentials);
             var selected = view.Definitions.Where(info => info.Effective)
                 .ToDictionary(info => info.DefinitionId, StringComparer.Ordinal);
             return scan.Definitions.Where(d => selected.ContainsKey(d.Info.DefinitionId) && credentials.ContainsKey(d.PoolId))
@@ -95,10 +95,10 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         }
     }
 
-    internal bool Describe(AhpThread thread, string id, string hash, out string preview, out string? error)
+    internal bool Describe(Session session, string id, string hash, out string preview, out string? error)
     {
         preview = "";
-        if (!Find(thread, id, hash, out var found, out error)) return false;
+        if (!Find(session, id, hash, out var found, out error)) return false;
         var definition = found!;
         preview = definition.Target switch
         {
@@ -109,17 +109,17 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         return true;
     }
 
-    internal bool SetTrust(AhpThread thread, string id, string hash, bool trusted, out string? error) =>
-        Update(thread, id, hash, trusted, null, out error);
+    internal bool SetTrust(Session session, string id, string hash, bool trusted, out string? error) =>
+        Update(session, id, hash, trusted, null, out error);
 
-    internal bool SetEnabled(AhpThread thread, string id, string hash, bool enabled, out string? error) =>
-        Update(thread, id, hash, null, enabled, out error);
+    internal bool SetEnabled(Session session, string id, string hash, bool enabled, out string? error) =>
+        Update(session, id, hash, null, enabled, out error);
 
-    private bool Update(AhpThread thread, string id, string hash, bool? trust, bool? enabled, out string? error)
+    private bool Update(Session session, string id, string hash, bool? trust, bool? enabled, out string? error)
     {
         // Re-read and compare the exact reviewed configuration before saving a decision.
-        var found = Find(thread, id, hash, out var definition, out error);
-        if (definition?.ThreadId is not null) { error = "Use the Thread binding controls for this definition."; return false; }
+        var found = Find(session, id, hash, out var definition, out error);
+        if (definition?.SessionId is not null) { error = "Use the Thread binding controls for this definition."; return false; }
         lock (_gate)
         {
             var state = State();
@@ -136,10 +136,10 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         }
     }
 
-    internal bool SetOverride(AhpThread thread, string name, McpOverride value, out string? error)
+    internal bool SetOverride(Session session, string name, McpOverride value, out string? error)
     {
         if (!Enum.IsDefined(value) || string.IsNullOrWhiteSpace(name) ||
-            value != McpOverride.Inherit && !Scan(thread).Definitions.Any(d => d.Info.Name == name))
+            value != McpOverride.Inherit && !Scan(session).Definitions.Any(d => d.Info.Name == name))
         {
             error = "MCP definition or override is invalid.";
             return false;
@@ -148,32 +148,32 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         {
             var state = State();
             var next = state with { Overrides = new(state.Overrides, StringComparer.Ordinal) };
-            var overrides = new Dictionary<string, McpOverride>(state.Overrides.GetValueOrDefault(thread.Id) ?? [], StringComparer.Ordinal);
+            var overrides = new Dictionary<string, McpOverride>(state.Overrides.GetValueOrDefault(session.Id) ?? [], StringComparer.Ordinal);
             if (value == McpOverride.Inherit) overrides.Remove(name); else overrides[name] = value;
-            next.Overrides[thread.Id] = overrides;
+            next.Overrides[session.Id] = overrides;
             return Save(next, out error);
         }
     }
 
-    internal bool ForkOverrides(string sourceThreadId, string threadId, out string? error)
+    internal bool ForkOverrides(string sourceSessionId, string sessionId, out string? error)
     {
         lock (_gate)
         {
             var state = State();
-            if (!state.Overrides.TryGetValue(sourceThreadId, out var overrides) || overrides.Count == 0)
+            if (!state.Overrides.TryGetValue(sourceSessionId, out var overrides) || overrides.Count == 0)
             {
                 error = null;
                 return true;
             }
             var next = state with { Overrides = new(state.Overrides, StringComparer.Ordinal) };
-            next.Overrides[threadId] = new(overrides, StringComparer.Ordinal);
+            next.Overrides[sessionId] = new(overrides, StringComparer.Ordinal);
             return Save(next, out error);
         }
     }
 
-    private bool Find(AhpThread thread, string id, string hash, out McpDefinition? definition, out string? error)
+    private bool Find(Session session, string id, string hash, out McpDefinition? definition, out string? error)
     {
-        definition = Scan(thread).Definitions.FirstOrDefault(d => d.Info.DefinitionId == id && d.Info.ConfigHash == hash);
+        definition = Scan(session).Definitions.FirstOrDefault(d => d.Info.DefinitionId == id && d.Info.ConfigHash == hash);
         error = definition is null ? "MCP definition changed or is missing; reload and review it again." : null;
         return definition is not null;
     }
@@ -219,36 +219,36 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         }
     }
 
-    private static McpOverride GetOverride(RegistryState state, string threadId, string name) =>
-        state.Overrides.GetValueOrDefault(threadId)?.GetValueOrDefault(name) ?? McpOverride.Inherit;
+    private static McpOverride GetOverride(RegistryState state, string sessionId, string name) =>
+        state.Overrides.GetValueOrDefault(sessionId)?.GetValueOrDefault(name) ?? McpOverride.Inherit;
 
-    private string Workspace(AhpThread thread) => WorkspacePath.Resolve(dataDirectory, thread.Mode, thread.Workspace);
+    private string Workspace(Session session) => WorkspacePath.Resolve(dataDirectory, session.Mode, session.Workspace);
 
-    private McpScan Scan(AhpThread thread, IReadOnlyList<PluginPackage>? packages = null)
+    private McpScan Scan(Session session, IReadOnlyList<PluginPackage>? packages = null)
     {
-        var scan = McpDiscovery.Scan(dataDirectory, thread, packages ?? plugins.Active(Workspace(thread)));
+        var scan = McpDiscovery.Scan(dataDirectory, session, packages ?? plugins.Active(Workspace(session)));
         var definitions = scan.Definitions.ToList();
         var rows = scan.View.Definitions.Select(info =>
         {
-            if (info.Source != McpDefinitionSource.ThreadOverride) return info;
-            var launch = threadDefinitions.Find(info.Name, info.DefinitionId);
+            if (info.Source != McpDefinitionSource.SessionOverride) return info;
+            var launch = sessionDefinitions.Find(info.Name, info.DefinitionId);
             if (launch is null) return info with { Status = McpDefinitionStatus.Missing, Trusted = false };
-            definitions.Add(new(info, launch, []) { ThreadId = thread.Id });
+            definitions.Add(new(info, launch, []) { SessionId = session.Id });
             return info;
         }).ToImmutableArray();
         return new(scan.View with { Definitions = rows }, definitions);
     }
 
-    internal bool PrepareThread(AhpThread thread, string name, string id, out string? error)
+    internal bool PrepareSession(Session session, string name, string id, out string? error)
     {
-        var definition = Scan(thread).Definitions.FirstOrDefault(d => d.ThreadId == thread.Id && d.Info.Name == name && d.Info.DefinitionId == id);
+        var definition = Scan(session).Definitions.FirstOrDefault(d => d.SessionId == session.Id && d.Info.Name == name && d.Info.DefinitionId == id);
         if (definition is null) { error = "MCP definition is missing; register it again."; return false; }
-        lock (_gate) return _pool.Prepare(definition, McpDiscovery.Scope(Workspace(thread)), out error);
+        lock (_gate) return _pool.Prepare(definition, McpDiscovery.Scope(Workspace(session)), out error);
     }
 
-    internal IReadOnlyList<Task> RemoveThread(string threadId, string? name = null, bool revoke = true)
+    internal IReadOnlyList<Task> RemoveSession(string sessionId, string? name = null, bool revoke = true)
     {
-        lock (_gate) return _pool.RemoveThread(threadId, name, revoke);
+        lock (_gate) return _pool.RemoveSession(sessionId, name, revoke);
     }
 
     internal void RetirePlugin(PluginPackage package)
@@ -267,9 +267,9 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         lock (_gate) { var tasks = _cleanup.ToArray(); _cleanup.Clear(); return tasks; }
     }
 
-    internal bool SaveCredential(AhpThread thread, string id, string hash, string variable, string secret, out string? error)
+    internal bool SaveCredential(Session session, string id, string hash, string variable, string secret, out string? error)
     {
-        if (!Find(thread, id, hash, out var definition, out error)) return false;
+        if (!Find(session, id, hash, out var definition, out error)) return false;
         lock (_gate)
         {
             if (!_credentials.Save(definition!, variable, secret, out error)) return false;
@@ -278,9 +278,9 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, ThreadMcpDefinitio
         }
     }
 
-    internal bool ForgetCredential(AhpThread thread, string id, string hash, string variable, out string? error)
+    internal bool ForgetCredential(Session session, string id, string hash, string variable, out string? error)
     {
-        if (!Find(thread, id, hash, out var definition, out error)) return false;
+        if (!Find(session, id, hash, out var definition, out error)) return false;
         lock (_gate)
         {
             if (!_credentials.Forget(definition!, variable, out error)) return false;

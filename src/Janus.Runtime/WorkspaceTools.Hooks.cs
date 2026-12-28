@@ -181,7 +181,7 @@ public sealed partial class WorkspaceTools
             _cancellationToken.ThrowIfCancellationRequested();
             var itemId = HookRunEvent.ItemPrefix + Guid.NewGuid().ToString("N");
             var name = SafeHookField(hook.Name) ?? "Hook";
-            Task Publish(HookOutcome outcome, int? exitCode = null) => _emit(new HookRunEvent(_request.ThreadId, _request.TurnId,
+            Task Publish(HookOutcome outcome, int? exitCode = null) => _emit(new HookRunEvent(_request.SessionId, _request.TurnId,
                 itemId, hook.DefinitionId, name, stage, safeTool, outcome, exitCode));
 
             if (!hook.IsTrusted())

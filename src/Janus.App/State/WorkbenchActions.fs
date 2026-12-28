@@ -34,50 +34,50 @@ let collapseAllPatches model =
     { model with Workbench.ExpandedPatches = [] }, Cmd.none
 
 
-let dismissChangesetStrip threadId fingerprint model =
+let dismissChangesetStrip sessionId fingerprint model =
     { model with
         Workbench.DismissedChangesetFingerprints =
-            Map.add threadId fingerprint model.Workbench.DismissedChangesetFingerprints },
+            Map.add sessionId fingerprint model.Workbench.DismissedChangesetFingerprints },
     Cmd.none
 
 
 /// Only the Host checks the recorded paths. A full workspace diff is still a manual action.
-let fileCheck (snapshot: Janus.Ahp.Session) (thread: Janus.Ahp.Thread) =
-    let contributors = snapshot.ContributorsFor thread.Id
-    if thread.Turns.IsEmpty || contributors |> List.exists (fun t -> t.ActiveTurn.IsSome) then None
+let fileCheck (snapshot: Janus.Ahp.HostState) (session: Janus.Ahp.Session) =
+    let contributors = snapshot.ContributorsFor session.Id
+    if session.Turns.IsEmpty || contributors |> List.exists (fun t -> t.ActiveTurn.IsSome) then None
     else
-        Some { ThreadId = thread.Id; Workspace = thread.Workspace
+        Some { SessionId = session.Id; Workspace = session.Workspace
                Contributors = contributors |> List.map (fun t -> t.Id, t.Turns |> List.tryLast |> Option.map _.Id, t.UpdatedAtUtc) }
 
 let checkFiles (model:Model, cmd:Cmd<Msg>) =
     let snapshot = model.Client.Snapshot
-    let thread = model.SelectedThreadId |> Option.bind snapshot.TryThread
-    match thread |> Option.bind (fileCheck snapshot) with
+    let session = model.SelectedSessionId |> Option.bind snapshot.TrySession
+    match session |> Option.bind (fileCheck snapshot) with
     | None -> { model with Workbench.ExistingFiles = None }, cmd
     | Some key when (model.Workbench.ExistingFiles |> Option.map fst) = Some key -> model, cmd
     | Some key ->
         let next = { model with Workbench.ExistingFiles = Some(key,None) }
-        if (snapshot.RecordedChangesFor key.ThreadId).IsEmpty then next, cmd
+        if (snapshot.RecordedChangesFor key.SessionId).IsEmpty then next, cmd
         else
             let count = Cmd.ofEffect (fun dispatch ->
                 task {
                     let! number =
                         System.Threading.Tasks.Task.Run(fun () ->
-                            try (model.Client.ReviewWorkspace(key.ThreadId,true)).ExistingRecorded |> Option.ofNullable
+                            try (model.Client.ReviewWorkspace(key.SessionId,true)).ExistingRecorded |> Option.ofNullable
                             with _ -> None)
                     dispatch (FilesCounted(key,number))
                 } |> ignore)
             next, Cmd.batch [cmd; count]
 
 // Disk checks follow the selected workspace and its contributing Turns.
-let reviewScope (snapshot: Janus.Ahp.Session) id =
-    snapshot.TryThread id |> Option.map (fun thread ->
-        let workspace = ThreadRail.workspaceKey thread.Workspace thread.Mode
+let reviewScope (snapshot: Janus.Ahp.HostState) id =
+    snapshot.TrySession id |> Option.map (fun session ->
+        let workspace = SessionRail.workspaceKey session.Workspace session.Mode
         let related =
-            snapshot.Threads
-            |> List.filter (fun t -> not t.Turns.IsEmpty && ThreadRail.workspaceKey t.Workspace t.Mode = workspace)
-        { ThreadId = id
-          Workspace = thread.Workspace
+            snapshot.Sessions
+            |> List.filter (fun t -> not t.Turns.IsEmpty && SessionRail.workspaceKey t.Workspace t.Mode = workspace)
+        { SessionId = id
+          Workspace = session.Workspace
           LatestTurns =
               snapshot.ContributorsFor id @ related
               |> List.distinctBy _.Id
@@ -87,7 +87,7 @@ let reviewScope (snapshot: Janus.Ahp.Session) id =
 let currentReview (model: Model) id =
     model.Workbench.Review
     |> Option.bind (fun (scope,review) ->
-        if scope.ThreadId = id && Some scope = reviewScope model.Client.Snapshot id then Some review else None)
+        if scope.SessionId = id && Some scope = reviewScope model.Client.Snapshot id then Some review else None)
 
 let refreshReview id model =
     let revision = System.Guid.NewGuid()
@@ -109,17 +109,17 @@ let refreshReview id model =
 
 let reviewed id revision review model =
     match model.Workbench.Reviewing with
-    | Some(scope,request) when scope.ThreadId = id && request = revision ->
+    | Some(scope,request) when scope.SessionId = id && request = revision ->
         { model with
             Workbench.Reviewing = None
             Workbench.Review =
-                if model.SelectedThreadId = Some id && Some scope = reviewScope model.Client.Snapshot id then
+                if model.SelectedSessionId = Some id && Some scope = reviewScope model.Client.Snapshot id then
                     Some(scope,review)
                 else None }, Cmd.none
     | _ -> model, Cmd.none
 
 let openFrame id turn artifact model =
-    if model.SelectedThreadId <> Some id then model, Cmd.none
+    if model.SelectedSessionId <> Some id then model, Cmd.none
     else
         model, Cmd.ofEffect (fun dispatch ->
             task {
@@ -130,8 +130,8 @@ let openFrame id turn artifact model =
             } |> ignore)
 
 let frameLoaded id turn png model =
-    let present = model.Client.Snapshot.TryThread id |> Option.exists (fun t -> t.Turns |> List.exists (fun v -> v.Id = turn))
-    if model.SelectedThreadId <> Some id || not present then model, Cmd.none
+    let present = model.Client.Snapshot.TrySession id |> Option.exists (fun t -> t.Turns |> List.exists (fun v -> v.Id = turn))
+    if model.SelectedSessionId <> Some id || not present then model, Cmd.none
     else
         match png, ShellServices.activeMainWindow () with
         | Some bytes, Some owner ->

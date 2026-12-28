@@ -142,7 +142,7 @@ let modelSettingsMenuSavesAndClearsAnAuxiliaryModel () =
             File.Delete path
     }
 
-let private makeThread id title workspace mode turns pinned =
+let private makeSession id title workspace mode turns pinned =
     { Id = id
       Title = title
       Workspace = workspace
@@ -242,25 +242,25 @@ let diffParserCountsAdditionsAndRemovalsExcludingHeaders () =
     Assert.Equal("", DiffView.formatStats { Added = 0; Removed = 0; Partial = false })
 
 [<Fact>]
-let threadRailGroupsByWorkspaceAndFiltersByMode () =
-    Assert.Equal("Janus", ThreadRail.workspaceName @"C:\Code\Skymly\Janus\" "coding")
-    Assert.Equal("CoWork", ThreadRail.workspaceName "" "cowork")
-    Assert.Equal("默认", ThreadRail.workspaceName "" "coding")
+let sessionRailGroupsByWorkspaceAndFiltersByMode () =
+    Assert.Equal("Janus", SessionRail.workspaceName @"C:\Code\Skymly\Janus\" "coding")
+    Assert.Equal("CoWork", SessionRail.workspaceName "" "cowork")
+    Assert.Equal("默认", SessionRail.workspaceName "" "coding")
 
-    let t1 = makeThread "1" "Fix bug" @"C:\Code\Alpha" "coding" [] false
-    let t2 = makeThread "2" "Pinned task" @"C:\Code\Beta" "cowork" [] true
-    let t3 = makeThread "3" "Add test" @"C:\Code\Alpha\" "coding" [] false
-    let session = { Session.empty with Threads = [ t1; t2; t3 ] }
+    let t1 = makeSession "1" "Fix bug" @"C:\Code\Alpha" "coding" [] false
+    let t2 = makeSession "2" "Pinned task" @"C:\Code\Beta" "cowork" [] true
+    let t3 = makeSession "3" "Add test" @"C:\Code\Alpha\" "coding" [] false
+    let hostState = { HostState.empty with Sessions = [ t1; t2; t3 ] }
 
-    let allRows = ThreadRail.rows session (Some "1") "" false
-    let pinned, groups = ThreadRail.groupByWorkspace allRows
+    let allRows = SessionRail.rows hostState (Some "1") "" false
+    let pinned, groups = SessionRail.groupByWorkspace allRows
     Assert.Single(pinned) |> ignore
     Assert.Equal("2", pinned.Head.Id)
     Assert.Single(groups) |> ignore
     Assert.Equal("Alpha", groups.Head.Name)
     Assert.Equal<string list>([ "1"; "3" ], groups.Head.Rows |> List.map (fun r -> r.Id))
 
-    let coworkOnly = ThreadRail.filterByMode (Some "cowork") allRows
+    let coworkOnly = SessionRail.filterByMode (Some "cowork") allRows
     Assert.Single(coworkOnly) |> ignore
     Assert.Equal("2", coworkOnly.Head.Id)
 
@@ -276,7 +276,7 @@ let inspectorPlanDetailsAndConsoleEntriesExtractTurnArtifacts () =
             [ CommandExecution("c1", "dotnet test", CommandStatus.Completed, "Passed 10")
               ToolCall("tc1", "fs", "read", """{"path":"README.md","options":{"recursive":true}}""", CommandStatus.Completed, "hello")
               Plan("p1", "Ship UI", [ PlanStep.create "s1" "Theme" Janus.Ahp.PlanStepStatus.Completed; PlanStep.create "s2" "Tests" Janus.Ahp.PlanStepStatus.InProgress ]) ] }
-    let t = makeThread "1" "UI" @"C:\Code\Janus" "coding" [ turn ] false
+    let t = makeSession "1" "UI" @"C:\Code\Janus" "coding" [ turn ] false
     let plans = Inspector.planDetails t
     Assert.Single(plans) |> ignore
     Assert.Equal(1, plans.Head.CompletedCount)
@@ -301,8 +301,8 @@ let shellEnhancementsRenderInDarkAndLightThemesWithoutWindow () =
         model <- fst (update ToggleTheme model)
         Assert.Equal(Theme.Dark, model.Preferences.ThemeMode)
 
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
         model <- fst (update Send model)
@@ -336,47 +336,47 @@ let draftWorkspaceSurvivesModeChangesAndSidebarAddDoesNotRetargetDraft () =
         use harness = new Harness("janus-project-picker-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
         let apply msg model = fst (update msg model)
-        let blank = initial |> apply NewThread |> apply (ComposerChanged "draft")
-        let id = blank.SelectedThreadId.Value
+        let blank = initial |> apply NewSession |> apply (ComposerChanged "draft")
+        let id = blank.SelectedSessionId.Value
         let project = Directory.CreateDirectory(Path.Combine(harness.Root, "Alpha")).FullName
         let other = Directory.CreateDirectory(Path.Combine(harness.Root, "Zoo")).FullName
         let saved = blank |> apply (AddWorkspaceFolder other) |> apply (RailFilterChanged "zOo")
         let groups model = (ShellQueries.workspaceLayout model (ShellQueries.filteredRows model)).Workspaces
         Assert.Equal(other, (Assert.Single(groups saved)).FullPath)
-        Assert.Equal(harness.Workspace, (requireThread id harness.Host).Workspace)
+        Assert.Equal(harness.Workspace, (requireSession id harness.Host).Workspace)
         let changed = saved |> apply (RailFilterChanged "") |> apply (ChooseDraftWorkspace(id, project, true))
         Assert.Contains(project, changed.RailUi.Rail.SavedWorkspaces)
         let cowork = changed |> apply (SetWorkMode(id, "cowork"))
-        Assert.Equal(project, (requireThread id harness.Host).Workspace)
+        Assert.Equal(project, (requireSession id harness.Host).Workspace)
         let ask = cowork |> apply (SetWorkMode(id, "ask"))
-        Assert.Equal(project, (requireThread id harness.Host).Workspace)
+        Assert.Equal(project, (requireSession id harness.Host).Workspace)
         Assert.Equal("draft", ask.Composer.Text)
-        let sorted = ask |> apply (SetWorkspaceSort (Some ThreadRail.TitleAsc))
+        let sorted = ask |> apply (SetWorkspaceSort (Some SessionRail.TitleAsc))
         Assert.Equal("Alpha", (groups sorted).Head.Name)
-        let another = sorted |> apply NewThread
+        let another = sorted |> apply NewSession
         let stale = another |> apply (ChooseDraftWorkspace(id, other, false))
-        Assert.Equal(project, (requireThread stale.SelectedThreadId.Value harness.Host).Workspace)
+        Assert.Equal(project, (requireSession stale.SelectedSessionId.Value harness.Host).Workspace)
     }
 
 [<Fact>]
 let switchingBusyCoWorkToAskPublishesOnlyReadOnlyDestination () =
     task {
         use harness = new Harness("janus-busy-cowork-", ScriptedTurnEngine())
-        let id = harness.Host.CreateThread("Busy", harness.Workspace, "cowork")
+        let id = harness.Host.CreateSession("Busy", harness.Workspace, "cowork")
         let initial, _ = init harness.Host harness.Workspace
         let busy = fst (update Send { initial with Composer.Text = "work" })
-        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (requireThread id harness.Host).ActiveTurn.IsSome)
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (requireSession id harness.Host).ActiveTurn.IsSome)
         let observed = ResizeArray<string option>()
         harness.Host.SnapshotChanged.Add(fun _ ->
-            for thread in harness.Host.Snapshot.Threads do
+            for thread in harness.Host.Snapshot.Sessions do
                 if thread.Id <> id then observed.Add thread.WorkMode)
         let ask = fst (update (SetWorkMode(id, "ask")) { busy with Composer.Text = "draft" })
-        Assert.NotEqual(Some id, ask.SelectedThreadId)
+        Assert.NotEqual(Some id, ask.SelectedSessionId)
         Assert.Equal("draft", ask.Composer.Text)
         Assert.NotEmpty(observed)
         Assert.All(observed, fun mode -> Assert.Equal(Some "ask", mode))
-        Assert.Equal("cowork", (requireThread id harness.Host).Mode)
-        Assert.Single((requireThread id harness.Host).Turns) |> ignore
+        Assert.Equal("cowork", (requireSession id harness.Host).Mode)
+        Assert.Single((requireSession id harness.Host).Turns) |> ignore
     }
 
 [<Fact>]
@@ -384,8 +384,8 @@ let composerModeMenuKeepsDraftAndOnlyCreatesForCrossModeHistory () =
     task {
         use harness = new Harness("janus-composer-mode-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
-        let blank = fst (update (NewThreadInWorkspace "mode:cowork") initial)
-        let id = blank.SelectedThreadId.Value
+        let blank = fst (update (NewSessionInWorkspace "mode:cowork") initial)
+        let id = blank.SelectedSessionId.Value
         let choose model label =
             let messages = ResizeArray<Msg>()
             Dispatcher.UIThread.Invoke(fun () ->
@@ -403,57 +403,57 @@ let composerModeMenuKeepsDraftAndOnlyCreatesForCrossModeHistory () =
             fst (update (Assert.Single messages) model)
         let draft = fst (update (ComposerChanged "draft") blank)
         let ask = choose draft "Ask"
-        Assert.Equal(Some id, ask.SelectedThreadId)
+        Assert.Equal(Some id, ask.SelectedSessionId)
         Assert.Equal("draft", ask.Composer.Text)
-        Assert.Equal(harness.Workspace, (requireThread id harness.Host).Workspace)
-        Assert.Equal(Some "ask", (requireThread id harness.Host).WorkMode)
+        Assert.Equal(harness.Workspace, (requireSession id harness.Host).Workspace)
+        Assert.Equal(Some "ask", (requireSession id harness.Host).WorkMode)
         let cowork = choose ask "CoWork"
-        Assert.Equal("cowork", (requireThread id harness.Host).Mode)
-        Assert.True((requireThread id harness.Host).WorkMode.IsNone)
+        Assert.Equal("cowork", (requireSession id harness.Host).Mode)
+        Assert.True((requireSession id harness.Host).WorkMode.IsNone)
         let plan = choose cowork "Plan"
-        Assert.Single(harness.Host.Snapshot.Threads) |> ignore
+        Assert.Single(harness.Host.Snapshot.Sessions) |> ignore
         let sent = fst (update Send plan)
         do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> isNull (harness.Host.FindActiveTurn id))
         let code = choose sent "Code"
-        Assert.Equal(Some id, code.SelectedThreadId)
+        Assert.Equal(Some id, code.SelectedSessionId)
         let next = choose (fst (update (ComposerChanged "next draft") code)) "CoWork（新对话）"
-        Assert.NotEqual(Some id, next.SelectedThreadId)
+        Assert.NotEqual(Some id, next.SelectedSessionId)
         Assert.Equal("next draft", next.Composer.Text)
         Assert.Equal(initial.Preferences.Mode, next.Preferences.Mode)
-        Assert.Equal("cowork", (requireThread next.SelectedThreadId.Value harness.Host).Mode)
-        Assert.Equal(Some "code", (requireThread id harness.Host).WorkMode)
-        Assert.Single((requireThread id harness.Host).Turns) |> ignore
-        Assert.Equal(2, harness.Host.Snapshot.Threads.Length)
+        Assert.Equal("cowork", (requireSession next.SelectedSessionId.Value harness.Host).Mode)
+        Assert.Equal(Some "code", (requireSession id harness.Host).WorkMode)
+        Assert.Single((requireSession id harness.Host).Turns) |> ignore
+        Assert.Equal(2, harness.Host.Snapshot.Sessions.Length)
     }
 
 [<Fact>]
 let composerBarAndShellManageCodingWorkModesAndImplementPlan () =
     task {
-        let baseThread = makeThread "t1" "Work" "ws" "coding" [] false
-        Assert.Equal("code", (ComposerBar.effectiveWorkMode baseThread).Id)
+        let baseSession = makeSession "t1" "Work" "ws" "coding" [] false
+        Assert.Equal("code", (ComposerBar.effectiveWorkMode baseSession).Id)
         Assert.Equal("plan", (ComposerBar.nextWorkMode "code").Id)
         Assert.Equal("ask", (ComposerBar.nextWorkMode "plan").Id)
         Assert.Equal("code", (ComposerBar.nextWorkMode "ask").Id)
-        Assert.Contains("read-only", ComposerBar.placeholder (Some { baseThread with WorkMode = Some "ask" }))
-        Assert.Contains("plan", ComposerBar.placeholder (Some { baseThread with WorkMode = Some "plan" }))
-        Assert.False(ComposerBar.canImplementPlan (Some baseThread))
+        Assert.Contains("read-only", ComposerBar.placeholder (Some { baseSession with WorkMode = Some "ask" }))
+        Assert.Contains("plan", ComposerBar.placeholder (Some { baseSession with WorkMode = Some "plan" }))
+        Assert.False(ComposerBar.canImplementPlan (Some baseSession))
 
         use harness = new Harness("janus-wm-ui-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- fst (update CycleWorkMode model)
-        Assert.Equal(Some "plan", (requireThread threadId harness.Host).WorkMode)
+        Assert.Equal(Some "plan", (requireSession threadId harness.Host).WorkMode)
         Assert.Equal("工作模式已更新", feedbackMessage model)
 
         model <- { model with Composer.Text = "Draft plan first." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn threadId))
-        Assert.True(ComposerBar.canImplementPlan (Some (requireThread threadId harness.Host)))
+        Assert.True(ComposerBar.canImplementPlan (Some (requireSession threadId harness.Host)))
 
         model <- fst (update (ImplementPlan threadId) model)
-        Assert.Equal(Some "code", (requireThread threadId harness.Host).WorkMode)
+        Assert.Equal(Some "code", (requireSession threadId harness.Host).WorkMode)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" threadId harness.Host)
         model <- fst (update (Approve(threadId, pendingId "Write" threadId harness.Host, true)) model)
         do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "RunCommand" threadId harness.Host)
@@ -462,16 +462,16 @@ let composerBarAndShellManageCodingWorkModesAndImplementPlan () =
         Assert.True(System.IO.File.Exists(System.IO.Path.Combine(harness.Workspace, "README.md")))
 
         model <- fst (update (SetWorkMode(threadId, "ask")) model)
-        Assert.Equal(Some "ask", (requireThread threadId harness.Host).WorkMode)
+        Assert.Equal(Some "ask", (requireSession threadId harness.Host).WorkMode)
     }
 
 [<Fact>]
 let approvalPolicyPickerAndItemViewHandleAllPolicies () =
     task {
-        let baseThread = makeThread "t1" "Work" "ws" "coding" [] false
-        Assert.Equal("default", (ComposerBar.effectiveApprovalPolicy baseThread).Id)
-        Assert.Equal("auto", (ComposerBar.effectiveApprovalPolicy { baseThread with ApprovalPolicy = Some "AUTO" }).Id)
-        Assert.True((ComposerBar.effectiveApprovalPolicy { baseThread with ApprovalPolicy = Some "bypass" }).IsElevated)
+        let baseSession = makeSession "t1" "Work" "ws" "coding" [] false
+        Assert.Equal("default", (ComposerBar.effectiveApprovalPolicy baseSession).Id)
+        Assert.Equal("auto", (ComposerBar.effectiveApprovalPolicy { baseSession with ApprovalPolicy = Some "AUTO" }).Id)
+        Assert.True((ComposerBar.effectiveApprovalPolicy { baseSession with ApprovalPolicy = Some "bypass" }).IsElevated)
 
         let autoBlock = ItemView.block (Approval("ap1", "ap1", "WriteFile", "Write a.txt", ApprovalStatus.AutoApproved)) true
         Assert.False(autoBlock.Pending)
@@ -482,11 +482,11 @@ let approvalPolicyPickerAndItemViewHandleAllPolicies () =
 
         use harness = new Harness("janus-ap-ui-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
 
         model <- fst (update (SetApprovalPolicy(threadId, "auto")) model)
-        Assert.Equal(Some "auto", (requireThread threadId harness.Host).ApprovalPolicy)
+        Assert.Equal(Some "auto", (requireSession threadId harness.Host).ApprovalPolicy)
         Assert.Equal("审批策略已更新", feedbackMessage model)
 
         let path = System.IO.Path.Combine(harness.Workspace, "README.md")
@@ -494,9 +494,9 @@ let approvalPolicyPickerAndItemViewHandleAllPolicies () =
         model <- { model with Composer.Text = "Edit via auto policy." }
         model <- fst (update Send model)
         do! waitFor (TimeSpan.FromSeconds 8.0) (fun () ->
-            let turns = (requireThread threadId harness.Host).Turns
+            let turns = (requireSession threadId harness.Host).Turns
             turns.Length = 1 && turns.Head.Status = Janus.Ahp.TurnStatus.Completed)
-        let turn = (requireThread threadId harness.Host).Turns.Head
+        let turn = (requireSession threadId harness.Host).Turns.Head
         Assert.Contains(turn.Items, function Janus.Ahp.Approval(_,_,_,_,Janus.Ahp.ApprovalStatus.AutoApproved) -> true | _ -> false)
         Assert.Contains(turn.Items, function Janus.Ahp.FileChange(_, "README.md", _, Janus.Ahp.FileChangeStatus.Applied) -> true | _ -> false)
         Assert.Equal(before + System.Environment.NewLine + "janus-0.1" + System.Environment.NewLine, System.IO.File.ReadAllText(path))
@@ -504,7 +504,7 @@ let approvalPolicyPickerAndItemViewHandleAllPolicies () =
     }
 
 [<Fact>]
-let modelCapabilityControlsClampAndUpdateThreadOptions () =
+let modelCapabilityControlsClampAndUpdateSessionOptions () =
     task {
         let grokDesc =
             Janus.Runtime.ModelDescriptor(
@@ -526,14 +526,14 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
                 Janus.Runtime.ModelCapabilityRegistry.Resolve("opencode-go", "hy3"))
         let descriptors = [ grokDesc; gptMiniDesc; hy3Desc ]
 
-        let baseThread = makeThread "t1" "Work" "ws" "coding" [] false
-        let grokThread =
-            { baseThread with
+        let baseSession = makeSession "t1" "Work" "ws" "coding" [] false
+        let grokSession =
+            { baseSession with
                 Model = Some "xai/grok-4.7"
                 ThinkingLevel = Some "xhigh"
                 ContextWindowTokens = Some 500_000
                 FastMode = Some true }
-        let grokState = ComposerBar.modelControlState grokThread descriptors
+        let grokState = ComposerBar.modelControlState grokSession descriptors
         Assert.Equal<string list>([ "low"; "medium"; "high"; "xhigh" ], grokState.ThinkingLevels)
         Assert.Equal(Some "xhigh", grokState.EffectiveThinking)
         Assert.Equal(2, grokState.ContextOptions.Length)
@@ -541,13 +541,13 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
         Assert.True(grokState.FastSupported)
         Assert.True(grokState.EffectiveFast)
 
-        let miniState = ComposerBar.modelControlState { grokThread with Model = Some "openai/gpt-5.4-mini" } descriptors
+        let miniState = ComposerBar.modelControlState { grokSession with Model = Some "openai/gpt-5.4-mini" } descriptors
         Assert.Equal(Some "high", miniState.EffectiveThinking)
         Assert.Equal(1, miniState.ContextOptions.Length)
         Assert.Equal(Some 400_000, miniState.EffectiveContext |> Option.map (fun o -> o.Tokens))
         Assert.True(miniState.FastSupported)
 
-        let hy3State = ComposerBar.modelControlState { grokThread with Model = Some "opencode-go/hy3" } descriptors
+        let hy3State = ComposerBar.modelControlState { grokSession with Model = Some "opencode-go/hy3" } descriptors
         Assert.Equal<string list>([ "none"; "low"; "high" ], hy3State.ThinkingLevels)
         Assert.Equal(Some "high", hy3State.EffectiveThinking)
         Assert.Equal(1, hy3State.ContextOptions.Length)
@@ -555,7 +555,7 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
         Assert.False(hy3State.FastSupported)
         Assert.False(hy3State.EffectiveFast)
 
-        let unknownState = ComposerBar.modelControlState { grokThread with Model = Some "custom/unknown" } descriptors
+        let unknownState = ComposerBar.modelControlState { grokSession with Model = Some "custom/unknown" } descriptors
         Assert.Empty(unknownState.ThinkingLevels)
         Assert.Equal(None, unknownState.EffectiveThinking)
         Assert.Empty(unknownState.ContextOptions)
@@ -565,18 +565,18 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
 
         use harness = new Harness("janus-mopts-ui-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
+        model <- fst (update NewSession model)
         model <- { model with Catalog.ModelDescriptors = descriptors }
-        let threadId = Option.get model.SelectedThreadId
+        let threadId = Option.get model.SelectedSessionId
 
         model <- fst (update (SetThinkingLevel(threadId, "high")) model)
-        Assert.Equal(Some "high", (requireThread threadId harness.Host).ThinkingLevel)
+        Assert.Equal(Some "high", (requireSession threadId harness.Host).ThinkingLevel)
         model <- fst (update (SetContextWindow(threadId, 500_000)) model)
-        Assert.Equal(Some 500_000, (requireThread threadId harness.Host).ContextWindowTokens)
+        Assert.Equal(Some 500_000, (requireSession threadId harness.Host).ContextWindowTokens)
         model <- fst (update (ToggleFastMode threadId) model)
-        Assert.Equal(Some true, (requireThread threadId harness.Host).FastMode)
+        Assert.Equal(Some true, (requireSession threadId harness.Host).FastMode)
         model <- fst (update (ResetThinkingLevel threadId) model)
-        let reset = requireThread threadId harness.Host
+        let reset = requireSession threadId harness.Host
         Assert.Equal(None, reset.ThinkingLevel)
         Assert.Equal(Some 500_000, reset.ContextWindowTokens)
         Assert.Equal(Some true, reset.FastMode)
@@ -584,15 +584,15 @@ let modelCapabilityControlsClampAndUpdateThreadOptions () =
     }
 
 [<Fact>]
-let threadRailRelativeTimeQuerySortAndLayoutWork () =
+let sessionRailRelativeTimeQuerySortAndLayoutWork () =
     let nowMs = 1_700_000_000_000L
-    Assert.Equal("", ThreadRail.formatRelativeTime nowMs None)
-    Assert.Equal("<1m", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 15_000L)))
-    Assert.Equal("5m", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 5L * 60_000L)))
-    Assert.Equal("3h", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 3L * 3_600_000L)))
-    Assert.Equal("4d", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 4L * 86_400_000L)))
-    Assert.Equal("2mo", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 65L * 86_400_000L)))
-    Assert.Equal("2y", ThreadRail.formatRelativeTime nowMs (Some (nowMs - 750L * 86_400_000L)))
+    Assert.Equal("", SessionRail.formatRelativeTime nowMs None)
+    Assert.Equal("<1m", SessionRail.formatRelativeTime nowMs (Some (nowMs - 15_000L)))
+    Assert.Equal("5m", SessionRail.formatRelativeTime nowMs (Some (nowMs - 5L * 60_000L)))
+    Assert.Equal("3h", SessionRail.formatRelativeTime nowMs (Some (nowMs - 3L * 3_600_000L)))
+    Assert.Equal("4d", SessionRail.formatRelativeTime nowMs (Some (nowMs - 4L * 86_400_000L)))
+    Assert.Equal("2mo", SessionRail.formatRelativeTime nowMs (Some (nowMs - 65L * 86_400_000L)))
+    Assert.Equal("2y", SessionRail.formatRelativeTime nowMs (Some (nowMs - 750L * 86_400_000L)))
 
     let runningTurn =
         { Id = "turn-run"
@@ -604,43 +604,43 @@ let threadRailRelativeTimeQuerySortAndLayoutWork () =
           Origin = None
           Usage = None }
     let t1 =
-        { makeThread "t1" "Zebra task" @"C:\Code\Alpha" "coding" [ runningTurn ] false with
+        { makeSession "t1" "Zebra task" @"C:\Code\Alpha" "coding" [ runningTurn ] false with
             CreatedAtUtc = Some 100L
             UpdatedAtUtc = Some 500L }
     let t2 =
-        { makeThread "t2" "Beta task" @"C:\Code\Beta" "cowork" [] false with
+        { makeSession "t2" "Beta task" @"C:\Code\Beta" "cowork" [] false with
             CreatedAtUtc = Some 300L
             UpdatedAtUtc = Some 300L }
     let t3 =
-        { makeThread "t3" "Middle pinned" @"C:\Code\Alpha" "coding" [] true with
+        { makeSession "t3" "Middle pinned" @"C:\Code\Alpha" "coding" [] true with
             CreatedAtUtc = Some 200L
             UpdatedAtUtc = Some 200L }
-    let session = { Session.empty with Threads = [ t1; t2; t3 ] }
+    let hostState = { HostState.empty with Sessions = [ t1; t2; t3 ] }
 
-    let byUpdated = ThreadRail.query session (Some "t1") "" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc
+    let byUpdated = SessionRail.query hostState (Some "t1") "" false None SessionRail.AllStatus SessionRail.UpdatedDesc
     Assert.Equal<string list>([ "t3"; "t1"; "t2" ], byUpdated |> List.map (fun r -> r.Id))
 
-    let byCreated = ThreadRail.query session None "" false None ThreadRail.AllStatus ThreadRail.CreatedDesc
+    let byCreated = SessionRail.query hostState None "" false None SessionRail.AllStatus SessionRail.CreatedDesc
     Assert.Equal<string list>([ "t3"; "t2"; "t1" ], byCreated |> List.map (fun r -> r.Id))
 
-    let byTitle = ThreadRail.query session None "" false None ThreadRail.AllStatus ThreadRail.TitleAsc
+    let byTitle = SessionRail.query hostState None "" false None SessionRail.AllStatus SessionRail.TitleAsc
     Assert.Equal<string list>([ "t3"; "t2"; "t1" ], byTitle |> List.map (fun r -> r.Id))
 
-    let runningOnly = ThreadRail.query session None "" false None ThreadRail.RunningOnly ThreadRail.UpdatedDesc
+    let runningOnly = SessionRail.query hostState None "" false None SessionRail.RunningOnly SessionRail.UpdatedDesc
     Assert.Equal<string list>([ "t1" ], runningOnly |> List.map (fun r -> r.Id))
 
-    let approvalOnly = ThreadRail.query session None "" false None ThreadRail.PendingApprovalOnly ThreadRail.UpdatedDesc
+    let approvalOnly = SessionRail.query hostState None "" false None SessionRail.PendingApprovalOnly SessionRail.UpdatedDesc
     Assert.Equal<string list>([ "t1" ], approvalOnly |> List.map (fun r -> r.Id))
 
     // Search matches title, leaf workspace name, and user prompt text, without matching parent path "Code".
-    Assert.Single(ThreadRail.query session None "database lock" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc) |> ignore
-    Assert.Equal(2, (ThreadRail.query session None "Alpha" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc).Length)
-    Assert.Empty(ThreadRail.query session None "C:\\Code" false None ThreadRail.AllStatus ThreadRail.UpdatedDesc)
+    Assert.Single(SessionRail.query hostState None "database lock" false None SessionRail.AllStatus SessionRail.UpdatedDesc) |> ignore
+    Assert.Equal(2, (SessionRail.query hostState None "Alpha" false None SessionRail.AllStatus SessionRail.UpdatedDesc).Length)
+    Assert.Empty(SessionRail.query hostState None "C:\\Code" false None SessionRail.AllStatus SessionRail.UpdatedDesc)
 
-    let alphaKey = ThreadRail.workspaceKey @"C:\Code\Alpha" "coding"
-    let betaKey = ThreadRail.workspaceKey @"C:\Code\Beta" "cowork"
+    let alphaKey = SessionRail.workspaceKey @"C:\Code\Alpha" "coding"
+    let betaKey = SessionRail.workspaceKey @"C:\Code\Beta" "cowork"
     let layout =
-        ThreadRail.buildWorkspaceLayout
+        SessionRail.buildWorkspaceLayout
             byUpdated
             [ @"C:\Code\EmptyRepo" ]
             (Set.singleton alphaKey)
@@ -670,7 +670,7 @@ let railStatePersistsAndHandlesCorruptFiles () =
         let legacy = RailState.load filePath
         Assert.True(legacy.CompactView)
         Assert.False(legacy.GroupByWorkspace)
-        Assert.Equal<Set<ThreadRail.RowProperty>>(RailState.defaults.VisibleProperties, legacy.VisibleProperties)
+        Assert.Equal<Set<SessionRail.RowProperty>>(RailState.defaults.VisibleProperties, legacy.VisibleProperties)
         Assert.True(legacy.ShowForks)
 
         let custom : RailState.Persisted =
@@ -680,7 +680,7 @@ let railStatePersistsAndHandlesCorruptFiles () =
                 PinnedWorkspaces = Set.ofList [ @"c:\code\one" ]
                 CollapsedWorkspaces = Set.ofList [ @"c:\code\two" ]
                 GroupByWorkspace = false
-                SortOrder = ThreadRail.TitleAsc
+                SortOrder = SessionRail.TitleAsc
                 CompactView = false
                 WorkspaceOrder = [ @"c:\code\two"; @"c:\code\one" ]
                 VisibleProperties = Set.empty
@@ -691,7 +691,7 @@ let railStatePersistsAndHandlesCorruptFiles () =
         Assert.Equal(custom, loaded)
 
         System.IO.File.WriteAllText(filePath, """{"visibleProperties":["mode","future-property"]}""")
-        Assert.Equal<Set<ThreadRail.RowProperty>>(Set.singleton ThreadRail.Mode, (RailState.load filePath).VisibleProperties)
+        Assert.Equal<Set<SessionRail.RowProperty>>(Set.singleton SessionRail.Mode, (RailState.load filePath).VisibleProperties)
 
         System.IO.File.WriteAllText(filePath, "{ not valid json")
         Assert.Equal(RailState.defaults, RailState.load filePath)
@@ -733,7 +733,7 @@ let userPreferencesPersistAndRejectUnknownValues () =
             System.IO.Directory.Delete(dir, true)
 
 [<Fact>]
-let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
+let settingsPageSavesPreferencesAndRestoresThemForNewSessions () =
     task {
         let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "janus-settings-shell-" + Guid.NewGuid().ToString("N"))
         let path = System.IO.Path.Combine(dir, "ui-settings.json")
@@ -741,8 +741,8 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             use harness = new Harness("janus-settings-ui-", ScriptedTurnEngine())
             let mutable model, _ =
                 initWithSettings harness.Host harness.Workspace RailState.defaults None UserPreferences.defaults (Some path)
-            model <- fst (update NewThread model)
-            let existingThreadId = Option.get model.SelectedThreadId
+            model <- fst (update NewSession model)
+            let existingSessionId = Option.get model.SelectedSessionId
 
             model <- fst (update (OpenSettings SettingsContract.Providers) model)
             Assert.True(model.Overlay.SettingsOpen)
@@ -756,7 +756,7 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             Assert.Equal(Theme.Light, model.Preferences.ThemeMode)
             Assert.False(model.Preferences.EnterToSend)
             Assert.Equal("cowork", model.Preferences.Mode)
-            Assert.Equal("coding", (requireThread existingThreadId harness.Host).Mode)
+            Assert.Equal("coding", (requireSession existingSessionId harness.Host).Mode)
             Assert.Equal(
                 { UserPreferences.defaults with Theme = Theme.Light; DefaultMode = "cowork"; EnterToSend = false },
                 UserPreferences.load path)
@@ -769,11 +769,11 @@ let settingsPageSavesPreferencesAndRestoresThemForNewThreads () =
             Assert.False(restored.Preferences.EnterToSend)
             Assert.Equal("cowork", restored.Preferences.Mode)
 
-            restored <- fst (update NewThread restored)
-            let threadId = Option.get restored.SelectedThreadId
-            Assert.Equal("cowork", (requireThread threadId harness.Host).Mode)
+            restored <- fst (update NewSession restored)
+            let threadId = Option.get restored.SelectedSessionId
+            Assert.Equal("cowork", (requireSession threadId harness.Host).Mode)
             restored <- fst (update (OpenSettings SettingsContract.General) restored)
-            restored <- fst (update (SelectThread threadId) restored)
+            restored <- fst (update (SelectSession threadId) restored)
             Assert.False(restored.Overlay.SettingsOpen)
             view restored ignore |> ignore
         finally
@@ -810,26 +810,26 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
 
             model <- fst (update (AddWorkspaceFolder extraWs) model)
             Assert.Contains(extraWs, model.RailUi.Rail.SavedWorkspaces)
-            let extraKey = ThreadRail.workspaceKey extraWs "coding"
+            let extraKey = SessionRail.workspaceKey extraWs "coding"
 
             model <- fst (update (TogglePinWorkspace extraKey) model)
             Assert.True(Set.contains extraKey model.RailUi.Rail.PinnedWorkspaces)
 
-            model <- fst (update (NewThreadInWorkspace extraWs) model)
-            let extraThreadId = Option.get model.SelectedThreadId
+            model <- fst (update (NewSessionInWorkspace extraWs) model)
+            let extraSessionId = Option.get model.SelectedSessionId
 
-            model <- fst (update (NewThreadInWorkspace harness.Workspace) model)
-            let busyId = Option.get model.SelectedThreadId
+            model <- fst (update (NewSessionInWorkspace harness.Workspace) model)
+            let busyId = Option.get model.SelectedSessionId
             model <- { model with Composer.Text = "Add janus-0.1 to README and show git diff." }
             model <- fst (update Send model)
             do! waitFor (TimeSpan.FromSeconds 5.0) (fun () -> hasPending "Write" busyId harness.Host)
 
-            let mainKey = ThreadRail.workspaceKey harness.Workspace "coding"
+            let mainKey = SessionRail.workspaceKey harness.Workspace "coding"
             model <- fst (update (ArchiveWorkspace(mainKey, true)) model)
-            Assert.False((requireThread busyId harness.Host).Archived)
+            Assert.False((requireSession busyId harness.Host).Archived)
 
             model <- fst (update (ArchiveWorkspace(extraKey, true)) model)
-            Assert.True((requireThread extraThreadId harness.Host).Archived)
+            Assert.True((requireSession extraSessionId harness.Host).Archived)
 
             model <- fst (update (RemoveWorkspaceGroup extraKey) model)
             Assert.True(Set.contains extraKey model.RailUi.Rail.HiddenWorkspaces)
@@ -839,11 +839,11 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             Assert.Empty(model.RailUi.Rail.HiddenWorkspaces)
 
             // Render in Compact/Detailed, Grouped/Flat, Recent On/Off, Dark/Light
-            model <- fst (update (SetSortOrder ThreadRail.CreatedDesc) model)
-            model <- fst (update (SetStatusFilter ThreadRail.PendingApprovalOnly) model)
+            model <- fst (update (SetSortOrder SessionRail.CreatedDesc) model)
+            model <- fst (update (SetStatusFilter SessionRail.PendingApprovalOnly) model)
             view model ignore |> ignore
             model <- fst (update ResetRailFilters model)
-            Assert.Equal(ThreadRail.AllStatus, model.RailUi.StatusFilter)
+            Assert.Equal(SessionRail.AllStatus, model.RailUi.StatusFilter)
             Assert.False(model.RailUi.ShowArchived)
 
             model <- fst (update ToggleRecentSection model)
@@ -856,7 +856,7 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
             view model ignore |> ignore
 
             let persisted = RailState.load railPath
-            Assert.Equal(ThreadRail.CreatedDesc, persisted.SortOrder)
+            Assert.Equal(SessionRail.CreatedDesc, persisted.SortOrder)
             Assert.True(persisted.ShowRecentSection)
             Assert.Equal(not RailState.defaults.CompactView, persisted.CompactView)
             Assert.False(persisted.GroupByWorkspace)
@@ -867,34 +867,34 @@ let shellRailWorkspaceActionsFiltersAndViewModesWork () =
 
 [<Fact>]
 let railPropertiesAndTimeRangesHandleForksAndMissingTimestamps () =
-    let parent = makeThread "p" "原始对话" "ws" "coding" [] false
+    let parent = makeSession "p" "原始对话" "ws" "coding" [] false
     let child = { parent with Id = "c"; ForkedFrom = Some "p"; CreatedAtUtc = Some 100L; QueuedText = [ "next" ] }
-    let session = { Session.empty with Threads = [ parent; child ] }
-    let row = ThreadRail.row session None child
+    let hostState = { HostState.empty with Sessions = [ parent; child ] }
+    let row = SessionRail.row hostState None child
     Assert.Equal<string list>(
         [ "1 分钟前"; "已排队"; "Fork 自 原始对话" ],
-        ThreadRail.rowDetails 60_100L false (set [ ThreadRail.LastUpdated; ThreadRail.ForkOrigin; ThreadRail.Status ]) row
+        SessionRail.rowDetails 60_100L false (set [ SessionRail.LastUpdated; SessionRail.ForkOrigin; SessionRail.Status ]) row
         |> List.map (fun detail -> detail.Value))
-    Assert.Empty(ThreadRail.rowDetails 60_100L true Set.empty row)
-    Assert.Empty(ThreadRail.rowDetails 60_100L true (set [ ThreadRail.LastUpdated; ThreadRail.ForkOrigin ]) (ThreadRail.row session None parent))
-    Assert.Equal<string list>([ "c" ], ThreadRail.filterByStatus ThreadRail.QueuedOnly [row] |> List.map (fun item -> item.Id))
-    Assert.True(ThreadRail.withinTimeRange 86_400_100L ThreadRail.LastDay (ThreadRail.updatedTime row))
-    Assert.False(ThreadRail.withinTimeRange 86_400_101L ThreadRail.LastDay (ThreadRail.updatedTime row))
-    Assert.False(ThreadRail.withinTimeRange 100L ThreadRail.LastWeek None)
-    Assert.True(ThreadRail.withinTimeRange 100L ThreadRail.AnyTime None)
+    Assert.Empty(SessionRail.rowDetails 60_100L true Set.empty row)
+    Assert.Empty(SessionRail.rowDetails 60_100L true (set [ SessionRail.LastUpdated; SessionRail.ForkOrigin ]) (SessionRail.row hostState None parent))
+    Assert.Equal<string list>([ "c" ], SessionRail.filterByStatus SessionRail.QueuedOnly [row] |> List.map (fun item -> item.Id))
+    Assert.True(SessionRail.withinTimeRange 86_400_100L SessionRail.LastDay (SessionRail.updatedTime row))
+    Assert.False(SessionRail.withinTimeRange 86_400_101L SessionRail.LastDay (SessionRail.updatedTime row))
+    Assert.False(SessionRail.withinTimeRange 100L SessionRail.LastWeek None)
+    Assert.True(SessionRail.withinTimeRange 100L SessionRail.AnyTime None)
 
 [<Fact>]
 let railShortcutsFollowWorkspaceOrderVisibilityAndRecentWithoutDuplicates () =
     task {
         use harness = new Harness("janus-rail-order-", ScriptedTurnEngine())
         let other = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(harness.Root, "Zoo")).FullName
-        let first = harness.Host.CreateThread("Review", harness.Workspace)
-        let second = harness.Host.CreateThread("Review", other)
-        let alphaKey = ThreadRail.workspaceKey harness.Workspace "coding"
-        let zooKey = ThreadRail.workspaceKey other "coding"
+        let first = harness.Host.CreateSession("Review", harness.Workspace)
+        let second = harness.Host.CreateSession("Review", other)
+        let alphaKey = SessionRail.workspaceKey harness.Workspace "coding"
+        let zooKey = SessionRail.workspaceKey other "coding"
         let model, _ = init harness.Host harness.Workspace
         let apply msg model = fst (update msg model)
-        let at i model = (apply (JumpThread i) { model with SelectedThreadId = None }).SelectedThreadId
+        let at i model = (apply (JumpSession i) { model with SelectedSessionId = None }).SelectedSessionId
         let reordered = model |> apply (MoveWorkspace(zooKey, alphaKey)) |> apply ToggleRecentSection
         Assert.Equal(Some second, at 0 reordered)
         Assert.Equal(Some first, at 1 reordered)
@@ -906,8 +906,8 @@ let railShortcutsFollowWorkspaceOrderVisibilityAndRecentWithoutDuplicates () =
         let hidden = collapsed |> apply (ToggleWorkspaceVisibility zooKey)
         Assert.Equal(None, at 1 hidden)
         let filtered =
-            reordered |> apply (SetWorkspaceFilter (Some zooKey)) |> apply (SetStatusFilter ThreadRail.IdleOnly)
-            |> apply (SetUpdatedFilter ThreadRail.LastDay) |> apply (RailFilterChanged "review")
+            reordered |> apply (SetWorkspaceFilter (Some zooKey)) |> apply (SetStatusFilter SessionRail.IdleOnly)
+            |> apply (SetUpdatedFilter SessionRail.LastDay) |> apply (RailFilterChanged "review")
         Assert.Equal(Some second, at 0 filtered)
         Assert.Equal(None, at 1 filtered)
         Assert.Equal(None, at 0 (apply (SetModeFilter (Some "cowork")) filtered))
@@ -917,7 +917,7 @@ let railShortcutsFollowWorkspaceOrderVisibilityAndRecentWithoutDuplicates () =
         Assert.Equal<Set<string>>(Set.singleton zooKey, reset.RailUi.Rail.PinnedWorkspaces)
         Assert.Empty(reset.RailUi.Rail.WorkspaceOrder)
         Assert.Equal(None, reset.RailUi.WorkspaceFilter)
-        Assert.False((requireThread second harness.Host).Archived)
+        Assert.False((requireSession second harness.Host).Archived)
     }
 
 [<Fact>]
@@ -1168,7 +1168,7 @@ let expandedOpenCodeProviderPresetsAndEditorConfigHelpersAreValid () =
 [<Fact>]
 let workspaceNavigationPreservesRootsAndRejectsDriveRelativePaths () =
     let root = Path.GetPathRoot(Path.GetTempPath()) |> nonNull
-    Assert.Equal(root,ThreadRail.normalizeWorkspacePath root)
+    Assert.Equal(root,SessionRail.normalizeWorkspacePath root)
     Assert.Equal(".",WorkspaceFiles.parentLocation "README.md")
     Assert.Equal("docs",WorkspaceFiles.parentLocation "docs/README.md")
     if OperatingSystem.IsWindows() then
@@ -1179,19 +1179,19 @@ let workspaceNavigationPreservesRootsAndRejectsDriveRelativePaths () =
 let workspaceReviewSurvivesUnrelatedEventsAndRejectsStaleResults () =
     task {
         use harness = new Harness("janus-review-scope-", ScriptedTurnEngine())
-        let id = harness.Host.CreateThread("A", harness.Workspace)
-        let model = fst (init harness.Host harness.Workspace) |> fun state -> fst (update (SelectThread id) state)
+        let id = harness.Host.CreateSession("A", harness.Workspace)
+        let model = fst (init harness.Host harness.Workspace) |> fun state -> fst (update (SelectSession id) state)
         let pending = fst (update (RefreshWorkspaceReview id) model)
         let _,token = pending.Workbench.Reviewing.Value
         let other = Directory.CreateDirectory(Path.Combine(harness.Workspace,"other")).FullName
-        harness.Host.CreateThread("B",other) |> ignore
+        harness.Host.CreateSession("B",other) |> ignore
         let changed = fst (update Snapshot pending)
         let response = WorkspaceReviewed(id,token,harness.Host.ReviewWorkspace(id))
         let completed = fst (update response changed)
         let live = fst (update Snapshot completed)
         Assert.True((WorkbenchActions.currentReview live id).IsSome)
         let sending = fst (update Send { live with Composer.Text = "work" })
-        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (nonNull (harness.Host.FindThread id)).Turns.Length > 0)
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (nonNull (harness.Host.FindSession id)).Turns.Length > 0)
         Assert.True((WorkbenchActions.currentReview sending id).IsNone)
         let stale = fst (update response changed)
         Assert.True(stale.Workbench.Review.IsNone)
@@ -1279,8 +1279,8 @@ let moveAfterAutomaticWorkspaceSortUsesDisplayedNeighbors () =
         use harness = new Harness("janus-ordered-rail-", ScriptedTurnEngine())
         let model, _ = init harness.Host harness.Workspace
         let paths = [ for name in ["a"; "b"; "c"] -> Directory.CreateDirectory(Path.Combine(harness.Root, name)).FullName ]
-        let keys = paths |> List.map (fun path -> ThreadRail.workspaceKey path "coding")
-        let rail = { model.RailUi.Rail with SavedWorkspaces = paths; WorkspaceOrder = [keys[2];keys[0];keys[1]]; WorkspaceSort = Some ThreadRail.TitleAsc }
+        let keys = paths |> List.map (fun path -> SessionRail.workspaceKey path "coding")
+        let rail = { model.RailUi.Rail with SavedWorkspaces = paths; WorkspaceOrder = [keys[2];keys[0];keys[1]]; WorkspaceSort = Some SessionRail.TitleAsc }
         let sorted = { model with RailUi.Rail = rail }
         let moved = fst (update (MoveWorkspace(keys[2],keys[1])) sorted)
         let groups = (ShellQueries.workspaceLayout moved []).Workspaces

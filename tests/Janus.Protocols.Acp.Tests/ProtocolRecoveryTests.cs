@@ -26,7 +26,7 @@ public sealed class ProtocolRecoveryTests
     {
         await using var pipe = AcpPipeFixture.Start();
         var id = await Open(pipe,"cowork");
-        pipe.Host.CreateThread("Elsewhere",Directory.CreateDirectory(Path.Combine(pipe.Workspace,"nested")).FullName);
+        pipe.Host.CreateSession("Elsewhere",Directory.CreateDirectory(Path.Combine(pipe.Workspace,"nested")).FullName);
         var reply = await pipe.RequestAsync("session/list",new { cwd=Path.Combine(pipe.Workspace,".") + Path.DirectorySeparatorChar });
         Assert.Equal(id,Assert.Single(reply["sessions"]!.AsArray())!["sessionId"]!.GetValue<string>());
         var all = await pipe.RequestAsync("session/list",new { });
@@ -104,7 +104,7 @@ public sealed class ProtocolRecoveryTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await Task.Yield();
-            var (id,turn) = (request.ThreadId,request.TurnId);
+            var (id,turn) = (request.SessionId,request.TurnId);
             if (failure != null)
             {
                 yield return new TurnFailedEvent(id,turn,failure);
@@ -187,7 +187,7 @@ public sealed class ProtocolRecoveryTests
         var result = await pipe.PromptUntilDoneAsync(id,[new { type="text",text="go" }]);
         Assert.Equal("fixture-ok",peer.PermissionOption);
         Assert.Equal("end_turn",result.Result["stopReason"]!.GetValue<string>());
-        var message = Assert.Single(pipe.Host.FindThread(id)!.Turns[0].Items.OfType<Janus.Ahp.Item.AgentMessage>());
+        var message = Assert.Single(pipe.Host.FindSession(id)!.Turns[0].Items.OfType<Janus.Ahp.Item.AgentMessage>());
         Assert.Equal("janus 0.6",message.text);
     }
 

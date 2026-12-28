@@ -26,7 +26,7 @@ public sealed class RecoveryTests
         string id,summary;
         await using (var host=new JanusHost(files.Data,engine))
         {
-            id=host.CreateThread("test",files.Workspace);
+            id=host.CreateSession("test",files.Workspace);
             Assert.True(host.TryStartTurn(id,Goal,out _));
             var request=await engine.Next();
             using var tools=new WorkspaceTools(request with { ApprovalPolicy=ApprovalPolicyKind.Bypass },new ApprovalGate(),
@@ -53,7 +53,7 @@ public sealed class RecoveryTests
             await engine.Finish(host,new TurnCompletedEvent(id,request.TurnId));
         }
         await using var restarted=new JanusHost(files.Data,engine);
-        Assert.Equal(summary,TurnRecovery.Checks(restarted.FindThread(id)!).FinalSummary);
+        Assert.Equal(summary,TurnRecovery.Checks(restarted.FindSession(id)!).FinalSummary);
     }
 
     private sealed class Capture : ITurnEngine
@@ -79,7 +79,7 @@ public sealed class RecoveryTests
             var finished = new TaskCompletionSource<Janus.Ahp.TurnStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
             void Observe(object? sender, EventArgs args)
             {
-                var last = client.FindThread(end.ThreadId)?.Turns.LastOrDefault();
+                var last = client.FindSession(end.SessionId)?.Turns.LastOrDefault();
                 if (last?.Id == end.TurnId && !last.Status.IsInProgress)
                     finished.TrySetResult(last.Status);
             }
@@ -124,11 +124,11 @@ public sealed class RecoveryTests
         await using (var engine = new CodingLiteTurnEngine(model))
         await using (var host = new JanusHost(files.Data,engine))
         {
-            id = host.CreateThread("recovery",files.Workspace);
-            Assert.True(host.SetThreadApprovalPolicy(id,"bypass",out var error),error);
+            id = host.CreateSession("recovery",files.Workspace);
+            Assert.True(host.SetSessionApprovalPolicy(id,"bypass",out var error),error);
             Assert.True(host.TryStartTurn(id,Goal,out error),error);
             await HostTurns.WaitFor(() => !host.IsTurnActive(id));
-            var thread = host.FindThread(id)!;
+            var thread = host.FindSession(id)!;
             turn = Assert.Single(thread.Turns).Id;
             Assert.True(JanusHost.CanContinue(thread));
             Assert.Equal(1,TurnRecovery.Checks(thread).CurrentPasses);
@@ -149,7 +149,7 @@ public sealed class RecoveryTests
         Assert.Contains("id="+key,state);
         Assert.Contains("flow/typo/second · 未核实",state);
         Assert.Contains("flow/desktop",state);
-        var updated = restarted.FindThread(id)!;
+        var updated = restarted.FindSession(id)!;
         Assert.True(updated.Turns.Last().Status.IsCompleted);
         Assert.DoesNotContain(updated.Turns.Last().Items,i=>i.IsCommandExecution);
         var checks = TurnRecovery.Checks(updated);
@@ -173,7 +173,7 @@ public sealed class RecoveryTests
         string id,turn;
         await using (var host = new JanusHost(files.Data,engine))
         {
-            id = host.CreateThread("test",files.Workspace);
+            id = host.CreateSession("test",files.Workspace);
             Assert.True(host.TryStartTurn(id,Goal,out _));
             turn = (await engine.Next()).TurnId;
             foreach (var check in new[] { Inspect("Header",false),Inspect("Footer",false),Inspect("Header",true) })
@@ -186,7 +186,7 @@ public sealed class RecoveryTests
         }
         await using (var restarted = new JanusHost(files.Data,engine))
         {
-            var thread = restarted.FindThread(id)!;
+            var thread = restarted.FindSession(id)!;
             Assert.True(JanusHost.CanContinue(thread));
             Assert.False(engine.Received.Reader.TryRead(out _));
             Assert.True(restarted.TryRecoverTurn(id,turn,false,out var error),error);
@@ -201,7 +201,7 @@ public sealed class RecoveryTests
             await engine.Finish(restarted,new TurnCompletedEvent(id,continuation.TurnId));
         }
         await using var final = new JanusHost(files.Data,engine);
-        var restored = final.FindThread(id)!;
+        var restored = final.FindSession(id)!;
         var checks = TurnRecovery.Checks(restored);
         Assert.False(checks.NeedsReview,checks.FinalSummary);
         Assert.False(JanusHost.CanContinue(restored));
@@ -222,7 +222,7 @@ public sealed class RecoveryTests
         string id;
         await using (var host = new JanusHost(files.Data,engine))
         {
-            id = host.CreateThread("test",files.Workspace);
+            id = host.CreateSession("test",files.Workspace);
             Assert.True(host.TryStartTurn(id,Goal,out _));
             var turn = (await engine.Next()).TurnId;
             void Manifest(CheckResult result, string command)
@@ -253,7 +253,7 @@ public sealed class RecoveryTests
             await engine.Finish(host,new TurnCompletedEvent(id,turn));
         }
         await using var restarted = new JanusHost(files.Data,engine);
-        var thread = restarted.FindThread(id)!;
+        var thread = restarted.FindSession(id)!;
         var checks = TurnRecovery.Checks(thread);
         Assert.Equal(open,checks.NeedsReview);
         Assert.Equal(open,JanusHost.CanContinue(thread));
@@ -278,7 +278,7 @@ public sealed class RecoveryTests
         string id, turn;
         await using (var host = new JanusHost(files.Data, engine))
         {
-            id = host.CreateThread("test", files.Workspace);
+            id = host.CreateSession("test", files.Workspace);
             Assert.True(host.TryStartTurn(id, Goal, out _));
             turn = (await engine.Next()).TurnId;
             engine.Events.Writer.TryWrite(new PlanUpdatedEvent(id, turn, "plan", "reader",
@@ -301,7 +301,7 @@ public sealed class RecoveryTests
             await engine.Finish(host, new TurnCompletedEvent(id, turn));
         }
         await using var restarted = new JanusHost(files.Data, engine);
-        var thread = restarted.FindThread(id)!;
+        var thread = restarted.FindSession(id)!;
         var checks = TurnRecovery.Checks(thread);
         Assert.Equal(1, checks.Version);
         Assert.DoesNotContain("vision-unknown", checks.FinalSummary);
@@ -332,7 +332,7 @@ public sealed class RecoveryTests
         TurnRequest first;
         await using (var host = new JanusHost(files.Data, engine))
         {
-            id = host.CreateThread("test", files.Workspace);
+            id = host.CreateSession("test", files.Workspace);
             Assert.True(host.TryStartTurn(id, Goal, out _));
             first = await engine.Next();
             Assert.True(host.Steer(id, "Use only local fonts", out _));
@@ -367,7 +367,7 @@ public sealed class RecoveryTests
             b => { Assert.Equal("a", Assert.Single(b.BlockedBy!)); Assert.Equal("worker", b.Owner); });
         await engine.Finish(client, new TurnFailedEvent(id, next.TurnId, "budget exhausted"));
         Assert.False(client.TryRecoverTurn(id, first.TurnId, false, out _));
-        Assert.True(client.CompactThread(id, out error), error);
+        Assert.True(client.CompactSession(id, out error), error);
         var compact = await engine.Next();
         engine.Events.Writer.TryWrite(new CompactionEvent(id, compact.TurnId, "sum", "short", first.TurnId));
         await engine.Finish(client, new TurnCompletedEvent(id, compact.TurnId));
@@ -380,7 +380,7 @@ public sealed class RecoveryTests
         Assert.DoesNotContain("PRIVATE_", prompt);
         Assert.True(client.StopTurn(id, out error), error);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (!client.FindThread(id)!.Turns.Last().Status.IsAborted) await Task.Delay(10, timeout.Token);
+        while (!client.FindSession(id)!.Turns.Last().Status.IsAborted) await Task.Delay(10, timeout.Token);
         Assert.True(client.TryRecoverTurn(id, resumed.TurnId, true, out error), error);
         var retry = await engine.Next();
         Assert.Contains(Goal, retry.UserText);
@@ -401,13 +401,13 @@ public sealed class RecoveryTests
     }
 
     [Fact]
-    public async Task ConcurrentRecoveryCanStartOnlyOneForegroundTurnAndDoesNotChangeOtherThreads()
+    public async Task ConcurrentRecoveryCanStartOnlyOneForegroundTurnAndDoesNotChangeOtherSessions()
     {
         using var files = new KnowledgeFixture();
         var engine = new Capture();
         await using var host = new JanusHost(files.Data, engine);
-        var id = host.CreateThread("one", files.Workspace);
-        var other = host.CreateThread("other", files.Workspace);
+        var id = host.CreateSession("one", files.Workspace);
+        var other = host.CreateSession("other", files.Workspace);
         Assert.True(host.TryStartTurn(id, Goal, out _));
         var first = await engine.Next();
         await engine.Finish(host, new TurnFailedEvent(id, first.TurnId, "ResponseEnded"));
@@ -419,7 +419,7 @@ public sealed class RecoveryTests
         Assert.Single(replies, success => success);
         var next = await engine.Next();
         Assert.Contains(Goal, next.UserText);
-        Assert.Empty(host.FindThread(other)!.Turns);
+        Assert.Empty(host.FindSession(other)!.Turns);
         await engine.Finish(host, new TurnCompletedEvent(id, next.TurnId));
         Assert.False(host.TryRecoverTurn(id, next.TurnId, false, out _));
     }

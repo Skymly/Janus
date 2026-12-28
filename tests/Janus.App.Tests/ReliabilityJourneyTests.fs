@@ -49,9 +49,9 @@ let private host data script =
     new JanusHost(data,new CodingLiteTurnEngine(new Model(script)))
 
 let private start (client: InProcessAhpClient) workspace =
-    let id = client.CreateThread("local",workspace,"coding")
+    let id = client.CreateSession("local",workspace,"coding")
     let mutable error = null
-    Assert.True(client.SetThreadApprovalPolicy(id,"bypass",&error),error)
+    Assert.True(client.SetSessionApprovalPolicy(id,"bypass",&error),error)
     Assert.True(client.TryStartTurn(id,"deliver",&error),error)
     id
 
@@ -59,8 +59,8 @@ let private observe (client: InProcessAhpClient) id canContinue =
     task {
         do! WalkthroughHarness.waitFor (TimeSpan.FromSeconds 30.) (fun () -> not (client.IsTurnActive id))
         // Also exercise the wire snapshot; the UI receives only AHP Items.
-        let snapshot = client.Snapshot |> Codec.sessionToDto |> Codec.sessionFromDto
-        let thread = snapshot.TryThread(id) |> Option.get
+        let snapshot = client.Snapshot |> Codec.hostStateToDto |> Codec.hostStateFromDto
+        let thread = snapshot.TrySession(id) |> Option.get
         let turn = List.last thread.Turns
         Assert.Equal(TurnStatus.Completed,turn.Status)
         Assert.Equal(canContinue,JanusHost.CanContinue thread)
@@ -438,7 +438,7 @@ let completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair () =
         let data = root.CreateSubdirectory("state").FullName
         let script = points.Replace("w.Close();","Check(\"rendered\",s.Bounds.Width>200 && s.Bounds.Height>200); w.Close();") + races
         let run = padCheck script 35
-        let saved (thread:Janus.Ahp.Thread) =
+        let saved (thread:Janus.Ahp.Session) =
             TraceView.entries thread ShellModel.ToolTrace
             |> Array.choose (fun row ->
                 match row.Frame with
@@ -626,7 +626,7 @@ let commandDetailsAndIndependentOperationsSurviveAHPAndRestart timeouts =
             let longOutput = if OperatingSystem.IsWindows() then "type data" else "cat data"
             let command = if i=1 then longOutput + " && " + slow else slow
             call "same" "RunCommand" ["command",box command; "timeoutMs",box 350; "expectedStdout",box "never"]
-        let verify (thread: Janus.Ahp.Thread,turn: Turn,text:string) =
+        let verify (thread: Janus.Ahp.Session,turn: Turn,text:string) =
             if timeouts then
                 let failed = turn.Items |> List.choose (function CommandExecution(id,_,CommandStatus.Failed,s) -> Some (id,s) | _ -> None)
                 Assert.Equal(2,failed.Length)

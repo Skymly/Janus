@@ -31,12 +31,12 @@ let telemetrySummary = TaskBoard.telemetrySummary
 let activeStepLabel = TaskBoard.activeStepLabel
 let pulseText = TaskBoard.pulseText
 
-let anchoredPlanId (session: Session) (thread: Thread) : string option =
-    match Inspector.latestPlan thread, Inspector.latestPlanId thread with
+let anchoredPlanId (hostState: HostState) (session: Session) : string option =
+    match Inspector.latestPlan session, Inspector.latestPlanId session with
     | Some plan, Some id ->
         let hasUnfinished = plan.Steps |> List.exists (fun s -> s.Status <> PlanStepStatus.Completed)
-        let children = Inspector.subagents session thread.Id
-        if thread.ActiveTurn.IsSome || hasUnfinished || not children.IsEmpty then Some id
+        let children = Inspector.subagents hostState session.Id
+        if session.ActiveTurn.IsSome || hasUnfinished || not children.IsEmpty then Some id
         else None
     | _ -> None
 
@@ -86,9 +86,9 @@ let private subagentDot (p: Theme.Palette) (status: string) =
     | "Aborted" -> statusDot p PlanStepStatus.Blocked
     | _ -> statusDot p PlanStepStatus.Pending
 
-let private liveSubagentElapsed (model: Model) (session: Session) (sub: Inspector.SubagentRow) : int64 option =
+let private liveSubagentElapsed (model: Model) (hostState: HostState) (sub: Inspector.SubagentRow) : int64 option =
     if sub.Status = "Running" then
-        session.TryThread sub.Id
+        hostState.TrySession sub.Id
         |> Option.bind (fun t -> t.ActiveTurn)
         |> Option.bind (fun turn -> Map.tryFind turn.Id model.Timeline.ActiveTurnStartedUtcMs)
         |> Option.map (fun started -> max 0L (model.RailUi.NowUtcMs - started))
@@ -98,14 +98,14 @@ let private liveSubagentElapsed (model: Model) (session: Session) (sub: Inspecto
 
 let private subagentActionRow
     (model: Model)
-    (session: Session)
+    (hostState: HostState)
     (p: Theme.Palette)
     dispatch
     (automationPrefix: string)
     (showTaskBadge: bool)
     (sub: Inspector.SubagentRow)
     =
-    let elapsed = liveSubagentElapsed model session sub
+    let elapsed = liveSubagentElapsed model hostState sub
     let metrics = TaskBoard.subagentMetricsText sub elapsed
     let detail = TaskBoard.subagentDetailLine sub
     let headerText =
@@ -127,7 +127,7 @@ let private subagentActionRow
         Button.padding (Thickness(6., 4.))
         Design.Controls.automationName<Button> (automationPrefix + sub.Id)
         Control.tip tooltip
-        Button.onClick ((fun _ -> dispatch (SelectThread sub.Id)), SubPatchOptions.OnChangeOf sub.Id)
+        Button.onClick ((fun _ -> dispatch (SelectSession sub.Id)), SubPatchOptions.OnChangeOf sub.Id)
         Button.content (
             DockPanel.create [
                 DockPanel.children [
@@ -181,7 +181,7 @@ let private subagentActionRow
 
 let private stepRow
     (model: Model)
-    (session: Session)
+    (hostState: HostState)
     (p: Theme.Palette)
     dispatch
     (interrupted: bool)
@@ -273,21 +273,21 @@ let private stepRow
                              ]
                              |> iview ])
                     @ (linked
-                       |> List.map (subagentActionRow model session p dispatch "任务子代理 · " false)))
+                       |> List.map (subagentActionRow model hostState p dispatch "任务子代理 · " false)))
             ]
         ]
     ]
     |> View.withKey ("step:" + step.Id)
     |> iview
 
-let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : IView list =
+let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) : IView list =
     match selected with
     | None -> []
-    | Some thread ->
-        let session = model.Client.Snapshot
-        let activeTurn = thread.ActiveTurn
-        let latestPlan = Inspector.latestPlan thread
-        let children = Inspector.subagents session thread.Id
+    | Some session ->
+        let hostState = model.Client.Snapshot
+        let activeTurn = session.ActiveTurn
+        let latestPlan = Inspector.latestPlan session
+        let children = Inspector.subagents hostState session.Id
         let hasUnfinished =
             match latestPlan with
             | Some plan -> plan.Steps |> List.exists (fun s -> s.Status <> PlanStepStatus.Completed)
@@ -297,16 +297,16 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
             | Some _ when activeTurn.IsSome || hasUnfinished || not children.IsEmpty -> true
             | _ -> false
         let parentBanner =
-            match thread.Parent with
+            match session.Parent with
             | None -> []
             | Some parentRef ->
                 let parentTitle =
-                    session.TryThread parentRef.ParentThreadId
+                    hostState.TrySession parentRef.ParentSessionId
                     |> Option.map (fun pt -> pt.Title)
                     |> Option.defaultValue "父对话"
-                let parentTaskLabel = Inspector.subagentParentTaskLabel session parentRef
+                let parentTaskLabel = Inspector.subagentParentTaskLabel hostState parentRef
                 let childStatus =
-                    match thread.Turns |> List.tryLast with
+                    match session.Turns |> List.tryLast with
                     | None -> "排队中"
                     | Some t ->
                         match t.Status with
@@ -335,7 +335,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                       Button.fontSize Theme.typeScaleCaption.Size
                                       Button.padding (Thickness(8., 2.))
                                       Design.Controls.automationName<Button> "返回父对话"
-                                      Button.onClick ((fun _ -> dispatch (SelectThread parentRef.ParentThreadId)), SubPatchOptions.OnChangeOf parentRef.ParentThreadId)
+                                      Button.onClick ((fun _ -> dispatch (SelectSession parentRef.ParentSessionId)), SubPatchOptions.OnChangeOf parentRef.ParentSessionId)
                                   ]
                                   |> iview
                                   TextBlock.create [
@@ -390,7 +390,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                               StackPanel.spacing 2.
                                               StackPanel.children (
                                                   children
-                                                  |> List.map (subagentActionRow model session p dispatch "查看子代理 · " true))
+                                                  |> List.map (subagentActionRow model hostState p dispatch "查看子代理 · " true))
                                           ]
                                       )
                                   ]
@@ -432,25 +432,25 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                   |> iview ]
         let latestTurnStopped =
             activeTurn.IsNone
-            && (match List.tryLast thread.Turns with
+            && (match List.tryLast session.Turns with
                 | Some t when t.Status = Failed || t.Status = Aborted -> true
                 | _ -> false)
         let boardCard =
             match latestPlan with
             | Some plan when showCard ->
                 let linkedChildren =
-                    children |> List.filter (fun child -> child.ParentTurnId = thread.Turns[plan.TurnNumber-1].Id)
-                let collapsed = Set.contains thread.Id model.Timeline.CollapsedTaskBoards
+                    children |> List.filter (fun child -> child.ParentTurnId = session.Turns[plan.TurnNumber-1].Id)
+                let collapsed = Set.contains session.Id model.Timeline.CollapsedTaskBoards
                 let chevron = if collapsed then Icons.forward else Icons.chevronDown
                 let headerSummary =
                     if latestTurnStopped then
                         sprintf "中断时 %d/%d 已完成 · 剩余 %d 项" plan.CompletedCount plan.TotalCount (plan.TotalCount-plan.CompletedCount)
                     elif waiting then sprintf "等待审批 · %d/%d 已完成" plan.CompletedCount plan.TotalCount
-                    else GoalProgress.deliveryStatus thread |> Option.defaultWith (fun () -> summaryLine plan.Steps)
+                    else GoalProgress.deliveryStatus session |> Option.defaultWith (fun () -> summaryLine plan.Steps)
                 let showReadiness = activeTurn.IsSome && not waiting && hasDependencies plan.Steps
                 let readyHint =
                     if latestTurnStopped then
-                        let label = if (List.last thread.Turns).Status = Aborted then "已停止" else "已中断"
+                        let label = if (List.last session.Turns).Status = Aborted then "已停止" else "已中断"
                         Some (label, p.Muted :> IBrush)
                     elif showReadiness then readinessSummary plan.Steps |> Option.map (fun h -> h, (p.Accent :> IBrush))
                     else None
@@ -470,7 +470,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                         Button.classes [ "btn-ghost" ]
                                         Button.padding (Thickness(2., 2.))
                                         Design.Controls.automationName<Button> "活任务板"
-                                        Button.onClick ((fun _ -> dispatch (ToggleTaskBoard thread.Id)), SubPatchOptions.OnChangeOf thread.Id)
+                                        Button.onClick ((fun _ -> dispatch (ToggleTaskBoard session.Id)), SubPatchOptions.OnChangeOf session.Id)
                                         Button.content (
                                             DockPanel.create [
                                                 DockPanel.children [
@@ -526,7 +526,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                     ]
                                     |> iview ]
                                   @ [ TextBlock.create [
-                                          TextBlock.text ("模型计划 · " + TurnActivity.planClock thread.Turns[plan.TurnNumber-1])
+                                          TextBlock.text ("模型计划 · " + TurnActivity.planClock session.Turns[plan.TurnNumber-1])
                                           TextBlock.foreground p.Muted
                                           TextBlock.fontSize Theme.typeScaleMicro.Size
                                           TextBlock.textTrimming TextTrimming.CharacterEllipsis
@@ -540,7 +540,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Thread option) : 
                                                    StackPanel.create [
                                                        StackPanel.spacing 4.
                                                        StackPanel.margin (Thickness(0., 2., 0., 0.))
-                                                       StackPanel.children (plan.Steps |> List.map (stepRow model session p dispatch latestTurnStopped showReadiness plan.Steps linkedChildren))
+                                                       StackPanel.children (plan.Steps |> List.map (stepRow model hostState p dispatch latestTurnStopped showReadiness plan.Steps linkedChildren))
                                                    ]
                                                )
                                            ]

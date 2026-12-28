@@ -17,17 +17,17 @@ public class HostModeTests
         var engine = new TwoWriteEngine();
         await using var host = new JanusHost(data, engine);
 
-        var cowork = host.CreateThread("Notes", workspace, "cowork");
-        var coding = host.CreateThread("Repo", workspace, "coding");
+        var cowork = host.CreateSession("Notes", workspace, "cowork");
+        var coding = host.CreateSession("Repo", workspace, "coding");
 
-        Assert.Equal("cowork", host.FindThread(cowork)!.Mode);
-        Assert.Equal("coding", host.FindThread(coding)!.Mode);
+        Assert.Equal("cowork", host.FindSession(cowork)!.Mode);
+        Assert.Equal("coding", host.FindSession(coding)!.Mode);
 
         Assert.True(host.TryStartTurn(cowork, "write notes", out _));
-        await WaitFor(() => engine.Waits.Count(wait => wait.ThreadId == cowork) >= 2);
+        await WaitFor(() => engine.Waits.Count(wait => wait.SessionId == cowork) >= 2);
         await WaitFor(() => host.FindActiveTurn(cowork) is null);
 
-        var coworkWaits = engine.Waits.Where(wait => wait.ThreadId == cowork).ToList();
+        var coworkWaits = engine.Waits.Where(wait => wait.SessionId == cowork).ToList();
         Assert.Equal(2, coworkWaits.Count);
         Assert.All(coworkWaits, wait => Assert.Equal("cowork", wait.ModeName));
         Assert.True(coworkWaits[0].CompletedSynchronously);
@@ -35,31 +35,31 @@ public class HostModeTests
         Assert.All(coworkWaits, wait => Assert.Equal(Janus.Runtime.ApprovalDecision.Accept, wait.Decision));
 
         Assert.True(host.TryStartTurn(coding, "edit readme", out _));
-        await WaitFor(() => engine.Waits.Any(wait => wait.ThreadId == coding));
+        await WaitFor(() => engine.Waits.Any(wait => wait.SessionId == coding));
 
-        var codingWait = engine.Waits.First(wait => wait.ThreadId == coding);
+        var codingWait = engine.Waits.First(wait => wait.SessionId == coding);
         Assert.Equal("coding", codingWait.ModeName);
         Assert.False(codingWait.CompletedSynchronously);
         Assert.True(HasApprovalKind(host, coding, "Write"));
     }
 
     [Fact]
-    public async Task ForkedThreadKeepsSourceMode()
+    public async Task ForkedSessionKeepsSourceMode()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mode-fork-" + Guid.NewGuid().ToString("N"));
         var workspace = Path.Combine(data, "ws");
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
-        var sourceId = host.CreateThread("Notes", workspace, "cowork");
+        var sourceId = host.CreateSession("Notes", workspace, "cowork");
         Assert.True(host.TryStartTurn(sourceId, "hello", out _));
         await WaitFor(() => host.FindActiveTurn(sourceId) is null);
 
-        var turnId = host.FindThread(sourceId)!.Turns[0].Id;
-        var forkedId = host.ForkThread(sourceId, turnId, out var error);
+        var turnId = host.FindSession(sourceId)!.Turns[0].Id;
+        var forkedId = host.ForkSession(sourceId, turnId, out var error);
         Assert.Null(error);
-        Assert.Equal("cowork", host.FindThread(sourceId)!.Mode);
-        Assert.Equal("cowork", host.FindThread(forkedId!)!.Mode);
+        Assert.Equal("cowork", host.FindSession(sourceId)!.Mode);
+        Assert.Equal("cowork", host.FindSession(forkedId!)!.Mode);
     }
 
     [Fact]
@@ -71,18 +71,18 @@ public class HostModeTests
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
         using var pair = new DualClient(host);
-        var coding = pair.A.CreateThread("Repo", workspace, "coding");
-        var cowork = pair.A.CreateThread("Notes", workspace, "cowork");
+        var coding = pair.A.CreateSession("Repo", workspace, "coding");
+        var cowork = pair.A.CreateSession("Notes", workspace, "cowork");
 
-        Assert.Equal("coding", pair.A.FindThread(coding)!.Mode);
+        Assert.Equal("coding", pair.A.FindSession(coding)!.Mode);
         pair.AssertSame(coding, thread => thread.Mode);
-        Assert.Equal("cowork", pair.A.FindThread(cowork)!.Mode);
+        Assert.Equal("cowork", pair.A.FindSession(cowork)!.Mode);
         pair.AssertSame(cowork, thread => thread.Mode);
-        Assert.NotEqual(pair.A.FindThread(coding)!.Mode, pair.A.FindThread(cowork)!.Mode);
+        Assert.NotEqual(pair.A.FindSession(coding)!.Mode, pair.A.FindSession(cowork)!.Mode);
     }
 
     [Fact]
-    public async Task OldThreadCreatedWithoutModeReplaysAsCoding()
+    public async Task OldSessionCreatedWithoutModeReplaysAsCoding()
     {
         var data = Path.Combine(Path.GetTempPath(), "janus-host-mode-replay-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(data);
@@ -91,7 +91,7 @@ public class HostModeTests
             """{"type":"ThreadCreated","threadId":"legacy","title":"Old","workspace":"ws"}""" + Environment.NewLine);
 
         await using var host = new JanusHost(data, new ImmediateReplyEngine());
-        var thread = host.FindThread("legacy");
+        var thread = host.FindSession("legacy");
         Assert.NotNull(thread);
         Assert.Equal("coding", thread.Mode);
     }
@@ -145,13 +145,13 @@ public class HostModeTests
             _ = approvals;
             _ = mailbox;
             _ = cancellationToken;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             yield return new AgentMessageEvent(
-                request.ThreadId,
+                request.SessionId,
                 request.TurnId,
                 request.TurnId + ":agent",
                 "ok: " + request.UserText);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
             await Task.CompletedTask;
         }
     }
@@ -167,13 +167,13 @@ public class HostModeTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             _ = mailbox;
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
 
             for (var index = 1; index <= 2; index++)
             {
                 var approvalId = request.TurnId + ":w" + index;
                 var pending = approvals.WaitAsync(
-                    request.ThreadId,
+                    request.SessionId,
                     ApprovalKind.WriteFile,
                     approvalId,
                     cancellationToken);
@@ -181,7 +181,7 @@ public class HostModeTests
                 if (!completedSynchronously)
                 {
                     yield return new ApprovalRequestedEvent(
-                        request.ThreadId,
+                        request.SessionId,
                         request.TurnId,
                         approvalId,
                         approvalId,
@@ -190,13 +190,13 @@ public class HostModeTests
                 }
 
                 // TurnSession awaits the Host projection before resuming this iterator.
-                Waits.Enqueue(new WriteWait(request.ThreadId, request.Mode.Name, completedSynchronously, completedSynchronously ? await pending : null));
+                Waits.Enqueue(new WriteWait(request.SessionId, request.Mode.Name, completedSynchronously, completedSynchronously ? await pending : null));
                 await pending;
             }
 
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 
-    private readonly record struct WriteWait(string ThreadId, string ModeName, bool CompletedSynchronously, Janus.Runtime.ApprovalDecision? Decision);
+    private readonly record struct WriteWait(string SessionId, string ModeName, bool CompletedSynchronously, Janus.Runtime.ApprovalDecision? Decision);
 }

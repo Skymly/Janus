@@ -5,11 +5,11 @@ public sealed class ApprovalGate
     // The Host registers before publishing; the engine may wait after the client replies.
     // Keep the decision readable until the Turn ends.
     private readonly Dictionary<string, Request> _requests = new();
-    private readonly Dictionary<(string ThreadId, ApprovalKind Kind), ApprovalOutcomeStatus> _grants = [];
+    private readonly Dictionary<(string SessionId, ApprovalKind Kind), ApprovalOutcomeStatus> _grants = [];
     private readonly object _gate = new();
 
     public async Task<ApprovalDecision> WaitAsync(
-        string threadId,
+        string sessionId,
         ApprovalKind kind,
         string approvalId,
         CancellationToken cancellationToken, bool singleUse = false, bool requirePrompt = false)
@@ -19,18 +19,18 @@ public sealed class ApprovalGate
         {
             if (_requests.TryGetValue(approvalId, out var existing))
             {
-                if (existing.ThreadId != threadId || existing.Kind != kind || singleUse && !existing.SingleUse)
+                if (existing.SessionId != sessionId || existing.Kind != kind || singleUse && !existing.SingleUse)
                     throw new InvalidOperationException("Approval identity mismatch.");
                 source = existing.Source;
             }
-            else if (!singleUse && !requirePrompt && _grants.ContainsKey((threadId, kind)))
+            else if (!singleUse && !requirePrompt && _grants.ContainsKey((sessionId, kind)))
             {
                 return ApprovalDecision.Accept;
             }
             else
             {
                 source = new TaskCompletionSource<ApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _requests[approvalId] = new Request(source, threadId, kind, singleUse);
+                _requests[approvalId] = new Request(source, sessionId, kind, singleUse);
             }
         }
 
@@ -38,17 +38,17 @@ public sealed class ApprovalGate
         return await source.Task.ConfigureAwait(false);
     }
 
-    public bool IsGranted(string threadId, ApprovalKind kind)
+    public bool IsGranted(string sessionId, ApprovalKind kind)
     {
         lock (_gate)
         {
-            return _grants.ContainsKey((threadId, kind));
+            return _grants.ContainsKey((sessionId, kind));
         }
     }
 
-    internal ApprovalOutcomeStatus? Source(string threadId, ApprovalKind kind)
+    internal ApprovalOutcomeStatus? Source(string sessionId, ApprovalKind kind)
     {
-        lock (_gate) return _grants.TryGetValue((threadId, kind), out var source) ? source : null;
+        lock (_gate) return _grants.TryGetValue((sessionId, kind), out var source) ? source : null;
     }
 
     internal bool RequiresSingleUse(string id)
@@ -56,19 +56,19 @@ public sealed class ApprovalGate
         lock (_gate) return _requests.TryGetValue(id, out var request) && request.SingleUse;
     }
 
-    public void Grant(string threadId, ApprovalKind kind, ApprovalOutcomeStatus source = ApprovalOutcomeStatus.ThreadGrant)
+    public void Grant(string sessionId, ApprovalKind kind, ApprovalOutcomeStatus source = ApprovalOutcomeStatus.SessionGrant)
     {
         lock (_gate)
         {
-            _grants[(threadId, kind)] = source;
+            _grants[(sessionId, kind)] = source;
         }
     }
 
-    public void Revoke(string threadId, ApprovalKind kind)
+    public void Revoke(string sessionId, ApprovalKind kind)
     {
         lock (_gate)
         {
-            _grants.Remove((threadId, kind));
+            _grants.Remove((sessionId, kind));
         }
     }
 
@@ -88,8 +88,8 @@ public sealed class ApprovalGate
 
             if (decision is ApprovalDecision.AcceptForSession or ApprovalDecision.AcceptForTurn)
             {
-                _grants[(request.ThreadId, request.Kind)] = decision == ApprovalDecision.AcceptForTurn
-                    ? ApprovalOutcomeStatus.TurnGrant : ApprovalOutcomeStatus.ThreadGrant;
+                _grants[(request.SessionId, request.Kind)] = decision == ApprovalDecision.AcceptForTurn
+                    ? ApprovalOutcomeStatus.TurnGrant : ApprovalOutcomeStatus.SessionGrant;
             }
 
             return true;
@@ -114,7 +114,7 @@ public sealed class ApprovalGate
 
     private sealed record Request(
         TaskCompletionSource<ApprovalDecision> Source,
-        string ThreadId,
+        string SessionId,
         ApprovalKind Kind,
         bool SingleUse);
 }

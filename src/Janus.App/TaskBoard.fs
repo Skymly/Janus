@@ -190,10 +190,10 @@ let formatTokens (tokens: int64) : string =
     elif value >= 1_000L then sprintf "%.1fK" (float value / 1_000.)
     else string value
 
-let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int option) (elapsedMs: int64 option) : string option =
+let telemetrySummaryWithElapsed (session: Session) (contextWindowTokens: int option) (elapsedMs: int64 option) : string option =
     let latestTurn =
-        thread.ActiveTurn
-        |> Option.orElseWith (fun () -> thread.Turns |> List.tryLast)
+        session.ActiveTurn
+        |> Option.orElseWith (fun () -> session.Turns |> List.tryLast)
     let elapsedPart =
         match elapsedMs |> Option.orElseWith (fun () -> latestTurn |> Option.bind _.Usage |> Option.map _.ElapsedMs) with
         | Some ms when ms >= 1000L -> Some ("耗时 " + formatElapsed ms)
@@ -206,15 +206,15 @@ let telemetrySummaryWithElapsed (thread: Thread) (contextWindowTokens: int optio
     | None ->
         let parts =
             [ match contextLabel with Some c -> yield c | None -> ()
-              if String.Equals(thread.Mode, "coding", StringComparison.OrdinalIgnoreCase) then
+              if String.Equals(session.Mode, "coding", StringComparison.OrdinalIgnoreCase) then
                   yield "Shift+Tab 切换工作模式" ]
         if parts.IsEmpty then None
         else Some (String.concat " · " parts)
     | Some turn ->
-        let turnCount = thread.Turns.Length
+        let turnCount = session.Turns.Length
         match turn.Usage with
         | None ->
-            let stepCount = Inspector.traceCount thread
+            let stepCount = Inspector.traceCount session
             let parts =
                 [ yield (if stepCount > 0 then sprintf "共 %d 轮 · %d 项轨迹" turnCount stepCount else sprintf "共 %d 轮" turnCount)
                   let attempts = TurnActivity.attempts turn
@@ -259,9 +259,9 @@ let timingDetail (usage: TurnUsage) =
                   (duration t.ApprovalMs) (duration t.ModelMs) (duration t.ToolMs))
     | _ -> None
 
-let telemetryDetails (thread: Thread) =
+let telemetryDetails (session: Session) =
     let number (n:int64) = n.ToString("N0", Globalization.CultureInfo.InvariantCulture)
-    match thread.ActiveTurn |> Option.orElseWith (fun () -> List.tryLast thread.Turns) with
+    match session.ActiveTurn |> Option.orElseWith (fun () -> List.tryLast session.Turns) with
     | None -> ""
     | Some turn ->
         let count predicate = turn.Items |> List.filter predicate |> List.length
@@ -269,12 +269,12 @@ let telemetryDetails (thread: Thread) =
         let edits = count (function FileChange(_,_,_,FileChangeStatus.Applied) -> true | _ -> false)
         let failures, unverified, legacy =
             turn.Items |> Seq.map Item.surface |> TurnActivity.countIssues
-        let traces = Inspector.traceCount { thread with Turns = [turn] }
+        let traces = Inspector.traceCount { session with Turns = [turn] }
         [ yield sprintf "本轮轨迹 %d 项 · 命令 %d 条 · 已应用编辑 %d 次 · 命令或工具失败 %d 次" traces commands edits failures
-          yield! GoalProgress.deliveryStatus thread |> Option.toList
+          yield! GoalProgress.deliveryStatus session |> Option.toList
           if unverified > 0 then yield sprintf "另有 %d 项未核实" unverified
           if legacy then yield TurnActivity.countingNote
-          match Janus.Host.JanusHost.VerificationReconciliation thread with
+          match Janus.Host.JanusHost.VerificationReconciliation session with
           | null ->
               match turn.Items |> Seq.map Item.surface |> TurnActivity.evidence with
               | Some record -> yield record + "（详情见轨迹）"
@@ -304,9 +304,9 @@ let telemetryDetails (thread: Thread) =
               | None -> () ]
         |> String.concat Environment.NewLine
 
-let telemetryWithSubagents (snapshot: Session) (thread: Thread) =
-    let details = telemetryDetails thread
-    match snapshot.ContributorsFor thread.Id with
+let telemetryWithSubagents (snapshot: HostState) (session: Session) =
+    let details = telemetryDetails session
+    match snapshot.ContributorsFor session.Id with
     | main :: (_::_ as children) ->
         let turns = main.Turns @ (children |> List.collect _.Turns)
         let usage = turns |> List.choose _.Usage
@@ -321,8 +321,8 @@ let telemetryWithSubagents (snapshot: Session) (thread: Thread) =
         details + Environment.NewLine + sprintf "对话累计（含 %d 个子代理）· %s" children.Length reported
     | _ -> details
 
-let telemetrySummary (thread: Thread) (contextWindowTokens: int option) : string option =
-    telemetrySummaryWithElapsed thread contextWindowTokens None
+let telemetrySummary (session: Session) (contextWindowTokens: int option) : string option =
+    telemetrySummaryWithElapsed session contextWindowTokens None
 
 let activeStepLabel (steps: PlanStep list) : string option =
     steps

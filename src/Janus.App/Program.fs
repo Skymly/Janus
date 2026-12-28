@@ -91,8 +91,8 @@ module Program =
                 .GetAwaiter()
                 .GetResult()
         try
-            if session.Client.Snapshot.Threads.IsEmpty then
-                session.Client.CreateThread("Thread", workspace) |> ignore
+            if session.Client.Snapshot.Sessions.IsEmpty then
+                session.Client.CreateSession("Thread", workspace) |> ignore
             AppBuilder
                 .Configure<App>(fun () -> App(session.Client, workspace))
                 .UsePlatformDetect()

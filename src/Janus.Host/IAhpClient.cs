@@ -1,12 +1,11 @@
 using Janus.Ahp;
 using Janus.Runtime;
 using AhpAction = Janus.Ahp.Action;
-using AhpThread = Janus.Ahp.Thread;
 using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
-public sealed record ThreadMcpDeclaration(string Name, string Command, string Arguments);
+public sealed record SessionMcpDeclaration(string Name, string Command, string Arguments);
 
 /// <summary>Local identity of a prompt sender. A receipt binds its request to
 /// the actual Turn, or to null when dropped. Neither travels in the rollout.</summary>
@@ -30,14 +29,14 @@ public interface IAhpPromptClient : IAhpClient
 {
     CancellationToken Disconnected => CancellationToken.None;
     bool SupportsImagePrompts { get; }
-    bool TrySubmitPrompt(string threadId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error);
-    bool ResolvePromptApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision, PromptSource source) =>
-        ResolveApproval(threadId, approvalId, decision);
+    bool TrySubmitPrompt(string sessionId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error);
+    bool ResolvePromptApproval(string sessionId, string approvalId, Janus.Runtime.ApprovalDecision decision, PromptSource source) =>
+        ResolveApproval(sessionId, approvalId, decision);
 }
 
 public interface IAhpClient
 {
-    Session Snapshot { get; }
+    HostState Snapshot { get; }
     string DefaultCoworkWorkspace => Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
 
     JanusBuild? HostBuild => null;
@@ -46,48 +45,48 @@ public interface IAhpClient
 
     event EventHandler<AhpAction>? ActionApplied;
 
-    string CreateThread(string title, string workspace, string? mode = null);
+    string CreateSession(string title, string workspace, string? mode = null);
 
-    bool TryCreateThread(string title, string workspace, string? mode, out string? threadId, out string? error);
+    bool TryCreateSession(string title, string workspace, string? mode, out string? sessionId, out string? error);
 
-    bool TryStartTurn(string threadId, string text, out string? error);
+    bool TryStartTurn(string sessionId, string text, out string? error);
 
-    WorkspaceReview ReviewWorkspace(string threadId, bool existingOnly = false) => WorkspaceReview.Unavailable;
-    byte[]? ReadFrame(string threadId,string turnId,string artifactId) => null;
+    WorkspaceReview ReviewWorkspace(string sessionId, bool existingOnly = false) => WorkspaceReview.Unavailable;
+    byte[]? ReadFrame(string sessionId,string turnId,string artifactId) => null;
 
-    bool TryRecoverTurn(string threadId, string expectedTurnId, bool retry, out string? error)
+    bool TryRecoverTurn(string sessionId, string expectedTurnId, bool retry, out string? error)
     {
         error = "此 Host 暂不支持按轮次恢复，请更新后重试。";
         return false;
     }
 
-    bool QueueTurn(string threadId, string text, out string? error);
+    bool QueueTurn(string sessionId, string text, out string? error);
 
-    bool QueueTurn(string threadId, string text, out string? error, string? inputId) =>
-        QueueTurn(threadId, text, out error);
+    bool QueueTurn(string sessionId, string text, out string? error, string? inputId) =>
+        QueueTurn(sessionId, text, out error);
 
-    bool Steer(string threadId, string text, out string? error);
+    bool Steer(string sessionId, string text, out string? error);
 
-    bool Steer(string threadId, string text, out string? error, string? inputId) =>
-        Steer(threadId, text, out error);
+    bool Steer(string sessionId, string text, out string? error, string? inputId) =>
+        Steer(sessionId, text, out error);
 
-    bool Interrupt(string threadId, out string? error);
+    bool Interrupt(string sessionId, out string? error);
 
-    bool StopTurn(string threadId, out string? error);
+    bool StopTurn(string sessionId, out string? error);
 
-    bool ClearQueue(string threadId, out string? error);
+    bool ClearQueue(string sessionId, out string? error);
 
-    bool DropQueue(string threadId, out string? error);
+    bool DropQueue(string sessionId, out string? error);
 
-    bool ResolveApproval(string threadId, string approvalId, bool accept);
+    bool ResolveApproval(string sessionId, string approvalId, bool accept);
 
-    bool ResolveApproval(string threadId, string approvalId, Janus.Runtime.ApprovalDecision decision);
+    bool ResolveApproval(string sessionId, string approvalId, Janus.Runtime.ApprovalDecision decision);
 
-    string? ForkThread(string threadId, string turnId, out string? error);
+    string? ForkSession(string sessionId, string turnId, out string? error);
 
-    bool RollbackThread(string threadId, int n, out string? error);
+    bool RollbackSession(string sessionId, int n, out string? error);
 
-    bool SetThreadTitle(string threadId, string title, out string? error);
+    bool SetSessionTitle(string sessionId, string title, out string? error);
 
     bool TryListModels(out string[] modelIds, out string? error);
 
@@ -97,83 +96,83 @@ public interface IAhpClient
 
     bool SetModelRoute(string role, string? modelId, out string? error);
 
-    bool SetThreadModel(string threadId, string? modelId, out string? error);
+    bool SetSessionModel(string sessionId, string? modelId, out string? error);
 
-    bool SetThreadModelOptions(string threadId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error);
+    bool SetSessionModelOptions(string sessionId, string? thinkingLevel, int? contextWindowTokens, bool? fastMode, out string? error);
 
-    string? SwitchThreadMode(string threadId, string choice, string workspace, string title, out string? error);
+    string? SwitchSessionMode(string sessionId, string choice, string workspace, string title, out string? error);
 
-    bool SetThreadWorkMode(string threadId, string? workMode, out string? error);
+    bool SetSessionWorkMode(string sessionId, string? workMode, out string? error);
 
-    bool SetThreadApprovalPolicy(string threadId, string? approvalPolicy, out string? error);
+    bool SetSessionApprovalPolicy(string sessionId, string? approvalPolicy, out string? error);
 
-    bool SetThreadPinned(string threadId, bool pinned, out string? error);
+    bool SetSessionPinned(string sessionId, bool pinned, out string? error);
 
-    bool SetThreadArchived(string threadId, bool archived, out string? error);
+    bool SetSessionArchived(string sessionId, bool archived, out string? error);
 
-    bool SetThreadWorkspace(string threadId, string workspace, out string? error);
+    bool SetSessionWorkspace(string sessionId, string workspace, out string? error);
 
-    bool DeleteThread(string threadId, out string? error);
-    bool CloseThread(string threadId, out string? error);
+    bool DeleteSession(string sessionId, out string? error);
+    bool CloseSession(string sessionId, out string? error);
 
-    bool CompactThread(string threadId, out string? error);
+    bool CompactSession(string sessionId, out string? error);
 
-    bool AttachThreadMcp(string threadId, string name, string command, string? arguments, out string? error);
+    bool AttachSessionMcp(string sessionId, string name, string command, string? arguments, out string? error);
 
-    bool ReconcileThreadMcp(string threadId, ThreadMcpDeclaration[] declarations, out string? error);
+    bool ReconcileSessionMcp(string sessionId, SessionMcpDeclaration[] declarations, out string? error);
 
-    bool TryDescribeThreadMcp(string threadId, string name, string definitionId, out string preview, out string? error);
+    bool TryDescribeSessionMcp(string sessionId, string name, string definitionId, out string preview, out string? error);
 
-    bool TryDiscoverThreadMcp(string threadId, out McpDiscoveryResult discovery, out string? error);
+    bool TryDiscoverSessionMcp(string sessionId, out McpDiscoveryResult discovery, out string? error);
 
-    bool TryDiscoverKnowledge(string threadId, out KnowledgeDiscovery discovery, out string? error);
+    bool TryDiscoverKnowledge(string sessionId, out KnowledgeDiscovery discovery, out string? error);
 
-    bool TryDiscoverPlugins(string threadId, out PluginDiscovery discovery, out string? error);
+    bool TryDiscoverPlugins(string sessionId, out PluginDiscovery discovery, out string? error);
 
-    bool InstallPlugin(string threadId, KnowledgeScope scope, string sourceDirectory, out string? error);
+    bool InstallPlugin(string sessionId, KnowledgeScope scope, string sourceDirectory, out string? error);
 
-    bool SetPluginEnabled(string threadId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error);
+    bool SetPluginEnabled(string sessionId, KnowledgeScope scope, string id, string revision, bool enabled, out string? error);
 
-    bool TryDescribeHook(string threadId, string definitionId, string configHash, out string preview, out string? error);
+    bool TryDescribeHook(string sessionId, string definitionId, string configHash, out string preview, out string? error);
 
-    bool SetHookTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error);
+    bool SetHookTrust(string sessionId, string definitionId, string configHash, bool trusted, out string? error);
 
-    bool SetHookOverride(string threadId, string name, HookOverride value, out string? error);
+    bool SetHookOverride(string sessionId, string name, HookOverride value, out string? error);
 
-    bool ChangeHookCredential(string threadId, string definitionId, string configHash, string variable, string? secret, out string? error);
+    bool ChangeHookCredential(string sessionId, string definitionId, string configHash, string variable, string? secret, out string? error);
 
-    bool TryDescribeMcpDefinition(string threadId, string definitionId, string configHash, out string preview, out string? error);
+    bool TryDescribeMcpDefinition(string sessionId, string definitionId, string configHash, out string preview, out string? error);
 
-    bool SetMcpDefinitionTrust(string threadId, string definitionId, string configHash, bool trusted, out string? error);
+    bool SetMcpDefinitionTrust(string sessionId, string definitionId, string configHash, bool trusted, out string? error);
 
-    bool SetMcpDefinitionEnabled(string threadId, string definitionId, string configHash, bool enabled, out string? error);
+    bool SetMcpDefinitionEnabled(string sessionId, string definitionId, string configHash, bool enabled, out string? error);
 
-    bool SaveMcpCredential(string threadId, string definitionId, string configHash, string variable, string secret, out string? error);
+    bool SaveMcpCredential(string sessionId, string definitionId, string configHash, string variable, string secret, out string? error);
 
-    bool ForgetMcpCredential(string threadId, string definitionId, string configHash, string variable, out string? error);
+    bool ForgetMcpCredential(string sessionId, string definitionId, string configHash, string variable, out string? error);
 
-    bool SetMcpOverride(string threadId, string name, McpOverride value, out string? error);
+    bool SetMcpOverride(string sessionId, string name, McpOverride value, out string? error);
 
-    bool ReloadCustomizations(string threadId, out string? error);
+    bool ReloadCustomizations(string sessionId, out string? error);
 
-    bool TryGetCustomizationsDirectory(string threadId, bool workspace, out string path, out string? error);
+    bool TryGetCustomizationsDirectory(string sessionId, bool workspace, out string path, out string? error);
 
-    bool SetThreadMcpTrust(string threadId, string name, string definitionId, bool trusted, out string? error);
+    bool SetSessionMcpTrust(string sessionId, string name, string definitionId, bool trusted, out string? error);
 
-    bool ClearThreadMcp(string threadId, out string? error);
+    bool ClearSessionMcp(string sessionId, out string? error);
 
-    bool DetachThreadMcp(string threadId, string name, out string? error);
+    bool DetachSessionMcp(string sessionId, string name, out string? error);
 
-    bool ForgetThreadGrant(string threadId, out string? error);
-    bool ForgetGrantKind(string threadId, string kind, out string? error)
+    bool ForgetSessionGrant(string sessionId, out string? error);
+    bool ForgetGrantKind(string sessionId, string kind, out string? error)
     {
         error = "This client does not support selective revocation.";
         return false;
     }
 
-    bool IsTurnActive(string threadId);
+    bool IsTurnActive(string sessionId);
 
-    AhpThread? FindThread(string threadId);
+    Session? FindSession(string sessionId);
 
-    AhpTurn? FindActiveTurn(string threadId);
+    AhpTurn? FindActiveTurn(string sessionId);
 }

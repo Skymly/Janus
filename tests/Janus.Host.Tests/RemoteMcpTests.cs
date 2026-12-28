@@ -13,7 +13,7 @@ public class RemoteMcpTests
     [InlineData("http", false)]
     [InlineData("http", true)]
     [InlineData("sse", false)]
-    public async Task TrustedRemoteToolsUseHostLeasesAcrossThreads(string transport, bool streamResponses)
+    public async Task TrustedRemoteToolsUseHostLeasesAcrossSessions(string transport, bool streamResponses)
     {
         await using var server = await RemoteMcpFixture.StartAsync(streamResponses);
         await using var files = new McpTestFiles();
@@ -43,7 +43,7 @@ public class RemoteMcpTests
 
             await using (var host = new JanusHost(files.Data, engine))
             {
-                var thread = host.CreateThread("Remote", files.Workspace);
+                var thread = host.CreateSession("Remote", files.Workspace);
                 var definition = files.Find(host, thread, "desk");
                 Assert.Equal(transport, definition.Transport);
                 Assert.Equal(McpAvailability.TrustRequired, definition.Reason);
@@ -52,15 +52,15 @@ public class RemoteMcpTests
                 Assert.DoesNotContain(secret, preview);
                 await RunAsync(host, thread, "unavailable");
                 files.Trust(host, thread, "desk");
-                Assert.True(host.SetThreadWorkMode(thread, "ask", out error), error);
+                Assert.True(host.SetSessionWorkMode(thread, "ask", out error), error);
                 await RunAsync(host, thread, "unavailable");
-                Assert.True(host.SetThreadWorkMode(thread, WorkModes.Plan.Id, out error), error);
+                Assert.True(host.SetSessionWorkMode(thread, WorkModes.Plan.Id, out error), error);
                 await RunAsync(host, thread, "unavailable");
                 Assert.Empty(server.Requests);
-                Assert.True(host.SetThreadWorkMode(thread, WorkModes.Code.Id, out error), error);
+                Assert.True(host.SetSessionWorkMode(thread, WorkModes.Code.Id, out error), error);
 
                 await RunAsync(host, thread, "use");
-                var second = host.CreateThread("Reuse", files.Workspace, "cowork");
+                var second = host.CreateSession("Reuse", files.Workspace, "cowork");
                 await RunAsync(host, second, "use");
                 Assert.Equal(McpConnectionState.Connected, files.Find(host, second, "desk").Connection);
             }
@@ -99,7 +99,7 @@ public class RemoteMcpTests
         });
 
         await using var host = new JanusHost(files.Data, engine);
-        var thread = host.CreateThread("Expires", files.Workspace);
+        var thread = host.CreateSession("Expires", files.Workspace);
         files.Trust(host, thread, "desk");
         await RunAsync(host, thread, "call");
         var calls = server.Requests.Where(item => item.Rpc == "tools/call").ToArray();
@@ -124,14 +124,14 @@ public class RemoteMcpTests
         });
 
         await using var host = new JanusHost(files.Data, engine);
-        var thread = host.CreateThread("Trust", files.Workspace);
+        var thread = host.CreateSession("Trust", files.Workspace);
         var definition = files.Trust(host, thread, "desk");
         Assert.True(host.TryStartTurn(thread, "call", out var error), error);
         await HostTurns.WaitFor(() => server.Requests.Any(item => item.Rpc == "tools/call"));
         Assert.True(host.SetMcpDefinitionTrust(thread, definition.DefinitionId, definition.ConfigHash, false, out error), error);
         await server.HeldCallCanceled.Task.WaitAsync(TimeSpan.FromSeconds(8));
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        var status = host.FindThread(thread)!.Turns.Single().Status;
+        var status = host.FindSession(thread)!.Turns.Single().Status;
         Assert.True(status.IsCompleted, status.ToString());
         Assert.Single(server.Requests, item => item.Rpc == "tools/call");
         Assert.Single(server.Requests, item => item.Method == "DELETE");
@@ -163,8 +163,8 @@ public class RemoteMcpTests
                 Assert.Equal(new[] { "MCP discovery failed: redirect", "MCP discovery failed: sse" }, warnings);
             });
             await using var host = new JanusHost(files.Data, engine);
-            var thread = host.CreateThread("Origins", files.Workspace);
-            Assert.True(host.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+            var thread = host.CreateSession("Origins", files.Workspace);
+            Assert.True(host.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
             Assert.Equal(3, discovery.Diagnostics.Length);
             var reviewed = files.Trust(host, thread, "sse");
             files.Trust(host, thread, "redirect");
@@ -187,7 +187,7 @@ public class RemoteMcpTests
     {
         Assert.True(host.TryStartTurn(thread, prompt, out var error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
-        var turn = host.FindThread(thread)!.Turns.Last();
+        var turn = host.FindSession(thread)!.Turns.Last();
         Assert.True(turn.Status.IsCompleted, turn.Status.ToString());
     }
 
@@ -196,9 +196,9 @@ public class RemoteMcpTests
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals, SteerMailbox mailbox,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             await probe(request, cancellationToken);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 }
@@ -217,7 +217,7 @@ internal sealed class McpTestFiles : IAsyncDisposable
 
     internal McpDefinitionInfo Find(JanusHost host, string thread, string name)
     {
-        Assert.True(host.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+        Assert.True(host.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
         return Assert.Single(discovery.Definitions, item => item.Name == name);
     }
 

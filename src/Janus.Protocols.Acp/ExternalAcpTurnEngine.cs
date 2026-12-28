@@ -32,7 +32,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         SteerMailbox mailbox,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
         string prompt;
         if (request.ForceCompact)
         {
@@ -43,7 +43,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                 {
                     using var modelClient = _summarize is null
                         ? request.CreateCompactionClient?.Invoke() ?? (request.Model is { } model
-                            ? ChatClientFactory.CreateChatClient(model, request.ThreadId) : null)
+                            ? ChatClientFactory.CreateChatClient(model, request.SessionId) : null)
                         : null;
                     if ((_summarize ?? modelClient) is { } summarizer)
                     {
@@ -96,8 +96,8 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
         try
         {
             var completed = await PromptAsync(request, approvals, prompt, events, cancellationToken).ConfigureAwait(false);
-            events.TryWrite(completed ? new TurnCompletedEvent(request.ThreadId, request.TurnId)
-                : new TurnAbortedEvent(request.ThreadId, request.TurnId));
+            events.TryWrite(completed ? new TurnCompletedEvent(request.SessionId, request.TurnId)
+                : new TurnAbortedEvent(request.SessionId, request.TurnId));
             events.TryComplete();
         }
         catch (Exception ex) { events.TryComplete(ex); }
@@ -134,8 +134,8 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
             var text = buffer.Append(chunk).ToString();
             text = relay?.Redact(text) ?? text;
             var id = request.TurnId + (thought ? ":ext-thought" : ":ext-msg") + (message.Length == 0 ? "" : ":" + message);
-            events.TryWrite(thought ? new ReasoningEvent(request.ThreadId, request.TurnId, id, text)
-                : new AgentMessageEvent(request.ThreadId, request.TurnId, id, text));
+            events.TryWrite(thought ? new ReasoningEvent(request.SessionId, request.TurnId, id, text)
+                : new AgentMessageEvent(request.SessionId, request.TurnId, id, text));
         }
 
         while (!promptTask.IsCompleted)
@@ -188,17 +188,17 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                 var singleUse = request.ApprovalPolicy != ApprovalPolicyKind.Bypass &&
                     ApprovalRules.IsCatastrophic(new(ApprovalKind.RunCommand, title, request.Workspace, Command: title), out _);
                 ApprovalDecision? decision;
-                if (!singleUse && approvals.Source(request.ThreadId, ApprovalKind.RunCommand) is { } source)
+                if (!singleUse && approvals.Source(request.SessionId, ApprovalKind.RunCommand) is { } source)
                 {
-                    events.TryWrite(new ApprovalEvaluatedEvent(request.ThreadId, request.TurnId, approvalId, approvalId,
+                    events.TryWrite(new ApprovalEvaluatedEvent(request.SessionId, request.TurnId, approvalId, approvalId,
                         ApprovalKind.RunCommand, "External ACP", source));
                     decision = ApprovalDecision.Accept;
                 }
                 else
                 {
-                    var pending = approvals.WaitAsync(request.ThreadId, ApprovalKind.RunCommand, approvalId,
+                    var pending = approvals.WaitAsync(request.SessionId, ApprovalKind.RunCommand, approvalId,
                         cancellationToken, singleUse, requirePrompt: true);
-                    events.TryWrite(new ApprovalRequestedEvent(request.ThreadId, request.TurnId, approvalId, approvalId,
+                    events.TryWrite(new ApprovalRequestedEvent(request.SessionId, request.TurnId, approvalId, approvalId,
                         ApprovalKind.RunCommand, (singleUse ? "[仅本次] " : "") + (relay?.Redact(title) ?? title), singleUse));
                     try { decision = await pending.ConfigureAwait(false); }
                     catch (OperationCanceledException)
@@ -206,7 +206,7 @@ public sealed class ExternalAcpTurnEngine : ITurnEngine
                         await CancelPermissionAsync(client, notice).ConfigureAwait(false);
                         return false;
                     }
-                    events.TryWrite(new ApprovalResolvedEvent(request.ThreadId, request.TurnId, approvalId, decision.Value));
+                    events.TryWrite(new ApprovalResolvedEvent(request.SessionId, request.TurnId, approvalId, decision.Value));
                 }
                 var resultOption = PermissionResponse(notice["params"]?["options"] as JsonArray, decision.Value);
                 using var reply = new CancellationTokenSource(TimeSpan.FromSeconds(2));

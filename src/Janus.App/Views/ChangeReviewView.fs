@@ -69,26 +69,26 @@ let private fileCard (model: Model) (p: Theme.Palette) dispatch key path (stats:
         )
     ] |> View.withKey key |> iview
 
-let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
+let view (model: Model) (p: Theme.Palette) dispatch (session: Session) =
     let snapshot = model.Client.Snapshot
-    let rows = Inspector.files snapshot thread.Id
+    let rows = Inspector.files snapshot session.Id
     let groups = rows |> List.groupBy _.Path
-    let historyKey path = thread.Id + ":history:" + path
+    let historyKey path = session.Id + ":history:" + path
     let turns =
-        snapshot.ContributorsFor thread.Id
+        snapshot.ContributorsFor session.Id
         |> List.collect (fun owner ->
-            let prefix = if owner.Id = thread.Id then "" else "子代理 " + owner.Title + " · "
+            let prefix = if owner.Id = session.Id then "" else "子代理 " + owner.Title + " · "
             owner.Turns |> List.mapi (fun i t -> (owner.Id,t.Id), prefix + sprintf "第 %d 轮" (i+1)))
         |> Map.ofList
     let historical =
         groups |> List.map (fun (path, files) ->
             fileCard model p dispatch (historyKey path) path (Inspector.diffTotals files) (fun () ->
                 files |> List.collect (fun f ->
-                    let origin = Map.tryFind (f.ThreadId,f.TurnId) turns |> Option.defaultValue "历史"
+                    let origin = Map.tryFind (f.SessionId,f.TurnId) turns |> Option.defaultValue "历史"
                     [ label p (sprintf "%s · FileChange · 已应用  %s" origin (DiffView.formatStats (DiffView.stats f.Patch)))
                       DiffView.render p f.Patch ])))
     let net =
-        match WorkbenchActions.currentReview model thread.Id with
+        match WorkbenchActions.currentReview model session.Id with
         | Some review ->
             [ if review.ExistingRecorded.HasValue then
                   label p (sprintf "历史路径中现存 %d 个" review.ExistingRecorded.Value)
@@ -106,17 +106,17 @@ let view (model: Model) (p: Theme.Palette) dispatch (thread: Thread) =
                           label p (name + " · 无完整补丁，行数未知")
                       else
                           let stats : DiffView.DiffStats = { Added=file.Added; Removed=file.Removed; Partial=false }
-                          fileCard model p dispatch (thread.Id+":net:"+file.Path) name stats
+                          fileCard model p dispatch (session.Id+":net:"+file.Path) name stats
                               (fun () -> [ DiffView.render p file.Patch ]) ]
         | _ ->
-            match Inspector.finalReview thread with
+            match Inspector.finalReview session with
             | Some summary -> [label p ("本轮收尾时 · " + summary)]
             | None -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
-    [ if model.Workbench.Reviewing |> Option.exists (fun (scope,_) -> scope.ThreadId = thread.Id) then
+    [ if model.Workbench.Reviewing |> Option.exists (fun (scope,_) -> scope.SessionId = session.Id) then
           label p "正在核对工作区…"
-      else action "核对工作区" (RefreshWorkspaceReview thread.Id) dispatch
+      else action "核对工作区" (RefreshWorkspaceReview session.Id) dispatch
       yield! net
-      let source = if rows |> List.exists (fun f -> f.ThreadId <> thread.Id) then "历史（含子代理）" else "历史"
+      let source = if rows |> List.exists (fun f -> f.SessionId <> session.Id) then "历史（含子代理）" else "历史"
       label p (sprintf "%s涉及 %d 个路径 · %d 条逐轮记录" source groups.Length rows.Length)
       if not rows.IsEmpty then
           label p ("历史补丁合计 " + DiffView.formatStats (Inspector.diffTotals rows) + " · 旧记录可能仅含末次编辑")

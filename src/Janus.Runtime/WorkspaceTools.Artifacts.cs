@@ -125,7 +125,7 @@ public sealed partial class WorkspaceTools
                 "Declined" => ToolOutcome.Declined,
                 _ => ToolOutcome.Skipped
             };
-            await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, OperationId + ":inspection",
+            await EmitToolCallAsync(new ToolCallEvent(_request.SessionId, _request.TurnId, OperationId + ":inspection",
                 CheckResult.Server, "InspectionSkipped", reason, CommandExecutionStatus.Completed, message), settles: false);
             return local + " " + message;
         }
@@ -227,7 +227,7 @@ public sealed partial class WorkspaceTools
         await using (var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             await stream.WriteAsync(image.Png, _cancellationToken);
         TrackEdit(path, null, "PNG");
-        await _emit(new FileChangeEvent(_request.ThreadId, _request.TurnId, id + ":file", path,
+        await _emit(new FileChangeEvent(_request.SessionId, _request.TurnId, id + ":file", path,
             $"PNG · {image.Width} × {image.Height}", FileChangeStatus.Applied));
         return true;
     }
@@ -239,7 +239,7 @@ public sealed partial class WorkspaceTools
             PreviewUnavailable = true;
             _toolOutcome = ToolOutcome.Failed;
         }
-        await EmitToolCallAsync(new ToolCallEvent(_request.ThreadId, _request.TurnId, Guid.NewGuid().ToString("N") + ":artifact",
+        await EmitToolCallAsync(new ToolCallEvent(_request.SessionId, _request.TurnId, Guid.NewGuid().ToString("N") + ":artifact",
             ToolResultBudget.Server, tool, relative, failed ? CommandExecutionStatus.Failed : ToolStatus, summary));
         return failed ? "Error calling " + tool + ": " + summary : summary;
     }

@@ -2,6 +2,7 @@ using System.Net;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Janus.Ahp;
 using Janus.Host;
@@ -31,7 +32,7 @@ public class LocalAhpWebSocketTests
         PluginTests.Write(package, "check/SKILL.md", KnowledgeCatalogTests.Skill("check", "Review package", "PRIVATE-PLUGIN-BODY"));
         var port = FreePort();
         await using var owner = await LocalAhp.ListenAsync(files.Data, new ScriptedTurnEngine(), port);
-        var thread = owner.Client.CreateThread("Plugins", files.Workspace);
+        var thread = owner.Client.CreateSession("Plugins", files.Workspace);
         await using var editor = await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port);
         await using var observer = await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port);
         var revisions = 0;
@@ -67,7 +68,7 @@ public class LocalAhpWebSocketTests
         try
         {
             await using var owner = await LocalAhp.ListenAsync(files.Data, new CodingLiteTurnEngine(new HookTurnTests.HookModel()), port);
-            var thread = owner.Client.CreateThread("Hooks", files.Workspace);
+            var thread = owner.Client.CreateSession("Hooks", files.Workspace);
             await using var attached = await LocalAhp.ListenOrAttachAsync(files.Data, new ScriptedTurnEngine(), port);
             var client = attached.Client;
             var notices = new ConcurrentQueue<string>();
@@ -85,10 +86,10 @@ public class LocalAhpWebSocketTests
             }
             Assert.True(client.SetHookTrust(thread, hook.DefinitionId, hook.ConfigHash, true, out error), error);
             Assert.True(client.SetHookOverride(thread, hook.Name, HookOverride.Enable, out error), error);
-            Assert.True(client.SetThreadApprovalPolicy(thread, "bypass", out error), error);
+            Assert.True(client.SetSessionApprovalPolicy(thread, "bypass", out error), error);
             Assert.True(client.TryStartTurn(thread, "verify", out error), error);
-            await WaitFor(() => client.FindThread(thread)!.Turns.Any(turn => turn.Status.IsCompleted));
-            var item = Assert.Single(HookTurnTests.HookItems(client.FindThread(thread)!.Turns.Single()));
+            await WaitFor(() => client.FindSession(thread)!.Turns.Any(turn => turn.Status.IsCompleted));
+            var item = Assert.Single(HookTurnTests.HookItems(client.FindSession(thread)!.Turns.Single()));
             Assert.Equal("Completed", HookTurnTests.Outcome(item));
             if (OperatingSystem.IsWindows())
             {
@@ -96,7 +97,7 @@ public class LocalAhpWebSocketTests
                 Assert.Empty(Directory.GetFiles(Path.Combine(files.Data, "credentials/hook"), "*.bin"));
             }
             Assert.All(notices, notice => Assert.DoesNotContain("PRIVATE-HOOK-", notice));
-            Assert.DoesNotContain("PRIVATE-HOOK-", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(client.Snapshot)));
+            Assert.DoesNotContain("PRIVATE-HOOK-", System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(client.Snapshot)));
         }
         finally { Environment.SetEnvironmentVariable(variable, null); }
     }
@@ -112,7 +113,7 @@ public class LocalAhpWebSocketTests
         File.WriteAllText(Path.Combine(skill, "SKILL.md"), KnowledgeCatalogTests.Skill("review", "Review locally", "PRIVATE-SKILL-BODY"));
         File.WriteAllText(Path.Combine(memory, "preferences.md"), "# Preferences\nPRIVATE-MEMORY-BODY");
         await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
-        var thread = owner.Client.CreateThread("Knowledge", workspace);
+        var thread = owner.Client.CreateSession("Knowledge", workspace);
         await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         Assert.True(attached.Client.TryDiscoverKnowledge(thread, out var discovery, out var error), error);
         Assert.Equal("workspace/review", Assert.Single(discovery.Skills).Id);
@@ -134,18 +135,18 @@ public class LocalAhpWebSocketTests
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "secure.json"), """{"command":"echo","credentials":{"API_TOKEN":{"local":"account"}}}""");
         await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
-        var thread = owner.Client.CreateThread("Credentials", workspace);
+        var thread = owner.Client.CreateSession("Credentials", workspace);
         await using var client = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         await using var observer = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         var notices = new ConcurrentQueue<string>();
         observer.Client.ActionApplied += (_, action) => notices.Enqueue(System.Text.Json.JsonSerializer.Serialize(Codec.toDto(action)));
-        Assert.True(client.Client.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+        Assert.True(client.Client.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
         var definition = Assert.Single(discovery.Definitions);
         var saved = client.Client.SaveMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "PRIVATE-SOCKET-CREDENTIAL", out error);
         if (!OperatingSystem.IsWindows()) { Assert.False(saved); return; }
         Assert.True(saved, error);
         await WaitFor(() => notices.Count >= 1);
-        Assert.True(observer.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        Assert.True(observer.Client.TryDiscoverSessionMcp(thread, out discovery, out error), error);
         var row = Assert.Single(discovery.Definitions);
         Assert.True(Assert.Single(row.Credentials).Stored);
         Assert.True(Assert.Single(row.Credentials).Available);
@@ -154,10 +155,10 @@ public class LocalAhpWebSocketTests
         Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", preview);
         Assert.True(client.Client.ForgetMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", out error), error);
         await WaitFor(() => notices.Count >= 2);
-        Assert.True(observer.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        Assert.True(observer.Client.TryDiscoverSessionMcp(thread, out discovery, out error), error);
         Assert.False(Assert.Single(Assert.Single(discovery.Definitions).Credentials).Available);
         Assert.All(notices, notice => Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", notice));
-        Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(observer.Client.Snapshot)));
+        Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(observer.Client.Snapshot)));
         Assert.DoesNotContain("PRIVATE-SOCKET-CREDENTIAL", File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
     }
 
@@ -169,18 +170,18 @@ public class LocalAhpWebSocketTests
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"echo","args":["SOCKET-PRIVATE"]}""");
         await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
-        var thread = owner.Client.CreateThread("MCP", workspace);
+        var thread = owner.Client.CreateSession("MCP", workspace);
         await using var one = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         await using var two = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         var notices = new ConcurrentQueue<string>();
         two.Client.ActionApplied += (_, action) => notices.Enqueue(System.Text.Json.JsonSerializer.Serialize(Codec.toDto(action)));
-        Assert.True(one.Client.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+        Assert.True(one.Client.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
         var definition = Assert.Single(discovery.Definitions);
         Assert.True(one.Client.TryDescribeMcpDefinition(thread, definition.DefinitionId, definition.ConfigHash, out var preview, out error), error);
         Assert.Contains("SOCKET-PRIVATE", preview);
         Assert.True(one.Client.SetMcpDefinitionTrust(thread, definition.DefinitionId, definition.ConfigHash, true, out error), error);
         await WaitFor(() => notices.Count >= 1);
-        Assert.True(two.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        Assert.True(two.Client.TryDiscoverSessionMcp(thread, out discovery, out error), error);
         Assert.True(Assert.Single(discovery.Definitions).Trusted);
         Assert.True(two.Client.SetMcpDefinitionEnabled(thread, definition.DefinitionId, definition.ConfigHash, false, out error), error);
         Assert.True(one.Client.SetMcpOverride(thread, "desk", McpOverride.Enable, out error), error);
@@ -188,7 +189,7 @@ public class LocalAhpWebSocketTests
         Assert.True(one.Client.TryGetCustomizationsDirectory(thread, true, out var path, out error), error);
         Assert.Equal(Path.Combine(workspace, ".janus"), path);
         await WaitFor(() => notices.Count >= 4);
-        Assert.True(two.Client.TryDiscoverThreadMcp(thread, out discovery, out error), error);
+        Assert.True(two.Client.TryDiscoverSessionMcp(thread, out discovery, out error), error);
         var row = Assert.Single(discovery.Definitions);
         Assert.False(row.Enabled);
         Assert.Equal(McpOverride.Enable, row.Override);
@@ -196,7 +197,7 @@ public class LocalAhpWebSocketTests
         Assert.True(two.Client.SetMcpDefinitionTrust(thread, definition.DefinitionId, definition.ConfigHash, false, out error), error);
         await WaitFor(() => notices.Count >= 5);
         Assert.All(notices, notice => Assert.DoesNotContain("SOCKET-PRIVATE", notice));
-        Assert.DoesNotContain("SOCKET-PRIVATE", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(two.Client.Snapshot)));
+        Assert.DoesNotContain("SOCKET-PRIVATE", System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(two.Client.Snapshot)));
         Assert.DoesNotContain("SOCKET-PRIVATE", File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
     }
 
@@ -209,9 +210,9 @@ public class LocalAhpWebSocketTests
         File.WriteAllText(Path.Combine(directory, "desk.json"), """{"command":"SOCKET-PRIVATE","args":["SOCKET-ARG"]}""");
         File.WriteAllText(Path.Combine(directory, "broken.json"), """{"command":""}""");
         await using var host = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
-        var thread = host.Client.CreateThread("Discovery", workspace);
+        var thread = host.Client.CreateSession("Discovery", workspace);
         await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        Assert.True(attached.Client.TryDiscoverThreadMcp(thread, out var result, out var error), error);
+        Assert.True(attached.Client.TryDiscoverSessionMcp(thread, out var result, out var error), error);
         var desk = Assert.Single(result.Definitions, d => d.Name == "desk");
         Assert.Equal(McpDefinitionSource.Workspace, desk.Source);
         Assert.Equal(McpDefinitionStatus.Discovered, desk.Status);
@@ -219,44 +220,44 @@ public class LocalAhpWebSocketTests
         Assert.Contains(result.Diagnostics, d => d.Location == ".janus/mcp/broken.json");
         Assert.DoesNotContain("SOCKET-PRIVATE", System.Text.Json.JsonSerializer.Serialize(result));
         Assert.DoesNotContain("SOCKET-ARG", System.Text.Json.JsonSerializer.Serialize(result));
-        Assert.False(attached.Client.TryDiscoverThreadMcp("missing", out _, out error));
+        Assert.False(attached.Client.TryDiscoverSessionMcp("missing", out _, out error));
         Assert.Equal("Thread not found.", error);
     }
 
     [Fact]
-    public async Task ThreadMcpTrustFansOutRedactedAndDescribeIsPointToPoint()
+    public async Task SessionMcpTrustFansOutRedactedAndDescribeIsPointToPoint()
     {
         var (data, workspace, port) = NewEndpoint("ws-mcp-trust");
         await using var host = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
         await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        var thread = host.Client.CreateThread("MCP", workspace);
-        await WaitFor(() => attached.Client.FindThread(thread) is not null);
-        Assert.True(host.Client.AttachThreadMcp(thread, "desk", "echo", "PRIVATE-ARGS", out var error), error);
-        await WaitFor(() => attached.Client.FindThread(thread)?.McpBindings.Count() == 1);
-        var binding = Assert.Single(attached.Client.FindThread(thread)!.McpBindings);
+        var thread = host.Client.CreateSession("MCP", workspace);
+        await WaitFor(() => attached.Client.FindSession(thread) is not null);
+        Assert.True(host.Client.AttachSessionMcp(thread, "desk", "echo", "PRIVATE-ARGS", out var error), error);
+        await WaitFor(() => attached.Client.FindSession(thread)?.McpBindings.Count() == 1);
+        var binding = Assert.Single(attached.Client.FindSession(thread)!.McpBindings);
         Assert.Equal(McpTrust.Pending, binding.Trust);
-        var snapshot = System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(attached.Client.Snapshot));
+        var snapshot = System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(attached.Client.Snapshot));
         Assert.DoesNotContain("PRIVATE-ARGS", snapshot);
-        Assert.False(attached.Client.TryDescribeThreadMcp(thread, "desk", "old-id", out _, out _));
-        Assert.True(attached.Client.TryDescribeThreadMcp(thread, "desk", binding.DefinitionId, out var preview, out error), error);
+        Assert.False(attached.Client.TryDescribeSessionMcp(thread, "desk", "old-id", out _, out _));
+        Assert.True(attached.Client.TryDescribeSessionMcp(thread, "desk", binding.DefinitionId, out var preview, out error), error);
         Assert.Contains("PRIVATE-ARGS", preview);
-        Assert.True(attached.Client.SetThreadMcpTrust(thread, "desk", binding.DefinitionId, true, out error), error);
-        await WaitFor(() => Assert.Single(host.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Trusted);
-        await WaitFor(() => Assert.Single(attached.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Trusted);
-        Assert.True(attached.Client.ReconcileThreadMcp(thread, [], out error), error);
-        await WaitFor(() => Assert.Single(host.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Pending);
-        await WaitFor(() => Assert.Single(attached.Client.FindThread(thread)!.McpBindings).Trust == McpTrust.Pending);
-        Assert.True(attached.Client.ReconcileThreadMcp(thread, [new("replacement", "echo", "REPLACEMENT-SECRET")], out error), error);
-        await WaitFor(() => host.Client.FindThread(thread)!.McpBindings.Any(b => b.Name == "replacement"));
-        var replacement = Assert.Single(host.Client.FindThread(thread)!.McpBindings);
+        Assert.True(attached.Client.SetSessionMcpTrust(thread, "desk", binding.DefinitionId, true, out error), error);
+        await WaitFor(() => Assert.Single(host.Client.FindSession(thread)!.McpBindings).Trust == McpTrust.Trusted);
+        await WaitFor(() => Assert.Single(attached.Client.FindSession(thread)!.McpBindings).Trust == McpTrust.Trusted);
+        Assert.True(attached.Client.ReconcileSessionMcp(thread, [], out error), error);
+        await WaitFor(() => Assert.Single(host.Client.FindSession(thread)!.McpBindings).Trust == McpTrust.Pending);
+        await WaitFor(() => Assert.Single(attached.Client.FindSession(thread)!.McpBindings).Trust == McpTrust.Pending);
+        Assert.True(attached.Client.ReconcileSessionMcp(thread, [new("replacement", "echo", "REPLACEMENT-SECRET")], out error), error);
+        await WaitFor(() => host.Client.FindSession(thread)!.McpBindings.Any(b => b.Name == "replacement"));
+        var replacement = Assert.Single(host.Client.FindSession(thread)!.McpBindings);
         Assert.Equal(McpTrust.Pending, replacement.Trust);
-        Assert.DoesNotContain("REPLACEMENT-SECRET", System.Text.Json.JsonSerializer.Serialize(Codec.sessionToDto(host.Client.Snapshot)));
-        Assert.True(host.Client.ClearThreadMcp(thread, out error), error);
-        await WaitFor(() => attached.Client.FindThread(thread)!.McpBindings.IsEmpty);
+        Assert.DoesNotContain("REPLACEMENT-SECRET", System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(host.Client.Snapshot)));
+        Assert.True(host.Client.ClearSessionMcp(thread, out error), error);
+        await WaitFor(() => attached.Client.FindSession(thread)!.McpBindings.IsEmpty);
     }
 
     [Fact]
-    public async Task SecondAttachSeesExistingThreadOnTheSamePort()
+    public async Task SecondAttachSeesExistingSessionOnTheSamePort()
     {
         var (data, workspace, port) = NewEndpoint("ws-attach");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
@@ -264,17 +265,17 @@ public class LocalAhpWebSocketTests
         using var local = hostSide.Host!.Subscribe();
         Assert.Equal(JanusBuildInfo.Current, hostSide.Client.HostBuild);
         Assert.Equal(hostSide.Client.HostBuild, local.HostBuild);
-        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        var threadId = hostSide.Client.CreateSession("Demo", workspace);
 
         await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         Assert.False(clientSide.OwnsHost);
         Assert.Null(clientSide.Host);
         Assert.Equal(hostSide.Client.HostBuild, clientSide.Client.HostBuild);
 
-        var seen = await WaitFor(() => clientSide.Client.FindThread(threadId));
+        var seen = await WaitFor(() => clientSide.Client.FindSession(threadId));
         Assert.Equal("Demo", seen.Title);
         Assert.Equal(workspace, seen.Workspace);
-        Assert.Equal(threadId, hostSide.Client.FindThread(threadId)!.Id);
+        Assert.Equal(threadId, hostSide.Client.FindSession(threadId)!.Id);
     }
 
     [Fact]
@@ -292,7 +293,7 @@ public class LocalAhpWebSocketTests
         await using var host = await LocalAhp.ListenAsync(data, engine, port, providers: Providers);
         await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         var client = attached.Client;
-        var thread = client.CreateThread("Routes", workspace);
+        var thread = client.CreateSession("Routes", workspace);
         Assert.True(client.SetModelRoute("main", "local/chat", out var error), error);
         Assert.True(client.SetModelRoute("compaction", "local/summary", out error), error);
         Assert.True(client.SetModelRoute("approval", "local/judge", out error), error);
@@ -317,7 +318,7 @@ public class LocalAhpWebSocketTests
         Assert.Equal("summary", summarizer.GetService<ChatClientMetadata>()?.DefaultModelId);
         Assert.Equal("judge", judge.GetService<ChatClientMetadata>()?.DefaultModelId);
 
-        Assert.True(client.SetThreadModel(thread, "local/original", out error), error);
+        Assert.True(client.SetSessionModel(thread, "local/original", out error), error);
         Assert.True(client.SetModelRoute("compaction", null, out error), error);
         Assert.True(client.SetModelRoute("approval", null, out error), error);
         Assert.True(client.SetModelRoute("vision", null, out error), error);
@@ -335,7 +336,7 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
-    public async Task ThreadModelFansOutPersistsAndBindsAtTurnStart()
+    public async Task SessionModelFansOutPersistsAndBindsAtTurnStart()
     {
         var (data, workspace, port) = NewEndpoint("ws-thread-model");
         var catalogPath = Path.Combine(data, ProviderCatalog.DefaultFileName);
@@ -360,20 +361,20 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers))
         {
             var client = hostSide.Client;
-            threadId = client.CreateThread("Demo", workspace);
+            threadId = client.CreateSession("Demo", workspace);
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
             Assert.True(attached.Client.TryListModels(out var modelIds, out var listError), listError);
             Assert.Equal(new[] { "test/alpha", "test/beta" }, modelIds);
-            Assert.Null((await WaitFor(() => attached.Client.FindThread(threadId))).ModelOrNull);
+            Assert.Null((await WaitFor(() => attached.Client.FindSession(threadId))).ModelOrNull);
 
             Assert.True(client.TryStartTurn(threadId, "hold", out var startError), startError);
             var first = await engine.NextRequestAsync();
             Assert.Equal("default-override", first.Model?.Model);
             Assert.Equal("https://default.example.invalid/v1", first.Model?.BaseUrl);
 
-            Assert.True(attached.Client.SetThreadModel(threadId, "test/beta", out var setError), setError);
-            Assert.Equal("test/beta", client.FindThread(threadId)!.ModelOrNull);
-            await WaitFor(() => attached.Client.FindThread(threadId)?.ModelOrNull == "test/beta");
+            Assert.True(attached.Client.SetSessionModel(threadId, "test/beta", out var setError), setError);
+            Assert.Equal("test/beta", client.FindSession(threadId)!.ModelOrNull);
+            await WaitFor(() => attached.Client.FindSession(threadId)?.ModelOrNull == "test/beta");
             Assert.True(client.QueueTurn(threadId, "next", out var queueError), queueError);
             Assert.Equal(first.TurnId, client.FindActiveTurn(threadId)?.Id);
             Assert.Equal("default-override", first.Model?.Model);
@@ -391,14 +392,14 @@ public class LocalAhpWebSocketTests
             data, new ScriptedTurnEngine(), FreePort(), providers: Providers))
         {
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), restarted.Port);
-            Assert.Equal("test/beta", (await WaitFor(() => attached.Client.FindThread(threadId))).ModelOrNull);
+            Assert.Equal("test/beta", (await WaitFor(() => attached.Client.FindSession(threadId))).ModelOrNull);
 
-            Assert.True(attached.Client.SetThreadModel(threadId, null, out var clearError), clearError);
-            await WaitFor(() => attached.Client.FindThread(threadId) is { ModelOrNull: null });
+            Assert.True(attached.Client.SetSessionModel(threadId, null, out var clearError), clearError);
+            await WaitFor(() => attached.Client.FindSession(threadId) is { ModelOrNull: null });
         }
 
         await using var reopened = new JanusHost(data, new ScriptedTurnEngine(), Providers);
-        Assert.Null(reopened.FindThread(threadId)!.ModelOrNull);
+        Assert.Null(reopened.FindSession(threadId)!.ModelOrNull);
     }
 
     [Fact]
@@ -411,8 +412,8 @@ public class LocalAhpWebSocketTests
         var engine = new HeldTurnEngine();
         await using var host = new JanusHost(data, engine, () => ProviderResolution.Isolated(
             new Dictionary<string, string?>(), catalog));
-        var threadId = host.CreateThread("Demo", workspace);
-        Assert.True(host.SetThreadModel(threadId, "test/beta", out var pickError), pickError);
+        var threadId = host.CreateSession("Demo", workspace);
+        Assert.True(host.SetSessionModel(threadId, "test/beta", out var pickError), pickError);
         Assert.True(host.TryStartTurn(threadId, "hold", out var startError), startError);
         Assert.Equal("beta", (await engine.NextRequestAsync()).Model?.Model);
         Assert.True(host.QueueTurn(threadId, "queued", out _));
@@ -421,26 +422,26 @@ public class LocalAhpWebSocketTests
             {"model":"test/alpha","providers":{"test":{"apiKey":"test-only","models":{"alpha":{}}}}}
             """);
         engine.Release();
-        await WaitFor(() => host.FindThread(threadId)?.Turns.Length == 2 && host.FindActiveTurn(threadId) is null);
+        await WaitFor(() => host.FindSession(threadId)?.Turns.Length == 2 && host.FindActiveTurn(threadId) is null);
 
-        var thread = host.FindThread(threadId)!;
+        var thread = host.FindSession(threadId)!;
         Assert.True(thread.Turns[0].Status.IsCompleted);
         Assert.True(thread.Turns[1].Status.IsFailed);
         Assert.Contains("test/beta", thread.Turns[1].Error!.Value);
         Assert.False(host.TryStartTurn(threadId, "direct", out var modelError));
         Assert.Contains("unavailable", modelError);
         Assert.Contains("test/beta", modelError);
-        Assert.Equal("test/beta", host.FindThread(threadId)!.ModelOrNull);
+        Assert.Equal("test/beta", host.FindSession(threadId)!.ModelOrNull);
         Assert.False(engine.HasRequest);
 
-        Assert.True(host.SetThreadModel(threadId, "test/alpha", out var replacementError), replacementError);
+        Assert.True(host.SetSessionModel(threadId, "test/alpha", out var replacementError), replacementError);
         Assert.True(host.TryStartTurn(threadId, "retry", out var retryError), retryError);
         Assert.Equal("alpha", (await engine.NextRequestAsync()).Model?.Model);
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
     }
 
     [Fact]
-    public async Task ThreadMarksFanOutAndSurviveHostRestart()
+    public async Task SessionMarksFanOutAndSurviveHostRestart()
     {
         var (data, _, port) = NewEndpoint("ws-thread-marks");
         const string threadId = "legacy";
@@ -451,16 +452,16 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
         {
             await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-            var before = await WaitFor(() => clientSide.Client.FindThread(threadId));
+            var before = await WaitFor(() => clientSide.Client.FindSession(threadId));
             Assert.False(before.Pinned);
             Assert.False(before.Archived);
 
-            Assert.True(clientSide.Client.SetThreadPinned(threadId, true, out var pinError), pinError);
-            Assert.True(hostSide.Client.FindThread(threadId)!.Pinned);
-            Assert.True(hostSide.Client.SetThreadArchived(threadId, true, out var archiveError), archiveError);
-            await WaitFor(() => clientSide.Client.FindThread(threadId) is { Pinned: true, Archived: true });
+            Assert.True(clientSide.Client.SetSessionPinned(threadId, true, out var pinError), pinError);
+            Assert.True(hostSide.Client.FindSession(threadId)!.Pinned);
+            Assert.True(hostSide.Client.SetSessionArchived(threadId, true, out var archiveError), archiveError);
+            await WaitFor(() => clientSide.Client.FindSession(threadId) is { Pinned: true, Archived: true });
 
-            Assert.True(clientSide.Client.SetThreadPinned(threadId, true, out var retryError), retryError);
+            Assert.True(clientSide.Client.SetSessionPinned(threadId, true, out var retryError), retryError);
             var rollout = await File.ReadAllLinesAsync(rolloutPath);
             Assert.Equal(legacy, rollout[0]);
             Assert.Equal(3, rollout.Length);
@@ -469,24 +470,24 @@ public class LocalAhpWebSocketTests
         await using (var restarted = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), FreePort()))
         {
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), restarted.Port);
-            var restored = await WaitFor(() => attached.Client.FindThread(threadId));
+            var restored = await WaitFor(() => attached.Client.FindSession(threadId));
             Assert.True(restored.Pinned);
             Assert.True(restored.Archived);
 
-            Assert.True(attached.Client.SetThreadArchived(threadId, false, out var archiveError), archiveError);
-            Assert.True(attached.Client.SetThreadPinned(threadId, false, out var pinError), pinError);
-            await WaitFor(() => attached.Client.FindThread(threadId) is { Pinned: false, Archived: false });
-            Assert.False(restarted.Client.FindThread(threadId)!.Pinned);
-            Assert.False(restarted.Client.FindThread(threadId)!.Archived);
+            Assert.True(attached.Client.SetSessionArchived(threadId, false, out var archiveError), archiveError);
+            Assert.True(attached.Client.SetSessionPinned(threadId, false, out var pinError), pinError);
+            await WaitFor(() => attached.Client.FindSession(threadId) is { Pinned: false, Archived: false });
+            Assert.False(restarted.Client.FindSession(threadId)!.Pinned);
+            Assert.False(restarted.Client.FindSession(threadId)!.Archived);
         }
 
         await using var reopened = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), FreePort());
-        Assert.False(reopened.Client.FindThread(threadId)!.Pinned);
-        Assert.False(reopened.Client.FindThread(threadId)!.Archived);
+        Assert.False(reopened.Client.FindSession(threadId)!.Pinned);
+        Assert.False(reopened.Client.FindSession(threadId)!.Archived);
     }
 
     [Fact]
-    public async Task ThreadTimestampsSyncAcrossWebSocketAttachAndSurviveRestart()
+    public async Task SessionTimestampsSyncAcrossWebSocketAttachAndSurviveRestart()
     {
         var (data, workspace, port) = NewEndpoint("ws-timestamps");
         string threadId;
@@ -494,21 +495,21 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
         {
             await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-            threadId = clientSide.Client.CreateThread("Initial", workspace);
-            var onHost = await WaitFor(() => hostSide.Client.FindThread(threadId));
-            var onAttach = await WaitFor(() => clientSide.Client.FindThread(threadId));
+            threadId = clientSide.Client.CreateSession("Initial", workspace);
+            var onHost = await WaitFor(() => hostSide.Client.FindSession(threadId));
+            var onAttach = await WaitFor(() => clientSide.Client.FindSession(threadId));
             Assert.NotNull(onHost.CreatedAtUtcOrNull);
             Assert.Equal(onHost.CreatedAtUtcOrNull, onAttach.CreatedAtUtcOrNull);
             Assert.Equal(onHost.UpdatedAtUtcOrNull, onAttach.UpdatedAtUtcOrNull);
 
             await Task.Delay(25);
-            Assert.True(clientSide.Client.SetThreadTitle(threadId, "Updated Title", out var titleErr), titleErr);
+            Assert.True(clientSide.Client.SetSessionTitle(threadId, "Updated Title", out var titleErr), titleErr);
             var updatedAttach = await WaitFor(() =>
             {
-                var t = clientSide.Client.FindThread(threadId);
+                var t = clientSide.Client.FindSession(threadId);
                 return t is not null && t.Title == "Updated Title" ? t : null;
             });
-            var updatedHost = hostSide.Client.FindThread(threadId)!;
+            var updatedHost = hostSide.Client.FindSession(threadId)!;
             Assert.Equal(updatedHost.UpdatedAtUtcOrNull, updatedAttach.UpdatedAtUtcOrNull);
             Assert.True(updatedHost.UpdatedAtUtcOrNull > updatedHost.CreatedAtUtcOrNull);
         }
@@ -516,8 +517,8 @@ public class LocalAhpWebSocketTests
         await using (var restarted = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), FreePort()))
         {
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), restarted.Port);
-            var restored = await WaitFor(() => attached.Client.FindThread(threadId));
-            var hostRestored = restarted.Client.FindThread(threadId)!;
+            var restored = await WaitFor(() => attached.Client.FindSession(threadId));
+            var hostRestored = restarted.Client.FindSession(threadId)!;
             Assert.Equal(hostRestored.CreatedAtUtcOrNull, restored.CreatedAtUtcOrNull);
             Assert.Equal(hostRestored.UpdatedAtUtcOrNull, restored.UpdatedAtUtcOrNull);
             Assert.True(restored.UpdatedAtUtcOrNull > restored.CreatedAtUtcOrNull);
@@ -530,28 +531,28 @@ public class LocalAhpWebSocketTests
         var (data, workspace, port) = NewEndpoint("ws-archive-active");
         await using var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
         var client = hostSide.Client;
-        var threadId = client.CreateThread("Demo", workspace);
+        var threadId = client.CreateSession("Demo", workspace);
         Assert.True(client.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(client, threadId, "Write"));
         var active = client.FindActiveTurn(threadId)!;
 
-        Assert.True(client.SetThreadPinned(threadId, true, out var pinError), pinError);
-        Assert.True(client.SetThreadArchived(threadId, true, out var archiveError), archiveError);
+        Assert.True(client.SetSessionPinned(threadId, true, out var pinError), pinError);
+        Assert.True(client.SetSessionArchived(threadId, true, out var archiveError), archiveError);
         Assert.Equal(active.Id, client.FindActiveTurn(threadId)?.Id);
         Assert.True(HasApprovalKind(client, threadId, "Write"));
 
         var approval = active.Items.Select(Codec.tryApproval).First(item => item is not null)!.Value;
         Assert.True(client.ResolveApproval(threadId, approval.Item1, false));
         await WaitFor(() => client.FindActiveTurn(threadId) is null);
-        Assert.True(client.FindThread(threadId)!.Turns[0].Status.IsCompleted);
+        Assert.True(client.FindSession(threadId)!.Turns[0].Status.IsCompleted);
 
-        var forkId = client.ForkThread(threadId, active.Id, out var forkError);
+        var forkId = client.ForkSession(threadId, active.Id, out var forkError);
         Assert.True(forkId is not null, forkError);
-        var fork = client.FindThread(forkId)!;
+        var fork = client.FindSession(forkId)!;
         Assert.False(fork.Pinned);
         Assert.False(fork.Archived);
-        Assert.True(client.FindThread(threadId)!.Pinned);
-        Assert.True(client.FindThread(threadId)!.Archived);
+        Assert.True(client.FindSession(threadId)!.Pinned);
+        Assert.True(client.FindSession(threadId)!.Archived);
     }
 
     [Fact]
@@ -559,7 +560,7 @@ public class LocalAhpWebSocketTests
     {
         var (data, workspace, port) = NewEndpoint("ws-drop-client");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        var threadId = hostSide.Client.CreateSession("Demo", workspace);
         Assert.True(hostSide.Client.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(hostSide.Client, threadId, "Write"));
 
@@ -571,7 +572,7 @@ public class LocalAhpWebSocketTests
         await Task.Delay(200);
         Assert.NotNull(hostSide.Client.FindActiveTurn(threadId));
         Assert.True(HasApprovalKind(hostSide.Client, threadId, "Write"));
-        Assert.False(hostSide.Client.FindThread(threadId)!.Turns[0].Status.IsAborted);
+        Assert.False(hostSide.Client.FindSession(threadId)!.Turns[0].Status.IsAborted);
     }
 
     [Fact]
@@ -579,28 +580,28 @@ public class LocalAhpWebSocketTests
     {
         var (data, workspace, port) = NewEndpoint("ws-reconnect");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        var threadId = hostSide.Client.CreateSession("Demo", workspace);
         Assert.True(hostSide.Client.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(hostSide.Client, threadId, "Write"));
 
         await using (var firstClient = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port))
         {
-            await WaitFor(() => firstClient.Client.FindThread(threadId) is not null);
+            await WaitFor(() => firstClient.Client.FindSession(threadId) is not null);
         }
 
         Assert.True(hostSide.Client.Steer(threadId, "also touch CHANGELOG", out _));
 
         await using var reconnected = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        var hostThread = hostSide.Client.FindThread(threadId)!;
-        var clientThread = await WaitFor(() =>
+        var hostSession = hostSide.Client.FindSession(threadId)!;
+        var clientSession = await WaitFor(() =>
         {
-            var thread = reconnected.Client.FindThread(threadId);
-            return thread is not null && thread.Turns.Length == hostThread.Turns.Length ? thread : null;
+            var thread = reconnected.Client.FindSession(threadId);
+            return thread is not null && thread.Turns.Length == hostSession.Turns.Length ? thread : null;
         });
 
-        Assert.Equal(SnapshotItems(hostThread), SnapshotItems(clientThread));
-        Assert.Equal(hostThread.Turns[0].Id, clientThread.Turns[0].Id);
-        Assert.Equal(UserTexts(hostThread.Turns[0]), UserTexts(clientThread.Turns[0]));
+        Assert.Equal(SnapshotItems(hostSession), SnapshotItems(clientSession));
+        Assert.Equal(hostSession.Turns[0].Id, clientSession.Turns[0].Id);
+        Assert.Equal(UserTexts(hostSession.Turns[0]), UserTexts(clientSession.Turns[0]));
     }
 
     [Fact]
@@ -611,9 +612,9 @@ public class LocalAhpWebSocketTests
         Assert.True(session.OwnsHost);
         Assert.NotNull(session.Host);
         Assert.Equal(port, session.Port);
-        var threadId = session.Client.CreateThread("Demo", workspace);
-        Assert.NotNull(session.Host.FindThread(threadId));
-        Assert.Equal(threadId, session.Client.FindThread(threadId)!.Id);
+        var threadId = session.Client.CreateSession("Demo", workspace);
+        Assert.NotNull(session.Host.FindSession(threadId));
+        Assert.Equal(threadId, session.Client.FindSession(threadId)!.Id);
     }
 
     [Fact]
@@ -650,7 +651,7 @@ public class LocalAhpWebSocketTests
     {
         var (data, workspace, port) = NewEndpoint("ws-rollout-path");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        hostSide.Client.CreateThread("Demo", workspace);
+        hostSide.Client.CreateSession("Demo", workspace);
 
         Assert.True(File.Exists(Path.Combine(data, "rollout.jsonl")));
         Assert.False(File.Exists(Path.Combine(data, "acp", "rollout.jsonl")));
@@ -703,11 +704,11 @@ public class LocalAhpWebSocketTests
         var (data, workspace, port) = NewEndpoint("ws-size");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         await using var client = await WebSocketAhpClient.ConnectAsync(port, data, CancellationToken.None);
-        var thread = client.CreateThread("Size",workspace);
+        var thread = client.CreateSession("Size",workspace);
         Assert.False(client.TryStartTurn(thread,new string('中',700_000),out var error));
         Assert.Contains("4 MiB",error);
-        Assert.True(client.SetThreadTitle(thread,"After",out error),error);
-        Assert.Empty(hostSide.Client.FindThread(thread)!.Turns);
+        Assert.True(client.SetSessionTitle(thread,"After",out error),error);
+        Assert.Empty(hostSide.Client.FindSession(thread)!.Turns);
     }
 
     [Fact]
@@ -730,13 +731,13 @@ public class LocalAhpWebSocketTests
         Assert.Matches("^[0-9A-F]{64}$", token);
         Assert.Equal(Path.Combine(data, "ahp-token"), AhpToken.PathFor(data));
 
-        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        var threadId = hostSide.Client.CreateSession("Demo", workspace);
         var rollout = File.ReadAllText(Path.Combine(data, "rollout.jsonl"));
         Assert.DoesNotContain(token, rollout, StringComparison.Ordinal);
 
         await using var clientSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
         Assert.False(clientSide.OwnsHost);
-        var seen = await WaitFor(() => clientSide.Client.FindThread(threadId));
+        var seen = await WaitFor(() => clientSide.Client.FindSession(threadId));
         Assert.Equal("Demo", seen.Title);
     }
 
@@ -829,9 +830,9 @@ public class LocalAhpWebSocketTests
 
         var created = await SendTextAsync(
             socket,
-            AhpJson.Request(3, AhpMethods.ThreadCreate, new { title = "Nope", workspace, mode = "coding" }));
+            AhpJson.Request(3, AhpMethods.SessionCreate, new { title = "Nope", workspace, mode = "coding" }));
         Assert.Contains("initialize first.", created, StringComparison.Ordinal);
-        Assert.Empty(hostSide.Client.Snapshot.Threads);
+        Assert.Empty(hostSide.Client.Snapshot.Sessions);
 
         var blocked = await SendTextAsync(socket, AhpJson.Request(4, AhpMethods.Subscribe, new { }));
         Assert.Contains("initialize first.", blocked, StringComparison.Ordinal);
@@ -851,7 +852,7 @@ public class LocalAhpWebSocketTests
     {
         var (data, workspace, port) = NewEndpoint("ws-token-raw");
         await using var hostSide = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-        var threadId = hostSide.Client.CreateThread("Demo", workspace);
+        var threadId = hostSide.Client.CreateSession("Demo", workspace);
         var token = AhpToken.Read(data);
         using var socket = new System.Net.WebSockets.ClientWebSocket();
         socket.Options.Proxy = null;
@@ -860,21 +861,25 @@ public class LocalAhpWebSocketTests
         var initialized = await SendTextAsync(
             socket,
             AhpJson.Request(1, AhpMethods.Initialize, new { protocolVersion = AhpJson.ProtocolVersion, token }));
-        Assert.Contains("sessionId", initialized, StringComparison.Ordinal);
+        var resource = JsonNode.Parse(initialized)!["result"]!["sessionId"]!.GetValue<string>();
+        Assert.Equal(hostSide.Client.Snapshot.Id, resource);
+        Assert.NotEqual(threadId, resource);
         Assert.DoesNotContain(token, initialized, StringComparison.Ordinal);
 
-        var subscribed = await SendTextAsync(socket, AhpJson.Request(2, AhpMethods.Subscribe, new { }));
-        Assert.Contains(threadId, subscribed, StringComparison.Ordinal);
+        var subscribed = await SendTextAsync(socket, AhpJson.Request(2, "session/subscribe", new { }));
+        var snapshot = JsonNode.Parse(subscribed)!["result"]!["snapshot"]!;
+        Assert.Equal(resource, snapshot["id"]!.GetValue<string>());
+        Assert.Equal(threadId, snapshot["threads"]![0]!["id"]!.GetValue<string>());
         Assert.DoesNotContain(token, subscribed, StringComparison.Ordinal);
 
         var dropped = await SendTextAsync(socket, AhpJson.Request(3, AhpMethods.Initialize, new { token = "nope" }));
         Assert.Contains("AHP token rejected.", dropped, StringComparison.Ordinal);
         var created = await SendTextAsync(
             socket,
-            AhpJson.Request(4, AhpMethods.ThreadCreate, new { title = "Nope", workspace, mode = "coding" }));
+            AhpJson.Request(4, AhpMethods.SessionCreate, new { title = "Nope", workspace, mode = "coding" }));
         Assert.Contains("initialize first.", created, StringComparison.Ordinal);
 
-        hostSide.Client.CreateThread("After deauth", workspace);
+        hostSide.Client.CreateSession("After deauth", workspace);
         using (var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(400)))
         {
             try
@@ -888,7 +893,7 @@ public class LocalAhpWebSocketTests
             }
         }
 
-        Assert.Equal(2, hostSide.Client.Snapshot.Threads.Length);
+        Assert.Equal(2, hostSide.Client.Snapshot.Sessions.Length);
     }
 
 
@@ -926,7 +931,7 @@ public class LocalAhpWebSocketTests
         return port;
     }
 
-    private static string SnapshotItems(Janus.Ahp.Thread thread) =>
+    private static string SnapshotItems(Janus.Ahp.Session thread) =>
         string.Join("|", thread.Turns.SelectMany(turn => turn.Items.Select(item => item.ToString())));
 
     private static IReadOnlyList<string> UserTexts(Turn turn) =>
@@ -1008,14 +1013,14 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers))
         {
             var client = hostSide.Client;
-            threadId = client.CreateThread("Demo", workspace);
+            threadId = client.CreateSession("Demo", workspace);
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
 
             Assert.True(attached.Client.TryListModels(out var modelIds, out var listError), listError);
             Assert.Equal(new[] { "deepseek/deepseek-flash" }, modelIds);
 
-            Assert.True(attached.Client.SetThreadModel(threadId, "deepseek/deepseek-flash", out var setError), setError);
-            Assert.Equal("deepseek/deepseek-flash", client.FindThread(threadId)!.ModelOrNull);
+            Assert.True(attached.Client.SetSessionModel(threadId, "deepseek/deepseek-flash", out var setError), setError);
+            Assert.Equal("deepseek/deepseek-flash", client.FindSession(threadId)!.ModelOrNull);
             Assert.True(client.TryStartTurn(threadId, "hold", out var startError), startError);
             var first = await engine.NextRequestAsync();
             Assert.Equal("deepseek-flash", first.Model?.Model);
@@ -1059,7 +1064,7 @@ public class LocalAhpWebSocketTests
         var engine = new HeldTurnEngine();
         await using var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers);
         var client = hostSide.Client;
-        var threadId = client.CreateThread("Demo", workspace);
+        var threadId = client.CreateSession("Demo", workspace);
 
         Assert.True(client.TryListModels(out var listed, out var listError), listError);
         Assert.Empty(listed);
@@ -1087,29 +1092,29 @@ public class LocalAhpWebSocketTests
         string? next;
         await using (var server = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
         {
-            id = server.Client.CreateThread("First", "", "cowork");
+            id = server.Client.CreateSession("First", "", "cowork");
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
             var client = attached.Client;
-            Assert.Null(client.SwitchThreadMode(id, "ask", "", "New", out var error));
+            Assert.Null(client.SwitchSessionMode(id, "ask", "", "New", out var error));
             Assert.Equal(WorkspacePath.MissingFolder, error);
-            Assert.Equal("cowork", server.Client.FindThread(id)!.Mode);
-            Assert.Equal(id, client.SwitchThreadMode(id, "ask", workspace, "New", out _));
-            await WaitFor(() => client.FindThread(id)?.WorkModeOrNull == "ask");
+            Assert.Equal("cowork", server.Client.FindSession(id)!.Mode);
+            Assert.Equal(id, client.SwitchSessionMode(id, "ask", workspace, "New", out _));
+            await WaitFor(() => client.FindSession(id)?.WorkModeOrNull == "ask");
             Assert.True(server.Client.TryStartTurn(id, "question", out var failure), failure);
             await WaitFor(() => server.Client.FindActiveTurn(id) is null);
-            next = client.SwitchThreadMode(id, "cowork", workspace, "New", out var switchError);
+            next = client.SwitchSessionMode(id, "cowork", workspace, "New", out var switchError);
             Assert.True(next is not null && next != id, switchError);
-            await WaitFor(() => client.FindThread(next!)?.Mode == "cowork");
+            await WaitFor(() => client.FindSession(next!)?.Mode == "cowork");
         }
         await using var reopened = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.Equal("ask", reopened.FindThread(id)!.WorkModeOrNull);
-        Assert.Single(reopened.FindThread(id)!.Turns);
-        Assert.Equal("cowork", reopened.FindThread(next!)!.Mode);
-        Assert.Empty(reopened.FindThread(next!)!.Turns);
+        Assert.Equal("ask", reopened.FindSession(id)!.WorkModeOrNull);
+        Assert.Single(reopened.FindSession(id)!.Turns);
+        Assert.Equal("cowork", reopened.FindSession(next!)!.Mode);
+        Assert.Empty(reopened.FindSession(next!)!.Turns);
     }
 
     [Fact]
-    public async Task ThreadWorkModeFansOutPersistsAndRoutesThroughTurnDirector()
+    public async Task SessionWorkModeFansOutPersistsAndRoutesThroughTurnDirector()
     {
         var (data, workspace, port) = NewEndpoint("ws-work-mode");
         string codingId;
@@ -1117,40 +1122,40 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
         {
             var client = hostSide.Client;
-            codingId = client.CreateThread("Coding", workspace, "coding");
-            coworkId = client.CreateThread("CoWork", workspace, "cowork");
+            codingId = client.CreateSession("Coding", workspace, "coding");
+            coworkId = client.CreateSession("CoWork", workspace, "cowork");
 
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-            Assert.Null((await WaitFor(() => attached.Client.FindThread(codingId))).WorkModeOrNull);
+            Assert.Null((await WaitFor(() => attached.Client.FindSession(codingId))).WorkModeOrNull);
 
-            Assert.False(attached.Client.SetThreadWorkMode(coworkId, "ask", out var coworkError));
+            Assert.False(attached.Client.SetSessionWorkMode(coworkId, "ask", out var coworkError));
             Assert.Contains("coding", coworkError, StringComparison.OrdinalIgnoreCase);
 
-            Assert.False(attached.Client.SetThreadWorkMode(codingId, "bogus", out var invalidError));
+            Assert.False(attached.Client.SetSessionWorkMode(codingId, "bogus", out var invalidError));
             Assert.Contains("Unsupported", invalidError, StringComparison.OrdinalIgnoreCase);
 
-            Assert.True(attached.Client.SetThreadWorkMode(codingId, "ask", out var askError), askError);
-            await WaitFor(() => client.FindThread(codingId)?.WorkModeOrNull == "ask");
+            Assert.True(attached.Client.SetSessionWorkMode(codingId, "ask", out var askError), askError);
+            await WaitFor(() => client.FindSession(codingId)?.WorkModeOrNull == "ask");
             Assert.True(client.TryStartTurn(codingId, "question", out var startAskError), startAskError);
             await WaitFor(() => client.FindActiveTurn(codingId) is null);
-            var askTurn = client.FindThread(codingId)!.Turns[^1];
+            var askTurn = client.FindSession(codingId)!.Turns[^1];
             Assert.True(askTurn.Status.IsCompleted);
             Assert.False(File.Exists(Path.Combine(workspace, "README.md")));
 
-            Assert.True(attached.Client.SetThreadWorkMode(codingId, "plan", out var planError), planError);
-            await WaitFor(() => client.FindThread(codingId)?.WorkModeOrNull == "plan");
+            Assert.True(attached.Client.SetSessionWorkMode(codingId, "plan", out var planError), planError);
+            await WaitFor(() => client.FindSession(codingId)?.WorkModeOrNull == "plan");
             Assert.True(client.TryStartTurn(codingId, "plan it", out var startPlanError), startPlanError);
             await WaitFor(() => client.FindActiveTurn(codingId) is null);
-            var planTurn = client.FindThread(codingId)!.Turns[^1];
+            var planTurn = client.FindSession(codingId)!.Turns[^1];
             Assert.True(planTurn.Status.IsCompleted);
             Assert.Contains(planTurn.Items, item => item.IsPlan);
             Assert.False(File.Exists(Path.Combine(workspace, "README.md")));
         }
 
         await using var reopened = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.Equal("plan", reopened.FindThread(codingId)!.WorkModeOrNull);
-        Assert.True(reopened.SetThreadWorkMode(codingId, "code", out var codeError), codeError);
-        Assert.Equal("code", reopened.FindThread(codingId)!.WorkModeOrNull);
+        Assert.Equal("plan", reopened.FindSession(codingId)!.WorkModeOrNull);
+        Assert.True(reopened.SetSessionWorkMode(codingId, "code", out var codeError), codeError);
+        Assert.Equal("code", reopened.FindSession(codingId)!.WorkModeOrNull);
         Assert.True(reopened.TryStartTurn(codingId, "edit now", out var editError), editError);
         var writeApproval = await WaitFor(() =>
             reopened.FindActiveTurn(codingId)?.Items.FirstOrDefault(item => item.IsApproval));
@@ -1158,7 +1163,7 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
-    public async Task ThreadApprovalPolicyFansOutPersistsAndRoutesThroughTurnDirector()
+    public async Task SessionApprovalPolicyFansOutPersistsAndRoutesThroughTurnDirector()
     {
         var (data, workspace, port) = NewEndpoint("ws-approval-policy");
         string codingId;
@@ -1167,42 +1172,42 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port))
         {
             var client = hostSide.Client;
-            codingId = client.CreateThread("Coding", workspace, "coding");
-            coworkId = client.CreateThread("CoWork", workspace, "cowork");
-            externalId = client.CreateThread("External", workspace, "external");
+            codingId = client.CreateSession("Coding", workspace, "coding");
+            coworkId = client.CreateSession("CoWork", workspace, "cowork");
+            externalId = client.CreateSession("External", workspace, "external");
 
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
-            Assert.Null((await WaitFor(() => attached.Client.FindThread(codingId))).ApprovalPolicyOrNull);
+            Assert.Null((await WaitFor(() => attached.Client.FindSession(codingId))).ApprovalPolicyOrNull);
 
-            Assert.False(attached.Client.SetThreadApprovalPolicy(externalId, "auto", out var extError));
+            Assert.False(attached.Client.SetSessionApprovalPolicy(externalId, "auto", out var extError));
             Assert.Contains("external", extError, StringComparison.OrdinalIgnoreCase);
 
-            Assert.False(attached.Client.SetThreadApprovalPolicy(codingId, "smart", out var invalidError));
+            Assert.False(attached.Client.SetSessionApprovalPolicy(codingId, "smart", out var invalidError));
             Assert.Contains("Unsupported", invalidError, StringComparison.OrdinalIgnoreCase);
 
-            Assert.True(attached.Client.SetThreadApprovalPolicy(coworkId, "auto", out var coworkError), coworkError);
-            await WaitFor(() => client.FindThread(coworkId)?.ApprovalPolicyOrNull == "auto");
+            Assert.True(attached.Client.SetSessionApprovalPolicy(coworkId, "auto", out var coworkError), coworkError);
+            await WaitFor(() => client.FindSession(coworkId)?.ApprovalPolicyOrNull == "auto");
 
-            Assert.True(attached.Client.SetThreadApprovalPolicy(codingId, "auto", out var autoError), autoError);
-            await WaitFor(() => client.FindThread(codingId)?.ApprovalPolicyOrNull == "auto");
+            Assert.True(attached.Client.SetSessionApprovalPolicy(codingId, "auto", out var autoError), autoError);
+            await WaitFor(() => client.FindSession(codingId)?.ApprovalPolicyOrNull == "auto");
             Assert.True(client.TryStartTurn(codingId, "auto edit", out var startAutoError), startAutoError);
             await WaitFor(() => client.FindActiveTurn(codingId) is null);
-            var autoTurn = client.FindThread(codingId)!.Turns[^1];
+            var autoTurn = client.FindSession(codingId)!.Turns[^1];
             Assert.True(autoTurn.Status.IsCompleted);
             Assert.Contains(autoTurn.Items, item => item is Item.Approval a && a.status.IsAutoApproved);
             Assert.True(File.Exists(Path.Combine(workspace, "README.md")));
 
-            Assert.True(attached.Client.SetThreadApprovalPolicy(codingId, "bypass", out var bypassError), bypassError);
-            await WaitFor(() => client.FindThread(codingId)?.ApprovalPolicyOrNull == "bypass");
+            Assert.True(attached.Client.SetSessionApprovalPolicy(codingId, "bypass", out var bypassError), bypassError);
+            await WaitFor(() => client.FindSession(codingId)?.ApprovalPolicyOrNull == "bypass");
             Assert.True(client.TryStartTurn(codingId, "bypass edit", out var startBypassError), startBypassError);
             await WaitFor(() => client.FindActiveTurn(codingId) is null);
-            Assert.True(client.FindThread(codingId)!.Turns[^1].Status.IsCompleted);
+            Assert.True(client.FindSession(codingId)!.Turns[^1].Status.IsCompleted);
         }
 
         await using var reopened = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.Equal("bypass", reopened.FindThread(codingId)!.ApprovalPolicyOrNull);
-        Assert.True(reopened.SetThreadApprovalPolicy(codingId, "default", out var defaultError), defaultError);
-        Assert.Equal("default", reopened.FindThread(codingId)!.ApprovalPolicyOrNull);
+        Assert.Equal("bypass", reopened.FindSession(codingId)!.ApprovalPolicyOrNull);
+        Assert.True(reopened.SetSessionApprovalPolicy(codingId, "default", out var defaultError), defaultError);
+        Assert.Equal("default", reopened.FindSession(codingId)!.ApprovalPolicyOrNull);
         Assert.True(reopened.TryStartTurn(codingId, "prompt again", out var promptError), promptError);
         var pending = await WaitFor(() =>
             reopened.FindActiveTurn(codingId)?.Items.FirstOrDefault(item => item is Item.Approval a && a.status.IsPending));
@@ -1210,7 +1215,7 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
-    public async Task ThreadModelOptionsAndDescriptorsFanOutPersistAndBindAtTurnStart()
+    public async Task SessionModelOptionsAndDescriptorsFanOutPersistAndBindAtTurnStart()
     {
         var (data, workspace, port) = NewEndpoint("ws-model-options");
         var catalogPath = Path.Combine(data, ProviderCatalog.DefaultFileName);
@@ -1239,8 +1244,8 @@ public class LocalAhpWebSocketTests
         await using (var hostSide = await LocalAhp.ListenAsync(data, engine, port, providers: Providers))
         {
             var client = hostSide.Client;
-            codingId = client.CreateThread("Coding", workspace, "coding");
-            externalId = client.CreateThread("External", workspace, "external");
+            codingId = client.CreateSession("Coding", workspace, "coding");
+            externalId = client.CreateSession("External", workspace, "external");
 
             await using var attached = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
             Assert.True(attached.Client.TryListModelDescriptors(out var descriptors, out var descError), descError);
@@ -1249,17 +1254,17 @@ public class LocalAhpWebSocketTests
             Assert.True(grokDesc.IsDefault);
             Assert.Equal([200_000, 500_000], grokDesc.Capabilities.ContextWindows.Select(w => w.Tokens).ToArray());
 
-            Assert.False(attached.Client.SetThreadModelOptions(externalId, "high", 200_000, true, out var extError));
+            Assert.False(attached.Client.SetSessionModelOptions(externalId, "high", 200_000, true, out var extError));
             Assert.Contains("external", extError, StringComparison.OrdinalIgnoreCase);
 
-            Assert.False(attached.Client.SetThreadModelOptions(codingId, "ultra", 200_000, true, out var badThink));
+            Assert.False(attached.Client.SetSessionModelOptions(codingId, "ultra", 200_000, true, out var badThink));
             Assert.Contains("Unsupported", badThink, StringComparison.OrdinalIgnoreCase);
 
-            Assert.False(attached.Client.SetThreadModelOptions(codingId, "high", 0, true, out var badCtx));
+            Assert.False(attached.Client.SetSessionModelOptions(codingId, "high", 0, true, out var badCtx));
             Assert.Contains("positive", badCtx, StringComparison.OrdinalIgnoreCase);
 
-            Assert.True(attached.Client.SetThreadModelOptions(codingId, "xhigh", 500_000, true, out var setError), setError);
-            await WaitFor(() => client.FindThread(codingId)?.ThinkingLevelOrNull == "xhigh");
+            Assert.True(attached.Client.SetSessionModelOptions(codingId, "xhigh", 500_000, true, out var setError), setError);
+            await WaitFor(() => client.FindSession(codingId)?.ThinkingLevelOrNull == "xhigh");
 
             Assert.True(client.TryStartTurn(codingId, "run options", out var startError), startError);
             var req = await engine.NextRequestAsync();
@@ -1272,7 +1277,7 @@ public class LocalAhpWebSocketTests
         }
 
         await using var reopened = new JanusHost(data, new ScriptedTurnEngine(), Providers);
-        var restored = reopened.FindThread(codingId)!;
+        var restored = reopened.FindSession(codingId)!;
         Assert.Equal("xhigh", restored.ThinkingLevelOrNull);
         Assert.Equal(500_000, restored.ContextWindowTokensOrNull);
         Assert.True(restored.FastModeOrNull);
@@ -1302,7 +1307,7 @@ public class LocalAhpWebSocketTests
                 await _release.Task.WaitAsync(cancellationToken);
             }
 
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 }

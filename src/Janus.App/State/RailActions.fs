@@ -10,33 +10,33 @@ let railFilterChanged text model =
     { model with RailUi.RailFilter = text }, Cmd.none
 
 
-let startRename threadId model =
+let startRename sessionId model =
     let title =
-        match model.Client.FindThread threadId with
+        match model.Client.FindSession sessionId with
         | null -> ""
-        | thread -> thread.Title
-    { model with SelectedThreadId = Some threadId; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false; RailUi.RenamingId = Some threadId; Workbench.McpReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }, Cmd.none
+        | session -> session.Title
+    { model with SelectedSessionId = Some sessionId; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false; RailUi.RenamingId = Some sessionId; Workbench.McpReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }, Cmd.none
 
 
 let cancelRename model =
     let title =
-        match model.SelectedThreadId with
+        match model.SelectedSessionId with
         | None -> ""
         | Some id ->
-            match model.Client.FindThread id with
+            match model.Client.FindSession id with
             | null -> ""
-            | thread -> thread.Title
+            | session -> session.Title
     { model with RailUi.RenamingId = None; RailUi.EditingTitle = false; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false }, Cmd.none
 
 
 let editTitle model =
-    match model.SelectedThreadId with
-    | None -> notifyInfo Strings.createThreadFirst model, Cmd.none
+    match model.SelectedSessionId with
+    | None -> notifyInfo Strings.createSessionFirst model, Cmd.none
     | Some id ->
         let title =
-            match model.Client.FindThread id with
+            match model.Client.FindSession id with
             | null -> model.RailUi.TitleDraft
-            | thread -> thread.Title
+            | session -> session.Title
         { model with RailUi.EditingTitle = true; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false }, Cmd.none
 
 
@@ -121,14 +121,14 @@ let resetRailView recurse model =
 
 
 let addWorkspaceFolder path model =
-    let norm = ThreadRail.normalizeWorkspacePath path
+    let norm = SessionRail.normalizeWorkspacePath path
     if String.IsNullOrWhiteSpace norm then
         model, Cmd.none
     else
-        let key = ThreadRail.workspaceKey norm "coding"
+        let key = SessionRail.workspaceKey norm "coding"
         let exists =
             model.RailUi.Rail.SavedWorkspaces
-            |> List.exists (fun ws -> String.Equals(ThreadRail.normalizeWorkspacePath ws, norm, StringComparison.OrdinalIgnoreCase))
+            |> List.exists (fun ws -> String.Equals(SessionRail.normalizeWorkspacePath ws, norm, StringComparison.OrdinalIgnoreCase))
         let saved = if exists then model.RailUi.Rail.SavedWorkspaces else model.RailUi.Rail.SavedWorkspaces @ [ norm ]
         changeRail (notify "Workspace added." model)
             { (model.RailUi.Rail) with
@@ -142,7 +142,7 @@ let togglePinWorkspace key model =
 
 
 let removeWorkspaceGroup key model =
-    let saved = model.RailUi.Rail.SavedWorkspaces |> List.filter (fun ws -> ThreadRail.workspaceKey ws "coding" <> key)
+    let saved = model.RailUi.Rail.SavedWorkspaces |> List.filter (fun ws -> SessionRail.workspaceKey ws "coding" <> key)
     changeRail (notify "Workspace removed from sidebar." model)
         { (model.RailUi.Rail) with
             SavedWorkspaces = saved
@@ -157,17 +157,17 @@ let restoreHiddenWorkspaces model =
 
 let archiveWorkspace workspaceKey archived model =
     let targets =
-        model.Client.Snapshot.Threads
-        |> List.filter (fun thread ->
-            ThreadRail.workspaceKey thread.Workspace thread.Mode = workspaceKey
-            && thread.Archived <> archived)
+        model.Client.Snapshot.Sessions
+        |> List.filter (fun session ->
+            SessionRail.workspaceKey session.Workspace session.Mode = workspaceKey
+            && session.Archived <> archived)
     let mutable changed = 0
     let mutable skipped = 0
-    for thread in targets do
-        if thread.ActiveTurn.IsSome then
+    for session in targets do
+        if session.ActiveTurn.IsSome then
             skipped <- skipped + 1
         else
-            let ok, _ = HostCommand.setArchived model.Client thread.Id archived
+            let ok, _ = HostCommand.setArchived model.Client session.Id archived
             if ok then changed <- changed + 1
     let status = Strings.archiveSummary archived changed skipped
     notify status { model with Revision = if changed > 0 then model.Revision + 1 else model.Revision }, Cmd.none
@@ -187,10 +187,10 @@ let resetRailFilters model =
     { model with
         RailUi.RailFilter = ""
         RailUi.WorkspaceFilter = None
-        RailUi.CreatedFilter = ThreadRail.AnyTime
-        RailUi.UpdatedFilter = ThreadRail.AnyTime
+        RailUi.CreatedFilter = SessionRail.AnyTime
+        RailUi.UpdatedFilter = SessionRail.AnyTime
         RailUi.ModeFilter = None
-        RailUi.StatusFilter = ThreadRail.AllStatus
+        RailUi.StatusFilter = SessionRail.AllStatus
         RailUi.ShowArchived = false
         RailUi.SearchOpen = false }, Cmd.none
 

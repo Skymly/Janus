@@ -22,7 +22,7 @@ public class KnowledgeTurnTests
         f.Local("rules/path.md", "---\npaths: [\"*.md\"]\n---\nRULE-BEFORE");
         var capture = new CapturingEngine();
         await using var host = new JanusHost(f.Data, capture);
-        var thread = host.CreateThread("Knowledge", f.Workspace, mode);
+        var thread = host.CreateSession("Knowledge", f.Workspace, mode);
         Assert.True(host.TryStartTurn(thread, "first", out var error), error);
         await WaitFor(() => capture.Requests.Count == 1 && !host.IsTurnActive(thread));
         var first = capture.Requests.First().Customizations;
@@ -58,12 +58,12 @@ public class KnowledgeTurnTests
         f.Local("skills/review/SKILL.md", KnowledgeCatalogTests.Skill("review", "Workspace", "WORKSPACE"));
         var capture = new CapturingEngine();
         await using var host = new JanusHost(f.Data, capture);
-        var thread = host.CreateThread("Skills", f.Workspace);
+        var thread = host.CreateSession("Skills", f.Workspace);
         foreach (var invalid in new[] { "/skill", "/skill missing", "/skill workspace/../escape" })
         {
             Assert.False(host.TryStartTurn(thread, invalid, out _));
             Assert.False(host.IsTurnActive(thread));
-            Assert.Empty(host.FindThread(thread)!.Turns);
+            Assert.Empty(host.FindSession(thread)!.Turns);
         }
         Assert.True(host.TryStartTurn(thread, "/skill review\nReview the code", out var error), error);
         await WaitFor(() => capture.Requests.Count == 1 && !host.IsTurnActive(thread));
@@ -72,7 +72,7 @@ public class KnowledgeTurnTests
         Assert.True(host.TryStartTurn(thread, "/skill\tglobal/review prompt", out error), error);
         await WaitFor(() => capture.Requests.Count == 2 && !host.IsTurnActive(thread));
         Assert.Equal("global/review", capture.Requests.Last().Customizations.RequestedSkill);
-        var external = host.CreateThread("External", f.Workspace, "external");
+        var external = host.CreateSession("External", f.Workspace, "external");
         Assert.True(host.TryStartTurn(external, "/skill external-command", out error), error);
         await WaitFor(() => capture.Requests.Count == 3);
         Assert.Null(capture.Requests.Last().Customizations.RequestedSkill);
@@ -85,7 +85,7 @@ public class KnowledgeTurnTests
         f.Local("memory/note.md", "BEFORE");
         var capture = new CapturingEngine(hold: true);
         await using var host = new JanusHost(f.Data, capture);
-        var thread = host.CreateThread("Queued", f.Workspace);
+        var thread = host.CreateSession("Queued", f.Workspace);
         Assert.True(host.TryStartTurn(thread, "first", out var error), error);
         await WaitFor(() => capture.Requests.Count == 1);
         Assert.True(host.QueueTurn(thread, "queued", out error), error);
@@ -100,29 +100,29 @@ public class KnowledgeTurnTests
     }
 
     [Fact]
-    public async Task MemoryIsSharedAcrossThreadsWithWorkspaceIsolationAndHostRestart()
+    public async Task MemoryIsSharedAcrossSessionsWithWorkspaceIsolationAndHostRestart()
     {
         using var f = new KnowledgeFixture();
         var capture = new CapturingEngine();
         await using (var host = new JanusHost(f.Data, capture))
         {
-            var first = host.CreateThread("First", f.Workspace);
+            var first = host.CreateSession("First", f.Workspace);
             Assert.True(host.TryStartTurn(first, "first", out var error), error);
             await WaitFor(() => capture.Requests.Count == 1 && !host.IsTurnActive(first));
             var access = capture.Requests.Last().Customizations.Access!;
             access.WriteMemory("global", "preference", "GLOBAL-CROSS-THREAD", null, CancellationToken.None);
             access.WriteMemory("workspace", "lesson", "PROJECT-CROSS-THREAD", null, CancellationToken.None);
-            var second = host.CreateThread("Second", f.Workspace);
+            var second = host.CreateSession("Second", f.Workspace);
             Assert.True(host.TryDiscoverKnowledge(second, out var discovery, out error), error);
             Assert.Equal(2, discovery.Memories.Length);
             var other = Path.Combine(f.Root, "other-workspace");
             Directory.CreateDirectory(other);
-            var third = host.CreateThread("Other", other);
+            var third = host.CreateSession("Other", other);
             Assert.True(host.TryDiscoverKnowledge(third, out discovery, out error), error);
             Assert.Equal("global/preference", Assert.Single(discovery.Memories).Id);
         }
         await using var reopened = new JanusHost(f.Data, new ScriptedTurnEngine());
-        var restored = reopened.Snapshot.Threads.First();
+        var restored = reopened.Snapshot.Sessions.First();
         Assert.True(reopened.TryDiscoverKnowledge(restored.Id, out var after, out _));
         Assert.Equal(2, after.Memories.Length);
         Assert.DoesNotContain("CROSS-THREAD", File.ReadAllText(Path.Combine(f.Data, "rollout.jsonl")));
@@ -134,16 +134,16 @@ public class KnowledgeTurnTests
         using var f = new KnowledgeFixture();
         f.Local("skills/review/SKILL.md", KnowledgeCatalogTests.Skill("review", "Review", "PRIVATE-SKILL-BODY"));
         await using var host = new JanusHost(f.Data, new CodingLiteTurnEngine(new KnowledgeClient()));
-        var thread = host.CreateThread("Knowledge", f.Workspace);
-        Assert.True(host.SetThreadApprovalPolicy(thread, "bypass", out var error), error);
+        var thread = host.CreateSession("Knowledge", f.Workspace);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "bypass", out var error), error);
         Assert.True(host.TryStartTurn(thread, "Use review and remember the project lesson", out error), error);
         await WaitFor(() => !host.IsTurnActive(thread));
-        var completed = host.FindThread(thread)!.Turns.Single();
+        var completed = host.FindSession(thread)!.Turns.Single();
         Assert.True(completed.Status.IsCompleted);
         var calls = completed.Items.OfType<Item.ToolCall>().ToArray();
         Assert.Equal(2, calls.Length);
         Assert.All(calls, call => Assert.Equal("customizations", call.server));
-        var wire = JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot));
+        var wire = JsonSerializer.Serialize(Codec.hostStateToDto(host.Snapshot));
         var rollout = File.ReadAllText(Path.Combine(f.Data, "rollout.jsonl"));
         foreach (var text in new[] { wire, rollout })
         {
@@ -161,11 +161,11 @@ public class KnowledgeTurnTests
         f.Local("skills/review/SKILL.md", KnowledgeCatalogTests.Skill("review", "Review", "SCRIPTED-PRIVATE-BODY"));
         f.Local("rules/readme.md", "---\npaths: [\"README.md\"]\n---\nSCRIPTED-PRIVATE-RULE");
         await using var host = new JanusHost(f.Data, new ScriptedTurnEngine());
-        var thread = host.CreateThread("Fake", f.Workspace);
-        Assert.True(host.SetThreadWorkMode(thread, "ask", out var error), error);
+        var thread = host.CreateSession("Fake", f.Workspace);
+        Assert.True(host.SetSessionWorkMode(thread, "ask", out var error), error);
         Assert.True(host.TryStartTurn(thread, "/skill review inspect", out error), error);
         await WaitFor(() => !host.IsTurnActive(thread));
-        var calls = host.FindThread(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().ToArray();
+        var calls = host.FindSession(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().ToArray();
         Assert.Equal(new[] { "LoadSkill", "LoadPathRules" }, calls.Select(call => call.name));
         Assert.False(File.Exists(Path.Combine(f.Workspace, "README.md")));
         Assert.DoesNotContain("SCRIPTED-PRIVATE", File.ReadAllText(Path.Combine(f.Data, "rollout.jsonl")));
@@ -185,7 +185,7 @@ public class KnowledgeTurnTests
         {
             Requests.Enqueue(request);
             if (hold) await Release.Task.WaitAsync(cancellationToken);
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 

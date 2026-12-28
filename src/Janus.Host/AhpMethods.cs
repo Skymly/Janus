@@ -11,7 +11,7 @@ internal static class AhpMethods
     public const string Initialize = "initialize";
     public const string Subscribe = "session/subscribe";
     public const string ResyncRequired = "session/resync-required";
-    public const string ThreadCreate = "thread/create";
+    public const string SessionCreate = "thread/create";
     public const string WorkspaceReview = "thread/workspace-review";
     public const string FrameRead = "turn/read-frame";
     public const string TurnRecover = "turn/recover";
@@ -25,26 +25,26 @@ internal static class AhpMethods
     public const string TurnInterrupt = "turn/interrupt";
     public const string TurnStop = "turn/stop";
     public const string ApprovalResolve = "approval/resolve";
-    public const string ThreadFork = "thread/fork";
-    public const string ThreadRollback = "thread/rollback";
-    public const string ThreadSetTitle = "thread/set-title";
-    public const string ThreadSetModel = "thread/set-model";
-    public const string ThreadSwitchMode = "thread/switch-mode";
-    public const string ThreadSetWorkMode = "thread/set-work-mode";
-    public const string ThreadSetApprovalPolicy = "thread/set-approval-policy";
+    public const string SessionFork = "thread/fork";
+    public const string SessionRollback = "thread/rollback";
+    public const string SessionSetTitle = "thread/set-title";
+    public const string SessionSetModel = "thread/set-model";
+    public const string SessionSwitchMode = "thread/switch-mode";
+    public const string SessionSetWorkMode = "thread/set-work-mode";
+    public const string SessionSetApprovalPolicy = "thread/set-approval-policy";
     public const string ModelList = "model/list";
     public const string ModelSetRoute = "model/set-route";
-    public const string ThreadSetModelOptions = "thread/set-model-options";
-    public const string ThreadSetPinned = "thread/set-pinned";
-    public const string ThreadSetArchived = "thread/set-archived";
-    public const string ThreadSetWorkspace = "thread/set-workspace";
-    public const string ThreadDelete = "thread/delete";
-    public const string ThreadClose = "thread/close";
-    public const string ThreadCompact = "thread/compact";
-    public const string ThreadMcpAttach = "thread/mcp-attach";
-    public const string ThreadMcpReconcile = "thread/mcp-reconcile";
-    public const string ThreadMcpDescribe = "thread/mcp-describe";
-    public const string ThreadMcpDiscover = "thread/mcp-discover";
+    public const string SessionSetModelOptions = "thread/set-model-options";
+    public const string SessionSetPinned = "thread/set-pinned";
+    public const string SessionSetArchived = "thread/set-archived";
+    public const string SessionSetWorkspace = "thread/set-workspace";
+    public const string SessionDelete = "thread/delete";
+    public const string SessionClose = "thread/close";
+    public const string SessionCompact = "thread/compact";
+    public const string SessionMcpAttach = "thread/mcp-attach";
+    public const string SessionMcpReconcile = "thread/mcp-reconcile";
+    public const string SessionMcpDescribe = "thread/mcp-describe";
+    public const string SessionMcpDiscover = "thread/mcp-discover";
     public const string McpDefinitionDescribe = "customizations/mcp-describe";
     public const string McpDefinitionSetTrust = "customizations/mcp-set-trust";
     public const string McpDefinitionSetEnabled = "customizations/mcp-set-enabled";
@@ -62,14 +62,14 @@ internal static class AhpMethods
     public const string CustomizationsDirectory = "customizations/directory";
     public const string McpCredentialSave = "customizations/mcp-credential-save";
     public const string McpCredentialForget = "customizations/mcp-credential-forget";
-    public const string ThreadMcpSetTrust = "thread/mcp-set-trust";
-    public const string ThreadMcpClear = "thread/mcp-clear";
-    public const string ThreadMcpDetach = "thread/mcp-detach";
-    public const string ThreadGrantForget = "thread/grant-forget";
+    public const string SessionMcpSetTrust = "thread/mcp-set-trust";
+    public const string SessionMcpClear = "thread/mcp-clear";
+    public const string SessionMcpDetach = "thread/mcp-detach";
+    public const string SessionGrantForget = "thread/grant-forget";
 
     public static readonly string[] HostMethodNames =
     [
-        ThreadCreate,
+        SessionCreate,
         WorkspaceReview,
         FrameRead,
         TurnRecover,
@@ -82,26 +82,26 @@ internal static class AhpMethods
         TurnInterrupt,
         TurnStop,
         ApprovalResolve,
-        ThreadFork,
-        ThreadRollback,
-        ThreadSetTitle,
-        ThreadSetModel,
-        ThreadSwitchMode,
-        ThreadSetWorkMode,
-        ThreadSetApprovalPolicy,
+        SessionFork,
+        SessionRollback,
+        SessionSetTitle,
+        SessionSetModel,
+        SessionSwitchMode,
+        SessionSetWorkMode,
+        SessionSetApprovalPolicy,
         ModelList,
         ModelSetRoute,
-        ThreadSetModelOptions,
-        ThreadSetPinned,
-        ThreadSetArchived,
-        ThreadSetWorkspace,
-        ThreadDelete,
-        ThreadClose,
-        ThreadCompact,
-        ThreadMcpAttach,
-        ThreadMcpReconcile,
-        ThreadMcpDescribe,
-        ThreadMcpDiscover,
+        SessionSetModelOptions,
+        SessionSetPinned,
+        SessionSetArchived,
+        SessionSetWorkspace,
+        SessionDelete,
+        SessionClose,
+        SessionCompact,
+        SessionMcpAttach,
+        SessionMcpReconcile,
+        SessionMcpDescribe,
+        SessionMcpDiscover,
         McpDefinitionDescribe,
         McpDefinitionSetTrust,
         McpDefinitionSetEnabled,
@@ -119,10 +119,10 @@ internal static class AhpMethods
         CustomizationsDirectory,
         McpCredentialSave,
         McpCredentialForget,
-        ThreadMcpSetTrust,
-        ThreadMcpClear,
-        ThreadMcpDetach,
-        ThreadGrantForget
+        SessionMcpSetTrust,
+        SessionMcpClear,
+        SessionMcpDetach,
+        SessionGrantForget
     ];
 
     private static OkResult SubmitPrompt(IAhpPromptClient host, JsonNode? args, PromptSource? source)
@@ -149,7 +149,7 @@ internal static class AhpMethods
     public static object Dispatch(IAhpClient host, string method, JsonNode? @params, PromptSource? source = null) =>
         method switch
         {
-            ThreadCreate => Create(host, @params),
+            SessionCreate => Create(host, @params),
             FrameRead => new { ok = true, png = host.ReadFrame(ReadString(@params,"threadId"),
                 ReadString(@params,"turnId"),ReadString(@params,"artifactId")) },
 
@@ -189,45 +189,45 @@ internal static class AhpMethods
                     ? host.ResolveApproval(ReadString(@params, "threadId"), ReadString(@params, "approvalId"), ReadDecision(@params))
                     : peer.ResolvePromptApproval(ReadString(@params, "threadId"), ReadString(@params, "approvalId"), ReadDecision(@params), source)
             },
-            ThreadFork => Fork(host, @params),
-            ThreadRollback => host.RollbackThread(ReadString(@params, "threadId"), ReadCount(@params), out var rollbackError)
+            SessionFork => Fork(host, @params),
+            SessionRollback => host.RollbackSession(ReadString(@params, "threadId"), ReadCount(@params), out var rollbackError)
                 ? OkResult.Success()
                 : OkResult.Fail(rollbackError),
-            ThreadSetTitle => host.SetThreadTitle(ReadString(@params, "threadId"), ReadString(@params, "title"), out var titleError)
+            SessionSetTitle => host.SetSessionTitle(ReadString(@params, "threadId"), ReadString(@params, "title"), out var titleError)
                 ? OkResult.Success()
                 : OkResult.Fail(titleError),
-            ThreadSetModel or ModelSetRoute => SetModel(host, method, @params),
-            ThreadSwitchMode => SwitchMode(host, @params),
-            ThreadSetWorkMode => SetWorkMode(host, @params),
-            ThreadSetApprovalPolicy => SetApprovalPolicy(host, @params),
+            SessionSetModel or ModelSetRoute => SetModel(host, method, @params),
+            SessionSwitchMode => SwitchMode(host, @params),
+            SessionSetWorkMode => SetWorkMode(host, @params),
+            SessionSetApprovalPolicy => SetApprovalPolicy(host, @params),
             ModelList => ListModels(host),
-            ThreadSetModelOptions => SetModelOptions(host, @params),
-            ThreadSetPinned when TryReadBoolean(@params, "pinned", out var pinned) =>
-                host.SetThreadPinned(ReadString(@params, "threadId"), pinned, out var pinError)
+            SessionSetModelOptions => SetModelOptions(host, @params),
+            SessionSetPinned when TryReadBoolean(@params, "pinned", out var pinned) =>
+                host.SetSessionPinned(ReadString(@params, "threadId"), pinned, out var pinError)
                     ? OkResult.Success()
                     : OkResult.Fail(pinError),
-            ThreadSetArchived when TryReadBoolean(@params, "archived", out var archived) =>
-                host.SetThreadArchived(ReadString(@params, "threadId"), archived, out var archiveError)
+            SessionSetArchived when TryReadBoolean(@params, "archived", out var archived) =>
+                host.SetSessionArchived(ReadString(@params, "threadId"), archived, out var archiveError)
                     ? OkResult.Success()
                     : OkResult.Fail(archiveError),
-            ThreadSetPinned => OkResult.Fail("pinned must be a boolean."),
-            ThreadSetArchived => OkResult.Fail("archived must be a boolean."),
-            ThreadSetWorkspace => host.SetThreadWorkspace(
+            SessionSetPinned => OkResult.Fail("pinned must be a boolean."),
+            SessionSetArchived => OkResult.Fail("archived must be a boolean."),
+            SessionSetWorkspace => host.SetSessionWorkspace(
                     ReadString(@params, "threadId"),
                     ReadString(@params, "workspace"),
                     out var workspaceError)
                 ? OkResult.Success()
                 : OkResult.Fail(workspaceError),
-            ThreadDelete => host.DeleteThread(ReadString(@params, "threadId"), out var deleteError)
+            SessionDelete => host.DeleteSession(ReadString(@params, "threadId"), out var deleteError)
                 ? OkResult.Success()
                 : OkResult.Fail(deleteError),
-            ThreadClose => host.CloseThread(ReadString(@params, "threadId"), out var closeError)
+            SessionClose => host.CloseSession(ReadString(@params, "threadId"), out var closeError)
                 ? OkResult.Success()
                 : OkResult.Fail(closeError),
-            ThreadCompact => host.CompactThread(ReadString(@params, "threadId"), out var compactError)
+            SessionCompact => host.CompactSession(ReadString(@params, "threadId"), out var compactError)
                 ? OkResult.Success()
                 : OkResult.Fail(compactError),
-            ThreadMcpAttach => host.AttachThreadMcp(
+            SessionMcpAttach => host.AttachSessionMcp(
                     ReadString(@params, "threadId"),
                     ReadString(@params, "name"),
                     ReadString(@params, "command"),
@@ -235,9 +235,9 @@ internal static class AhpMethods
                     out var mcpError)
                 ? OkResult.Success()
                 : OkResult.Fail(mcpError),
-            ThreadMcpReconcile => ReconcileMcp(host, @params),
-            ThreadMcpDescribe => DescribeMcp(host, @params),
-            ThreadMcpDiscover => host.TryDiscoverThreadMcp(ReadString(@params, "threadId"), out var discovery, out var discoveryError)
+            SessionMcpReconcile => ReconcileMcp(host, @params),
+            SessionMcpDescribe => DescribeMcp(host, @params),
+            SessionMcpDiscover => host.TryDiscoverSessionMcp(ReadString(@params, "threadId"), out var discovery, out var discoveryError)
                 ? new { Ok = true, Discovery = discovery }
                 : OkResult.Fail(discoveryError),
             CustomizationsKnowledge => host.TryDiscoverKnowledge(ReadString(@params, "threadId"), out var knowledge, out var knowledgeError)
@@ -280,22 +280,22 @@ internal static class AhpMethods
             CustomizationsDirectory => OkResult.Fail("workspace must be a boolean."),
             CustomizationsReload => host.ReloadCustomizations(ReadString(@params, "threadId"), out var reloadError)
                 ? OkResult.Success() : OkResult.Fail(reloadError),
-            ThreadMcpSetTrust when TryReadBoolean(@params, "trusted", out var trusted) =>
-                host.SetThreadMcpTrust(ReadString(@params, "threadId"), ReadString(@params, "name"),
+            SessionMcpSetTrust when TryReadBoolean(@params, "trusted", out var trusted) =>
+                host.SetSessionMcpTrust(ReadString(@params, "threadId"), ReadString(@params, "name"),
                     ReadString(@params, "definitionId"), trusted, out var trustError)
                     ? OkResult.Success()
                     : OkResult.Fail(trustError),
-            ThreadMcpSetTrust => OkResult.Fail("trusted must be a boolean."),
-            ThreadMcpClear => host.ClearThreadMcp(ReadString(@params, "threadId"), out var clearError)
+            SessionMcpSetTrust => OkResult.Fail("trusted must be a boolean."),
+            SessionMcpClear => host.ClearSessionMcp(ReadString(@params, "threadId"), out var clearError)
                 ? OkResult.Success()
                 : OkResult.Fail(clearError),
-            ThreadMcpDetach => host.DetachThreadMcp(
+            SessionMcpDetach => host.DetachSessionMcp(
                     ReadString(@params, "threadId"),
                     ReadString(@params, "name"),
                     out var detachError)
                 ? OkResult.Success()
                 : OkResult.Fail(detachError),
-            ThreadGrantForget => host.ForgetGrantKind(ReadString(@params, "threadId"), ReadString(@params, "kind"), out var forgetError)
+            SessionGrantForget => host.ForgetGrantKind(ReadString(@params, "threadId"), ReadString(@params, "kind"), out var forgetError)
                 ? OkResult.Success()
                 : OkResult.Fail(forgetError),
             _ => OkResult.Fail("Unknown method: " + method, "method_not_found")
@@ -304,7 +304,7 @@ internal static class AhpMethods
     private static OkResult ReconcileMcp(IAhpClient host, JsonNode? parameters)
     {
         if (parameters is not JsonObject args ||
-            args["threadId"] is not JsonValue rawThreadId || !rawThreadId.TryGetValue<string>(out var threadId) ||
+            args["threadId"] is not JsonValue rawSessionId || !rawSessionId.TryGetValue<string>(out var threadId) ||
             string.IsNullOrWhiteSpace(threadId) || args["declarations"] is not JsonArray rows)
         {
             return OkResult.Fail("Invalid MCP declarations.");
@@ -323,9 +323,9 @@ internal static class AhpMethods
 
         try
         {
-            var declarations = rows.Deserialize<ThreadMcpDeclaration[]>(AhpJson.Options);
+            var declarations = rows.Deserialize<SessionMcpDeclaration[]>(AhpJson.Options);
             if (declarations is null) return OkResult.Fail("Invalid MCP declarations.");
-            return host.ReconcileThreadMcp(threadId, declarations, out var error)
+            return host.ReconcileSessionMcp(threadId, declarations, out var error)
                 ? OkResult.Success()
                 : OkResult.Fail(error);
         }
@@ -337,7 +337,7 @@ internal static class AhpMethods
 
     private static object DescribeMcp(IAhpClient host, JsonNode? args)
     {
-        var ok = host.TryDescribeThreadMcp(ReadString(args, "threadId"), ReadString(args, "name"),
+        var ok = host.TryDescribeSessionMcp(ReadString(args, "threadId"), ReadString(args, "name"),
             ReadString(args, "definitionId"), out var preview, out var error);
         return new { Ok = ok, Preview = preview, Error = error };
     }
@@ -420,14 +420,14 @@ internal static class AhpMethods
         }
         else
         {
-            ok = host.SetThreadModel(ReadString(args, "threadId"), modelId, out error);
+            ok = host.SetSessionModel(ReadString(args, "threadId"), modelId, out error);
         }
         return ok ? OkResult.Success() : OkResult.Fail(error);
     }
 
     private static ThreadIdResult SwitchMode(IAhpClient host, JsonNode? args)
     {
-        var id = host.SwitchThreadMode(ReadString(args, "threadId"), ReadString(args, "choice"),
+        var id = host.SwitchSessionMode(ReadString(args, "threadId"), ReadString(args, "choice"),
             ReadString(args, "workspace"), ReadString(args, "title"), out var error);
         return new ThreadIdResult { ThreadId = id, Ok = id is not null, Error = error };
     }
@@ -445,7 +445,7 @@ internal static class AhpMethods
             return OkResult.Fail("workMode must be a string or null.");
         }
 
-        return host.SetThreadWorkMode(ReadString(args, "threadId"), workMode, out var error)
+        return host.SetSessionWorkMode(ReadString(args, "threadId"), workMode, out var error)
             ? OkResult.Success()
             : OkResult.Fail(error);
     }
@@ -463,7 +463,7 @@ internal static class AhpMethods
             return OkResult.Fail("approvalPolicy must be a string or null.");
         }
 
-        return host.SetThreadApprovalPolicy(ReadString(args, "threadId"), approvalPolicy, out var error)
+        return host.SetSessionApprovalPolicy(ReadString(args, "threadId"), approvalPolicy, out var error)
             ? OkResult.Success()
             : OkResult.Fail(error);
     }
@@ -516,14 +516,14 @@ internal static class AhpMethods
             fastMode = fast;
         }
 
-        return host.SetThreadModelOptions(ReadString(args, "threadId"), thinkingLevel, contextWindowTokens, fastMode, out var error)
+        return host.SetSessionModelOptions(ReadString(args, "threadId"), thinkingLevel, contextWindowTokens, fastMode, out var error)
             ? OkResult.Success()
             : OkResult.Fail(error);
     }
 
     private static ThreadIdResult Create(IAhpClient host, JsonNode? @params)
     {
-        var created = host.TryCreateThread(
+        var created = host.TryCreateSession(
             ReadString(@params, "title"),
             ReadString(@params, "workspace"),
             ReadString(@params, "mode"),
@@ -533,7 +533,7 @@ internal static class AhpMethods
     }
     private static ThreadIdResult Fork(IAhpClient host, JsonNode? @params)
     {
-        var forked = host.ForkThread(ReadString(@params, "threadId"), ReadString(@params, "turnId"), out var forkError);
+        var forked = host.ForkSession(ReadString(@params, "threadId"), ReadString(@params, "turnId"), out var forkError);
         return new ThreadIdResult { ThreadId = forked, Ok = forked is not null, Error = forkError };
     }
 

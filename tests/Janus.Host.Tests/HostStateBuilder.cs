@@ -5,11 +5,11 @@ using AhpAction = Janus.Ahp.Action;
 
 namespace Janus.Host.Tests;
 
-internal static class SessionBuilder
+internal static class HostStateBuilder
 {
-    public static Session Reduce(params AhpAction[] actions)
+    public static HostState Reduce(params AhpAction[] actions)
     {
-        var session = SessionModule.empty;
+        var session = HostStateModule.empty;
         foreach (var action in actions)
         {
             var result = Reducer.reduce(session, action);
@@ -24,13 +24,13 @@ internal static class SessionBuilder
         return session;
     }
 
-    public static Session WithItems(string queuedText = "", params Item[] items)
+    public static HostState WithItems(string queuedText = "", params Item[] items)
     {
         var turn = new Turn("turn2", TurnStatus.Completed, ListModule.OfSeq(items), FSharpOption<string>.None, FSharpOption<TurnUsage>.None, FSharpOption<TurnOrigin>.None);
         var queued = string.IsNullOrEmpty(queuedText)
             ? ListModule.Empty<string>()
             : ListModule.OfSeq(new[] { queuedText });
-        var thread = new Janus.Ahp.Thread(
+        var thread = new Janus.Ahp.Session(
             "t1",
             "Demo",
             "ws",
@@ -49,10 +49,10 @@ internal static class SessionBuilder
             FSharpOption<long>.None,
             ListModule.OfSeq([turn]),
             queued,
-            ListModule.Empty<ThreadInput>(),
-            ListModule.Empty<ThreadMcpBinding>(),
+            ListModule.Empty<SessionInput>(),
+            ListModule.Empty<SessionMcpBinding>(),
             ListModule.Empty<string>());
-        return new Session(
+        return new HostState(
             "default",
             ListModule.OfSeq([thread]),
             ListModule.OfSeq(Array.Empty<Changeset>()),

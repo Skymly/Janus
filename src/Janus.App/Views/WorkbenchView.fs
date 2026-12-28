@@ -5,9 +5,9 @@ open Avalonia.FuncUI.DSL
 open Janus.Ahp
 open Janus.App.Design.Controls
 open Janus.App.ShellModel
-open Janus.App.ThreadInspectorView
+open Janus.App.SessionInspectorView
 
-let view (model: Model) (p: Theme.Palette) dispatch (session: Session) (selected: Thread option) changeCount =
+let view (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) (selected: Session option) changeCount =
     let inspector =
         let active = model.Chrome.WorkspaceOpen && not model.Overlay.SettingsOpen
         let tab = model.Chrome.WorkspaceTab
@@ -17,7 +17,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (session: Session) (selected
             | _ -> None
         let context : WorkspaceToolsPane.Context =
             { Workspaces =
-                session.Threads
+                hostState.Sessions
                 |> Seq.map (fun t -> t.Id, t.Workspace)
                 |> Map.ofSeq
                 |> Map.add "" model.Workspace
@@ -29,7 +29,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (session: Session) (selected
               Tool = tool }
         WorkspacePanel.view p tab context active changeCount (SelectWorkspaceTab >> dispatch) (fun () -> dispatch ToggleWorkspace) (fun () ->
             match selected with
-            | Some thread -> inspectorChildren model p dispatch thread
+            | Some session -> inspectorChildren model p dispatch session
             | None -> [ TextBlock.create [ TextBlock.text "选择或创建对话以查看详情。"; TextBlock.foreground p.Muted ] |> iview ])
 
     inspector

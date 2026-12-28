@@ -99,8 +99,8 @@ let shellChromeIsPerWindowAndViewRendersClosedPanes () =
         Assert.Equal(Chrome.defaults.RailWidth, b.Chrome.RailWidth)
         view a ignore |> ignore
         view b ignore |> ignore
-        a <- fst (update NewThread a)
-        let header = Chrome.header (a.SelectedThreadId |> Option.bind a.Client.Snapshot.TryThread)
+        a <- fst (update NewSession a)
+        let header = Chrome.header (a.SelectedSessionId |> Option.bind a.Client.Snapshot.TrySession)
         Assert.False(header.Empty)
         Assert.Equal("coding", header.Mode)
         view a ignore |> ignore
@@ -116,29 +116,29 @@ let railFilterIsPerWindowAndRenameUsesSetTitle () =
         use other = harness.Host.Subscribe()
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
-        a <- fst (update NewThread a)
-        let first = Option.get a.SelectedThreadId
+        a <- fst (update NewSession a)
+        let first = Option.get a.SelectedSessionId
         a <- fst (update (TitleDraftChanged "Alpha") a)
         a <- fst (update SetTitle a)
         a <- fst (update (ModeChanged "cowork") a)
-        Assert.Equal("coding", (requireThread first a.Client).Mode)
+        Assert.Equal("coding", (requireSession first a.Client).Mode)
         a <- fst (update (TitleDraftChanged "Beta") a)
-        a <- fst (update NewThread a)
-        let second = Option.get a.SelectedThreadId
-        Assert.Equal("cowork", (requireThread second a.Client).Mode)
+        a <- fst (update NewSession a)
+        let second = Option.get a.SelectedSessionId
+        Assert.Equal("cowork", (requireSession second a.Client).Mode)
         a <- fst (update (RailFilterChanged "Alpha") a)
-        let filtered = ThreadRail.rows a.Client.Snapshot a.SelectedThreadId a.RailUi.RailFilter a.RailUi.ShowArchived
+        let filtered = SessionRail.rows a.Client.Snapshot a.SelectedSessionId a.RailUi.RailFilter a.RailUi.ShowArchived
         Assert.Equal(1, filtered.Length)
         Assert.Equal("Alpha", filtered.Head.Title)
         Assert.Equal("", b.RailUi.RailFilter)
-        Assert.True((ThreadRail.rows b.Client.Snapshot b.SelectedThreadId b.RailUi.RailFilter b.RailUi.ShowArchived).Length >= 2)
+        Assert.True((SessionRail.rows b.Client.Snapshot b.SelectedSessionId b.RailUi.RailFilter b.RailUi.ShowArchived).Length >= 2)
         a <- fst (update (StartRename first) a)
         Assert.Equal(Some first, a.RailUi.RenamingId)
         a <- fst (update (TitleDraftChanged "Alpha renamed") a)
         a <- fst (update SetTitle a)
         Assert.Equal(None, a.RailUi.RenamingId)
-        Assert.Equal("Alpha renamed", (requireThread first a.Client).Title)
-        let header = Chrome.header (Some (requireThread first a.Client))
+        Assert.Equal("Alpha renamed", (requireSession first a.Client).Title)
+        let header = Chrome.header (Some (requireSession first a.Client))
         Assert.Equal("Alpha renamed", header.Title)
         view a ignore |> ignore
         view b ignore |> ignore
@@ -151,15 +151,15 @@ let headerEditAndComposerOverflowStayOnThisWindow () =
         use other = harness.Host.Subscribe()
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
-        a <- fst (update NewThread a)
-        let threadId = Option.get a.SelectedThreadId
+        a <- fst (update NewSession a)
+        let threadId = Option.get a.SelectedSessionId
         a <- fst (update EditTitle a)
         Assert.True(a.RailUi.EditingTitle)
         a <- fst (update (TitleDraftChanged "Named") a)
         a <- fst (update SetTitle a)
         Assert.False(a.RailUi.EditingTitle)
-        Assert.Equal("Named", (requireThread threadId a.Client).Title)
-        Assert.Equal("Named", (Chrome.header (Some (requireThread threadId a.Client))).Title)
+        Assert.Equal("Named", (requireSession threadId a.Client).Title)
+        Assert.Equal("Named", (Chrome.header (Some (requireSession threadId a.Client))).Title)
         a <- { a with Composer.Text = "first prompt" }
         a <- fst (update RestorePrompt a)
         Assert.Equal("first prompt", a.Composer.Text)
@@ -188,7 +188,7 @@ let headerEditAndComposerOverflowStayOnThisWindow () =
             Assert.False(Object.ReferenceEquals(headerA.Flyout, headerB.Flyout))
             Assert.False(Object.ReferenceEquals(composerA.Flyout, composerB.Flyout))
             let menu = Assert.IsType<MenuFlyout>(headerA.Flyout)
-            let delete = menu.Items |> Seq.choose (function :? MenuItem as item -> Some item | _ -> None) |> Seq.find (fun item -> string item.Header = Strings.menuDeleteThread)
+            let delete = menu.Items |> Seq.choose (function :? MenuItem as item -> Some item | _ -> None) |> Seq.find (fun item -> string item.Header = Strings.menuDeleteSession)
             delete.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent))
             Assert.Equal<Msg list>([ Delete threadId ], List.ofSeq messagesA)
             Assert.Empty(messagesB)
@@ -211,7 +211,7 @@ let workspaceTabIsPerWindowAndPatchesStayCollapsed () =
         a <- fst (update (TogglePatch "n1:README.md") a)
         Assert.Equal<string list>([ "n1:README.md" ], a.Workbench.ExpandedPatches)
         Assert.Equal<string list>([], b.Workbench.ExpandedPatches)
-        a <- fst (update NewThread a)
+        a <- fst (update NewSession a)
         a <- fst (update (SelectWorkspaceTab Chrome.Changes) a)
         view a ignore |> ignore
         view b ignore |> ignore
@@ -267,14 +267,14 @@ let workspaceFilesListDirectoriesFirstAndBoundTextPreviews () =
     }
 
 [<Fact>]
-let commandMenuFiltersAndNewThreadHitsExistingMsg () =
+let commandMenuFiltersAndNewSessionHitsExistingMsg () =
     task {
         Assert.Equal(22, CommandMenu.catalog.Length)
         Assert.True(CommandMenu.isSettings Key.OemComma KeyModifiers.Control)
         Assert.False(CommandMenu.isSettings Key.OemComma KeyModifiers.None)
         Assert.Equal("Ctrl+,", (CommandMenu.filtered "settings").Head.Keys)
-        Assert.True(CommandMenu.isSearchThreads Key.F (KeyModifiers.Control ||| KeyModifiers.Shift))
-        Assert.False(CommandMenu.isSearchThreads Key.F KeyModifiers.Control)
+        Assert.True(CommandMenu.isSearchSessions Key.F (KeyModifiers.Control ||| KeyModifiers.Shift))
+        Assert.False(CommandMenu.isSearchSessions Key.F KeyModifiers.Control)
         Assert.Equal("Rename thread", (CommandMenu.filtered "rename").Head.Title)
         Assert.Equal("Ctrl+Alt+R", (CommandMenu.filtered "rename").Head.Keys)
         Assert.True(CommandMenu.isRename Key.R (KeyModifiers.Control ||| KeyModifiers.Alt))
@@ -283,13 +283,13 @@ let commandMenuFiltersAndNewThreadHitsExistingMsg () =
         Assert.Equal("open-browser", (CommandMenu.filtered "browser").Head.Id)
         use harness = new Harness("janus-cmd-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        let before = harness.Host.Snapshot.Threads.Length
+        let before = harness.Host.Snapshot.Sessions.Length
         model <- fst (update ToggleCommandMenu model)
         Assert.True(model.Overlay.CommandMenuOpen)
         model <- fst (update (CommandQueryChanged "new") model)
         model <- fst (update (RunCommand "new-thread") model)
         Assert.False(model.Overlay.CommandMenuOpen)
-        Assert.Equal(before + 1, harness.Host.Snapshot.Threads.Length)
+        Assert.Equal(before + 1, harness.Host.Snapshot.Sessions.Length)
         model <- fst (update (RunCommand "toggle-bottom") model)
         Assert.True(model.Chrome.BottomOpen)
         model <- fst (update ToggleCommandMenu model)
@@ -312,24 +312,24 @@ let pinAndArchiveAreSharedWhileArchivedViewStaysPerWindow () =
         use other = harness.Host.Subscribe()
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
-        a <- fst (update NewThread a)
-        let first = Option.get a.SelectedThreadId
+        a <- fst (update NewSession a)
+        let first = Option.get a.SelectedSessionId
         a <- fst (update (TitleDraftChanged "Alpha") a)
         a <- fst (update SetTitle a)
         a <- fst (update (TitleDraftChanged "Beta") a)
-        a <- fst (update NewThread a)
-        let second = Option.get a.SelectedThreadId
+        a <- fst (update NewSession a)
+        let second = Option.get a.SelectedSessionId
         b <- fst (update Snapshot b)
         Assert.False(CommandMenu.isTogglePin Key.P KeyModifiers.Control)
         Assert.False(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Shift))
         Assert.True(CommandMenu.isTogglePin Key.P (KeyModifiers.Control ||| KeyModifiers.Alt))
         a <- fst (update (TogglePin second) a)
-        let rows model = ThreadRail.rows model.Client.Snapshot model.SelectedThreadId model.RailUi.RailFilter model.RailUi.ShowArchived
+        let rows model = SessionRail.rows model.Client.Snapshot model.SelectedSessionId model.RailUi.RailFilter model.RailUi.ShowArchived
         Assert.Equal<string list>([ second; first ], rows b |> List.map (fun row -> row.Id))
         a <- fst (update (SetArchived(first, true)) a)
         b <- fst (update Snapshot b)
-        Assert.True((requireThread first b.Client).Archived)
-        Assert.True((requireThread second b.Client).Pinned)
+        Assert.True((requireSession first b.Client).Archived)
+        Assert.True((requireSession second b.Client).Pinned)
         Assert.Equal<string list>([ second ], rows a |> List.map (fun row -> row.Id))
         Assert.Equal<string list>([ second ], rows b |> List.map (fun row -> row.Id))
         a <- fst (update ToggleArchivedView a)
@@ -352,12 +352,12 @@ let composerShowsTheSharedModelAndRetainsAnUnavailableChoice () =
         use other = harness.Host.Subscribe()
         let mutable a, _ = init harness.Host harness.Workspace
         let mutable b, _ = init other harness.Workspace
-        a <- fst (update NewThread a)
-        let threadId = Option.get a.SelectedThreadId
-        b <- fst (update (SelectThread threadId) b)
+        a <- fst (update NewSession a)
+        let threadId = Option.get a.SelectedSessionId
+        b <- fst (update (SelectSession threadId) b)
 
         let choice model =
-            ComposerBar.modelChoices (requireThread threadId model.Client).Model model.Catalog.ModelCatalog |> fst
+            ComposerBar.modelChoices (requireSession threadId model.Client).Model model.Catalog.ModelCatalog |> fst
 
         Assert.Equal("默认", (choice a).ToString())
         a <- fst (update (SetModel(threadId, Some "test/beta")) a)
@@ -378,41 +378,41 @@ let composerShowsTheSharedModelAndRetainsAnUnavailableChoice () =
 
 
 [<Fact>]
-let nextAndPrevThreadFollowVisibleSidebarRows () =
+let nextAndPrevSessionFollowVisibleSidebarRows () =
     task {
         use harness = new Harness("janus-cycle-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
-        let first = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let first = Option.get model.SelectedSessionId
         model <- fst (update (TitleDraftChanged "Red") model)
         model <- fst (update SetTitle model)
         model <- fst (update (TitleDraftChanged "Blue") model)
-        model <- fst (update NewThread model)
-        let second = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let second = Option.get model.SelectedSessionId
         model <- fst (update (TitleDraftChanged "Green") model)
-        model <- fst (update NewThread model)
-        let third = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let third = Option.get model.SelectedSessionId
         model <- fst (update (TogglePin second) model)
-        model <- fst (update (SelectThread first) model)
-        model <- fst (update NextThread model)
-        Assert.Equal(Some second, model.SelectedThreadId)
+        model <- fst (update (SelectSession first) model)
+        model <- fst (update NextSession model)
+        Assert.Equal(Some second, model.SelectedSessionId)
         model <- fst (update (TogglePin second) model)
         model <- fst (update (RailFilterChanged "r") model)
-        model <- fst (update (SelectThread first) model)
-        model <- fst (update NextThread model)
-        Assert.Equal(Some third, model.SelectedThreadId)
-        model <- fst (update PrevThread model)
-        Assert.Equal(Some first, model.SelectedThreadId)
+        model <- fst (update (SelectSession first) model)
+        model <- fst (update NextSession model)
+        Assert.Equal(Some third, model.SelectedSessionId)
+        model <- fst (update PrevSession model)
+        Assert.Equal(Some first, model.SelectedSessionId)
         model <- fst (update (RailFilterChanged "") model)
         model <- fst (update (SetArchived(second, true)) model)
-        model <- fst (update (SelectThread first) model)
-        model <- fst (update NextThread model)
-        Assert.Equal(Some third, model.SelectedThreadId)
+        model <- fst (update (SelectSession first) model)
+        model <- fst (update NextSession model)
+        Assert.Equal(Some third, model.SelectedSessionId)
         model <- fst (update ToggleArchivedView model)
-        model <- fst (update NextThread model)
-        Assert.Equal(Some second, model.SelectedThreadId)
-        Assert.True(CommandMenu.isNextThread Key.Tab KeyModifiers.Control)
-        Assert.True(CommandMenu.isPrevThread Key.Tab (KeyModifiers.Control ||| KeyModifiers.Shift))
+        model <- fst (update NextSession model)
+        Assert.Equal(Some second, model.SelectedSessionId)
+        Assert.True(CommandMenu.isNextSession Key.Tab KeyModifiers.Control)
+        Assert.True(CommandMenu.isPrevSession Key.Tab (KeyModifiers.Control ||| KeyModifiers.Shift))
         view model ignore |> ignore
     }
 
@@ -421,8 +421,8 @@ let renameCommandUsesStartRenameAndDoesNotCallHost () =
     task {
         use harness = new Harness("janus-rename-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
-        let threadId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let threadId = Option.get model.SelectedSessionId
         model <- fst (update (TitleDraftChanged "Alpha") model)
         model <- fst (update SetTitle model)
         let rolloutPath = Path.Combine(harness.Root, "rollout.jsonl")
@@ -432,7 +432,7 @@ let renameCommandUsesStartRenameAndDoesNotCallHost () =
         model <- fst (update (RunCommand "rename-thread") model)
         Assert.False(model.Overlay.CommandMenuOpen)
         Assert.Equal(Some threadId, model.RailUi.RenamingId)
-        Assert.Equal("Alpha", (requireThread threadId model.Client).Title)
+        Assert.Equal("Alpha", (requireSession threadId model.Client).Title)
         Assert.True((rollout = File.ReadAllBytes(rolloutPath)))
         model <- fst (update CancelRename model)
         Assert.Equal(None, model.RailUi.RenamingId)
@@ -443,15 +443,15 @@ let renameCommandUsesStartRenameAndDoesNotCallHost () =
     }
 
 [<Fact>]
-let newThreadDoesNotInheritSelectedThreadTitle () =
+let newSessionDoesNotInheritSelectedSessionTitle () =
     task {
         use harness = new Harness("janus-new-title-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
-        let firstId = Option.get model.SelectedThreadId
+        model <- fst (update NewSession model)
+        let firstId = Option.get model.SelectedSessionId
         model <- fst (update (TitleDraftChanged "写一个单文件html俄罗斯方块") model)
         model <- fst (update SetTitle model)
-        Assert.Equal("写一个单文件html俄罗斯方块", (requireThread firstId model.Client).Title)
+        Assert.Equal("写一个单文件html俄罗斯方块", (requireSession firstId model.Client).Title)
 
         // Re-init as on app startup / thread selection, where TitleDraft holds the selected thread's title.
         let mutable reopened, _ = init harness.Host harness.Workspace
@@ -459,20 +459,20 @@ let newThreadDoesNotInheritSelectedThreadTitle () =
 
         use peer = harness.Host.Subscribe()
         let mutable error = null
-        Assert.True(peer.SetThreadTitle(firstId, "Changed remotely", &error), error)
+        Assert.True(peer.SetSessionTitle(firstId, "Changed remotely", &error), error)
         reopened <- fst (update Snapshot reopened)
-        reopened <- fst (update NewThread reopened)
-        let secondId = Option.get reopened.SelectedThreadId
-        Assert.Equal("Thread", (requireThread secondId reopened.Client).Title)
+        reopened <- fst (update NewSession reopened)
+        let secondId = Option.get reopened.SelectedSessionId
+        Assert.Equal("Thread", (requireSession secondId reopened.Client).Title)
 
-        reopened <- fst (update (SelectThread firstId) reopened)
-        reopened <- fst (update (NewThreadInWorkspace harness.Workspace) reopened)
-        let thirdId = Option.get reopened.SelectedThreadId
-        Assert.Equal("Thread", (requireThread thirdId reopened.Client).Title)
+        reopened <- fst (update (SelectSession firstId) reopened)
+        reopened <- fst (update (NewSessionInWorkspace harness.Workspace) reopened)
+        let thirdId = Option.get reopened.SelectedSessionId
+        Assert.Equal("Thread", (requireSession thirdId reopened.Client).Title)
 
         reopened <- fst (update (SetWorkMode(thirdId, "ask")) reopened)
         reopened <- { reopened with Composer.Text = "Explain workspace structure" }
         reopened <- fst (update Send reopened)
         do! waitFor (System.TimeSpan.FromSeconds 5.0) (fun () -> isNull (harness.Host.FindActiveTurn thirdId))
-        Assert.Equal("Explain workspace structure", (requireThread thirdId reopened.Client).Title)
+        Assert.Equal("Explain workspace structure", (requireSession thirdId reopened.Client).Title)
     }

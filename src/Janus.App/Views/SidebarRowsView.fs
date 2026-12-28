@@ -13,36 +13,36 @@ open Janus.App.ShellModel
 open Janus.App.ShellQueries
 open Janus.App.ShellServices
 
-let threadMenuItems (row: ThreadRail.Row) dispatch : IView list =
+let sessionMenuItems (row: SessionRail.Row) dispatch : IView list =
     [ MenuItem.create [
-          MenuItem.header (ThreadRail.pinLabel row.Pinned)
+          MenuItem.header (SessionRail.pinLabel row.Pinned)
           MenuItem.onClick ((fun _ -> dispatch (SetPinned(row.Id, not row.Pinned))), SubPatchOptions.OnChangeOf (row.Id, row.Pinned))
       ]
       |> iview
       MenuItem.create [
-          MenuItem.header (ThreadRail.archiveLabel row.Archived)
+          MenuItem.header (SessionRail.archiveLabel row.Archived)
           MenuItem.onClick ((fun _ -> dispatch (SetArchived(row.Id, not row.Archived))), SubPatchOptions.OnChangeOf (row.Id, row.Archived))
       ]
       |> iview
       MenuItem.create [
-          MenuItem.header Strings.menuRenameThread
+          MenuItem.header Strings.menuRenameSession
           MenuItem.onClick ((fun _ -> dispatch (StartRename row.Id)), SubPatchOptions.OnChangeOf row.Id)
       ]
       |> iview
       MenuItem.create [
           MenuItem.header Strings.menuDelete
-          MenuItem.isEnabled (ThreadRail.canDelete row)
+          MenuItem.isEnabled (SessionRail.canDelete row)
           MenuItem.onClick ((fun _ -> dispatch (Delete row.Id)), SubPatchOptions.OnChangeOf row.Id)
       ]
       |> iview ]
 
-let threadRowMenu (row: ThreadRail.Row) dispatch =
-    ContextMenu.create [ ContextMenu.viewItems (threadMenuItems row dispatch) ]
+let sessionRowMenu (row: SessionRail.Row) dispatch =
+    ContextMenu.create [ ContextMenu.viewItems (sessionMenuItems row dispatch) ]
 
-let threadRowFlyout (row: ThreadRail.Row) dispatch =
-    MenuFlyout.create [ MenuFlyout.viewItems (threadMenuItems row dispatch) ]
+let sessionRowFlyout (row: SessionRail.Row) dispatch =
+    MenuFlyout.create [ MenuFlyout.viewItems (sessionMenuItems row dispatch) ]
 
-let workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.WorkspaceGroup) previous following =
+let workspaceGroupFlyout (model: Model) dispatch (group: SessionRail.WorkspaceGroup) previous following =
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
     MenuFlyout.create [
         MenuFlyout.viewItems [
@@ -52,8 +52,8 @@ let workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.WorkspaceGro
             ]
             |> iview
             MenuItem.create [
-                MenuItem.header Strings.menuNewThreadInWorkspace
-                MenuItem.onClick ((fun _ -> dispatch (NewThreadInWorkspace targetWs)), SubPatchOptions.OnChangeOf targetWs)
+                MenuItem.header Strings.menuNewSessionInWorkspace
+                MenuItem.onClick ((fun _ -> dispatch (NewSessionInWorkspace targetWs)), SubPatchOptions.OnChangeOf targetWs)
             ]
             |> iview
             for label, neighbor in [ Strings.menuMoveWorkspaceUp, previous; Strings.menuMoveWorkspaceDown, following ] do
@@ -79,14 +79,14 @@ let workspaceGroupFlyout (model: Model) dispatch (group: ThreadRail.WorkspaceGro
         ]
     ]
 
-let railPropertyStrip (p: Theme.Palette) compact (details: ThreadRail.RowDetail list) =
+let railPropertyStrip (p: Theme.Palette) compact (details: SessionRail.RowDetail list) =
     let glyph = function
-        | ThreadRail.LastUpdated -> Icons.clockGlyph
-        | ThreadRail.Status -> Icons.statusGlyph
-        | ThreadRail.Mode -> Icons.modeGlyph
-        | ThreadRail.Workspace -> Icons.folderGlyph
-        | ThreadRail.Turns -> Icons.turnsGlyph
-        | ThreadRail.ForkOrigin -> Icons.forkGlyph
+        | SessionRail.LastUpdated -> Icons.clockGlyph
+        | SessionRail.Status -> Icons.statusGlyph
+        | SessionRail.Mode -> Icons.modeGlyph
+        | SessionRail.Workspace -> Icons.folderGlyph
+        | SessionRail.Turns -> Icons.turnsGlyph
+        | SessionRail.ForkOrigin -> Icons.forkGlyph
 
     WrapPanel.create [
         Grid.row 1
@@ -115,7 +115,7 @@ let railPropertyStrip (p: Theme.Palette) compact (details: ThreadRail.RowDetail 
         ]
     ]
 
-let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string) (row: ThreadRail.Row) =
+let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string) (row: SessionRail.Row) =
     let rowKey = keyPrefix + row.Id
     if model.RailUi.RenamingId = Some row.Id then
         TextBox.create [
@@ -137,9 +137,9 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
     else
         let properties = model.RailUi.Rail.VisibleProperties
         let compact = model.RailUi.Rail.CompactView
-        let details = ThreadRail.rowDetails model.RailUi.NowUtcMs compact properties row
+        let details = SessionRail.rowDetails model.RailUi.NowUtcMs compact properties row
         let meta = details |> List.map (fun detail -> detail.Value) |> String.concat " · "
-        let displayTitle = Strings.displayThreadTitle row.Title
+        let displayTitle = Strings.displaySessionTitle row.Title
         let tipText =
             [ displayTitle; row.Workspace; meta
               match row.LastBuild with
@@ -164,8 +164,8 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
             let inset = if compact then 3. else 5.
             Button.padding (Thickness(8., inset, 6., inset))
             Control.tip tipText
-            Button.onClick ((fun _ -> dispatch (SelectThread row.Id)), SubPatchOptions.OnChangeOf row.Id)
-            Button.contextMenu (threadRowMenu row dispatch)
+            Button.onClick ((fun _ -> dispatch (SelectSession row.Id)), SubPatchOptions.OnChangeOf row.Id)
+            Button.contextMenu (sessionRowMenu row dispatch)
             Button.content (
                 Grid.create [
                     Grid.columnDefinitions "*,Auto"
@@ -223,7 +223,7 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
                             Button.padding (Thickness(4., 0.))
                             Control.tip "对话操作"
                             Button.onClick (fun args -> args.Handled <- true)
-                            Button.flyout (threadRowFlyout row dispatch)
+                            Button.flyout (sessionRowFlyout row dispatch)
                         ]
                     ]
                 ]
@@ -232,7 +232,7 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
         |> View.withKey rowKey
         |> iview
 
-let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: ThreadRail.WorkspaceGroup) previous following =
+let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: SessionRail.WorkspaceGroup) previous following =
     let collapsed = Set.contains group.Key model.RailUi.Rail.CollapsedWorkspaces
     let chevron = if collapsed then Icons.forward else Icons.chevronDown
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
@@ -312,7 +312,7 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Thre
                             Button.fontSize Theme.typeScaleCaption.Size
                             Button.padding (Thickness(4., 0.))
                             Control.tip ("在此新建对话: " + group.Name)
-                            Button.onClick ((fun _ -> dispatch (NewThreadInWorkspace targetWs)), SubPatchOptions.OnChangeOf targetWs)
+                            Button.onClick ((fun _ -> dispatch (NewSessionInWorkspace targetWs)), SubPatchOptions.OnChangeOf targetWs)
                         ]
                     ]
                 ]
@@ -334,8 +334,8 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Thre
     else
         groupHeader :: (group.Rows |> List.map (renderRailRow model p dispatch ""))
 
-let railRows (model: Model) (p: Theme.Palette) dispatch session =
-    let items = filteredRowsFor session model
+let railRows (model: Model) (p: Theme.Palette) dispatch hostState =
+    let items = filteredRowsFor hostState model
     let emptyState () =
         [ TextBlock.create [
               TextBlock.text (if hasRailFilter model then "没有符合筛选条件的对话" elif model.RailUi.ShowArchived then "暂无已归档对话" else "暂无可见对话")
@@ -349,7 +349,7 @@ let railRows (model: Model) (p: Theme.Palette) dispatch session =
             items |> List.map (renderRailRow model p dispatch "")
     else
         let layout = workspaceLayout model items
-        let renderGroups (groups: ThreadRail.WorkspaceGroup list) =
+        let renderGroups (groups: SessionRail.WorkspaceGroup list) =
             let keys = groups |> List.map (fun g -> g.Key) |> List.toArray
             groups |> List.mapi (fun i group ->
                 let previous = if i = 0 then None else Some keys[i - 1]

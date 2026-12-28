@@ -34,17 +34,17 @@ let moveCommandSelection delta model =
     { model with Overlay.CommandSelectedIndex = nextIndex }, Cmd.none
 
 
-let nextThread recurse model =
+let nextSession recurse model =
     let rows = visibleRows model
-    match ThreadRail.neighbor rows model.SelectedThreadId 1 with
-    | Some id -> recurse (SelectThread id) model
+    match SessionRail.neighbor rows model.SelectedSessionId 1 with
+    | Some id -> recurse (SelectSession id) model
     | None -> model, Cmd.none
 
 
-let prevThread recurse model =
+let prevSession recurse model =
     let rows = visibleRows model
-    match ThreadRail.neighbor rows model.SelectedThreadId -1 with
-    | Some id -> recurse (SelectThread id) model
+    match SessionRail.neighbor rows model.SelectedSessionId -1 with
+    | Some id -> recurse (SelectSession id) model
     | None -> model, Cmd.none
 
 
@@ -109,26 +109,26 @@ let expireFeedback id model =
     { model with Feedback = FeedbackState.expire id model.Feedback }, Cmd.none
 
 
-let jumpThread index recurse model =
+let jumpSession index recurse model =
     let rows = visibleRows model
-    if index >= 0 && index < rows.Length then recurse (SelectThread rows[index].Id) model
+    if index >= 0 && index < rows.Length then recurse (SelectSession rows[index].Id) model
     else model, Cmd.none
 
 
 let runCommand id recurse model =
     let closed = { model with Overlay.CommandMenuOpen = false; Overlay.CommandQuery = ""; Overlay.CommandSelectedIndex = 0 }
     match id with
-    | "new-thread" -> recurse NewThread closed
+    | "new-thread" -> recurse NewSession closed
     | "rename-thread" ->
-        match closed.SelectedThreadId with
-        | Some threadId ->
-            let editing, cmd = recurse (StartRename threadId) closed
+        match closed.SelectedSessionId with
+        | Some sessionId ->
+            let editing, cmd = recurse (StartRename sessionId) closed
             let railVisible = closed.Chrome.CompactRailOpen || fst (Chrome.visibleWidths closed.Chrome.WindowWidth closed.Chrome) > 0.
-            if railVisible && (visibleRows closed |> List.exists (fun row -> row.Id = threadId)) then editing, cmd
+            if railVisible && (visibleRows closed |> List.exists (fun row -> row.Id = sessionId)) then editing, cmd
             else
                 let chrome = if Chrome.compactWorkspace closed.Chrome.WindowWidth then { closed.Chrome with WorkspaceOpen = false } else closed.Chrome
                 { editing with Chrome = chrome; RailUi.EditingTitle = true }, cmd
-        | None -> notifyInfo Strings.createThreadFirst closed, Cmd.none
+        | None -> notifyInfo Strings.createSessionFirst closed, Cmd.none
     | "filter-threads" ->
         let opened, _ = recurse ToggleSearch { closed with RailUi.SearchOpen = false }
         opened, [ fun _ -> focus RailSearch ]
@@ -152,20 +152,20 @@ let runCommand id recurse model =
         closed, Cmd.ofEffect (fun dispatch -> pickWorkspaceFolder (fun path -> dispatch (AddWorkspaceFolder path)))
     | "toggle-archived" -> recurse ToggleArchivedView closed
     | "fork-last" ->
-        match closed.SelectedThreadId |> Option.bind closed.Client.Snapshot.TryThread with
-        | Some thread ->
-            match Inspector.lastCompleted thread with
-            | Some last -> recurse (Fork(thread.Id, last.Id)) closed
+        match closed.SelectedSessionId |> Option.bind closed.Client.Snapshot.TrySession with
+        | Some session ->
+            match Inspector.lastCompleted session with
+            | Some last -> recurse (Fork(session.Id, last.Id)) closed
             | None -> notifyInfo Strings.noForkContent closed, Cmd.none
-        | None -> notifyInfo Strings.createThreadFirst closed, Cmd.none
+        | None -> notifyInfo Strings.createSessionFirst closed, Cmd.none
     | "rollback-last" ->
-        match closed.SelectedThreadId with
-        | Some threadId -> recurse (Rollback threadId) closed
-        | None -> notifyInfo Strings.createThreadFirst closed, Cmd.none
+        match closed.SelectedSessionId with
+        | Some sessionId -> recurse (Rollback sessionId) closed
+        | None -> notifyInfo Strings.createSessionFirst closed, Cmd.none
     | "compact" ->
-        match closed.SelectedThreadId with
-        | Some threadId -> recurse (Compact threadId) closed
-        | None -> notifyInfo Strings.createThreadFirst closed, Cmd.none
+        match closed.SelectedSessionId with
+        | Some sessionId -> recurse (Compact sessionId) closed
+        | None -> notifyInfo Strings.createSessionFirst closed, Cmd.none
     | "focus-composer" ->
         let chrome = if Chrome.compactWorkspace closed.Chrome.WindowWidth then { closed.Chrome with WorkspaceOpen = false } else closed.Chrome
         { closed with Chrome = { chrome with CompactRailOpen = false } }, [ fun _ -> focus Composer ]

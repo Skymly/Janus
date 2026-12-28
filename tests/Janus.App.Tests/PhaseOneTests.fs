@@ -26,7 +26,7 @@ open Janus.Runtime
 let private onUiThread (action: unit -> 'T) : 'T =
     if Dispatcher.UIThread.CheckAccess() then action () else Dispatcher.UIThread.Invoke(Func<'T>(action))
 
-let private makeThread id title workspace mode turns =
+let private makeSession id title workspace mode turns =
     { Id = id
       Title = title
       Workspace = workspace
@@ -70,19 +70,19 @@ let stringsLocalizeHostStatusesAndPreserveUnknownDiagnosticsAndIds () =
     Assert.Equal("当前已有正在进行的轮次。", Strings.hostStatus "A turn is already in progress.")
     Assert.Equal("模型“missing/model”不在 Host 目录中。", Strings.hostStatus "Model 'missing/model' is unavailable in the Host catalog.")
     Assert.Equal("provider timeout after 30s", Strings.hostStatus "provider timeout after 30s")
-    Assert.Equal("删除对话", Strings.menuDeleteThread)
+    Assert.Equal("删除对话", Strings.menuDeleteSession)
     Assert.Equal("删除", Strings.menuDelete)
-    Assert.Equal("置顶", Strings.menuPinThread false)
-    Assert.Equal("取消归档", Strings.menuArchiveThread true)
+    Assert.Equal("置顶", Strings.menuPinSession false)
+    Assert.Equal("取消归档", Strings.menuArchiveSession true)
     Assert.Contains("Fork", Strings.menuForkLastTurn)
     Assert.Equal("追加", ComposerBar.label ComposerBar.Steer)
-    Assert.Equal("新对话", Strings.displayThreadTitle "Thread")
-    Assert.Equal("用户标题", Strings.displayThreadTitle "用户标题")
+    Assert.Equal("新对话", Strings.displaySessionTitle "Thread")
+    Assert.Equal("用户标题", Strings.displaySessionTitle "用户标题")
 
 [<Fact>]
 let feedbackStateTracksIdsExpiryPersistentFailuresAndDismissal () =
-    let first = FeedbackState.publish FeedbackState.Success Strings.threadCreated FeedbackState.empty
-    let second = FeedbackState.publish FeedbackState.Success Strings.threadCreated first
+    let first = FeedbackState.publish FeedbackState.Success Strings.sessionCreated FeedbackState.empty
+    let second = FeedbackState.publish FeedbackState.Success Strings.sessionCreated first
     let firstId = first.Last.Value.Id
     let secondId = second.Last.Value.Id
     Assert.NotEqual(firstId, secondId)
@@ -102,7 +102,7 @@ let feedbackStateTracksIdsExpiryPersistentFailuresAndDismissal () =
     let failed = FeedbackState.publish FeedbackState.Error (Strings.copyFailed "host") second
     let error = failed.Visible |> List.find (fun notice -> notice.Tone = FeedbackState.Error)
     Assert.True(error.Persistent)
-    let later = FeedbackState.publish FeedbackState.Info Strings.threadCreated failed
+    let later = FeedbackState.publish FeedbackState.Info Strings.sessionCreated failed
     Assert.Contains(later.Visible, fun notice -> notice.Id = error.Id)
     let transient = FeedbackState.activeTransient later |> Option.get
     let withoutTransient = FeedbackState.expire transient.Id later
@@ -116,7 +116,7 @@ let shellSubscriptionsExpireOnlyTheActiveTransientNotice () =
     task {
         use harness = new Harness("janus-phase-one-subscriptions-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
-        let created, _ = update NewThread initial
+        let created, _ = update NewSession initial
         let notice = FeedbackState.activeTransient created.Feedback |> Option.get
         let keys = Shell.subscriptions created |> List.map fst
         Assert.Contains([ "feedback"; string notice.Id ], keys)
@@ -170,7 +170,7 @@ let workspacePickerSearchesSelectsAndAdds () =
 let titleStaysReadOnlyUntilRenameMenuIsInvoked () =
     task {
         use harness = new Harness("janus-title-menu-", ScriptedTurnEngine())
-        let id = harness.Host.CreateThread("Alpha", harness.Workspace)
+        let id = harness.Host.CreateSession("Alpha", harness.Workspace)
         let initial, _ = init harness.Host harness.Workspace
         let shortcut = ShellKeyboard.route initial Key.R (KeyModifiers.Control ||| KeyModifiers.Alt)
         let menu, _ = update (Option.get shortcut) initial
@@ -187,20 +187,20 @@ let titleStaysReadOnlyUntilRenameMenuIsInvoked () =
             let actions = descendantsOfType<Button> root |> List.find (fun b -> AutomationProperties.GetName b = "对话操作")
             let flyout = Assert.IsType<MenuFlyout>(actions.Flyout)
             let rename = flyout.Items |> Seq.choose (function :? MenuItem as m -> Some m | _ -> None)
-                                      |> Seq.find (fun m -> string m.Header = Strings.menuRenameThread)
+                                      |> Seq.find (fun m -> string m.Header = Strings.menuRenameSession)
             rename.RaiseEvent(RoutedEventArgs(MenuItem.ClickEvent))
             let editing, _ = update (Assert.Single messages) initial
             let editor = VirtualDom.create (view editing messages.Add)
             let field = descendantsOfType<TextBox> editor |> List.find (fun b -> AutomationProperties.GetName b = "编辑对话标题")
             Assert.Equal("Alpha", field.Text)
-            Assert.Equal("Alpha", (requireThread id harness.Host).Title))
+            Assert.Equal("Alpha", (requireSession id harness.Host).Title))
     }
 
 [<Fact>]
 let integratedTitleBarReservesCaptionSpaceAndRoutesPaneButtonClicks () =
     task {
         use harness = new Harness("janus-title-bar-", ScriptedTurnEngine())
-        harness.Host.CreateThread("Thread", "", "cowork") |> ignore
+        harness.Host.CreateSession("Thread", "", "cowork") |> ignore
         onUiThread (fun () ->
             let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
             try
@@ -346,7 +346,7 @@ let mountedShellPreservesNativeWorkspaceAndBrowserIdentityAcrossChromeChanges ()
     task {
         use harness = new Harness("janus-phase-one-identity-", ScriptedTurnEngine())
         let mutable model, _ = init harness.Host harness.Workspace
-        model <- fst (update NewThread model)
+        model <- fst (update NewSession model)
         model <- fst (update (SelectWorkspaceTab Chrome.Browser) model)
         onUiThread (fun () ->
             let mutable currentView = view model ignore
@@ -435,15 +435,15 @@ let feedbackSlotStaysMountedWhenEmptyAndDoesNotReplaceCommandPalette () =
 let mountedStarterCardUsesThePromptForTheNewlySelectedMode () =
     task {
         use harness = new Harness("janus-phase-one-starter-mode-", ScriptedTurnEngine())
-        let codingId = harness.Host.CreateThread("Coding", harness.Workspace)
-        let coworkId = harness.Host.CreateThread("CoWork", "", "cowork")
+        let codingId = harness.Host.CreateSession("Coding", harness.Workspace)
+        let coworkId = harness.Host.CreateSession("CoWork", "", "cowork")
         let initial, _ = init harness.Host harness.Workspace
-        let coding = fst (update (SelectThread codingId) initial)
-        let cowork = fst (update (SelectThread coworkId) coding)
+        let coding = fst (update (SelectSession codingId) initial)
+        let cowork = fst (update (SelectSession coworkId) coding)
         let palette = Theme.palette Theme.Dark
         onUiThread (fun () ->
             let messages = ResizeArray<Msg>()
-            let thread model id = model.Client.Snapshot.TryThread id
+            let thread model id = model.Client.Snapshot.TrySession id
             let firstView = ConversationView.emptyState coding palette messages.Add (thread coding codingId)
             let root = VirtualDom.create firstView
             let starterCard () =
@@ -461,7 +461,7 @@ let mountedStarterCardUsesThePromptForTheNewlySelectedMode () =
 let createViewRereadsHostSnapshotWithoutRevisionChange () =
     task {
         use harness = new Harness("janus-phase-one-view-snapshot-", ScriptedTurnEngine())
-        let threadId = harness.Host.CreateThread("Before rename", harness.Workspace)
+        let threadId = harness.Host.CreateSession("Before rename", harness.Workspace)
         let model, _ = init harness.Host harness.Workspace
         onUiThread (fun () ->
             let render = createView ()
@@ -473,7 +473,7 @@ let createViewRereadsHostSnapshotWithoutRevisionChange () =
                 |> List.tryFind (fun button -> AutomationProperties.GetName(button) = "对话 · " + title)
             Assert.True((railButton "Before rename").IsSome)
             let mutable error = null
-            Assert.True(model.Client.SetThreadTitle(threadId, "After rename", &error), string error)
+            Assert.True(model.Client.SetSessionTitle(threadId, "After rename", &error), string error)
             let secondView = render model stableDispatch
             VirtualDom.update (root, firstView, secondView)
             Assert.True((railButton "Before rename").IsNone)
@@ -492,13 +492,13 @@ let mountedTraceCopyUsesTheLatestPayloadForTheSameEntry () =
         use harness = new Harness("janus-phase-one-trace-copy-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
         let model, _ = update (SelectCenterView Chrome.Trace) initial
-        let thread output = makeThread "thread-1" "Trace" harness.Workspace "coding" [ completedCommandTurn output ]
-        let firstThread = thread "first output"
-        let secondThread = thread "second output"
+        let thread output = makeSession "thread-1" "Trace" harness.Workspace "coding" [ completedCommandTurn output ]
+        let firstSession = thread "first output"
+        let secondSession = thread "second output"
         let palette = Theme.palette Theme.Dark
         onUiThread (fun () ->
             let messages = ResizeArray<Msg>()
-            let firstView = TraceView.view model palette messages.Add (Some firstThread)
+            let firstView = TraceView.view model palette messages.Add (Some firstSession)
             let root = VirtualDom.create firstView
             let window = Window(Width=800., Height=500., RequestedThemeVariant=Styling.ThemeVariant.Dark)
             try
@@ -515,7 +515,7 @@ let mountedTraceCopyUsesTheLatestPayloadForTheSameEntry () =
                 copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
                 Assert.Equal<Msg list>([ CopyText "dotnet test\nfirst output" ], List.ofSeq messages)
                 messages.Clear()
-                let secondView = TraceView.view model palette messages.Add (Some secondThread)
+                let secondView = TraceView.view model palette messages.Add (Some secondSession)
                 VirtualDom.update (root, firstView, secondView)
                 window.UpdateLayout()
                 copyButton().RaiseEvent(RoutedEventArgs(Button.ClickEvent))
@@ -523,7 +523,7 @@ let mountedTraceCopyUsesTheLatestPayloadForTheSameEntry () =
                 messages.Clear()
                 let command = String.replicate 16 "long command and arguments "
                 let turn = {completedCommandTurn "" with Items=[CommandExecution("command-1",command,CommandStatus.Completed,"result")]}
-                let updated = makeThread "thread-1" "Trace" harness.Workspace "coding" [turn]
+                let updated = makeSession "thread-1" "Trace" harness.Workspace "coding" [turn]
                 let thirdView = TraceView.view model palette messages.Add (Some updated)
                 VirtualDom.update (root, secondView, thirdView)
                 window.UpdateLayout()
@@ -540,14 +540,14 @@ let mountedTraceCopyUsesTheLatestPayloadForTheSameEntry () =
     }
 
 [<Fact>]
-let replyActionsFollowTheNewThreadEvenWhenTurnIdsMatch () =
+let replyActionsFollowTheNewSessionEvenWhenTurnIdsMatch () =
     task {
         use harness = new Harness("janus-actions-", ScriptedTurnEngine())
         let model, _ = init harness.Host harness.Workspace
         let messages = ResizeArray<Msg>()
         let draw id =
             let turn = { completedCommandTurn "" with Items = [UserMessage("u","request"); AgentMessage("m",id)] }
-            let thread = makeThread id "title" harness.Workspace "coding" [turn]
+            let thread = makeSession id "title" harness.Workspace "coding" [turn]
             ConversationView.renderTurnSection model Theme.darkPalette messages.Add thread (Conversation.section thread turn)
         onUiThread (fun () ->
             let first = draw "first"
@@ -591,7 +591,7 @@ let traceEntriesKeepTurnOrderFullPayloadAndTheFirstMatchingHeader () =
                 Items = [for i in 1..80 do
                              yield Reasoning("r"+string i,"explanation")
                              yield CommandExecution("c"+string i,"build",CommandStatus.Completed,string (n * i))]}]
-    let thread = makeThread "id" "long" "" "coding" turns
+    let thread = makeSession "id" "long" "" "coding" turns
     let rows = TraceView.entries thread CommandTrace
     Assert.Equal(320,rows.Length)
     Assert.Equal(4,rows |> Array.filter _.Header.IsSome |> Array.length)
@@ -650,7 +650,7 @@ let streamingUpdatesKeepRealizedTraceContainersAndUseFreshCommandPayloads () =
             Theme.applyResourceValues window.Resources Theme.Dark
             let apply n =
                 let thread =
-                    makeThread "id" "title" "" "coding"
+                    makeSession "id" "title" "" "coding"
                         [{completedCommandTurn "" with
                             Items = [ for i in 1..n -> CommandExecution(string i,"list",CommandStatus.Completed,string i)]}]
                 let entries = TraceView.entries thread AllTrace
@@ -680,10 +680,10 @@ let streamingUpdatesKeepRealizedTraceContainersAndUseFreshCommandPayloads () =
 let userMessageSupportsHitTestedSelectionContextMenuAndQuickCopy () =
     task {
         use harness = new Harness("janus-user-msg-sel-", ScriptedTurnEngine())
-        let threadId = harness.Host.CreateThread("Sel", harness.Workspace)
+        let threadId = harness.Host.CreateSession("Sel", harness.Workspace)
         let model, _ = init harness.Host harness.Workspace
-        let _ = update Send { model with SelectedThreadId = Some threadId; Composer.Text = "hello world selectable message" }
-        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (requireThread threadId harness.Host).Turns.Length = 1)
+        let _ = update Send { model with SelectedSessionId = Some threadId; Composer.Text = "hello world selectable message" }
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> (requireSession threadId harness.Host).Turns.Length = 1)
         onUiThread (fun () ->
             let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
             try
@@ -796,7 +796,7 @@ let userMessageSupportsHitTestedSelectionContextMenuAndQuickCopy () =
         let messages = ResizeArray<Msg>()
         let draw text =
             let turn = { completedCommandTurn "" with Items = [ UserMessage("u", text); AgentMessage("m", "reply") ] }
-            let thread = makeThread "t" "title" harness.Workspace "coding" [ turn ]
+            let thread = makeSession "t" "title" harness.Workspace "coding" [ turn ]
             ConversationView.renderTurnSection model Theme.darkPalette messages.Add thread (Conversation.section thread turn)
         onUiThread (fun () ->
             let first = draw "first prompt"

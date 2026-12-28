@@ -41,13 +41,13 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
 
     internal bool HasHandles(string id) => _owned.Any(connection => connection.PoolId == id && !connection.Completion.IsCompleted);
 
-    internal void RetireObsolete(string workspace, IReadOnlyList<McpDefinition> definitions, string threadId,
+    internal void RetireObsolete(string workspace, IReadOnlyList<McpDefinition> definitions, string sessionId,
         IReadOnlyDictionary<string, ResolvedMcpCredentials> credentials)
     {
         var current = definitions.ToDictionary(d => d.PoolId, StringComparer.Ordinal);
         foreach (var pair in _connections.ToArray())
         {
-            if (pair.Value.ThreadId is not null && pair.Value.ThreadId != threadId) continue;
+            if (pair.Value.SessionId is not null && pair.Value.SessionId != sessionId) continue;
             if ((current.TryGetValue(pair.Key.Id, out var definition) &&
                     (definition.Info.ConfigHash != pair.Key.Hash || definition.Info.Enabled != pair.Value.FileEnabled ||
                     !credentials.TryGetValue(pair.Key.Id, out var resolved) || resolved.Fingerprint != pair.Key.Credentials)) ||
@@ -63,8 +63,8 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
 
     internal IReadOnlyList<Task> Remove(string id, bool revoke) => Remove(connection => connection.PoolId == id, revoke);
 
-    internal IReadOnlyList<Task> RemoveThread(string threadId, string? name, bool revoke) =>
-        Remove(connection => connection.ThreadId == threadId && (name is null || connection.Name == name), revoke);
+    internal IReadOnlyList<Task> RemoveSession(string sessionId, string? name, bool revoke) =>
+        Remove(connection => connection.SessionId == sessionId && (name is null || connection.Name == name), revoke);
 
     internal IReadOnlyList<Task> RevokeAll() => Remove(_ => true, revoke: true);
 
@@ -106,7 +106,7 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
 
         internal string PoolId => definition.PoolId;
         internal string Name => definition.Info.Name;
-        internal string? ThreadId => definition.ThreadId;
+        internal string? SessionId => definition.SessionId;
         internal bool FileEnabled => definition.Info.Enabled;
         internal Task Completion => _completion.Task;
         internal bool TransportClosed { get { lock (_gate) return _inner is McpStdioClient { Closed: true }; } }

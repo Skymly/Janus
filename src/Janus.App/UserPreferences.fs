@@ -38,7 +38,7 @@ let private modeFromString (value: string | null) =
         if String.IsNullOrWhiteSpace raw then defaults.DefaultMode
         else
             let mode = raw.Trim().ToLowerInvariant()
-            if List.contains mode ThreadRail.modeIds then mode else defaults.DefaultMode
+            if List.contains mode SessionRail.modeIds then mode else defaults.DefaultMode
 
 let load (path: string) : Persisted =
     try

@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Janus.Runtime;
-using AhpThread = Janus.Ahp.Thread;
+using Janus.Ahp;
 using ScopedPath = Janus.Runtime.WorkspacePath;
 
 namespace Janus.Host;
@@ -45,21 +45,21 @@ internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
 
     private sealed record HookState(Dictionary<string, string> Trusted, Dictionary<string, Dictionary<string, HookOverride>> Overrides);
 
-    internal HookDiscovery Discover(AhpThread thread, string workspace, IReadOnlyList<PluginPackage> packages)
+    internal HookDiscovery Discover(Session session, string workspace, IReadOnlyList<PluginPackage> packages)
     {
         var diagnostics = new List<KnowledgeDiagnostic>();
         var definitions = Scan(workspace, diagnostics, packages);
         lock (_gate)
         {
-            var rows = Select(thread, workspace, definitions).Select(item => item.Info).ToImmutableArray();
+            var rows = Select(session, workspace, definitions).Select(item => item.Info).ToImmutableArray();
             if (_stateUnreadable) diagnostics.Add(new(KnowledgeScope.Global, StateFile, "Hook decisions are unreadable; trust must be confirmed again."));
             return new(rows, diagnostics.ToImmutableArray());
         }
     }
 
-    internal ImmutableArray<TurnHook> Snapshot(AhpThread thread, string workspace, IReadOnlyList<PluginPackage> packages)
+    internal ImmutableArray<TurnHook> Snapshot(Session session, string workspace, IReadOnlyList<PluginPackage> packages)
     {
-        if (thread.Mode is not ("coding" or "cowork") || thread.Mode == "coding" && !WorkModes.Resolve(thread.WorkModeOrNull).AllowRunCommand)
+        if (session.Mode is not ("coding" or "cowork") || session.Mode == "coding" && !WorkModes.Resolve(session.WorkModeOrNull).AllowRunCommand)
             return [];
 
         if (!Directory.Exists(workspace)) return [];
@@ -70,16 +70,16 @@ internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
         var definitions = Scan(workspace, [], packages);
         lock (_gate)
         {
-            return Select(thread, workspace, definitions).Where(item => item.Info.Availability == HookAvailability.Ready)
+            return Select(session, workspace, definitions).Where(item => item.Info.Availability == HookAvailability.Ready)
                 .Select(item => Bind(item.Definition, workingDirectory, item.Credentials!)).ToImmutableArray();
         }
     }
 
     private IEnumerable<(Definition Definition, HookInfo Info, ResolvedMcpCredentials? Credentials)> Select(
-        AhpThread thread, string workspace, IReadOnlyList<Definition> definitions)
+        Session session, string workspace, IReadOnlyList<Definition> definitions)
     {
         var state = State();
-        var overrides = state.Overrides.GetValueOrDefault(thread.Id);
+        var overrides = state.Overrides.GetValueOrDefault(session.Id);
         foreach (var group in definitions.GroupBy(definition => definition.Info.Name, StringComparer.Ordinal).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
             var preferred = true;
@@ -91,9 +91,9 @@ internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
                 var preference = overrides?.GetValueOrDefault(info.Name) ?? HookOverride.Inherit;
                 ResolvedMcpCredentials? credentials = null;
                 var availability = !preferred ? HookAvailability.Overridden
-                    : thread.Mode is not ("coding" or "cowork") ? HookAvailability.UnsupportedRuntime
-                    : thread.Mode == "coding" && !WorkModes.Resolve(thread.WorkModeOrNull).AllowRunCommand ? HookAvailability.ReadOnlyWorkMode
-                    : definition.Config.Modes.Length > 0 && !definition.Config.Modes.Contains(thread.Mode, StringComparer.Ordinal) ? HookAvailability.ModeExcluded
+                    : session.Mode is not ("coding" or "cowork") ? HookAvailability.UnsupportedRuntime
+                    : session.Mode == "coding" && !WorkModes.Resolve(session.WorkModeOrNull).AllowRunCommand ? HookAvailability.ReadOnlyWorkMode
+                    : definition.Config.Modes.Length > 0 && !definition.Config.Modes.Contains(session.Mode, StringComparer.Ordinal) ? HookAvailability.ModeExcluded
                     : preference == HookOverride.Disable || preference == HookOverride.Inherit && !info.Enabled ? HookAvailability.Disabled
                     : !trusted ? HookAvailability.TrustRequired
                     : !Directory.Exists(workspace) ? HookAvailability.WorkspaceMissing
@@ -173,7 +173,7 @@ internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
         }
     }
 
-    internal bool SetOverride(string threadId, string workspace, string name, HookOverride value, out string? error)
+    internal bool SetOverride(string sessionId, string workspace, string name, HookOverride value, out string? error)
     {
         if (!Enum.IsDefined(value) || !CustomizationFiles.ValidName(name) ||
             value != HookOverride.Inherit && !Scan(workspace, []).Any(definition => definition.Info.Name == name))
@@ -185,22 +185,22 @@ internal sealed class HookRegistry(string dataDirectory, PluginCatalog plugins)
         {
             var state = State();
             var next = state with { Overrides = new(state.Overrides, StringComparer.Ordinal) };
-            var overrides = new Dictionary<string, HookOverride>(state.Overrides.GetValueOrDefault(threadId) ?? [], StringComparer.Ordinal);
+            var overrides = new Dictionary<string, HookOverride>(state.Overrides.GetValueOrDefault(sessionId) ?? [], StringComparer.Ordinal);
             if (value == HookOverride.Inherit) overrides.Remove(name); else overrides[name] = value;
-            if (overrides.Count == 0) next.Overrides.Remove(threadId); else next.Overrides[threadId] = overrides;
+            if (overrides.Count == 0) next.Overrides.Remove(sessionId); else next.Overrides[sessionId] = overrides;
             return Save(next, out error);
         }
     }
 
-    internal bool ForkOverrides(string sourceThreadId, string threadId, out string? error)
+    internal bool ForkOverrides(string sourceSessionId, string sessionId, out string? error)
     {
         lock (_gate)
         {
             var state = State();
             error = null;
-            if (!state.Overrides.TryGetValue(sourceThreadId, out var overrides) || overrides.Count == 0) return true;
+            if (!state.Overrides.TryGetValue(sourceSessionId, out var overrides) || overrides.Count == 0) return true;
             var next = state with { Overrides = new(state.Overrides, StringComparer.Ordinal) };
-            next.Overrides[threadId] = new(overrides, StringComparer.Ordinal);
+            next.Overrides[sessionId] = new(overrides, StringComparer.Ordinal);
             return Save(next, out error);
         }
     }

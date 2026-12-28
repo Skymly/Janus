@@ -24,7 +24,7 @@ let private descendantsOfType<'T when 'T :> Control> (root: Control) =
     |> Seq.choose (function :? 'T as control -> Some control | _ -> None)
     |> Seq.toList
 
-let private makeThread id title workspace turns =
+let private makeSession id title workspace turns =
     { Id = id
       Title = title
       Workspace = workspace
@@ -123,7 +123,7 @@ let traceViewFiltersAllSevenCategoriesFromAuthoritativeAhpTurns () =
               Approval("ap1", "ap-1", "WriteFile", "README.md", ApprovalStatus.AcceptedForSession)
               Compaction("cmp1", "compacted", "turn-0")
               AgentMessage("a1", "done") ] }
-    let thread = makeThread "th-1" "Trace" "." [ turn ]
+    let thread = makeSession "th-1" "Trace" "." [ turn ]
 
     Assert.Equal(7, Inspector.traceCount thread)
     Assert.Equal(7, TraceView.filterCount thread AllTrace)
@@ -145,12 +145,12 @@ let phaseTwoDefaultsUseSingleLineRailFourTabWorkbenchAndBacktickTerminal () =
     task {
         use harness = new Harness("janus-phase2-default-tab-", ScriptedTurnEngine())
         let initial, _ = init harness.Host harness.Workspace
-        let created, _ = update NewThread initial
+        let created, _ = update NewSession initial
         let openedNoChanges, _ = update ToggleWorkspace created
         Assert.True(openedNoChanges.Chrome.WorkspaceOpen)
         Assert.Equal(Chrome.Files, openedNoChanges.Chrome.WorkspaceTab)
 
-        let tid = Option.get created.SelectedThreadId
+        let tid = Option.get created.SelectedSessionId
         let withPrompt =
             { created with
                 Composer = { created.Composer with Text = "Add janus-0.1 to README and show git diff." }
@@ -208,7 +208,7 @@ let dialogRemovesJanusPrefixExpandsBeatsToTraceAndKeepsApprovalAnchored () =
                       CommandExecution("c1", "dotnet test", CommandStatus.Completed, "all passed")
                       AgentMessage("a1", "测试通过，等待你的确认。")
                       Approval("ap1", "ap-1", "WriteFile", "Write README.md", ApprovalStatus.Pending) ] }
-            let thread = makeThread "th-1" "Phase3" harness.Workspace [ activeTurn ]
+            let thread = makeSession "th-1" "Phase3" harness.Workspace [ activeTurn ]
             let beatId = "turn-1:beat:0:c1"
             let expandedModel =
                 { baseModel with
@@ -232,8 +232,8 @@ let dialogRemovesJanusPrefixExpandsBeatsToTraceAndKeepsApprovalAnchored () =
             Assert.False(trace.Actionable)
             Assert.True(ItemView.approvalExpired trace.Item trace.Actionable)
             let image = { interrupted with Origin = Some { TurnOrigin.empty with Intent = "images" } }
-            let imageThread = { old with Turns = [image] }
-            Assert.False((Conversation.section imageThread image).CanRetry))
+            let imageSession = { old with Turns = [image] }
+            Assert.False((Conversation.section imageSession image).CanRetry))
     }
 
 [<Fact>]
@@ -241,8 +241,8 @@ let approvalMountedInBothProjectionsResolvesExactIdAndDisappears () =
     task {
         for trace in [ false; true ] do
             use harness = new Harness("janus-mounted-approval-", ScriptedTurnEngine())
-            let model = fst (update NewThread (fst (init harness.Host harness.Workspace)))
-            let id = model.SelectedThreadId.Value
+            let model = fst (update NewSession (fst (init harness.Host harness.Workspace)))
+            let id = model.SelectedSessionId.Value
             let model = if trace then fst (update (SelectCenterView Chrome.Trace) model) else model
             Assert.True(harness.Host.TryStartTurn(id, "edit readme") |> fst)
             do! waitFor (TimeSpan.FromSeconds 10.) (fun () -> hasPending "Write" id harness.Host)
@@ -250,7 +250,7 @@ let approvalMountedInBothProjectionsResolvesExactIdAndDisappears () =
             let other = IO.Directory.CreateDirectory(IO.Path.Combine(harness.Root, "other")).FullName
             let busy = fst (update (ApplyWorkspaceFolder other) model)
             Assert.Equal(model.Workspace, busy.Workspace)
-            Assert.Equal(model.Workspace, (requireThread id harness.Host).Workspace)
+            Assert.Equal(model.Workspace, (requireSession id harness.Host).Workspace)
             let buttons model dispatch =
                 let root = VirtualDom.create (view model dispatch)
                 descendantsOfType<Button> root

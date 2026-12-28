@@ -21,7 +21,7 @@ public class McpCredentialsTests
         files.Define("secure", "echo", "account");
         files.Define("other", "echo", "account");
         await using var host = files.Host(new McpHeldEngine(), []);
-        var thread = host.CreateThread("Credentials", files.Workspace);
+        var thread = host.CreateSession("Credentials", files.Workspace);
         var definition = files.Row(host, thread, "secure");
         Assert.False(definition.Credentials.Single().Available);
         const string secret = "mcp-private-sentinel-647291";
@@ -78,8 +78,8 @@ public class McpCredentialsTests
         try
         {
             await using var host = files.Host(engine, clients);
-            var one = host.CreateThread("One", files.Workspace);
-            var two = host.CreateThread("Two", files.Workspace);
+            var one = host.CreateSession("One", files.Workspace);
+            var two = host.CreateSession("Two", files.Workspace);
             var definition = files.Trust(host, one, "secure");
             Assert.True(host.TryStartTurn(one, "first snapshot", out var error), error);
             var old = engine.Requests[one].Extra.Single();
@@ -110,7 +110,7 @@ public class McpCredentialsTests
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Unicode secret", files.Workspace);
+        var thread = host.CreateSession("Unicode secret", files.Workspace);
         var definition = files.Trust(host, thread, "secure");
         const string secret = "令牌\nquoted=\"value\"";
         Assert.False(PilotKeyStore.IsValidKey(secret));
@@ -136,8 +136,8 @@ public class McpCredentialsTests
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var one = host.CreateThread("One", files.Workspace);
-        var two = host.CreateThread("Two", files.Workspace);
+        var one = host.CreateSession("One", files.Workspace);
+        var two = host.CreateSession("Two", files.Workspace);
         var definition = files.Trust(host, one, "secure");
         Assert.True(host.SaveMcpCredential(one, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "old-private", out var error), error);
         Assert.True(host.TryStartTurn(one, "old", out error), error);
@@ -191,7 +191,7 @@ public class McpCredentialsTests
                 clients.Add(spy);
                 return spy;
             });
-            var thread = host.CreateThread("Projection", files.Workspace);
+            var thread = host.CreateSession("Projection", files.Workspace);
             files.Trust(host, thread, "secure");
             Assert.True(host.TryStartTurn(thread, "exercise tools", out var error), error);
             await McpPhase1Files.WaitFor(() => host.FindActiveTurn(thread)?.Items.OfType<Item.Approval>().Any(a => a.status.IsPending) == true);
@@ -199,7 +199,7 @@ public class McpCredentialsTests
             Assert.Empty(clients);
             Assert.True(host.ResolveApproval(thread, approval.approvalId, Janus.Runtime.ApprovalDecision.AcceptForSession));
             await McpPhase1Files.WaitFor(() => !host.IsTurnActive(thread));
-            var calls = host.FindThread(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().ToArray();
+            var calls = host.FindSession(thread)!.Turns.Single().Items.OfType<Item.ToolCall>().ToArray();
             Assert.Equal(2, calls.Length);
             Assert.Contains(calls, call => call.status.IsFailed);
             Assert.Contains(calls, call => call.status.IsCompleted);
@@ -209,7 +209,7 @@ public class McpCredentialsTests
                 using var args = JsonDocument.Parse(call.arguments);
                 Assert.Contains("[redacted]", call.arguments);
             }
-            var snapshot = JsonSerializer.Serialize(Codec.sessionToDto(host.Snapshot));
+            var snapshot = JsonSerializer.Serialize(Codec.hostStateToDto(host.Snapshot));
             var rollout = File.ReadAllText(Path.Combine(files.Data, "rollout.jsonl"));
             foreach (var value in new[] { secret, JsonSerializer.Serialize(secret)[1..^1] })
             {
@@ -236,7 +236,7 @@ public class McpCredentialsTests
         files.DefineRaw("bad", "{\"command\":\"echo\",\"credentials\":" + credentials + "}");
         files.DefineRaw("good", """{"command":"echo"}""");
         await using var host = files.Host(new McpHeldEngine(), []);
-        var thread = host.CreateThread("Schema", files.Workspace);
+        var thread = host.CreateSession("Schema", files.Workspace);
         var result = files.Discover(host, thread);
         Assert.Equal("good", Assert.Single(result.Definitions).Name);
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Location.EndsWith("bad.json", StringComparison.Ordinal));
@@ -252,7 +252,7 @@ public class McpCredentialsTests
         var engine = new McpHeldEngine();
         var clients = new List<McpSpy>();
         await using var host = files.Host(engine, clients);
-        var thread = host.CreateThread("Missing", files.Workspace);
+        var thread = host.CreateSession("Missing", files.Workspace);
         var definition = files.Trust(host, thread, "secure");
         files.Trust(host, thread, "good");
         Assert.True(host.TryStartTurn(thread, "available siblings", out var error), error);
@@ -274,7 +274,7 @@ public class McpCredentialsTests
         public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals, SteerMailbox mailbox,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+            yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
             var channel = Channel.CreateUnbounded<RuntimeEvent>();
             var worker = Task.Run(async () =>
             {
@@ -290,7 +290,7 @@ public class McpCredentialsTests
             }, cancellationToken);
             await foreach (var ev in channel.Reader.ReadAllAsync(cancellationToken)) yield return ev;
             await worker;
-            yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
         }
     }
 }
@@ -317,7 +317,7 @@ internal sealed class McpPhase1Files : IDisposable, IAsyncDisposable
     });
     internal McpDiscoveryResult Discover(IAhpClient client, string thread)
     {
-        Assert.True(client.TryDiscoverThreadMcp(thread, out var result, out var error), error);
+        Assert.True(client.TryDiscoverSessionMcp(thread, out var result, out var error), error);
         return result;
     }
     internal McpDefinitionInfo Row(IAhpClient client, string thread, string name) => Discover(client, thread).Definitions.Single(row => row.Name == name && row.IsPreferred);
@@ -349,11 +349,11 @@ internal sealed class McpHeldEngine : ITurnEngine
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _release[request.ThreadId] = release;
-        Requests[request.ThreadId] = request;
-        yield return new TurnStartedEvent(request.ThreadId, request.TurnId, request.UserText);
+        _release[request.SessionId] = release;
+        Requests[request.SessionId] = request;
+        yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
         await release.Task.WaitAsync(cancellationToken);
-        yield return new TurnCompletedEvent(request.ThreadId, request.TurnId);
+        yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
     }
 }
 

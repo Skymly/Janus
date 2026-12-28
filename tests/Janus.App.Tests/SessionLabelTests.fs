@@ -1,11 +1,11 @@
-module Janus.App.Tests.ThreadLabelTests
+module Janus.App.Tests.SessionLabelTests
 
 open Xunit
 open Janus.Ahp
-open Janus.App.ThreadLabel
+open Janus.App.SessionLabel
 
 [<Fact>]
-let threadLabelMarksMode () =
+let sessionLabelMarksMode () =
     let coding =
         { Id = "c"
           Title = "Alpha"
@@ -29,15 +29,15 @@ let threadLabelMarksMode () =
           McpBindings = []
           ForgottenKinds = [] }
     let cowork = { coding with Id = "w"; Mode = "cowork" }
-    let session = { Session.empty with Threads = [ coding; cowork ] }
-    Assert.Equal("Alpha — coding", threadLabel session coding)
-    Assert.Equal("Alpha — cowork", threadLabel session cowork)
-    Assert.NotEqual<string>(threadLabel session coding, threadLabel session cowork)
+    let hostState = { HostState.empty with Sessions = [ coding; cowork ] }
+    Assert.Equal("Alpha — coding", sessionLabel hostState coding)
+    Assert.Equal("Alpha — cowork", sessionLabel hostState cowork)
+    Assert.NotEqual<string>(sessionLabel hostState coding, sessionLabel hostState cowork)
     Assert.Equal("Alpha", coding.Title)
     Assert.Equal("Alpha", cowork.Title)
 
 [<Fact>]
-let threadLabelMarksQueuedThread () =
+let sessionLabelMarksQueuedSession () =
     let queued =
         { Id = "t"
           Title = "Alpha"
@@ -60,12 +60,12 @@ let threadLabelMarksQueuedThread () =
           Inputs = []
           McpBindings = []
           ForgottenKinds = [] }
-    let session = { Session.empty with Threads = [ queued ] }
-    Assert.Equal("Alpha — coding (queued)", threadLabel session queued)
-    Assert.Equal("Alpha — coding", threadLabel session { queued with QueuedText = [] })
+    let hostState = { HostState.empty with Sessions = [ queued ] }
+    Assert.Equal("Alpha — coding (queued)", sessionLabel hostState queued)
+    Assert.Equal("Alpha — coding", sessionLabel hostState { queued with QueuedText = [] })
 
 [<Fact>]
-let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
+let sessionLabelUsesSourceIdWhenSourceSessionIsGone () =
     let orphan =
         { Id = "fork"
           Title = "Alpha"
@@ -88,6 +88,6 @@ let threadLabelUsesSourceIdWhenSourceThreadIsGone () =
           Inputs = []
           McpBindings = []
           ForgottenKinds = [] }
-    let session = { Session.empty with Threads = [ orphan ] }
-    Assert.Equal("Alpha（Fork 自 missing） — coding", threadLabel session orphan)
+    let hostState = { HostState.empty with Sessions = [ orphan ] }
+    Assert.Equal("Alpha（Fork 自 missing） — coding", sessionLabel hostState orphan)
     Assert.Equal("Alpha", orphan.Title)

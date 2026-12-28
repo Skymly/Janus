@@ -17,7 +17,7 @@ public class HostRolloutTests
 
         await using (var host = new JanusHost(data, new ScriptedTurnEngine()))
         {
-            threadId = host.CreateThread("Demo", workspace);
+            threadId = host.CreateSession("Demo", workspace);
             Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
             await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
             Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "Write"), true));
@@ -27,7 +27,7 @@ public class HostRolloutTests
         }
 
         await using var resumed = new JanusHost(data, new ScriptedTurnEngine());
-        var thread = resumed.FindThread(threadId);
+        var thread = resumed.FindSession(threadId);
         Assert.NotNull(thread);
         Assert.NotNull(thread.CreatedAtUtcOrNull);
         Assert.NotNull(thread.UpdatedAtUtcOrNull);
@@ -59,7 +59,7 @@ public class HostRolloutTests
         var replayed = HostResume.ReplayStamped(RolloutStore.Decode(log, strict: true));
         var json = JsonSerializer.Serialize(AhpSnapshot.Write(replayed), AhpJson.Options);
         var restored = AhpSnapshot.Read(JsonSerializer.Deserialize<Codec.SessionDto>(json, AhpJson.Options)!);
-        var turns = restored.TryThreadOrNull("fork")!.Turns;
+        var turns = restored.TrySessionOrNull("fork")!.Turns;
 
         Assert.Null(turns[0].JanusBuild);
         Assert.Equal("continue", GoalProgress.intent(turns[1]));
@@ -84,9 +84,9 @@ public class HostRolloutTests
             ]) + Environment.NewLine);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        Assert.NotNull(host.FindThread("t1"));
-        Assert.NotNull(host.FindThread("t2"));
-        Assert.Equal("Keep", host.FindThread("t2")!.Title);
+        Assert.NotNull(host.FindSession("t1"));
+        Assert.NotNull(host.FindSession("t2"));
+        Assert.Equal("Keep", host.FindSession("t2")!.Title);
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class HostRolloutTests
         Directory.CreateDirectory(workspace);
 
         await using var host = new JanusHost(data, new ScriptedTurnEngine());
-        var threadId = host.CreateThread("Demo", workspace);
+        var threadId = host.CreateSession("Demo", workspace);
         Assert.True(host.TryStartTurn(threadId, "edit readme", out _));
         await WaitFor(() => HasApprovalKind(host, threadId, "Write"));
         var approvalId = FindApproval(host, threadId, "Write");
@@ -106,10 +106,10 @@ public class HostRolloutTests
         Assert.True(host.ResolveApproval(threadId, FindApproval(host, threadId, "RunCommand"), true));
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
-        var beforeCount = host.FindThread(threadId)!.Turns[0].Items.Length;
+        var beforeCount = host.FindSession(threadId)!.Turns[0].Items.Length;
         Assert.False(host.ResolveApproval(threadId, approvalId, true));
         Assert.Contains(approvalId, host.DiscardedApprovals);
-        Assert.Equal(beforeCount, host.FindThread(threadId)!.Turns[0].Items.Length);
+        Assert.Equal(beforeCount, host.FindSession(threadId)!.Turns[0].Items.Length);
     }
 
     private static string FindApproval(JanusHost host, string threadId, string kindPart)

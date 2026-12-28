@@ -14,10 +14,10 @@ public class AhpMethodsTests
         try
         {
             await using var host = new JanusHost(data, new ScriptedTurnEngine());
-            var thread = host.CreateThread("MCP", data);
-            Assert.True(host.AttachThreadMcp(thread, "existing", "echo", "", out var error), error);
-            var binding = Assert.Single(host.FindThread(thread)!.McpBindings);
-            Assert.True(host.SetThreadMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
+            var thread = host.CreateSession("MCP", data);
+            Assert.True(host.AttachSessionMcp(thread, "existing", "echo", "", out var error), error);
+            var binding = Assert.Single(host.FindSession(thread)!.McpBindings);
+            Assert.True(host.SetSessionMcpTrust(thread, binding.Name, binding.DefinitionId, true, out error), error);
             var malformed = new[]
             {
                 "{}", """{"declarations":null}""", """{"declarations":{}}""",
@@ -30,10 +30,10 @@ public class AhpMethodsTests
             {
                 var args = JsonNode.Parse(raw)!.AsObject();
                 args["threadId"] = thread;
-                var result = Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpReconcile, args));
+                var result = Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.SessionMcpReconcile, args));
                 Assert.False(result.Ok);
                 Assert.Equal("Invalid MCP declarations.", result.Error);
-                var unchanged = Assert.Single(host.FindThread(thread)!.McpBindings);
+                var unchanged = Assert.Single(host.FindSession(thread)!.McpBindings);
                 Assert.Equal(binding.DefinitionId, unchanged.DefinitionId);
                 Assert.Equal(Janus.Ahp.McpTrust.Trusted, unchanged.Trust);
             }
@@ -52,16 +52,16 @@ public class AhpMethodsTests
         try
         {
             await using var host = new JanusHost(data, new ScriptedTurnEngine());
-            var threadId = host.CreateThread("MCP", data);
-            Assert.True(host.AttachThreadMcp(threadId, "desk", "echo", "sensitive", out var error), error);
-            var id = Assert.Single(host.FindThread(threadId)!.McpBindings).DefinitionId;
+            var threadId = host.CreateSession("MCP", data);
+            Assert.True(host.AttachSessionMcp(threadId, "desk", "echo", "sensitive", out var error), error);
+            var id = Assert.Single(host.FindSession(threadId)!.McpBindings).DefinitionId;
             var args = new JsonObject { ["threadId"] = threadId, ["name"] = "desk", ["definitionId"] = id };
-            Assert.False(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpSetTrust, args)).Ok);
+            Assert.False(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.SessionMcpSetTrust, args)).Ok);
             args["trusted"] = "true";
-            Assert.False(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpSetTrust, args)).Ok);
+            Assert.False(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.SessionMcpSetTrust, args)).Ok);
             args["trusted"] = true;
-            Assert.True(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.ThreadMcpSetTrust, args)).Ok);
-            Assert.False(host.TryDescribeThreadMcp(threadId, "desk", "stale", out _, out _));
+            Assert.True(Assert.IsType<OkResult>(AhpMethods.Dispatch(host, AhpMethods.SessionMcpSetTrust, args)).Ok);
+            Assert.False(host.TryDescribeSessionMcp(threadId, "desk", "stale", out _, out _));
         }
         finally
         {
@@ -75,7 +75,7 @@ public class AhpMethodsTests
         Assert.Equal("janus-ahp/1", AhpJson.ProtocolVersion);
         Assert.Equal(
             [
-                AhpMethods.ThreadCreate,
+                AhpMethods.SessionCreate,
                 AhpMethods.WorkspaceReview,
                 AhpMethods.FrameRead,
                 AhpMethods.TurnRecover,
@@ -88,26 +88,26 @@ public class AhpMethodsTests
                 AhpMethods.TurnInterrupt,
                 AhpMethods.TurnStop,
                 AhpMethods.ApprovalResolve,
-                AhpMethods.ThreadFork,
-                AhpMethods.ThreadRollback,
-                AhpMethods.ThreadSetTitle,
-                AhpMethods.ThreadSetModel,
-                AhpMethods.ThreadSwitchMode,
-                AhpMethods.ThreadSetWorkMode,
-                AhpMethods.ThreadSetApprovalPolicy,
+                AhpMethods.SessionFork,
+                AhpMethods.SessionRollback,
+                AhpMethods.SessionSetTitle,
+                AhpMethods.SessionSetModel,
+                AhpMethods.SessionSwitchMode,
+                AhpMethods.SessionSetWorkMode,
+                AhpMethods.SessionSetApprovalPolicy,
                 AhpMethods.ModelList,
                 AhpMethods.ModelSetRoute,
-                AhpMethods.ThreadSetModelOptions,
-                AhpMethods.ThreadSetPinned,
-                AhpMethods.ThreadSetArchived,
-                AhpMethods.ThreadSetWorkspace,
-                AhpMethods.ThreadDelete,
-                AhpMethods.ThreadClose,
-                AhpMethods.ThreadCompact,
-                AhpMethods.ThreadMcpAttach,
-                AhpMethods.ThreadMcpReconcile,
-                AhpMethods.ThreadMcpDescribe,
-                AhpMethods.ThreadMcpDiscover,
+                AhpMethods.SessionSetModelOptions,
+                AhpMethods.SessionSetPinned,
+                AhpMethods.SessionSetArchived,
+                AhpMethods.SessionSetWorkspace,
+                AhpMethods.SessionDelete,
+                AhpMethods.SessionClose,
+                AhpMethods.SessionCompact,
+                AhpMethods.SessionMcpAttach,
+                AhpMethods.SessionMcpReconcile,
+                AhpMethods.SessionMcpDescribe,
+                AhpMethods.SessionMcpDiscover,
                 AhpMethods.McpDefinitionDescribe,
                 AhpMethods.McpDefinitionSetTrust,
                 AhpMethods.McpDefinitionSetEnabled,
@@ -125,10 +125,10 @@ public class AhpMethodsTests
                 AhpMethods.CustomizationsDirectory,
                 AhpMethods.McpCredentialSave,
                 AhpMethods.McpCredentialForget,
-                AhpMethods.ThreadMcpSetTrust,
-                AhpMethods.ThreadMcpClear,
-                AhpMethods.ThreadMcpDetach,
-                AhpMethods.ThreadGrantForget
+                AhpMethods.SessionMcpSetTrust,
+                AhpMethods.SessionMcpClear,
+                AhpMethods.SessionMcpDetach,
+                AhpMethods.SessionGrantForget
             ],
             AhpMethods.HostMethodNames);
         Assert.DoesNotContain(AhpMethods.Initialize, AhpMethods.HostMethodNames);

@@ -7,27 +7,27 @@ namespace Janus.Host;
 
 internal static class HostResume
 {
-    public static Session Replay(IEnumerable<AhpAction> actions) =>
+    public static HostState Replay(IEnumerable<AhpAction> actions) =>
         Reducer.replay(ListModule.OfSeq(actions));
 
-    public static Session ReplayStamped(IEnumerable<(AhpAction Action, long? TimestampUtc)> entries, Action<AhpAction>? observe = null)
+    public static HostState ReplayStamped(IEnumerable<(AhpAction Action, long? TimestampUtc)> entries, Action<AhpAction>? observe = null)
     {
-        var session = Reducer.replay(ListModule.Empty<AhpAction>());
+        var hostState = Reducer.replay(ListModule.Empty<AhpAction>());
         foreach (var (action, timestamp) in entries)
         {
             observe?.Invoke(action);
-            if (action is not AhpAction.ThreadMcpTrustChanged)
-                session = Reducer.applyAt(timestamp is { } ts ? FSharpOption<long>.Some(ts) : null, session, action);
+            if (action is not AhpAction.SessionMcpTrustChanged)
+                hostState = Reducer.applyAt(timestamp is { } ts ? FSharpOption<long>.Some(ts) : null, hostState, action);
         }
-        return session;
+        return hostState;
     }
 
-    public static IReadOnlyList<AhpAction> AbortLeftovers(Session session)
+    public static IReadOnlyList<AhpAction> AbortLeftovers(HostState hostState)
     {
         var extras = new List<AhpAction>();
-        foreach (var thread in session.Threads)
+        foreach (var session in hostState.Sessions)
         {
-            var active = thread.ActiveTurnOrNull;
+            var active = session.ActiveTurnOrNull;
             if (active is null)
             {
                 continue;
@@ -36,7 +36,7 @@ internal static class HostResume
             foreach (var tool in active.Items.OfType<Item.ToolCall>().Where(item => item.status.IsRunning))
             {
                 extras.Add(AhpAction.NewItemUpserted(
-                    thread.Id,
+                    session.Id,
                     active.Id,
                     Item.NewToolCall(
                         tool.id,
@@ -48,10 +48,10 @@ internal static class HostResume
             }
             foreach (var command in active.Items.OfType<Item.CommandExecution>().Where(item => item.status.IsRunning))
             {
-                extras.Add(AhpAction.NewItemUpserted(thread.Id, active.Id,
+                extras.Add(AhpAction.NewItemUpserted(session.Id, active.Id,
                     Item.NewCommandExecution(command.id, command.command, CommandStatus.Unknown, command.output)));
             }
-            extras.Add(AhpAction.NewTurnAborted(thread.Id, active.Id, "leftover"));
+            extras.Add(AhpAction.NewTurnAborted(session.Id, active.Id, "leftover"));
         }
 
         return extras;

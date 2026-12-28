@@ -11,12 +11,12 @@ type Persisted =
       PinnedWorkspaces: Set<string>
       CollapsedWorkspaces: Set<string>
       GroupByWorkspace: bool
-      WorkspaceSort: ThreadRail.SortOrder option
-      SortOrder: ThreadRail.SortOrder
+      WorkspaceSort: SessionRail.SortOrder option
+      SortOrder: SessionRail.SortOrder
       CompactView: bool
       ShowRecentSection: bool
       ShowForks: bool
-      VisibleProperties: Set<ThreadRail.RowProperty>
+      VisibleProperties: Set<SessionRail.RowProperty>
       WorkspaceOrder: string list }
 
 let defaults =
@@ -26,7 +26,7 @@ let defaults =
       CollapsedWorkspaces = Set.empty
       GroupByWorkspace = true
       WorkspaceSort = None
-      SortOrder = ThreadRail.UpdatedDesc
+      SortOrder = SessionRail.UpdatedDesc
       CompactView = false
       ShowRecentSection = false
       ShowForks = true
@@ -53,15 +53,15 @@ let private jsonOptions =
 
 let private sortToString sortOrder =
     match sortOrder with
-    | ThreadRail.UpdatedDesc -> "updated_desc"
-    | ThreadRail.CreatedDesc -> "created_desc"
-    | ThreadRail.TitleAsc -> "title_asc"
+    | SessionRail.UpdatedDesc -> "updated_desc"
+    | SessionRail.CreatedDesc -> "created_desc"
+    | SessionRail.TitleAsc -> "title_asc"
 
 let private sortFromString (value: string | null) =
     match value with
-    | "created_desc" -> ThreadRail.CreatedDesc
-    | "title_asc" -> ThreadRail.TitleAsc
-    | _ -> ThreadRail.UpdatedDesc
+    | "created_desc" -> SessionRail.CreatedDesc
+    | "title_asc" -> SessionRail.TitleAsc
+    | _ -> SessionRail.UpdatedDesc
 
 let private cleanList (items: string[] | null) =
     match items with
@@ -107,7 +107,7 @@ let load (path: string) : Persisted =
                         | null -> defaults.VisibleProperties
                         | ids ->
                             let known = Set.ofArray ids
-                            ThreadRail.properties |> List.choose (fun (prop, id, _) -> if known.Contains id then Some prop else None) |> Set.ofList
+                            SessionRail.properties |> List.choose (fun (prop, id, _) -> if known.Contains id then Some prop else None) |> Set.ofList
                       WorkspaceOrder = cleanList dto.WorkspaceOrder }
     with _ ->
         defaults
@@ -130,7 +130,7 @@ let save (path: string) (state: Persisted) : unit =
                   ShowRecentSection = Nullable state.ShowRecentSection
                   ShowForks = Nullable state.ShowForks
                   VisibleProperties =
-                    ThreadRail.properties |> List.choose (fun (prop, id, _) -> if state.VisibleProperties.Contains prop then Some id else None) |> List.toArray
+                    SessionRail.properties |> List.choose (fun (prop, id, _) -> if state.VisibleProperties.Contains prop then Some id else None) |> List.toArray
                   WorkspaceOrder = List.toArray state.WorkspaceOrder }
             let json = JsonSerializer.Serialize(dto, jsonOptions)
             let tempPath = path + ".tmp"

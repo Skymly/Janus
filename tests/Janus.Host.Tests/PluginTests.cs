@@ -29,7 +29,7 @@ public class PluginTests
         var started = 0;
         var mcp = new LeaseProbe();
         await using var host = new JanusHost(files.Data, engine, null, (_, _, _) => { Interlocked.Increment(ref started); return mcp; });
-        var thread = host.CreateThread("Plugin turn", files.Workspace);
+        var thread = host.CreateSession("Plugin turn", files.Workspace);
         Assert.True(host.InstallPlugin(thread, KnowledgeScope.Workspace, source, out var error), error);
         var installed = Assert.Single(Discover(host, thread).Plugins);
         Assert.Equal(PluginAvailability.Disabled, installed.Availability);
@@ -94,7 +94,7 @@ public class PluginTests
         var source = CreatePackage(files.Root, "source", """{"schemaVersion":1,"id":"script","version":"1","hooks":["packaged.json"]}""");
         File.Move(original, Path.Combine(source, "packaged.json"));
         await using var host = new JanusHost(files.Data, new CodingLiteTurnEngine(new HookTurnTests.HookModel()));
-        var thread = host.CreateThread("Plugin Hook", files.Workspace);
+        var thread = host.CreateSession("Plugin Hook", files.Workspace);
         Assert.True(host.InstallPlugin(thread, KnowledgeScope.Global, source, out var error), error);
         Enable(host, thread, Assert.Single(Discover(host, thread).Plugins));
         Assert.True(host.TryStartTurn(thread, "untrusted", out error), error);
@@ -103,18 +103,18 @@ public class PluginTests
         Assert.False(File.Exists(marker));
 
         var launch = Assert.Single(HookTestFiles.TrustAll(host, thread));
-        Assert.True(host.SetThreadApprovalPolicy(thread, "auto", out error), error);
+        Assert.True(host.SetSessionApprovalPolicy(thread, "auto", out error), error);
         Assert.True(host.TryStartTurn(thread, "trusted", out error), error);
         await HostTurns.WaitFor(() => HostTurns.HasKind(host, thread, "RunHook"));
         Assert.False(File.Exists(marker));
         Assert.True(host.ResolveApproval(thread, HostTurns.FindKind(host, thread, "RunHook"), accept: true));
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
         Assert.True(File.Exists(marker));
-        Assert.Equal("Completed", HookTurnTests.Outcome(Assert.Single(HookTurnTests.HookItems(host.FindThread(thread)!.Turns.Last()))));
+        Assert.Equal("Completed", HookTurnTests.Outcome(Assert.Single(HookTurnTests.HookItems(host.FindSession(thread)!.Turns.Last()))));
 
         File.Delete(marker);
         Assert.True(host.SetHookOverride(thread, launch.Name, HookOverride.Enable, out error), error);
-        Assert.True(host.SetThreadWorkMode(thread, "ask", out error), error);
+        Assert.True(host.SetSessionWorkMode(thread, "ask", out error), error);
         Assert.True(host.TryStartTurn(thread, "read-only", out error), error);
         await HostTurns.WaitFor(() => !host.IsTurnActive(thread));
         Assert.False(File.Exists(marker));
@@ -132,7 +132,7 @@ public class PluginTests
         files.Local("skills/manual/SKILL.md", KnowledgeCatalogTests.Skill("shared", "Standalone Skill", "manual"));
         var engine = new KnowledgeTurnTests.CapturingEngine();
         await using var host = new JanusHost(files.Data, engine);
-        var thread = host.CreateThread("Conflicts", files.Workspace);
+        var thread = host.CreateSession("Conflicts", files.Workspace);
         Assert.True(host.InstallPlugin(thread, KnowledgeScope.Global, global, out var error), error);
         Assert.True(host.InstallPlugin(thread, KnowledgeScope.Workspace, workspace, out error), error);
         Assert.True(host.InstallPlugin(thread, KnowledgeScope.Workspace, additional, out error), error);
@@ -162,9 +162,9 @@ public class PluginTests
         Enable(host, thread, workspaceKit, enabled: false);
         Assert.Equal(PluginAvailability.Ready, Discover(host, thread).Plugins.Single(plugin => plugin.Scope == KnowledgeScope.Global).Availability);
         var other = Directory.CreateDirectory(Path.Combine(files.Root, "elsewhere")).FullName;
-        var otherThread = host.CreateThread("Other", other);
-        Assert.Equal(KnowledgeScope.Global, Assert.Single(Discover(host, otherThread).Plugins).Scope);
-        Assert.Empty(Discover(host, otherThread).Conflicts);
+        var otherSession = host.CreateSession("Other", other);
+        Assert.Equal(KnowledgeScope.Global, Assert.Single(Discover(host, otherSession).Plugins).Scope);
+        Assert.Empty(Discover(host, otherSession).Conflicts);
     }
 
     [Fact]
@@ -182,7 +182,7 @@ public class PluginTests
         McpDefinitionInfo trusted;
         await using (var host = new JanusHost(files.Data, new ScriptedTurnEngine()))
         {
-            thread = host.CreateThread("Persistence", files.Workspace);
+            thread = host.CreateSession("Persistence", files.Workspace);
             Assert.True(host.InstallPlugin(thread, KnowledgeScope.Workspace, source, out var error), error);
             original = Assert.Single(Discover(host, thread).Plugins);
             Enable(host, thread, original);
@@ -231,7 +231,7 @@ public class PluginTests
         Write(source, "skill/SKILL.md", "Missing Skill frontmatter");
         Write(source, "invalid.json", "{}");
         await using var host = new JanusHost(files.Data, new ScriptedTurnEngine());
-        var thread = host.CreateThread("Invalid package", files.Workspace);
+        var thread = host.CreateSession("Invalid package", files.Workspace);
         Assert.False(host.InstallPlugin(thread, KnowledgeScope.Workspace, source, out var error));
         Assert.False(string.IsNullOrWhiteSpace(error));
         Assert.False(Directory.Exists(Path.Combine(files.Workspace, ".janus/plugins/bad")));
@@ -254,7 +254,7 @@ public class PluginTests
         Write(outside, "private.md", "PRIVATE-OUTSIDE");
         KnowledgeCatalogTests.Link(Path.Combine(source, "resources"), outside);
         await using var host = new JanusHost(files.Data, new ScriptedTurnEngine());
-        var thread = host.CreateThread("Redirected", files.Workspace);
+        var thread = host.CreateSession("Redirected", files.Workspace);
         try
         {
             Assert.False(host.InstallPlugin(thread, KnowledgeScope.Workspace, source, out var error));
@@ -314,7 +314,7 @@ public class PluginTests
 
     private static McpDiscoveryResult Mcp(IAhpClient host, string thread)
     {
-        Assert.True(host.TryDiscoverThreadMcp(thread, out var discovery, out var error), error);
+        Assert.True(host.TryDiscoverSessionMcp(thread, out var discovery, out var error), error);
         return discovery;
     }
 

@@ -12,7 +12,7 @@
     <Compile Include="PhaseFourTests.fs" />
     <Compile Include="DesignTests.fs" />
     <Compile Include="ProgramArgsTests.fs" />
-    <Compile Include="ThreadLabelTests.fs" />
+    <Compile Include="SessionLabelTests.fs" />
     <Compile Include="TurnRowTests.fs" />
     <Compile Include="WorkbenchTests.fs" />
     <Compile Include="DesktopSurfaceTests.fs" />
@@ -21,7 +21,7 @@
     <Compile Include="UiEnhancementTests.fs" />
     <Compile Include="CustomizationsTests.fs" />
     <Compile Include="ShellWalkthroughTests.fs" />
-    <Compile Include="ThreadDeleteInteractionTests.fs" />
+    <Compile Include="SessionDeleteInteractionTests.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Headless" Version="12.1.6" />

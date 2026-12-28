@@ -9,7 +9,7 @@ internal abstract record McpTarget;
 internal sealed record McpLaunch(string Command, string Arguments) : McpTarget;
 internal sealed record McpRemoteTarget(string Transport, Uri Url) : McpTarget;
 
-internal sealed class ThreadMcpDefinitions(string dataDirectory)
+internal sealed class SessionMcpDefinitions(string dataDirectory)
 {
     private readonly string _directory = Path.Combine(Path.GetFullPath(dataDirectory), "customizations", "mcp-bindings");
     private readonly ConcurrentDictionary<string, McpLaunch> _definitions = new(StringComparer.Ordinal);
@@ -17,7 +17,7 @@ internal sealed class ThreadMcpDefinitions(string dataDirectory)
 
     internal string RememberLegacy(string name, string command, string arguments)
     {
-        var id = Janus.Ahp.ThreadMcp.definitionId(name, command, arguments);
+        var id = Janus.Ahp.SessionMcp.definitionId(name, command, arguments);
         if (!_protected.ContainsKey(id))
         {
             _definitions[id] = new McpLaunch(command, arguments);
@@ -36,7 +36,7 @@ internal sealed class ThreadMcpDefinitions(string dataDirectory)
 
     internal bool TryRegister(string name, string command, string arguments, out string id, out string? error)
     {
-        id = Janus.Ahp.ThreadMcp.definitionId(name, command, arguments);
+        id = Janus.Ahp.SessionMcp.definitionId(name, command, arguments);
         var launch = new McpLaunch(command, arguments);
         if (OperatingSystem.IsWindows())
         {
@@ -84,7 +84,7 @@ internal sealed class ThreadMcpDefinitions(string dataDirectory)
 
         if (_definitions.TryGetValue(id, out var cached))
         {
-            return Janus.Ahp.ThreadMcp.definitionId(name, cached.Command, cached.Arguments) == id ? cached : null;
+            return Janus.Ahp.SessionMcp.definitionId(name, cached.Command, cached.Arguments) == id ? cached : null;
         }
 
         if (!OperatingSystem.IsWindows())
@@ -99,7 +99,7 @@ internal sealed class ThreadMcpDefinitions(string dataDirectory)
             plaintext = ProtectedData.Unprotect(encrypted, Entropy(id), DataProtectionScope.CurrentUser);
             var launch = JsonSerializer.Deserialize<McpLaunch>(plaintext);
             if (launch is null || launch.Command is null || launch.Arguments is null ||
-                Janus.Ahp.ThreadMcp.definitionId(name, launch.Command, launch.Arguments) != id)
+                Janus.Ahp.SessionMcp.definitionId(name, launch.Command, launch.Arguments) != id)
             {
                 return null;
             }
