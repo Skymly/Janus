@@ -22,6 +22,12 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private volatile bool _ready;
     public event EventHandler? ConnectionLost;
     public bool UsesTransport => true;
+    public RepairProposal? ProposeRepair(string sessionId, string action, string target) =>
+        SendRequest(AhpMethods.RepairPropose, new { threadId = sessionId, action, target })?["proposal"]
+            ?.Deserialize<RepairProposal>(AhpJson.Options);
+    public RepairResult DecideRepair(Guid id, bool approve) =>
+        SendRequest(AhpMethods.RepairDecide, new { id, approve })?["decision"]?.Deserialize<RepairResult>(AhpJson.Options)
+            ?? new("unconfirmed", null);
     public Runtime.DiagnosticSnapshot GetDiagnostics(string sessionId, string area) =>
         SendRequest(AhpMethods.Diagnostics, new { threadId = sessionId, area })?["snapshot"]
             ?.Deserialize<Runtime.DiagnosticSnapshot>(AhpJson.Options) ?? Runtime.DiagnosticSnapshot.Missing(area, "query-failed");

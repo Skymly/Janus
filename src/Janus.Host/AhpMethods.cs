@@ -10,6 +10,8 @@ internal static class AhpMethods
 {
     public const string Initialize = "initialize";
     public const string Diagnostics = "gateway/diagnostics";
+    public const string RepairPropose = "gateway/repair-propose";
+    public const string RepairDecide = "gateway/repair-decide";
     public const string Subscribe = "session/subscribe";
     public const string ResyncRequired = "session/resync-required";
     public const string SessionCreate = "thread/create";
@@ -151,6 +153,12 @@ internal static class AhpMethods
         method switch
         {
             SessionCreate => Create(host, @params),
+            RepairPropose when host is JanusHost gateway && source != null => new { ok = true,
+                proposal = gateway.ProposeRepair(ReadString(@params, "threadId"), ReadString(@params, "action"),
+                    ReadString(@params, "target"), source) },
+            RepairDecide when host is JanusHost owner && source != null && Guid.TryParse(ReadString(@params, "id"), out var repair)
+                && TryReadBoolean(@params, "approve", out var approve) =>
+                new { ok = true, decision = owner.DecideRepair(repair, approve, source) },
             Diagnostics => new { ok = true, snapshot = host.GetDiagnostics(ReadString(@params, "threadId"), ReadString(@params, "area")) },
             FrameRead => new { ok = true, png = host.ReadFrame(ReadString(@params,"threadId"),
                 ReadString(@params,"turnId"),ReadString(@params,"artifactId")) },

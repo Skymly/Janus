@@ -39,6 +39,8 @@ public interface IAhpClient
 {
     bool UsesTransport => false;
     DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => DiagnosticSnapshot.Missing(area);
+    RepairProposal? ProposeRepair(string sessionId, string action, string target) => null;
+    RepairResult DecideRepair(Guid id, bool approve) => new("unconfirmed", null);
     HostState Snapshot { get; }
     string DefaultCoworkWorkspace => Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
 

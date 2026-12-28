@@ -95,6 +95,21 @@ internal sealed class ScopedMcpRegistry(string dataDirectory, SessionMcpDefiniti
         }
     }
 
+    internal IMcpClient? Reconnect(Session session, string id, string hash)
+    {
+        var scan = Scan(session);
+        lock (_gate)
+        {
+            var row = Project(scan, session).Definitions.FirstOrDefault(d => d.DefinitionId == id && d.ConfigHash == hash);
+            if (row is not { Effective: true, Trusted: true, Connection: not McpConnectionState.Connected }) return null;
+            var definition = scan.Definitions.Single(d => d.Info.DefinitionId == id);
+            if (!_credentials.TryResolve(definition, out var credentials)) return null;
+            var workspace = McpDiscovery.Scope(Workspace(session));
+            _pool.Detach(definition.PoolId, hash, workspace);
+            return _pool.Acquire(definition, workspace, credentials);
+        }
+    }
+
     internal bool Describe(Session session, string id, string hash, out string preview, out string? error)
     {
         preview = "";

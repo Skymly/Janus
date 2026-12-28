@@ -259,6 +259,17 @@ public class AcpAttachTests
                 await WaitFor(() => host.FindSession(ids[0])?.Turns.FirstOrDefault(t => t.Status.IsFailed));
                 Assert.False(host.ResolveApproval(ids[0], approvals[0].approvalId, true));
                 Assert.NotNull(host.Workers.Single(w => w.SessionId == ids[0]).ExitCode);
+                await using var reviewer = await LocalGateway.ConnectAsync(data, port, true);
+                var target = host.Workers.Single(w => w.SessionId == ids[0]).WorkerId.ToString("N");
+                var restart = Assert.IsType<RepairProposal>(reviewer.Client.ProposeRepair(ids[0], "restart-worker", target));
+                var stale = Assert.IsType<RepairProposal>(reviewer.Client.ProposeRepair(ids[0], "restart-worker", target));
+                Assert.Equal("stale", host.DecideRepair(restart.Id, true).Outcome);
+                var checkedResult = reviewer.Client.DecideRepair(restart.Id, true);
+                Assert.Equal("resolved", checkedResult.Outcome);
+                Assert.True(checkedResult.Evidence!.Epoch > restart.Epoch);
+                Assert.Equal("stale", reviewer.Client.DecideRepair(stale.Id, true).Outcome);
+                Assert.Single(host.FindSession(ids[0])!.Turns);
+                children.Add(Process.GetProcessById(host.Workers.Single(w => w.SessionId == ids[0]).Pid));
                 foreach (var i in new[] { 1, 2 })
                 {
                     Assert.True(host.ResolveApproval(ids[i], approvals[i].approvalId, false));

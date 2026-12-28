@@ -47,6 +47,8 @@ internal sealed class TurnDirector : IAsyncDisposable
     private long _epoch;
     private readonly WorkerSupervisor? _workers;
     internal WorkerObservation[] Workers => _workers?.Snapshot() ?? [];
+    internal Task<bool>? Restart(Session session, long expected) =>
+        _workers?.Restart(session.Id, expected, ++_epoch, session.Mode);
     internal GatewayDiagnostics Diagnostics { get; }
     private readonly string _dataDirectory;
     private readonly ScopedMcpRegistry _scopedMcp;

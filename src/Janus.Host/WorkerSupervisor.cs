@@ -17,6 +17,33 @@ internal sealed class WorkerSupervisor(CompositeTurnEngine engine) : IAsyncDispo
 
     internal WorkerObservation[] Snapshot() => _slots.Values.Select(s => s.Status).OfType<WorkerObservation>().ToArray();
 
+    internal Task<bool>? Restart(string id, long expected, long epoch, string mode)
+    {
+        if (!_slots.TryGetValue(id, out var slot) || !slot.Ownership.Wait(0)) return null;
+        if (slot.Status is not { State: "Faulted" } status || status.Epoch != expected)
+        {
+            slot.Ownership.Release();
+            return null;
+        }
+        return Task.Run(async () =>
+        {
+            try
+            {
+                // Handshake only: no replay, model request, approval or tool dispatch.
+                await slot.StartAsync(new ExecutionIdentity(id, "", epoch), mode).ConfigureAwait(false);
+                if (slot.TryWarm()) return true;
+                await slot.EndAsync(null).ConfigureAwait(false);
+                return false;
+            }
+            catch
+            {
+                await slot.EndAsync("restart-failed").ConfigureAwait(false);
+                return false;
+            }
+            finally { slot.Ownership.Release(); }
+        });
+    }
+
     internal ISessionExecutor Dispatch(SessionStart start, TurnRequest request, ApprovalGate approvals,
         Func<ExecutionIdentity, RuntimeEvent, Task> publish) =>
         new ProcessSessionExecutor(_slots.GetOrAdd(request.SessionId, _ => new WorkerSlot(_budget, engine.WorkerExecutable)), engine,
@@ -39,7 +66,7 @@ internal sealed class WorkerSlot(WorkerBudget budget, string executable)
     internal WorkerPipe? Pipe;
     private CancellationTokenSource? _idle;
 
-    internal async Task StartAsync(SessionStart start)
+    internal async Task StartAsync(ExecutionIdentity identity, string mode)
     {
         _idle?.Cancel();
         _idle?.Dispose();
@@ -47,7 +74,7 @@ internal sealed class WorkerSlot(WorkerBudget budget, string executable)
         ReleaseWarm();
         if (Child is { HasExited: false })
         {
-            Status = Status! with { Epoch = start.Identity.Epoch, State = "Running", LastPhase = "StartTurn" };
+            Status = Status! with { Epoch = identity.Epoch, State = "Running", LastPhase = "StartTurn" };
             return;
         }
         Child?.Dispose();
@@ -64,11 +91,11 @@ internal sealed class WorkerSlot(WorkerBudget budget, string executable)
         foreach (var key in new[] { "SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR",
             "USERPROFILE", "HOME", "DOTNET_ROOT", "DOTNET_PROCESSOR_COUNT", "LANG", "LOCALAPPDATA" })
             if (Environment.GetEnvironmentVariable(key) is { } value) launch.Environment[key] = value;
-        if (start.Mode == "external")
+        if (mode == "external")
             foreach (var key in new[] { "JANUS_ACP_CLIENT_COMMAND", "JANUS_ACP_CLIENT_ARGS" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) launch.Environment[key] = value;
         var now = DateTimeOffset.UtcNow;
-        Status = new(start.Identity.SessionId, Guid.NewGuid(), start.Identity.Epoch, 0, "Starting", now,
+        Status = new(identity.SessionId, Guid.NewGuid(), identity.Epoch, 0, "Starting", now,
             null, 0, 0, "Spawn", null, null, now);
         Child = Process.Start(launch) ?? throw new IOException();
         var tree = _tree = WorkerTree.Track(Child);
@@ -182,7 +209,7 @@ internal sealed class WorkerBudget
         token.ThrowIfCancellationRequested();
         try
         {
-            await slot.StartAsync(start).ConfigureAwait(false);
+            await slot.StartAsync(start.Identity, start.Mode).ConfigureAwait(false);
             Interlocked.Exchange(ref _failures, 0);
         }
         catch { Interlocked.Increment(ref _failures); throw; }

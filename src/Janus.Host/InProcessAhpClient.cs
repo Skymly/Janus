@@ -19,6 +19,9 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
     public HostState Snapshot => _snapshot;
     public Runtime.DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => _host.GetDiagnostics(sessionId, area);
     public JanusBuild HostBuild => _host.HostBuild;
+    public RepairProposal? ProposeRepair(string sessionId, string action, string target) =>
+        _host.ProposeRepair(sessionId, action, target, this);
+    public RepairResult DecideRepair(Guid id, bool approve) => _host.DecideRepair(id, approve, this);
 
     public event EventHandler? SnapshotChanged;
 

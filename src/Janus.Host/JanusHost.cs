@@ -9,7 +9,7 @@ using AhpTurn = Janus.Ahp.Turn;
 
 namespace Janus.Host;
 
-public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
+public sealed partial class JanusHost : IAhpPromptClient, IAsyncDisposable
 {
     private readonly RolloutStore _rollout;
     private readonly string _dataDirectory;
@@ -47,8 +47,9 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     {
     }
 
-    internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<McpStartRequest, IMcpClient?> startMcp, HarnessRuntimeSettings? harnessSettings = null)
+    internal JanusHost(string dataDirectory, ITurnEngine engine, Func<ProviderResolution>? providers, Func<McpStartRequest, IMcpClient?> startMcp, HarnessRuntimeSettings? harnessSettings = null, TimeProvider? clock = null)
     {
+        _repairClock = clock ?? TimeProvider.System;
         IsScripted = engine is ScriptedTurnEngine or CompositeTurnEngine { IsScripted: true };
         _dataDirectory = Path.GetFullPath(dataDirectory);
         Directory.CreateDirectory(dataDirectory);

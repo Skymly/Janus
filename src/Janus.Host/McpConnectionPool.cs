@@ -63,6 +63,12 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
 
     internal IReadOnlyList<Task> Remove(string id, bool revoke) => Remove(connection => connection.PoolId == id, revoke);
 
+    internal void Detach(string id, string hash, string workspace)
+    {
+        foreach (var key in _connections.Keys.Where(k => k.Id == id && k.Hash == hash && k.Workspace == workspace).ToArray())
+            if (_connections.Remove(key, out var connection)) _cleanup.Add(connection.Retire(revoke: false));
+    }
+
     internal IReadOnlyList<Task> RemoveSession(string sessionId, string? name, bool revoke) =>
         Remove(connection => connection.SessionId == sessionId && (name is null || connection.Name == name), revoke);
 
