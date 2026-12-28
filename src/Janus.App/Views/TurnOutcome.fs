@@ -66,6 +66,10 @@ let interrupted (model: Model) (p: Theme.Palette) dispatch (session: Session) (t
                     |> iview
                     match error with
                     | Some text when expanded ->
+                        subtleButton "查看诊断与帮助" [
+                            Button.content "查看诊断与帮助"
+                            Button.onClick ((fun _ -> dispatch (SupportAction (Support.Inspect session.Id))), SubPatchOptions.OnChangeOf session.Id)
+                        ] |> iview
                         SelectableTextBlock.create [
                             SelectableTextBlock.text text
                             SelectableTextBlock.textWrapping TextWrapping.Wrap

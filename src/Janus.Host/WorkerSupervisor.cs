@@ -8,7 +8,7 @@ namespace Janus.Host;
 
 public sealed record WorkerObservation(string SessionId, Guid WorkerId, long Epoch, int Pid, string State,
     DateTimeOffset StartedAt, DateTimeOffset? Heartbeat, long PrivateBytes, long StartupMs,
-    string LastPhase, int? ExitCode, string? Reason, DateTimeOffset SampledAt);
+    string LastPhase, int? ExitCode, string? Reason, DateTimeOffset SampledAt, long CpuMs = 0);
 
 internal sealed class WorkerSupervisor(CompositeTurnEngine engine) : IAsyncDisposable
 {

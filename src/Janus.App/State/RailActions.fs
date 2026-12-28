@@ -6,8 +6,9 @@ open Janus.App.ShellModel
 open Janus.App.ShellQueries
 
 
-let railFilterChanged text model =
-    { model with RailUi.RailFilter = text }, Cmd.none
+let railFilterChanged (text: string) model =
+    let matches = model.Client.SearchHistory(text.Trim()) |> Set.ofArray
+    { model with RailUi.RailFilter = text; RailUi.HistoryMatches = matches }, Cmd.none
 
 
 let startRename sessionId model =
@@ -204,4 +205,3 @@ let toggleSearch model =
         Chrome = { baseChrome with CompactRailOpen = model.Chrome.CompactRailOpen || (next && Chrome.compactRail model.Chrome.WindowWidth) }
         RailUi.SearchOpen = next
         RailUi.RailFilter = if next then model.RailUi.RailFilter else "" }, Cmd.none
-

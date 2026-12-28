@@ -154,7 +154,7 @@ let hasRailFilter model =
     || model.RailUi.CreatedFilter <> SessionRail.AnyTime || model.RailUi.UpdatedFilter <> SessionRail.AnyTime
 
 let filteredRowsFor (hostState: HostState) (model: Model) =
-    SessionRail.query
+    SessionRail.queryIncluding model.RailUi.HistoryMatches
         hostState
         model.SelectedSessionId
         model.RailUi.RailFilter
@@ -162,6 +162,7 @@ let filteredRowsFor (hostState: HostState) (model: Model) =
         model.RailUi.ModeFilter
         model.RailUi.StatusFilter
         model.RailUi.Rail.SortOrder
+    |> List.map (fun row -> if model.Client.UsesTransport then { row with TurnCount = model.Client.TurnCount row.Id } else row)
     |> List.filter (fun row ->
         (model.RailUi.Rail.ShowForks || row.ForkSource.IsNone)
         && (model.RailUi.WorkspaceFilter |> Option.forall ((=) (SessionRail.workspaceKey row.Workspace row.Mode)))
@@ -263,4 +264,3 @@ let createSessionInWorkspaceWithMode (model: Model) (modeOverride: string option
         else
             let status = if isNull error then WorkspacePath.MissingFolder else string error
             notifyFailure status model, Cmd.none
-

@@ -15,6 +15,101 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task NonReadingSubscriberCannotBlockAnotherSession()
+    {
+        var (data, workspace, port) = NewEndpoint("backpressure");
+        try
+        {
+            await using var gateway = await LocalAhp.ListenAsync(data, new BurstEngine(), port);
+            var a = gateway.Client.CreateSession("burst", workspace);
+            var b = gateway.Client.CreateSession("interactive", workspace);
+            using var slow = new System.Net.WebSockets.ClientWebSocket();
+            slow.Options.Proxy = null;
+            await slow.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), CancellationToken.None);
+            await SendTextAsync(slow, AhpJson.Request(1, "initialize", new { token = AhpToken.Read(data) }));
+            await SendTextAsync(slow, AhpJson.Request(2, "session/subscribe", new { paged = true, threadId = a }));
+            await using var fast = await LocalGateway.ConnectAsync(data, port, false, paged: true);
+            fast.Client.SelectHistory(b);
+            Assert.True(gateway.Client.TryStartTurn(a, "flood", out _));
+            await WaitFor(() => gateway.Client.FindSession(a)?.Turns.LastOrDefault(t => t.Status.IsCompleted));
+            Assert.True(fast.Client.TryStartTurn(b, "small", out _));
+            await WaitFor(() => fast.Client.FindSession(b)?.Turns.LastOrDefault(t => t.Status.IsCompleted));
+            Assert.Empty(fast.Client.FindSession(a)!.Turns.Last().Items);
+            slow.Abort();
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    private sealed class BurstEngine : ITurnEngine
+    {
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals,
+            SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken token)
+        {
+            await Task.Yield();
+            if (request.UserText == "flood")
+            {
+                var text = new string('a', 48000);
+                for (var i = 0; i < 512; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    yield return new AgentMessageEvent(request.SessionId, request.TurnId, "answer", text += "b");
+                }
+            }
+            yield return new TurnCompletedEvent(request.SessionId, request.TurnId);
+        }
+    }
+
+    [Fact]
+    public async Task DirectoryOmitsBodiesAndPagesOnlySelectedHistoryAcrossUnrelatedTraffic()
+    {
+        var (data, workspace, port) = NewEndpoint("paged");
+        try
+        {
+            var log = Path.Combine(data, "rollout.jsonl");
+            using (var store = new RolloutStore(log))
+            {
+                foreach (var id in Enumerable.Range(0, 40).Select(i => $"s{i}"))
+                {
+                    store.Append(Janus.Ahp.Action.NewSessionCreated(id, id, workspace, "coding"));
+                    for (var i = 0; i < (id == "s0" ? 47 : 1); i++)
+                    {
+                        store.Append(Janus.Ahp.Action.NewTurnStarted(id, $"{id}-{i}", $"private:{id}-{i}:" + new string('x', 64000)));
+                        store.Append(Janus.Ahp.Action.NewTurnCompleted(id, $"{id}-{i}"));
+                    }
+                }
+            }
+            await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+            await using var desktop = await LocalGateway.ConnectAsync(data, port, true, paged: true);
+            var client = desktop.Client;
+            Assert.Equal(40, client.Snapshot.Sessions.Length);
+            var directory = System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(client.Snapshot));
+            Assert.DoesNotContain("private:", directory);
+            Assert.True(directory.Length < 100000);
+            Assert.Equal(["s0"], client.SearchHistory("private:s0-1:"));
+            client.SelectHistory("s0");
+            Assert.Equal(20, client.FindSession("s0")!.Turns.Length);
+            Assert.Equal(47, client.TurnCount("s0"));
+            var before = File.ReadAllBytes(log);
+            client.LoadEarlier("s0");
+            Assert.Equal("s0-7", client.FindSession("s0")!.Turns.Head.Id);
+            client.LoadEarlier("s0");
+            Assert.Equal(Enumerable.Range(0, 47).Select(i => $"s0-{i}"), client.FindSession("s0")!.Turns.Select(t => t.Id));
+            Assert.Equal(before, File.ReadAllBytes(log));
+            Assert.True(owner.Client.SetSessionWorkMode("s1", "ask", out _));
+            Assert.True(owner.Client.TryStartTurn("s1", "unrelated", out _));
+            await WaitFor(() => client.FindSession("s1")?.Turns.FirstOrDefault(t => t.Id != "s1-0" && t.Status.IsCompleted));
+            Assert.True(owner.Client.SetSessionWorkMode("s0", "ask", out _));
+            Assert.True(client.TryStartTurn("s0", "focused", out _));
+            await WaitFor(() => client.FindSession("s0")?.Turns.FirstOrDefault(t => !t.Id.StartsWith("s0-") && t.Status.IsCompleted));
+            Assert.Equal(48, client.FindSession("s0")!.Turns.Length);
+            client.SelectHistory("s1");
+            Assert.Equal(2, client.FindSession("s1")!.Turns.Length);
+            Assert.Empty(client.FindSession("s0")!.Turns.Last().Items);
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    [Fact]
     public async Task ClosingLocalCollectorCannotBlockOrExposeGatewayRequests()
     {
         var (data, workspace, port) = NewEndpoint("no-collector");

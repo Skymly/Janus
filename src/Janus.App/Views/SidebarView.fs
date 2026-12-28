@@ -228,6 +228,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                 StackPanel.children [
                                     quickNavRow Icons.groupsGlyph "Customizations" "管理 Rules、Skills、Memory、MCP、Hooks 与 Plugins" (if hasCustomizationAlert then Some (p.Warning :> IBrush) else None) SettingsContract.Customizations
                                     quickNavRow Icons.modeGlyph "提供商" "配置模型提供商、凭据与额度" (if hasProviderAlert then Some (p.Accent :> IBrush) else None) SettingsContract.Providers
+                                    quickNavRow Icons.clockGlyph "运行监控与帮助" "查看任务、诊断和离线 Wiki" None SettingsContract.Monitor
                                 ]
                             ]
                             Border.create [

@@ -38,6 +38,11 @@ public interface IAhpPromptClient : IAhpClient
 public interface IAhpClient
 {
     bool UsesTransport => false;
+    AgentObservation[] ObserveAgents() => [];
+    void SelectHistory(string sessionId) { }
+    void LoadEarlier(string sessionId) { }
+    string[] SearchHistory(string query) => [];
+    int TurnCount(string sessionId) => Snapshot.TrySessionOrNull(sessionId)?.Turns.Length ?? 0;
     DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => DiagnosticSnapshot.Missing(area);
     RepairProposal? ProposeRepair(string sessionId, string action, string target) => null;
     RepairResult DecideRepair(Guid id, bool approve) => new("unconfirmed", null);

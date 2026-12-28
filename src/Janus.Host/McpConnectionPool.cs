@@ -3,6 +3,11 @@ using Janus.Runtime;
 
 namespace Janus.Host;
 
+internal interface IConnectionObservation
+{
+    McpConnectionState State { get; }
+}
+
 /// <summary>The Host owns connections; Turns own leases on immutable configurations.</summary>
 internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start) : IAsyncDisposable
 {
@@ -216,8 +221,9 @@ internal sealed class McpConnectionPool(Func<McpStartRequest, IMcpClient?> start
             });
         }
 
-        private sealed class TurnLease(Connection connection, string name) : IMcpClient
+        private sealed class TurnLease(Connection connection, string name) : IMcpClient, IConnectionObservation
         {
+            public McpConnectionState State => IsAvailable ? connection.State : McpConnectionState.Disconnected;
             private int _released;
             public string ServerName => name;
             public bool IsAvailable => Volatile.Read(ref _released) == 0 && !connection.IsRevoked;

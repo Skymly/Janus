@@ -126,7 +126,8 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
     private Task BeatAsync()
     {
         using var current = Process.GetCurrentProcess();
-        return pipe.SendAsync(worker, epoch, "Heartbeat", new Sample(current.Id, current.PrivateMemorySize64));
+        return pipe.SendAsync(worker, epoch, "Heartbeat",
+            new Sample(current.Id, current.PrivateMemorySize64, (long)current.TotalProcessorTime.TotalMilliseconds));
     }
 
     private async Task HeartbeatsAsync(CancellationToken stop)

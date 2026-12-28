@@ -306,7 +306,7 @@ let sortRows (sortOrder: SortOrder) (items: Row list) =
         let pinCmp = compare (if a.Pinned then 0 else 1) (if b.Pinned then 0 else 1)
         if pinCmp <> 0 then pinCmp else compareByOrderOnly sortOrder a b)
 
-let query
+let queryIncluding (historyMatches: Set<string>)
     (hostState: HostState)
     selectedId
     filter
@@ -318,11 +318,13 @@ let query
     hostState.Sessions
     |> List.filter (fun session -> session.Parent.IsNone)
     |> List.mapi (fun idx session -> idx, session)
-    |> List.filter (fun (_, session) -> session.Archived = showArchived && matches filter session)
+    |> List.filter (fun (_, session) -> session.Archived = showArchived && (historyMatches.Contains session.Id || matches filter session))
     |> List.map (fun (idx, session) -> rowWithIndex idx hostState selectedId session)
     |> filterByMode modeFilter
     |> filterByStatus statusFilter
     |> sortRows sortOrder
+
+let query = queryIncluding Set.empty
 
 let private makeGroup (key: string) (name: string) (fullPath: string) (pinned: bool) (groupRows: Row list) : WorkspaceGroup =
     { Key = key

@@ -47,6 +47,9 @@ internal sealed class TurnDirector : IAsyncDisposable
     private long _epoch;
     private readonly WorkerSupervisor? _workers;
     internal WorkerObservation[] Workers => _workers?.Snapshot() ?? [];
+    internal bool UsesWorkers => _workers != null;
+    internal Dictionary<string, IConnectionObservation[]> ActiveConnections() =>
+        _active.ToDictionary(pair => pair.Key, pair => pair.Value.Request.Extra.OfType<IConnectionObservation>().ToArray());
     internal Task<bool>? Restart(Session session, long expected) =>
         _workers?.Restart(session.Id, expected, ++_epoch, session.Mode);
     internal GatewayDiagnostics Diagnostics { get; }

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Janus.Host;
 using Janus.Protocols.Acp;
 using Janus.Runtime;
@@ -10,6 +11,30 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         var command = args.Length > 0 ? args[0] : "";
+        if (args is ["gateway", "status"] or ["session", "list"] or ["worker", "logs"])
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var directory = Environment.GetEnvironmentVariable("JANUS_GATEWAY_DIRECTORY") ?? LocalAhp.DefaultDataDirectory;
+                await using var attached = await LocalGateway.AttachExistingAsync(directory, LocalAhp.ResolvePort(), timeout.Token);
+                var client = attached.Client;
+                object result = command switch
+                {
+                    "gateway" => client.GetDiagnostics("", "gateway"),
+                    "session" => client.Snapshot.Sessions.Select(s => new { s.Id, s.Mode, s.Pinned, s.Archived,
+                        ParentId = s.ParentOrNull?.ParentSessionId, Turns = client.TurnCount(s.Id), Active = s.ActiveTurnOrNull != null }),
+                    _ => client.ObserveAgents().Where(a => a.Worker != null)
+                };
+                Console.WriteLine(JsonSerializer.Serialize(result));
+                return 0;
+            }
+            catch (Exception)
+            {
+                Console.WriteLine("Gateway unavailable. Run janus doctor.");
+                return 2;
+            }
+        }
         if (args is ["doctor"])
         {
             var isolated = Environment.GetEnvironmentVariable("JANUS_GATEWAY_DIRECTORY");
@@ -84,6 +109,7 @@ public static class Program
         {
             await Console.Error.WriteLineAsync("Usage: janus --version");
             await Console.Error.WriteLineAsync("       janus doctor");
+            await Console.Error.WriteLineAsync("       janus gateway status | session list | worker logs");
             await Console.Error.WriteLineAsync("       janus host [--fake]");
             await Console.Error.WriteLineAsync("       janus acp [--fake]");
             await Console.Error.WriteLineAsync("       janus compact-rollout <source.jsonl> <new-copy.jsonl>");

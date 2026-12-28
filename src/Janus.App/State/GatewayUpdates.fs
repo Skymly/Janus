@@ -16,7 +16,11 @@ let start initial (publish: Dispatch<Model * Cmd<Msg>>) (stop: CancellationToken
                 match msg with
                 | Snapshot -> Interlocked.Exchange(&pendingSnapshot, 0) |> ignore
                 | _ -> ()
-                let run () = Shell.update msg model
+                let run () =
+                    let updated, commands = Shell.update msg model
+                    if updated.SelectedSessionId <> model.SelectedSessionId then
+                        updated.Client.SelectHistory(defaultArg updated.SelectedSessionId "")
+                    updated, commands
                 let next, commands =
                     try
                         match msg with

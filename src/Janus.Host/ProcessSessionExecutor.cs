@@ -133,7 +133,7 @@ internal sealed class ProcessSessionExecutor : ISessionExecutor
                 var sample = frame.Read<Sample>();
                 if (sample.Pid != _slot.Status!.Pid) throw new InvalidDataException();
                 Interlocked.Exchange(ref _lastBeat, Environment.TickCount64);
-                _slot.Status = _slot.Status with { PrivateBytes = sample.PrivateBytes, Heartbeat = now, SampledAt = now };
+                _slot.Status = _slot.Status with { PrivateBytes = sample.PrivateBytes, CpuMs = sample.CpuMs, Heartbeat = now, SampledAt = now };
                 continue;
             }
             if (frame.Method == "SteerConsumed")

@@ -29,7 +29,7 @@ internal sealed record HookDescriptor(string Id, string Name, HookStage Stage, s
 internal sealed record HookCall(int Handle, byte[] Input, int Timeout, int Output);
 internal sealed record Steer(string Id, string Text);
 internal sealed record Decision(string Id, ApprovalDecision Value);
-internal sealed record Sample(int Pid, long PrivateBytes);
+internal sealed record Sample(int Pid, long PrivateBytes, long CpuMs);
 internal sealed record ToolSchema(string Name, string Description, JsonElement Schema);
 internal sealed record ModelCall(string Route, ChatMessage[] Messages, string? Instructions, int? MaxTokens,
     ToolSchema[] Tools, ReasoningOptions? Reasoning, string? Effort, string? Tier);

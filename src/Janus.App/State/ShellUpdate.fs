@@ -6,6 +6,25 @@ open Janus.App.ShellQueries
 
 let rec update (msg: Msg) (model: Model) =
     match msg with
+    | LoadEarlier id when model.SelectedSessionId = Some id ->
+        model.Client.LoadEarlier id
+        update Snapshot model
+    | LoadEarlier _ -> model, Cmd.none
+    | SupportAction (Support.Visit id) -> update (SelectSession id) model
+    | SupportAction (Support.Stop id) ->
+        let mutable error = null
+        if model.Client.StopTurn(id, &error) then update (SupportAction Support.Refresh) model
+        else notifyFailure "无法停止，请刷新运行状态。" model, Cmd.none
+    | SupportAction action ->
+        let next =
+            match action with
+            | Support.Inspect _ | Support.OpenArticle _ when not model.Overlay.SettingsOpen ->
+                { model with Overlay.SettingsOpen = true; Overlay.SettingsSection = SettingsContract.Monitor
+                             Support = Support.empty }
+            | _ -> model
+        if next.Overlay.SettingsOpen && next.Overlay.SettingsSection = SettingsContract.Monitor then
+            { next with Support = Support.update next.Client action next.Support }, Cmd.none
+        else model, Cmd.none
     | Snapshot ->
         let nowMs = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         let next =
@@ -157,8 +176,13 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleTheme -> ShellCommands.toggleTheme update model
     | SetTheme next -> ShellCommands.setTheme next model
     | SetEnterToSend value -> ShellCommands.setEnterToSend value model
-    | OpenSettings section -> ShellCommands.openSettings section model
-    | CloseSettings -> ShellCommands.closeSettings model
+    | OpenSettings section ->
+        let opened, cmd = ShellCommands.openSettings section { model with Support = Support.empty }
+        if section = SettingsContract.Monitor then
+            let action = model.SelectedSessionId |> Option.map Support.Inspect |> Option.defaultValue Support.Refresh
+            update (SupportAction action) opened
+        else opened, cmd
+    | CloseSettings -> ShellCommands.closeSettings { model with Support = Support.empty }
     | ToggleGroupByWorkspace -> RailActions.toggleGroupByWorkspace update model
     | SetWorkspaceGrouping value -> RailActions.setWorkspaceGrouping value model
     | SetWorkspaceSort order -> ShellQueries.changeRail model { model.RailUi.Rail with WorkspaceSort = order }

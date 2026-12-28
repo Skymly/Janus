@@ -113,6 +113,7 @@ let customizationAction action model =
         | SettingsContract.SetTheme _
         | SettingsContract.SetDefaultMode _
         | SettingsContract.SetEnterToSend _
+        | SettingsContract.SupportEvent _
         | SettingsContract.SetWorkspaceGrouping _
         | SettingsContract.SetSortOrder _
         | SettingsContract.ToggleCompactRail
@@ -187,4 +188,3 @@ let detachMcpByName name model =
     | Some sessionId ->
         let ok, status = HostCommand.detachMcp model.Client sessionId name
         reportResult ok status (if ok then { model with Workbench.McpReview = None } else model), Cmd.none
-

@@ -10,9 +10,12 @@ internal static class AhpMethods
 {
     public const string Initialize = "initialize";
     public const string Diagnostics = "gateway/diagnostics";
+    public const string Monitor = "gateway/monitor";
     public const string RepairPropose = "gateway/repair-propose";
     public const string RepairDecide = "gateway/repair-decide";
     public const string Subscribe = "session/subscribe";
+    public const string History = "thread/history";
+    public const string HistorySearch = "session/search-history";
     public const string ResyncRequired = "session/resync-required";
     public const string SessionCreate = "thread/create";
     public const string WorkspaceReview = "thread/workspace-review";
@@ -153,6 +156,8 @@ internal static class AhpMethods
         method switch
         {
             SessionCreate => Create(host, @params),
+            Monitor => new { ok = true, agents = host.ObserveAgents() },
+            HistorySearch => new { matches = MatchingSessions(host.Snapshot, ReadString(@params, "query")) },
             RepairPropose when host is JanusHost gateway && source != null => new { ok = true,
                 proposal = gateway.ProposeRepair(ReadString(@params, "threadId"), ReadString(@params, "action"),
                     ReadString(@params, "target"), source) },
@@ -545,6 +550,14 @@ internal static class AhpMethods
     {
         var forked = host.ForkSession(ReadString(@params, "threadId"), ReadString(@params, "turnId"), out var forkError);
         return new ThreadIdResult { ThreadId = forked, Ok = forked is not null, Error = forkError };
+    }
+
+    private static string[] MatchingSessions(Janus.Ahp.HostState state, string query)
+    {
+        if (string.IsNullOrWhiteSpace(query) || query.Length > 512) return [];
+        return state.Sessions.Where(s => s.ParentOrNull == null && s.Turns.Any(turn =>
+            turn.Items.OfType<Janus.Ahp.Item.UserMessage>().Any(m => m.text.Contains(query, StringComparison.OrdinalIgnoreCase))))
+            .Select(s => s.Id).ToArray();
     }
 
     private static string ReadString(JsonNode? @params, string name) =>

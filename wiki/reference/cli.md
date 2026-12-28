@@ -1,7 +1,13 @@
 # 命令行入口
-> cli|janus acp|--version|compact-rollout
+> cli|janus acp|--version|compact-rollout|gateway status|session list|worker logs|doctor
 
 janus --version 显示版本和构建信息，janus host 运行本地 Gateway，janus acp 提供编辑器协议。
+
+## 只读管理
+
+janus gateway status 查询本机 Gateway 是否响应。janus session list 列出对话标识、模式、父子关系、轮次和活动状态，不输出正文。janus worker logs 返回进程最近的受限运行记录，不是原始日志流。
+
+这三个入口只附加已运行的 Gateway，不启动服务或任务。退出码 2 表示无法确认连接；请运行 janus doctor 查看离线检查结果。不要通过分享令牌来排障。
 
 ## 编辑器
 

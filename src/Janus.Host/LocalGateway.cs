@@ -6,8 +6,23 @@ namespace Janus.Host;
 
 public static class LocalGateway
 {
+    public static async Task<LocalAhpSession> AttachExistingAsync(string directory, int port, CancellationToken token)
+    {
+        var info = GatewayLease.Read(directory) ?? throw new InvalidOperationException("No Gateway.");
+        Validate(info, port, info.Scripted);
+        try
+        {
+            using var unlocked = File.Open(Path.Combine(directory, "gateway.lock"), FileMode.Open, FileAccess.Read, FileShare.None);
+            throw new InvalidOperationException("Stale Gateway.");
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 11 or 35) { }
+        var client = await WebSocketAhpClient.ConnectAsync(port, directory, token, info.Scripted, info,
+            paged: true, reconnect: false).ConfigureAwait(false);
+        return new LocalAhpSession(client, null, false, null, port);
+    }
+
     public static async Task<LocalAhpSession> ConnectAsync(string directory, int port, bool scripted,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool paged = false)
     {
         directory = Path.GetFullPath(directory);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -15,7 +30,7 @@ public static class LocalGateway
         try
         {
             var info = await DiscoverOrStartAsync(directory, port, scripted, timeout.Token).ConfigureAwait(false);
-            var client = await WebSocketAhpClient.ConnectAsync(port, directory, timeout.Token, scripted, info)
+            var client = await WebSocketAhpClient.ConnectAsync(port, directory, timeout.Token, scripted, info, paged)
                 .ConfigureAwait(false);
             return new LocalAhpSession(client, null, false, null, port);
         }

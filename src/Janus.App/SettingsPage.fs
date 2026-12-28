@@ -15,6 +15,8 @@ open Janus.App.SettingsContract
 
 type State =
     { Section: Section
+      Support: Support.State
+      Directory: Janus.Ahp.HostState
       HostBuild: Janus.Ahp.JanusBuild option
       Theme: Theme.Mode
       DefaultMode: string
@@ -42,6 +44,7 @@ let private title section =
     | Providers -> "提供商"
     | Customizations -> "Customizations"
     | Shortcuts -> "快捷键"
+    | Monitor -> "运行监控与帮助"
 
 let private settingRow (p: Theme.Palette) label help (control: IView) =
     Border.create [
@@ -646,10 +649,12 @@ let private settingsContent (state: State) (p: Theme.Palette) description conten
     ] |> iview
 
 let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
-    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Icons.modeGlyph; Providers, Icons.groupsGlyph; Customizations, Icons.settings; Shortcuts, Icons.keyboard ]
+    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Icons.modeGlyph; Providers, Icons.groupsGlyph; Customizations, Icons.settings; Monitor, Icons.clockGlyph; Shortcuts, Icons.keyboard ]
     let sectionContent = settingsContent state p
     let content =
         match state.Section with
+        | Monitor -> sectionContent "查看本机对话与子任务。诊断只读，修复需单独确认。"
+                        (SupportView.content p state.Directory state.Support (SupportEvent >> dispatch))
         | General -> sectionContent "让 Janus 按你的习惯工作。更改立即生效，并保存在本机。" (general state p dispatch)
         | Sidebar -> sectionContent "调整对话列表的排列和显示内容。" (sidebar state p dispatch)
         | Models -> sectionContent "查看当前 Host 的模型目录，为对话和辅助任务选择模型。" (models state p dispatch)

@@ -13,6 +13,44 @@ namespace Janus.Protocols.Acp.Tests;
 public class AcpAttachTests
 {
     [Fact]
+    public async Task ManagementCommandsObserveButNeverLaunchOrWriteHistory()
+    {
+        var (data, workspace, port) = NewEndpoint("management");
+        async Task<string> Run(string command, int code = 0)
+        {
+            var launch = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "janus.exe" : "janus"), command)
+                { UseShellExecute = false, RedirectStandardOutput = true };
+            launch.Environment["JANUS_GATEWAY_DIRECTORY"] = data;
+            launch.Environment["JANUS_AHP_PORT"] = port.ToString();
+            launch.Environment["JANUS_FAKE"] = "1";
+            using var child = Process.Start(launch)!;
+            var output = await child.StandardOutput.ReadToEndAsync();
+            await child.WaitForExitAsync();
+            Assert.Equal(code, child.ExitCode);
+            Assert.DoesNotContain("private-marker", output);
+            Assert.DoesNotContain(data, output);
+            return output;
+        }
+        try
+        {
+            Assert.Contains("unavailable", await Run("gateway status", 2));
+            Assert.Empty(Directory.GetFiles(data));
+            await using var owner = await HostEngines.ListenAsync(true, data, port);
+            var host = owner.Host!;
+            var id = host.CreateSession("private-marker", workspace);
+            Assert.True(host.TryStartTurn(id, "private-marker", out _));
+            await WaitFor(() => host.FindActiveTurn(id)?.Items.OfType<Janus.Ahp.Item.Approval>().FirstOrDefault());
+            var log = Path.Combine(data, "rollout.jsonl");
+            var before = File.ReadAllBytes(log);
+            Assert.Contains("Responding", await Run("gateway status"));
+            Assert.Contains(id, await Run("session list"));
+            Assert.Contains("WaitingApproval", await Run("worker logs"));
+            Assert.Equal(before, File.ReadAllBytes(log));
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    [Fact]
     public async Task ConcurrentWorkerWritesRespectExternalSaveAndFirstClientDecision()
     {
         var (data, workspace, port) = NewEndpoint("worker-conflict");

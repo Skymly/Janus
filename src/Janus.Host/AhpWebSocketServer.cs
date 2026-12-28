@@ -83,10 +83,13 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             connections = _connections.Where(connection => connection.Authenticated && connection.Subscribed).ToArray();
         }
 
-        var payload = AhpJson.Notification("action", notice);
+        string? payload = null;
         foreach (var connection in connections)
         {
-            connection.TryQueueAction(payload, notice.Seq);
+            if (connection.Paged)
+                connection.QueueProjection(notice, _snapshot);
+            else
+                connection.TryQueueAction(payload ??= AhpJson.Notification("action", notice), notice.Seq);
         }
     }
 
@@ -229,11 +232,25 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
         if (method == AhpMethods.Subscribe)
         {
+            var paged = @params?["paged"]?.GetValue<bool>() == true;
+            var selected = @params?["threadId"]?.GetValue<string>() ?? "";
+            HostState state;
+            long seq;
             lock (_sync)
             {
-                connection.MarkSubscribed();
-                return new SubscribeResult { Seq = _seq, Snapshot = AhpSnapshot.Write(_snapshot) };
+                state = _snapshot;
+                seq = _seq;
+                connection.MarkSubscribed(paged, selected, seq);
             }
+            if (paged) return new { seq, snapshot = Codec.directorySnapshot(state, selected),
+                counts = state.Sessions.ToDictionary(s => s.Id, s => s.Turns.Length) };
+            return new SubscribeResult { Seq = seq, Snapshot = AhpSnapshot.Write(state) };
+        }
+        if (method == AhpMethods.History)
+        {
+            var id = @params?["threadId"]?.GetValue<string>() ?? "";
+            var before = @params?["before"]?.GetValue<string>() ?? "";
+            return new { snapshot = Codec.historyPage(_host.Snapshot, id, before) };
         }
 
         object Dispatch() => AhpMethods.Dispatch(_host, method, @params, connection.Source);
@@ -335,12 +352,42 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
         public bool Subscribed { get; set; }
 
-        internal void MarkSubscribed()
+        internal bool Paged { get; private set; }
+        private string _selected = "";
+        private long _cursor, _through;
+
+        internal void MarkSubscribed(bool paged = false, string selected = "", long seq = 0)
         {
             lock (_outboundSync)
             {
+                Paged = paged;
+                _selected = selected;
+                _cursor = _through = seq;
                 _resyncRequired = false;
                 Subscribed = true;
+            }
+        }
+
+        internal void QueueProjection(ActionNotice notice, HostState state)
+        {
+            lock (_outboundSync)
+            {
+                if (notice.Seq <= _through) return;
+                var action = notice.Action;
+                var id = action.ThreadId;
+                if (action.Type is "ThreadDeleted" or "ThreadRolledBack" or "ThreadModeSwitched")
+                {
+                    TryQueueAction(AhpJson.Notification(AhpMethods.ResyncRequired, new { reason = "structure" }), notice.Seq);
+                    return;
+                }
+                // Only delivered actions advance the per-connection cursor.
+                if (id != _selected && state.TrySessionOrNull(id) is { } other)
+                {
+                    if (action.Type == "TurnUsageUpdated" || action.Type == "ItemUpserted" && action.ItemKind != "Approval") return;
+                    TryQueueAction(AhpJson.Notification("action", new { seq = ++_cursor, row = Codec.directoryRow(other),
+                        count = other.Turns.Length }), notice.Seq);
+                }
+                else TryQueueAction(AhpJson.Notification("action", new { seq = ++_cursor, action }), notice.Seq);
             }
         }
 

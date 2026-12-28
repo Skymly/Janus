@@ -60,6 +60,7 @@ type RailUiState =
     { Rail: RailState.Persisted
       RailStatePath: string option
       RailFilter: string
+      HistoryMatches: Set<string>
       ShowArchived: bool
       ModeFilter: string option
       WorkspaceFilter: string option
@@ -103,6 +104,7 @@ type CatalogState =
 
 type Model =
     { Client: IAhpClient
+      Support: Support.State
       Workspace: string
       SelectedSessionId: string option
       Revision: int
@@ -118,6 +120,8 @@ type Model =
 
 type Msg =
     | Snapshot
+    | SupportAction of Support.Action
+    | LoadEarlier of string
     | CustomizationsInvalidated
     | CustomizationsLoaded of sessionId: string option * catalog: CatalogState * prior: CustomizationReview option * review: CustomizationReview option
     | WorkspaceChanged of string

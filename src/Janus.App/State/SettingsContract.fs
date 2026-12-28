@@ -3,7 +3,7 @@ module Janus.App.SettingsContract
 open Janus.Runtime
 open Janus.Host
 
-type Section = General | Sidebar | Models | Providers | Customizations | Shortcuts
+type Section = General | Sidebar | Models | Providers | Customizations | Shortcuts | Monitor
 
 type CustomizationReview =
     { SessionId: string
@@ -13,6 +13,7 @@ type CustomizationReview =
       Preview: string }
 
 type Action =
+    | SupportEvent of Support.Action
     | SelectSection of Section
     | Close
     | CopyBuildText of string

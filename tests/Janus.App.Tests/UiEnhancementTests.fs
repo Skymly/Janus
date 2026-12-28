@@ -18,6 +18,41 @@ open Janus.App.Tests.WalkthroughHarness
 open Janus.Runtime
 
 [<Fact>]
+let monitorLinksObservedFailureToInstalledWikiWithoutReplayingTheTurn () =
+    task {
+        let engine =
+            { new ITurnEngine with
+                member _.RunAsync(request, _, _, _) =
+                    System.Linq.AsyncEnumerable.ToAsyncEnumerable<RuntimeEvent>(
+                        [ TurnFailedEvent(request.SessionId, request.TurnId, "private-marker") :> RuntimeEvent ]) }
+        use harness = new Harness("janus-monitor-", engine)
+        let id = harness.Host.CreateSession("运行检查", harness.Workspace)
+        let mutable error = null
+        Assert.True(harness.Host.TryStartTurn(id, "private-marker", &error))
+        do! waitFor (TimeSpan.FromSeconds 5.) (fun () -> not (harness.Host.IsTurnActive id))
+        let initial, _ = init harness.Host harness.Workspace
+        let monitor, _ = update (OpenSettings SettingsContract.Monitor) initial
+        Assert.Equal("Failed", (Assert.Single monitor.Support.Agents).State)
+        let detail, _ = update (SupportAction (Support.Inspect id)) monitor
+        let evidence = detail.Support.Evidence |> List.find (fun d -> d.Area = "recent-errors")
+        Assert.Contains("TURN_FAILED", String.concat " " evidence.Facts)
+        let wikiId = evidence.WikiId |> Option.ofObj |> Option.get
+        let linked, _ = update (SupportAction (Support.OpenArticle(wikiId, Some "查看证据"))) detail
+        let article = linked.Support.Article.Value
+        Assert.Equal(WikiCatalog.Current.Manifest.ProductVersion, article.Version)
+        Assert.Contains("Unknown", article.Text)
+        let visible =
+            Dispatcher.UIThread.Invoke(Func<string list>(fun () ->
+                let root = VirtualDom.create (view linked ignore)
+                root.GetLogicalDescendants()
+                |> Seq.choose (function :? TextBlock as block -> Option.ofObj block.Text | _ -> None)
+                |> Seq.toList))
+        Assert.Contains("官方 Wiki 说明", visible)
+        Assert.Contains("当前运行证据", visible)
+        Assert.Single((requireSession id harness.Host).Turns) |> ignore
+    }
+
+[<Fact>]
 let modelsSettingsListsEachHostModel () =
     task {
         let mutable catalog = ProviderCatalog.Parse """{"providers":{"test":{"models":{"alpha":{}}}}}"""

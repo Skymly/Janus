@@ -516,7 +516,7 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (session: Sessi
                 ] |> iview
             | _ when block.Surface.Role <> PlanView -> content
             | _ ->
-                let number = 1 + List.findIndex (fun (t:Turn) -> t.Id=turn.Id) session.Turns
+                let number = model.Client.TurnCount(session.Id) - session.Turns.Length + 1 + List.findIndex (fun (t:Turn) -> t.Id=turn.Id) session.Turns
                 StackPanel.create [
                     StackPanel.spacing 4.
                     StackPanel.children [
@@ -563,7 +563,14 @@ let conversation (model: Model) (p: Theme.Palette) dispatch (selected: Session o
             StackPanel.maxWidth 760.
             StackPanel.margin (Thickness(24., 20., 24., 24.))
             StackPanel.spacing 10.
-            StackPanel.children (Conversation.sections t |> List.map (renderTurnSection model p dispatch t))
+            StackPanel.children [
+                if model.Client.TurnCount(t.Id) > t.Turns.Length then
+                    subtleButton "加载更早的对话记录" [
+                        Button.content "加载更早的对话记录"
+                        Button.onClick ((fun _ -> dispatch (LoadEarlier t.Id)), SubPatchOptions.OnChangeOf t.Id)
+                    ] |> iview
+                yield! Conversation.sections t |> List.map (renderTurnSection model p dispatch t)
+            ]
         ] |> ConversationViewport.viewWithPalette t.Id |> iview
     | _ ->
         ScrollViewer.create [

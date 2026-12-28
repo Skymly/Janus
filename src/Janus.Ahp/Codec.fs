@@ -996,6 +996,60 @@ let hostStateToDto (hostState: HostState) : SessionDto =
       Threads = hostState.Sessions |> List.map sessionToDto |> List.toArray
       Changesets = hostState.Changesets |> List.map changesetToDto |> List.toArray }
 
+// Keep the rail's last status and pending badge, never the prompt, queue
+// contents, tool arguments, patches or a copy of the transcript.
+let directoryRow (session: Session) =
+    let last =
+        session.Turns |> List.tryLast |> Option.map (fun turn ->
+            let badges =
+                turn.Items |> List.choose (function
+                    | Approval(id,key,kind,_,ApprovalStatus.Pending) when turn.Status = InProgress ->
+                        Some (Approval(id,key,kind,"",ApprovalStatus.Pending))
+                    | _ -> None)
+            { turn with Items = badges; Error = None; Usage = None; Origin = None })
+    sessionToDto
+        { session with
+            Turns = Option.toList last
+            Inputs = []
+            McpBindings = []
+            ForgottenKinds = []
+            QueuedText = if session.QueuedText.IsEmpty then [] else ["..."] }
+
+let historyPage (state: HostState) id before =
+    let session = state.Sessions |> List.find (fun s -> s.Id = id)
+    let finish =
+        if String.IsNullOrEmpty before then session.Turns.Length
+        else session.Turns |> List.findIndex (fun t -> t.Id = before)
+    let start = max 0 (finish - 20)
+    let turns = session.Turns |> List.skip start |> List.take (finish - start)
+    let keys = turns |> List.map _.Id |> Set.ofList
+    let changes = state.Changesets |> List.filter (fun c -> c.SessionId = id && keys.Contains c.TurnId)
+    let inputs = session.Inputs |> List.filter (fun i -> i.Status = SessionInputStatus.Pending)
+    hostStateToDto { state with Sessions = [{ session with Turns = turns; Inputs = inputs }]; Changesets = changes }
+
+let directorySnapshot (state: HostState) selected =
+    let page =
+        if state.Sessions |> List.exists (fun s -> s.Id = selected) then historyPage state selected ""
+        else hostStateToDto { state with Sessions = []; Changesets = [] }
+    { page with Threads = state.Sessions |> List.map (fun s ->
+                    if s.Id = selected then page.Threads[0] else directoryRow s) |> List.toArray }
+
+let replaceDirectoryRow (state: HostState) (dto: ThreadDto) =
+    let row = sessionFromDto dto
+    let sessions =
+        if state.Sessions |> List.exists (fun s -> s.Id = row.Id) then
+            state.Sessions |> List.map (fun s -> if s.Id = row.Id then row else s)
+        else state.Sessions @ [row]
+    { state with Sessions = sessions }
+
+let prependPage (state: HostState) (page: HostState) before =
+    let prior = page.Sessions.Head
+    let sessions = state.Sessions |> List.map (fun s ->
+        if s.Id <> prior.Id then s
+        elif s.Turns.IsEmpty || s.Turns.Head.Id <> before then invalidOp "History cursor changed."
+        else { s with Turns = prior.Turns @ s.Turns })
+    { state with Sessions = sessions; Changesets = page.Changesets @ state.Changesets }
+
 // Older snapshots could replace an applied file with a later rejected attempt.
 let private restoreChangeset (sessions: Session list) (changeset: Changeset) =
     let turn =

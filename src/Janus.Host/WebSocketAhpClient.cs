@@ -22,6 +22,9 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private volatile bool _ready;
     public event EventHandler? ConnectionLost;
     public bool UsesTransport => true;
+    public AgentObservation[] ObserveAgents() =>
+        SendRequest(AhpMethods.Monitor, null)?["agents"]?.Deserialize<AgentObservation[]>(AhpJson.Options)
+            ?? throw new IOException("Monitor unavailable.");
     public RepairProposal? ProposeRepair(string sessionId, string action, string target) =>
         SendRequest(AhpMethods.RepairPropose, new { threadId = sessionId, action, target })?["proposal"]
             ?.Deserialize<RepairProposal>(AhpJson.Options);
@@ -35,6 +38,10 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly ConcurrentDictionary<Guid, PromptSource> _prompts = new();
     private readonly object _state = new();
+    private readonly SemaphoreSlim _subscribe = new(1, 1);
+    private readonly bool _paged;
+    private string _selected = "";
+    private Dictionary<string, int> _counts = [];
     private HostState _snapshot = HostStateModule.empty;
     private long _lastSeq = -1;
     private long _highestSeen;
@@ -44,20 +51,20 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private Task? _receive;
     private bool _disposed;
 
-    private WebSocketAhpClient() { }
+    private WebSocketAhpClient(bool paged) => _paged = paged;
 
     public static async Task<WebSocketAhpClient> ConnectAsync(
         int port,
         string dataDirectory,
         CancellationToken cancellationToken,
         bool requireScripted = false,
-        GatewayInfo? expected = null)
+        GatewayInfo? expected = null, bool paged = false, bool reconnect = true)
     {
-        var client = new WebSocketAhpClient();
+        var client = new WebSocketAhpClient(paged);
         try
         {
             await client.OpenAsync(port, dataDirectory, cancellationToken, requireScripted, expected).ConfigureAwait(false);
-            if (expected != null)
+            if (expected != null && reconnect)
                 client._reconnect = client.ReconnectAsync(dataDirectory, expected, client._lifetime.Token);
             return client;
         }
@@ -521,10 +528,47 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    private async Task SubscribeAsync(CancellationToken cancellationToken)
+    public int TurnCount(string sessionId)
     {
-        var result = await SendRequestAsync("session/subscribe", new { }, cancellationToken).ConfigureAwait(false);
-        ApplySubscribe(result, cancellationToken);
+        lock (_state) return _counts.TryGetValue(sessionId, out var count) ? count :
+            _snapshot.TrySessionOrNull(sessionId)?.Turns.Length ?? 0;
+    }
+
+    public void SelectHistory(string sessionId)
+    {
+        if (!_paged || sessionId == _selected) return;
+        SubscribeAsync(_cts.Token, sessionId).GetAwaiter().GetResult();
+    }
+
+    public string[] SearchHistory(string query) => !_paged || string.IsNullOrWhiteSpace(query) ? [] :
+        SendRequest(AhpMethods.HistorySearch, new { query })?["matches"]?.Deserialize<string[]>(AhpJson.Options) ?? [];
+
+    public void LoadEarlier(string sessionId)
+    {
+        if (!_paged || sessionId != _selected || Snapshot.TrySessionOrNull(sessionId)?.Turns.FirstOrDefault() is not { } first) return;
+        var result = SendRequest(AhpMethods.History, new { threadId = sessionId, before = first.Id });
+        if (result?["snapshot"]?.Deserialize<Codec.SessionDto>(AhpJson.Options) is not { } dto)
+            throw new InvalidOperationException("History cursor expired.");
+        lock (_state)
+        {
+            if (_selected != sessionId) return;
+            _snapshot = Codec.prependPage(_snapshot, AhpSnapshot.Read(dto), first.Id);
+        }
+        SnapshotChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task SubscribeAsync(CancellationToken cancellationToken, string? selected = null)
+    {
+        await _subscribe.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var target = selected ?? _selected;
+            if (_paged) lock (_state) _subscribed = false;
+            var result = await SendRequestAsync(AhpMethods.Subscribe,
+                _paged ? new { paged = true, threadId = target } : new { }, cancellationToken).ConfigureAwait(false);
+            ApplySubscribe(result, cancellationToken, target);
+        }
+        finally { _subscribe.Release(); }
     }
 
     private async Task<JsonNode?> SendRequestAsync(string method, object? @params, CancellationToken cancellationToken)
@@ -648,6 +692,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
 
         var seq = @params["seq"]?.GetValue<long>() ?? -1;
         AhpAction? applied = null;
+        var rowUpdated = false;
         var resubscribe = false;
         lock (_state)
         {
@@ -665,6 +710,14 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
             {
                 resubscribe = true;
             }
+            else if (_paged && @params["row"] is { } node)
+            {
+                var row = node.Deserialize<Codec.ThreadDto>(AhpJson.Options)!;
+                _snapshot = Codec.replaceDirectoryRow(_snapshot, row);
+                _counts[row.Id] = @params["count"]!.GetValue<int>();
+                _lastSeq = seq;
+                rowUpdated = true;
+            }
             else
             {
                 try
@@ -678,6 +731,8 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
                     }
                     else
                     {
+                        if (_paged && action is AhpAction.TurnStarted or AhpAction.TurnStartedWithIntent or AhpAction.TurnStartedFromInput)
+                            _counts[_selected] = _counts.GetValueOrDefault(_selected) + 1;
                         _snapshot = reduced.ResultValue;
                         _lastSeq = seq;
                         applied = action;
@@ -696,6 +751,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
             return;
         }
 
+        if (rowUpdated) SnapshotChanged?.Invoke(this, EventArgs.Empty);
         if (applied is not null)
         {
             ActionApplied?.Invoke(this, applied);
@@ -703,7 +759,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    private void ApplySubscribe(JsonNode? result, CancellationToken connection)
+    private void ApplySubscribe(JsonNode? result, CancellationToken connection, string selected)
     {
         if (result is null)
         {
@@ -716,6 +772,8 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         lock (_state)
         {
             connection.ThrowIfCancellationRequested();
+            _selected = selected;
+            _counts = result["counts"]?.Deserialize<Dictionary<string, int>>(AhpJson.Options) ?? [];
             _snapshot = AhpSnapshot.Read(dto);
             _lastSeq = seq;
             _subscribed = true;

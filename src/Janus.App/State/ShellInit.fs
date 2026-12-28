@@ -22,6 +22,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
 
     let initial: Model =
         { Client = client
+          Support = Support.empty
           Workspace = workspace
           SelectedSessionId = selected
           Revision = 0
@@ -34,6 +35,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
             { Rail = railState
               RailStatePath = railStatePath
               RailFilter = ""
+              HistoryMatches = Set.empty
               ShowArchived = false
               ModeFilter = None
               WorkspaceFilter = None

@@ -4,6 +4,8 @@ open Janus.App.ShellModel
 
 let state (model: Model) : SettingsPage.State =
     { Section = model.Overlay.SettingsSection
+      Support = model.Support
+      Directory = model.Client.Snapshot
       HostBuild = Option.ofObj model.Client.HostBuild
       Theme = model.Preferences.ThemeMode
       DefaultMode = model.Preferences.Mode
@@ -24,6 +26,7 @@ let state (model: Model) : SettingsPage.State =
 
 let dispatchAction (dispatch: Msg -> unit) (action: SettingsContract.Action) =
     match action with
+    | SettingsContract.SupportEvent event -> dispatch (SupportAction event)
     | SettingsContract.SelectSection section -> dispatch (OpenSettings section)
     | SettingsContract.Close -> dispatch CloseSettings
     | SettingsContract.CopyBuildText text -> dispatch (CopyText text)

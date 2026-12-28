@@ -10,6 +10,7 @@ internal sealed class GatewayDiagnostics(Func<HostState> state, ScopedMcpRegistr
     private sealed class Evidence(long epoch, string route)
     {
         internal readonly long Epoch = epoch;
+        internal readonly long Started = Environment.TickCount64;
         internal readonly string Route = route;
         internal volatile bool Active = true;
         internal volatile string? Provider;
@@ -18,6 +19,9 @@ internal sealed class GatewayDiagnostics(Func<HostState> state, ScopedMcpRegistr
 
     private readonly ConcurrentDictionary<string, Evidence> _latest = new();
     private readonly Queue<long> _queries = new();
+
+    internal long? Elapsed(string id) => _latest.TryGetValue(id, out var e) && e.Active
+        ? Environment.TickCount64 - e.Started : null;
 
     internal void Begin(ExecutionIdentity id, TurnRequest request) =>
         _latest[id.SessionId] = new(id.Epoch, request.Mode.Name == "external" ? "External" :

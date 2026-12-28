@@ -61,7 +61,11 @@ type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) a
         let view = Shell.createView ()
         let subscriptions model =
             latestModel <- Some model
-            ([ "window-events" ], windowEvents) :: Shell.subscriptions model
+            [ yield [ "window-events" ], windowEvents
+              if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Monitor then
+                  yield [ "monitor-pulse" ], fun dispatch ->
+                      Avalonia.Threading.DispatcherTimer.Run((fun () -> dispatch (SupportAction Support.Refresh); true), TimeSpan.FromSeconds 2.)
+              yield! Shell.subscriptions model ]
         if client.UsesTransport then
             let lifetime = new Threading.CancellationTokenSource()
             this.Closed.Add(fun _ -> lifetime.Cancel(); lifetime.Dispose())
@@ -109,12 +113,17 @@ module Program =
     let main args =
         let fake, workspace = ProgramArgs.parse args
         let session =
-            HostEngines.ListenOrAttachAsync(fake)
+            LocalGateway.ConnectAsync(LocalAhp.DefaultDataDirectory, LocalAhp.ResolvePort(), fake, paged = true)
                 .GetAwaiter()
                 .GetResult()
         try
             if session.Client.Snapshot.Sessions.IsEmpty then
                 session.Client.CreateSession("Thread", workspace) |> ignore
+            let directory = session.Client.Snapshot
+            directory.FocusedSessionId
+            |> Option.orElseWith (fun () ->
+                directory.Sessions |> List.filter (fun s -> s.Parent.IsNone) |> List.tryLast |> Option.map _.Id)
+            |> Option.iter session.Client.SelectHistory
             AppBuilder
                 .Configure<App>(fun () -> App(session.Client, workspace))
                 .UsePlatformDetect()
