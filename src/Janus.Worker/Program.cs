@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Channels;
 using Janus.Protocols.Acp;
@@ -11,8 +12,14 @@ namespace Janus.Worker;
 
 internal static class Program
 {
+    [DllImport("libc")]
+    private static extern int setpgid(int pid, int pgid);
+    [DllImport("libc")]
+    private static extern int kill(int pid, int signal);
+
     public static async Task<int> Main()
     {
+        if (!OperatingSystem.IsWindows() && setpgid(0, 0) != 0) return 2;
         var pipe = new WorkerPipe(Console.OpenStandardInput(), Console.OpenStandardOutput());
         Console.SetOut(TextWriter.Null);
         try
@@ -40,6 +47,10 @@ internal static class Program
         }
         catch (EndOfStreamException) { return 0; }
         catch (Exception) { return 2; }
+        finally
+        {
+            if (!OperatingSystem.IsWindows()) kill(-Environment.ProcessId, 9);
+        }
     }
 }
 

@@ -107,16 +107,24 @@ internal sealed class RolloutStore : IDisposable
             }
             else if (dto.Type == "ItemUpserted" && dto.ItemKind == "CommandExecution")
                 _streams.Remove(new(dto.ThreadId, dto.TurnId, dto.ItemId, dto.ItemKind));
-            Write(JsonSerializer.Serialize(dto, JsonOptions));
+            Write(JsonSerializer.Serialize(dto, JsonOptions), dto.ItemKind is "ToolCall" or "FileChange" or "CommandExecution"
+                || dto.Type == "ApprovalResolved");
         }
     }
 
     private static bool EndsTurn(Codec.ActionDto dto) => dto.Type is "TurnCompleted" or "TurnAborted" or "TurnFailed";
     private void WriteFull(AhpAction action, long? time) => Write(JsonSerializer.Serialize(Codec.toDtoAt(time, action), JsonOptions));
 
-    private void Write(string line)
+    private void Write(string line, bool checkpoint = false)
     {
-        File.AppendAllText(_path, (_needsNewline ? Environment.NewLine : "") + line + Environment.NewLine);
+        var record = (_needsNewline ? Environment.NewLine : "") + line + Environment.NewLine;
+        if (checkpoint)
+        {
+            using var file = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read);
+            file.Write(System.Text.Encoding.UTF8.GetBytes(record));
+            file.Flush(flushToDisk: true);
+        }
+        else File.AppendAllText(_path, record);
         _needsNewline = false;
     }
 

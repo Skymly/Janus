@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Janus.Host\Janus.Host.csproj" />
+    <ProjectReference Include="../Janus.Worker.Fixture/Janus.Worker.Fixture.csproj" />
     <ProjectReference Include="..\..\src\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\..\src\Janus.Runtime\Janus.Runtime.csproj" />
   </ItemGroup>

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Threading.Channels;
 using Janus.Protocols.Worker;
 using Janus.Runtime;
 
@@ -12,12 +13,13 @@ public sealed record WorkerObservation(string SessionId, Guid WorkerId, long Epo
 internal sealed class WorkerSupervisor(CompositeTurnEngine engine) : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, WorkerSlot> _slots = new();
+    private readonly WorkerBudget _budget = new();
 
     internal WorkerObservation[] Snapshot() => _slots.Values.Select(s => s.Status).OfType<WorkerObservation>().ToArray();
 
     internal ISessionExecutor Dispatch(SessionStart start, TurnRequest request, ApprovalGate approvals,
         Func<ExecutionIdentity, RuntimeEvent, Task> publish) =>
-        new ProcessSessionExecutor(_slots.GetOrAdd(request.SessionId, _ => new WorkerSlot()), engine,
+        new ProcessSessionExecutor(_slots.GetOrAdd(request.SessionId, _ => new WorkerSlot(_budget, engine.WorkerExecutable)), engine,
             start, request, approvals, publish);
 
     public async ValueTask DisposeAsync() =>
@@ -26,8 +28,11 @@ internal sealed class WorkerSupervisor(CompositeTurnEngine engine) : IAsyncDispo
 
 // One slot serializes warm handoff, idle reaping and shutdown. It never takes
 // the Host gate while holding a lock needed by a control message.
-internal sealed class WorkerSlot
+internal sealed class WorkerSlot(WorkerBudget budget, string executable)
 {
+    internal WorkerBudget Budget => budget;
+    private IDisposable? _tree;
+    private bool _warm;
     internal volatile WorkerObservation? Status;
     internal readonly SemaphoreSlim Ownership = new(1);
     internal Process? Child;
@@ -39,13 +44,17 @@ internal sealed class WorkerSlot
         _idle?.Cancel();
         _idle?.Dispose();
         _idle = null;
+        ReleaseWarm();
         if (Child is { HasExited: false })
         {
             Status = Status! with { Epoch = start.Identity.Epoch, State = "Running", LastPhase = "StartTurn" };
             return;
         }
         Child?.Dispose();
-        var path = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "Janus.Worker.exe" : "Janus.Worker");
+        Child = null;
+        _tree?.Dispose();
+        _tree = null;
+        var path = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? executable + ".exe" : executable);
         var launch = new ProcessStartInfo(path)
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -62,6 +71,11 @@ internal sealed class WorkerSlot
         Status = new(start.Identity.SessionId, Guid.NewGuid(), start.Identity.Epoch, 0, "Starting", now,
             null, 0, 0, "Spawn", null, null, now);
         Child = Process.Start(launch) ?? throw new IOException();
+        var tree = _tree = WorkerTree.Track(Child);
+        // Descendants may inherit a pipe, so EOF cannot be the prerequisite
+        // for closing the job after its leader has already exited.
+        Child.Exited += (_, _) => tree.Dispose();
+        Child.EnableRaisingEvents = true;
         _ = Child.StandardError.BaseStream.CopyToAsync(Stream.Null);
         Status = Status with { Pid = Child.Id };
         Pipe = new WorkerPipe(Child.StandardOutput.BaseStream, Child.StandardInput.BaseStream);
@@ -71,11 +85,21 @@ internal sealed class WorkerSlot
         Status = Status with { State = "Running", LastPhase = "Ready", StartupMs = (long)(DateTimeOffset.UtcNow - now).TotalMilliseconds };
     }
 
-    internal void Warm()
+    internal bool TryWarm()
     {
+        if (!budget.Warm.Wait(0)) return false;
+        _warm = true;
         Status = Status! with { State = "Warm", SampledAt = DateTimeOffset.UtcNow };
         _idle = new();
         _ = ReapAsync(Child!, _idle.Token);
+        return true;
+    }
+
+    private void ReleaseWarm()
+    {
+        if (!_warm) return;
+        _warm = false;
+        budget.Warm.Release();
     }
 
     private async Task ReapAsync(Process child, CancellationToken token)
@@ -111,10 +135,13 @@ internal sealed class WorkerSlot
                 await process.WaitForExitAsync().ConfigureAwait(false);
             }
             code = process.ExitCode;
+            _tree?.Dispose();
+            _tree = null;
             process.Dispose();
             Child = null;
             Pipe = null;
         }
+        ReleaseWarm();
         Status = Status with { State = fault == null ? "Dormant" : "Faulted", ExitCode = code,
             Reason = fault, SampledAt = DateTimeOffset.UtcNow };
     }
@@ -124,5 +151,45 @@ internal sealed class WorkerSlot
         await Ownership.WaitAsync().ConfigureAwait(false);
         try { if (Child != null) await EndAsync(null).ConfigureAwait(false); }
         finally { Ownership.Release(); }
+    }
+}
+
+// FIFO within each depth. A waiting ancestor cannot consume capacity needed
+// by its descendants. Idle processes have an independent, non-blocking cap.
+internal sealed class WorkerBudget
+{
+    internal readonly SemaphoreSlim Warm = new(3, 3);
+    private readonly ConcurrentDictionary<int, Channel<byte>> _queues = new();
+    private int _failures;
+
+    internal async Task<IDisposable> EnterAsync(int depth, CancellationToken token)
+    {
+        var queue = _queues.GetOrAdd(depth, level =>
+        {
+            var capacity = level == 0 ? 3 : 2;
+            var channel = Channel.CreateBounded<byte>(capacity);
+            for (var i = 0; i < capacity; i++) channel.Writer.TryWrite(0);
+            return channel;
+        });
+        await queue.Reader.ReadAsync(token).ConfigureAwait(false);
+        return new Permit(queue.Writer);
+    }
+
+    internal async Task StartAsync(WorkerSlot slot, SessionStart start, CancellationToken token)
+    {
+        var failures = Volatile.Read(ref _failures);
+        if (failures > 0) await Task.Delay(100 << Math.Min(6, failures), token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            await slot.StartAsync(start).ConfigureAwait(false);
+            Interlocked.Exchange(ref _failures, 0);
+        }
+        catch { Interlocked.Increment(ref _failures); throw; }
+    }
+
+    private sealed class Permit(ChannelWriter<byte> writer) : IDisposable
+    {
+        public void Dispose() => writer.TryWrite(0);
     }
 }

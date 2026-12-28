@@ -11,6 +11,7 @@
     <Project Path="src/Janus.Wiki.Build/Janus.Wiki.Build.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Janus.Worker.Fixture/Janus.Worker.Fixture.csproj" />
     <Project Path="tests/Janus.Ahp.Tests/Janus.Ahp.Tests.fsproj" />
     <Project Path="tests/Janus.App.Tests/Janus.App.Tests.fsproj" />
     <Project Path="tests/Janus.Host.Tests/Janus.Host.Tests.csproj" />

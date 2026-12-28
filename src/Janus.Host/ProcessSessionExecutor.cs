@@ -58,11 +58,19 @@ internal sealed class ProcessSessionExecutor : ISessionExecutor
 
     private async Task RunAsync()
     {
+        IDisposable permit;
+        try { permit = await _slot.Budget.EnterAsync(Start.SubagentDepth, _cancel.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException)
+        {
+            await _publish(Start.Identity, new TurnAbortedEvent(Request.SessionId, Request.TurnId)).ConfigureAwait(false);
+            return;
+        }
+        using var admission = permit;
         await _slot.Ownership.WaitAsync().ConfigureAwait(false);
         RuntimeEvent terminal;
         try
         {
-            await _slot.StartAsync(Start).ConfigureAwait(false);
+            await _slot.Budget.StartAsync(_slot, Start, _cancel.Token).ConfigureAwait(false);
             var pipe = _slot.Pipe!;
             var worker = _slot.Status!.WorkerId;
             var epoch = Start.Identity.Epoch;
@@ -73,20 +81,35 @@ internal sealed class ProcessSessionExecutor : ISessionExecutor
             {
                 await pipe.SendAsync(worker, epoch, "StartTurn", Payload()).ConfigureAwait(false);
                 _ = ControlsAsync(pipe, worker, epoch, _finished.Token);
-                terminal = await ReceiveAsync(pipe, worker, epoch, calls).ConfigureAwait(false);
+                try { terminal = await ReceiveAsync(pipe, worker, epoch, calls).ConfigureAwait(false); }
+                catch
+                {
+                    // A dead Worker may have left a background writer. Close
+                    // its job before releasing reservations owned by calls.
+                    _finished.Cancel();
+                    await watch.ConfigureAwait(false);
+                    await _slot.EndAsync(IsCancellationRequested ? "cancel-timeout" : "worker-exited").ConfigureAwait(false);
+                    throw;
+                }
             }
             finally
             {
                 _finished.Cancel();
                 await watch.ConfigureAwait(false);
             }
-            _slot.Warm();
+            if (Start.SubagentDepth > 0 || IsCancellationRequested || !_slot.TryWarm())
+                await _slot.EndAsync(null).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (IsCancellationRequested)
+        {
+            await _slot.EndAsync(null).ConfigureAwait(false);
+            terminal = new TurnAbortedEvent(Request.SessionId, Request.TurnId);
         }
         catch (Exception ex)
         {
             var reason = IsCancellationRequested ? "cancel-timeout" :
                 ex is EndOfStreamException ? "worker-exited" : ex is InvalidDataException ? "protocol-error" : "worker-failed";
-            await _slot.EndAsync(reason).ConfigureAwait(false);
+            if (_slot.Status?.State != "Faulted") await _slot.EndAsync(reason).ConfigureAwait(false);
             terminal = new TurnFailedEvent(Request.SessionId, Request.TurnId, "Worker stopped: " + reason);
         }
         finally

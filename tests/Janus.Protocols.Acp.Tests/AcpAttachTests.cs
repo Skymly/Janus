@@ -13,6 +13,108 @@ namespace Janus.Protocols.Acp.Tests;
 public class AcpAttachTests
 {
     [Fact]
+    public async Task ConcurrentWorkerWritesRespectExternalSaveAndFirstClientDecision()
+    {
+        var (data, workspace, port) = NewEndpoint("worker-conflict");
+        try
+        {
+            var engine = HostEngines.Create(false, isolateSessions: true, modelClient: () => new WriteModel());
+            var providers = ProviderResolution.Isolated(new Dictionary<string, string?>
+            {
+                ["JANUS_API_KEY"] = "test-only", ["JANUS_MODEL"] = "offline-model",
+                ["JANUS_BASE_URL"] = $"http://127.0.0.1:{port}/never-connect"
+            });
+            await using var gateway = await LocalAhp.ListenAsync(data, engine, port, providers: () => providers);
+            var host = gateway.Host!;
+            await using var first = await LocalGateway.ConnectAsync(data, port, false);
+            await using var second = await LocalGateway.ConnectAsync(data, port, false);
+            var a = host.CreateSession("A", workspace);
+            var b = host.CreateSession("B", workspace);
+            Assert.True(host.TryStartTurn(a, "write", out _));
+            var approval = await WaitFor(() => host.FindActiveTurn(a)?.Items.OfType<Janus.Ahp.Item.Approval>().FirstOrDefault());
+            Assert.True(host.TryStartTurn(b, "write", out _));
+            await WaitFor(() => host.FindActiveTurn(b)?.Items.OfType<Janus.Ahp.Item.ToolCall>().FirstOrDefault(t => t.name == "WriteFile"));
+            var path = Path.Combine(workspace, "result.txt");
+            File.WriteAllText(path, "external");
+            var results = await Task.WhenAll(new[] { first, second }.Select(client =>
+                Task.Run(() => client.Client.ResolveApproval(a, approval.approvalId, true))));
+            Assert.Single(results, ok => ok);
+            var next = await WaitFor(() => host.FindActiveTurn(b)?.Items.OfType<Janus.Ahp.Item.Approval>().FirstOrDefault());
+            Assert.True(host.ResolveApproval(b, next.approvalId, false));
+            await WaitFor(() => host.FindSession(a)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+            await WaitFor(() => host.FindSession(b)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+            Assert.Equal("external", File.ReadAllText(path));
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public async Task KillingOnlyWorkerReapsBackgroundTreeAndUnblocksWorkspaceSampling()
+    {
+        var (data, workspace, port) = NewEndpoint("worker-job");
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var engine = HostEngines.Create(false, isolateSessions: true, modelClient: () => new WriteModel(background: blocked.Task));
+            var providers = ProviderResolution.Isolated(new Dictionary<string, string?>
+            {
+                ["JANUS_API_KEY"] = "test-only", ["JANUS_MODEL"] = "offline-model",
+                ["JANUS_BASE_URL"] = $"http://127.0.0.1:{port}/never-connect"
+            });
+            await using var gateway = await LocalAhp.ListenAsync(data, engine, port, providers: () => providers);
+            var host = gateway.Host!;
+            var id = host.CreateSession("tree", workspace);
+            Assert.True(host.TryStartTurn(id, "background", out _));
+            var item = await WaitFor(() => host.FindActiveTurn(id)?.Items.OfType<Janus.Ahp.Item.Approval>().FirstOrDefault());
+            Assert.True(host.ResolveApproval(id, item.approvalId, true));
+            var path = Path.Combine(workspace, "child.pid");
+            var pid = await WaitFor(() => File.Exists(path) && int.TryParse(File.ReadAllText(path), out var n) ? n.ToString() : null);
+            using var child = Process.GetProcessById(int.Parse(pid));
+            Assert.Equal(WorkspaceReviewIssue.BackgroundCommand, host.ReviewWorkspace(id).Issue);
+            using var worker = Process.GetProcessById(host.Workers.Single().Pid);
+            worker.Kill(entireProcessTree: false);
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(6));
+            var failed = await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsFailed));
+            Assert.Contains(failed.Items.OfType<Janus.Ahp.Item.CommandExecution>(), c => c.status.IsUnknown);
+            Assert.NotEqual(WorkspaceReviewIssue.BackgroundCommand, host.ReviewWorkspace(id).Issue);
+        }
+        finally { blocked.TrySetResult(); Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public async Task SaturatedParentsHaveReservedChildProcessesAndCancellationReleasesTheQueue()
+    {
+        var (data, workspace, port) = NewEndpoint("worker-budget");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var engine = HostEngines.Create(false, isolateSessions: true, modelClient: () => new WriteModel(release.Task));
+            var providers = ProviderResolution.Isolated(new Dictionary<string, string?>
+            {
+                ["JANUS_API_KEY"] = "test-only", ["JANUS_MODEL"] = "offline-model",
+                ["JANUS_BASE_URL"] = $"http://127.0.0.1:{port}/never-connect"
+            });
+            await using var gateway = await LocalAhp.ListenAsync(data, engine, port, providers: () => providers);
+            var host = gateway.Host!;
+            var ids = Enumerable.Range(0, 4).Select(i => host.CreateSession("Parent " + i, workspace)).ToArray();
+            foreach (var id in ids) Assert.True(host.TryStartTurn(id, "parallel", out _));
+            var running = await WaitFor(() => host.Workers.Where(w => w.State == "Running").ToArray() is { Length: 5 } rows
+                && rows.Count(w => !ids.Contains(w.SessionId)) == 2 ? rows : null);
+            Assert.Equal(5, running.Select(w => w.Pid).Distinct().Count());
+            var child = running.First(w => !ids.Contains(w.SessionId));
+            var parent = host.FindSession(child.SessionId)!.ParentOrNull!.ParentSessionId;
+            using var process = Process.GetProcessById(child.Pid);
+            Assert.True(host.Interrupt(parent, out _));
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
+            release.TrySetResult();
+            foreach (var id in ids.Where(id => id != parent))
+                await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+            Assert.True(host.Snapshot.Sessions.Count(s => s.ParentOrNull != null && s.Turns.Any(t => t.Status.IsCompleted)) >= 3);
+        }
+        finally { release.TrySetResult(); Directory.Delete(data, true); }
+    }
+
+    [Fact]
     public async Task DoctorWithNoGatewayReportsUnknownWithoutOpeningCredentialsOrChangingFiles()
     {
         var (data, _, port) = NewEndpoint("doctor");
@@ -69,11 +171,17 @@ public class AcpAttachTests
             var old = await Start();
             Assert.Contains("WaitingApproval", host.GetDiagnostics(id, "current-turn").Facts);
             var first = host.Workers.Single();
+            Assert.True(host.Steer(id, "pending", out _, "steer-pending"));
+            Assert.True(host.QueueTurn(id, "do not run", out _, "queue-pending"));
             using (var worker = Process.GetProcessById(first.Pid)) worker.Kill(true);
             var failed = await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsFailed));
             Assert.Contains(failed.Items.OfType<Janus.Ahp.Item.ToolCall>(), tool => tool.status.IsUnknown);
             Assert.Contains("Faulted", host.GetDiagnostics(id, "current-worker").Facts);
             Assert.False(File.Exists(Path.Combine(workspace, "result.txt")));
+            Assert.False(host.IsTurnActive(id));
+            Assert.Contains(host.FindSession(id)!.Inputs, i => i.Id == "steer-pending" && i.Status.IsCancelled);
+            Assert.Contains(host.FindSession(id)!.Inputs, i => i.Id == "queue-pending" && i.Status.IsPending);
+            Assert.True(host.ClearQueue(id, out _));
             var fresh = await Start();
             Assert.True(host.Workers.Single().Epoch > first.Epoch);
             Assert.False(host.ResolveApproval(id, old, true));
@@ -85,14 +193,32 @@ public class AcpAttachTests
         finally { Directory.Delete(data, true); }
     }
 
-    private sealed class WriteModel : IChatClient
+    private sealed class WriteModel(Task? waitForChild = null, Task? background = null) : IChatClient
     {
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
             ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             await Task.Yield();
-            if (messages.Any(m => m.Role == ChatRole.Tool))
+            if (background != null)
+            {
+                if (messages.Any(m => m.Role == ChatRole.Tool)) await background.WaitAsync(cancellationToken);
+                var command = OperatingSystem.IsWindows()
+                    ? "powershell.exe -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllText('child.pid', [string]$PID); Start-Sleep -Seconds 30\""
+                    : "echo $$ > child.pid; sleep 30";
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("bg", "StartBackgroundCommand",
+                    new Dictionary<string, object?> { ["command"] = command })]) { FinishReason = ChatFinishReason.ToolCalls };
+            }
+            else if (waitForChild != null && options?.Tools?.Any(t => t.Name == "SpawnSubagents") != true)
+            {
+                await waitForChild.WaitAsync(cancellationToken);
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "child complete") { FinishReason = ChatFinishReason.Stop };
+            }
+            else if (messages.Any(m => m.Role == ChatRole.Tool))
                 yield return new ChatResponseUpdate(ChatRole.Assistant, "done") { FinishReason = ChatFinishReason.Stop };
+            else if (waitForChild != null)
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("spawn", "SpawnSubagents",
+                    new Dictionary<string, object?> { ["tasks"] = new[] { new { role = "researcher", prompt = "inspect" } },
+                        ["wait"] = true })]) { FinishReason = ChatFinishReason.ToolCalls };
             else
                 yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("write", "WriteFile",
                     new Dictionary<string, object?> { ["path"] = "result.txt", ["contents"] = "safe" })])

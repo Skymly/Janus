@@ -87,6 +87,34 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
+    public async Task RetryingLostTurnReplyAfterDisconnectDoesNotExecuteTwice()
+    {
+        var (data, workspace, port) = NewEndpoint("lost-turn");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var id = owner.Client.CreateSession("receipt", workspace);
+        Assert.True(owner.Client.SetSessionWorkMode(id, "ask", out _));
+        var requestKey = Guid.NewGuid();
+        for (var i = 0; i < 2; i++)
+        {
+            using var socket = new System.Net.WebSockets.ClientWebSocket();
+            socket.Options.Proxy = null;
+            await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), CancellationToken.None);
+            var init = JsonNode.Parse(await SendTextAsync(socket, AhpJson.Request(1, "initialize", new { token = AhpToken.Read(data) })));
+            var instanceId = init!["result"]!["instanceId"]!.GetValue<Guid>();
+            var request = AhpJson.Request(2, "turn/start", new { threadId = id, text = "once", instanceId, requestKey });
+            if (i == 0)
+            {
+                await socket.SendAsync(System.Text.Encoding.UTF8.GetBytes(request),
+                    System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+                await WaitFor(() => owner.Client.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+                socket.Abort();
+            }
+            else Assert.True(JsonNode.Parse(await SendTextAsync(socket, request))!["result"]!["ok"]!.GetValue<bool>());
+        }
+        Assert.Single(owner.Client.FindSession(id)!.Turns);
+    }
+
+    [Fact]
     public async Task LostCreateResponseCanBeRecoveredButKeyCannotChangeArguments()
     {
         var (data, workspace, port) = NewEndpoint("gateway-receipts");

@@ -124,7 +124,10 @@ public sealed record ToolClaimedEvent(
     string ItemId,
     string Server,
     string Name,
-    string Arguments) : RuntimeEvent(SessionId, TurnId);
+    string Arguments) : RuntimeEvent(SessionId, TurnId)
+{
+    internal TaskCompletionSource? Projected { get; init; }
+}
 
 public sealed record CustomizationEvent(string SessionId, string TurnId, string ItemId, string Operation, string Metadata,
     CommandExecutionStatus Status, string Summary) : RuntimeEvent(SessionId, TurnId);

@@ -4,5 +4,6 @@
     <InternalsVisibleTo Include="Janus.Host" />
     <InternalsVisibleTo Include="Janus.Worker" />
     <InternalsVisibleTo Include="Janus.Host.Tests" />
+    <InternalsVisibleTo Include="Janus.Worker.Fixture" />
   </ItemGroup>
 </Project>

@@ -333,7 +333,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         };
         var start = SessionStart.From(request, epoch);
         Diagnostics.Begin(start.Identity, request);
-        ISessionExecutor liveTurn = _workers != null && session.ParentOrNull == null
+        ISessionExecutor liveTurn = _workers != null
             ? _workers.Dispatch(start, request, approvals, _onEvent)
             : new InProcessSessionExecutor(start, _engine, request, approvals, _onEvent);
         _active[sessionId] = liveTurn;
@@ -687,6 +687,10 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ev.TurnId,
                 Item.NewToolCall(tool.id, tool.server, tool.name, tool.arguments, status, output)));
         }
+        if (ev is TurnFailedEvent)
+            foreach (var command in turn.Items.OfType<Item.CommandExecution>().Where(item => item.status.IsRunning))
+                _apply(AhpAction.NewItemUpserted(ev.SessionId, ev.TurnId,
+                    Item.NewCommandExecution(command.id, command.command, AhpCommandStatus.Unknown, command.output)));
     }
 
     internal bool TrySpawnSubagent(
@@ -1290,6 +1294,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     internal void BeginShutdown()
     {
         _closing = _active.Values.ToArray();
+        foreach (var turn in _closing) turn.Cancel();
         foreach (var (sessionId, id, input) in _queuedInputs.ToArray())
         {
             if (input.HasImages)
@@ -1365,6 +1370,11 @@ internal sealed class TurnDirector : IAsyncDisposable
     {
         while (_closing == null && _hostState().TrySessionOrNull(sessionId) is { } session)
         {
+            // Never continue unattended across a missing side-effect settlement,
+            // including the synthetic terminal record written during recovery.
+            if (session.Turns.LastOrDefault()?.Items.Any(item => item is
+                Item.ToolCall { status.IsUnknown: true } or Item.CommandExecution { status.IsUnknown: true }) == true)
+                return;
             var durable = session.Inputs.FirstOrDefault(input => input.Status == SessionInputStatus.Pending);
             if (durable is null)
             {

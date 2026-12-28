@@ -97,7 +97,13 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         await foreach (var ev in channel.Reader.ReadAllAsync())
         {
             if (ev is TurnAbortedEvent or TurnCompletedEvent or TurnFailedEvent) terminal = ev;
-            else yield return ev;
+            else
+            {
+                yield return ev;
+                // The consumer resumes the iterator only after persistence (or
+                // the Gateway's acknowledgement for a process execution).
+                if (ev is ToolClaimedEvent claim) claim.Projected?.TrySetResult();
+            }
         }
 
         await producer;
@@ -842,7 +848,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     ToolBatchResult batch;
                     try
                     {
-                        batch=await InvokeToolBatchAsync(request,ctx,functions,calls,budget,writer,cancellationToken).ConfigureAwait(false);
+                        batch=await InvokeToolBatchAsync(request,ctx,functions,calls,budget,writer,cancellationToken, requireReceipt:true).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -979,7 +985,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         FunctionCallContent[] calls,
         ToolResultBudget budget,
         ChannelWriter<RuntimeEvent> writer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool requireReceipt = false)
     {
         // The MCP invocation publishes its own credential-aware projection. Earlier
         // claims and exceptional exits are durable too and must never record raw input.
@@ -1001,6 +1007,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 continue;
             }
 
+            var receipt = requireReceipt && !ConcurrencySafeReadTools.Contains(calls[i].Name)
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
             await writer.WriteAsync(
                 new ToolClaimedEvent(
                     request.SessionId,
@@ -1008,8 +1016,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     itemIds[i],
                     IsMcp(functions, calls[i]) ? "mcp" : "janus.tools",
                     calls[i].Name,
-                    TraceArguments(calls[i])),
+                    TraceArguments(calls[i])) { Projected = receipt },
                 cancellationToken).ConfigureAwait(false);
+            if (receipt != null) await receipt.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
         async Task Invoke(int slot)

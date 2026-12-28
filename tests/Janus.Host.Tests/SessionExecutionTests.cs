@@ -1,4 +1,7 @@
 using System.Runtime.CompilerServices;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using Janus.Host;
 using Janus.Runtime;
 
@@ -6,6 +9,38 @@ namespace Janus.Host.Tests;
 
 public class SessionExecutionTests
 {
+    [Fact]
+    public async Task ReplacementRejectsRetiredMessagesAndEscalatesUnresponsiveCancellation()
+    {
+        var root = Directory.CreateTempSubdirectory("janus-fencing-");
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        try
+        {
+            var engine = new CompositeTurnEngine(new ScriptedTurnEngine())
+                { IsScripted = true, IsolateSessions = true, WorkerExecutable = "Janus.Worker.Fixture" };
+            await using var gateway = await LocalAhp.ListenAsync(root.FullName, engine, port);
+            var host = gateway.Host!;
+            var id = host.CreateSession("fence", root.CreateSubdirectory("work").FullName);
+            for (var round = 0; round < 2; round++)
+            {
+                Assert.True(host.TryStartTurn(id, "start", out _));
+                await McpPhase1Files.WaitFor(() => host.FindActiveTurn(id)?.Items.OfType<Janus.Ahp.Item.AgentMessage>().Any() == true);
+                using var child = Process.GetProcessById(host.Workers.Single().Pid);
+                Assert.Empty(host.FindActiveTurn(id)!.Items.OfType<Janus.Ahp.Item.Approval>());
+                Assert.False(host.ResolveApproval(id, "old", true));
+                Assert.True(host.Interrupt(id, out _));
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(7));
+                Assert.NotEqual(4, child.ExitCode);
+                await McpPhase1Files.WaitFor(() => !host.IsTurnActive(id));
+                Assert.Contains("cancel-timeout", host.GetDiagnostics(id, "current-worker").Facts);
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task ConcurrentClientsCanSettleAnApprovalOnlyOnce()
     {
