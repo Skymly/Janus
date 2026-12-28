@@ -14,8 +14,14 @@ namespace Janus.Host;
 
 internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
 {
-    private readonly ClientWebSocket _webSocket;
-    private readonly CancellationTokenSource _cts = new();
+    private ClientWebSocket _webSocket = new();
+    private CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private Task? _reconnect;
+    private Guid _instance;
+    private volatile bool _ready;
+    public event EventHandler? ConnectionLost;
+    public bool UsesTransport => true;
     private readonly SemaphoreSlim _send = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly ConcurrentDictionary<Guid, PromptSource> _prompts = new();
@@ -29,60 +35,94 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private Task? _receive;
     private bool _disposed;
 
-    private WebSocketAhpClient(ClientWebSocket webSocket)
-    {
-        _webSocket = webSocket;
-    }
+    private WebSocketAhpClient() { }
 
     public static async Task<WebSocketAhpClient> ConnectAsync(
         int port,
         string dataDirectory,
         CancellationToken cancellationToken,
-        bool requireScripted = false)
+        bool requireScripted = false,
+        GatewayInfo? expected = null)
     {
-        var token = AhpToken.Read(dataDirectory);
-        var socket = new ClientWebSocket();
-        socket.Options.Proxy = null; // AHP attaches only to the local loopback listener.
+        var client = new WebSocketAhpClient();
         try
         {
-            await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-
-        var client = new WebSocketAhpClient(socket);
-        // Post the receive before initialize, even when the pool is busy with concurrent clients.
-        client._receive = client.ReceiveLoopAsync(client._cts.Token);
-        try
-        {
-            var initialized = await client.SendRequestAsync(
-                    AhpMethods.Initialize,
-                    new { protocolVersion = AhpJson.ProtocolVersion, token },
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (initialized?["ok"]?.GetValue<bool>() == false)
-            {
-                var error = initialized?["error"]?.GetValue<string>();
-                throw new InvalidOperationException(
-                    string.IsNullOrWhiteSpace(error) ? "AHP token rejected." : error);
-            }
-
-            if (requireScripted && initialized?["scripted"]?.GetValue<bool>() != true)
-                throw new InvalidOperationException("The existing Host has not confirmed scripted mode. Stop it before starting Janus with --fake.");
-
-            client.DefaultCoworkWorkspace = initialized?["defaultCoworkWorkspace"]?.GetValue<string>() ?? client.DefaultCoworkWorkspace;
-            client.SupportsImagePrompts = initialized?["imagePrompts"]?.GetValue<bool>() == true;
-            client.HostBuild = initialized?["hostBuild"]?.Deserialize<JanusBuild>(AhpJson.Options);
-            await client.SubscribeAsync(cancellationToken).ConfigureAwait(false);
+            await client.OpenAsync(port, dataDirectory, cancellationToken, requireScripted, expected).ConfigureAwait(false);
+            if (expected != null)
+                client._reconnect = client.ReconnectAsync(dataDirectory, expected, client._lifetime.Token);
             return client;
         }
         catch
         {
             await client.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    private async Task OpenAsync(int port, string directory, CancellationToken cancellationToken,
+        bool requireScripted, GatewayInfo? expected)
+    {
+        var token = AhpToken.Read(directory);
+        _webSocket.Options.Proxy = null;
+        await _webSocket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), cancellationToken).ConfigureAwait(false);
+        _receive = ReceiveLoopAsync(_cts.Token);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
+        var initialized = await SendRequestAsync(AhpMethods.Initialize,
+            new { protocolVersion = AhpJson.ProtocolVersion, token }, handshake.Token).ConfigureAwait(false);
+        if (initialized?["ok"]?.GetValue<bool>() == false)
+            throw new InvalidOperationException(initialized["error"]?.GetValue<string>() ?? "AHP token rejected.");
+        if (requireScripted && initialized?["scripted"]?.GetValue<bool>() != true)
+            throw new InvalidOperationException("The existing Host has not confirmed scripted mode. Stop it before starting Janus with --fake.");
+        DefaultCoworkWorkspace = initialized?["defaultCoworkWorkspace"]?.GetValue<string>() ?? DefaultCoworkWorkspace;
+        SupportsImagePrompts = initialized?["imagePrompts"]?.GetValue<bool>() == true;
+        HostBuild = initialized?["hostBuild"]?.Deserialize<JanusBuild>(AhpJson.Options);
+        _instance = initialized?["instanceId"]?.GetValue<Guid>() ?? Guid.Empty;
+        if (expected != null &&
+            (_instance != expected.InstanceId || initialized?["protocolVersion"]?.GetValue<string>() != AhpJson.ProtocolVersion ||
+             initialized?["scripted"]?.GetValue<bool>() != expected.Scripted || HostBuild?.Version != expected.Version))
+            throw new InvalidOperationException("Gateway identity, version or scripted mode mismatch.");
+        await SubscribeAsync(handshake.Token).ConfigureAwait(false);
+    }
+
+    private async Task ReconnectAsync(string directory, GatewayInfo original, CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try { await _receive!.ConfigureAwait(false); }
+            catch (Exception) when (!stop.IsCancellationRequested) { }
+            var delay = 100;
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(delay, stop).ConfigureAwait(false);
+                delay = Math.Min(3000, delay * 2);
+                try
+                {
+                    using var probe = GatewayLease.TryLock(directory, "gateway.lock");
+                    if (probe != null || GatewayLease.Read(directory) is not { } info) continue;
+                    LocalGateway.Validate(info, original.Port, original.Scripted);
+                    _webSocket.Dispose();
+                    _webSocket = new ClientWebSocket();
+                    _cts.Dispose();
+                    _cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    lock (_state)
+                    {
+                        _subscribed = _resubscribeInFlight = false;
+                        _highestSeen = 0;
+                        _lastSeq = -1;
+                    }
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                    await OpenAsync(info.Port, directory, timeout.Token, info.Scripted, info).ConfigureAwait(false);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or WebSocketException
+                    or OperationCanceledException or JsonException)
+                {
+                    _cts.Cancel();
+                    _webSocket.Abort();
+                    try { await _receive!.ConfigureAwait(false); } catch { }
+                }
+            }
         }
     }
 
@@ -441,13 +481,41 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         return result?["ok"]?.GetValue<bool>() ?? false;
     }
 
-    private JsonNode? SendRequest(string method, object? @params) =>
-        SendRequestAsync(method, @params, _cts.Token).GetAwaiter().GetResult();
+    private JsonNode? SendRequest(string method, object? @params)
+    {
+        var connection = _cts.Token;
+        if (!_ready) throw new InvalidOperationException("Gateway disconnected. Wait for a fresh snapshot.");
+        if (_instance != Guid.Empty && GatewayReceipts.Supports(method))
+        {
+            var args = JsonSerializer.SerializeToNode(@params, AhpJson.Options)!.AsObject();
+            args["instanceId"] = _instance;
+            args["requestKey"] = Guid.NewGuid();
+            return SubmitOnceAsync(method, args, connection).GetAwaiter().GetResult();
+        }
+        return SendRequestAsync(method, @params, connection).GetAwaiter().GetResult();
+    }
+
+    private async Task<JsonNode?> SubmitOnceAsync(string method, JsonObject args, CancellationToken connection)
+    {
+        try { return await SendRequestAsync(method, args, connection).ConfigureAwait(false); }
+        catch (Exception ex) when (_reconnect != null && ex is WebSocketException or OperationCanceledException)
+        {
+            // Query only. Even a cache miss or a new Gateway must never execute the request again.
+            args["receiptOnly"] = true;
+            for (var i = 0; i < 100; i++)
+            {
+                await Task.Delay(50, _lifetime.Token).ConfigureAwait(false);
+                if (!_ready || _cts.Token == connection) continue;
+                return await SendRequestAsync(method, args, _cts.Token).ConfigureAwait(false);
+            }
+            throw new IOException("Gateway disconnected; request outcome unknown.");
+        }
+    }
 
     private async Task SubscribeAsync(CancellationToken cancellationToken)
     {
         var result = await SendRequestAsync("session/subscribe", new { }, cancellationToken).ConfigureAwait(false);
-        ApplySubscribe(result);
+        ApplySubscribe(result, cancellationToken);
     }
 
     private async Task<JsonNode?> SendRequestAsync(string method, object? @params, CancellationToken cancellationToken)
@@ -516,10 +584,12 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
         finally
         {
+            _ready = false;
             _cts.Cancel();
             foreach (var (id, _) in _prompts)
                 if (_prompts.TryRemove(id, out var source)) source.Bind(id, null);
             foreach (var pending in _pending.Values) pending.TrySetCanceled();
+            ConnectionLost?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -624,7 +694,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
     }
 
-    private void ApplySubscribe(JsonNode? result)
+    private void ApplySubscribe(JsonNode? result, CancellationToken connection)
     {
         if (result is null)
         {
@@ -636,9 +706,11 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         var gap = false;
         lock (_state)
         {
+            connection.ThrowIfCancellationRequested();
             _snapshot = AhpSnapshot.Read(dto);
             _lastSeq = seq;
             _subscribed = true;
+            _ready = true;
             _resubscribeInFlight = false;
             gap = _highestSeen > _lastSeq;
         }
@@ -662,11 +734,12 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
             _resubscribeInFlight = true;
         }
 
+        var token = _cts.Token;
         _ = Task.Run(async () =>
         {
             try
             {
-                await SubscribeAsync(_cts.Token).ConfigureAwait(false);
+                await SubscribeAsync(token).ConfigureAwait(false);
             }
             catch
             {
@@ -686,6 +759,12 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         }
 
         _disposed = true;
+        _lifetime.Cancel();
+        if (_reconnect != null)
+        {
+            _webSocket.Abort();
+            try { await _reconnect.ConfigureAwait(false); } catch (OperationCanceledException) { }
+        }
         _cts.Cancel();
         try
         {
@@ -718,5 +797,6 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
 
         _send.Dispose();
         _cts.Dispose();
+        _lifetime.Dispose();
     }
 }

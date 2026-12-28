@@ -15,6 +15,84 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task LostCreateResponseCanBeRecoveredButKeyCannotChangeArguments()
+    {
+        var (data, workspace, port) = NewEndpoint("gateway-receipts");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var key = Guid.NewGuid();
+        async Task<JsonNode> Submit(string title, bool loseReply = false)
+        {
+            using var socket = new System.Net.WebSockets.ClientWebSocket();
+            socket.Options.Proxy = null;
+            await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), CancellationToken.None);
+            var initialized = JsonNode.Parse(await SendTextAsync(socket, AhpJson.Request(1, "initialize", new { token = AhpToken.Read(data) })));
+            var instanceId = initialized!["result"]!["instanceId"]!.GetValue<Guid>();
+            var request = AhpJson.Request(2, "thread/create", new { title, workspace, mode = "coding", instanceId, requestKey = key });
+            if (loseReply)
+            {
+                await socket.SendAsync(System.Text.Encoding.UTF8.GetBytes(request),
+                    System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+                await WaitFor(() => owner.Client.Snapshot.Sessions.FirstOrDefault());
+                socket.Abort();
+                return new JsonObject();
+            }
+            return JsonNode.Parse(await SendTextAsync(socket, request))!["result"]!;
+        }
+        _ = await Submit("once", loseReply: true);
+        var recovered = await Submit("once");
+        Assert.Equal(Assert.Single(owner.Client.Snapshot.Sessions).Id, recovered["threadId"]!.GetValue<string>());
+        Assert.False((await Submit("different"))["ok"]!.GetValue<bool>());
+        Assert.Single(owner.Client.Snapshot.Sessions);
+    }
+
+    [Fact]
+    public async Task DiscoveryRejectsForeignListenerWithoutSendingAToken()
+    {
+        var (data, _, _) = NewEndpoint("gateway-occupied");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => LocalGateway.ConnectAsync(data, port, true));
+        Assert.Contains("occupied", error.Message);
+        Assert.False(listener.Pending());
+        Assert.False(File.Exists(AhpToken.PathFor(data)));
+    }
+
+    [Fact]
+    public async Task ReconnectUsesNewTokenAndResetsSequenceAfterGatewayRestart()
+    {
+        var (data, workspace, port) = NewEndpoint("gateway-reconnect");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var id = owner.Client.CreateSession("before", workspace);
+        await using var observer = await LocalGateway.ConnectAsync(data, port, true);
+        Assert.True(observer.Client.SetSessionTitle(id, "second", out _));
+        await owner.DisposeAsync();
+        await using var next = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        Assert.True(next.Client.SetSessionTitle(id, "after", out _));
+        await WaitFor(() => observer.Client.FindSession(id)?.Title == "after" ? id : null);
+        Assert.True(observer.Client.SetSessionTitle(id, "confirmed", out _));
+        Assert.Equal("confirmed", next.Client.FindSession(id)!.Title);
+    }
+
+    [Fact]
+    public async Task DirectoryOwnershipPrecedesTokenRotationEvenOnAnotherPort()
+    {
+        var (data, workspace, port) = NewEndpoint("gateway-owner");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        var token = AhpToken.Read(data);
+        var alternate = FreePort();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var other = await LocalAhp.ListenAsync(Path.Combine(data, "."), new ScriptedTurnEngine(), alternate);
+        });
+        Assert.Contains("directory", error.Message);
+        Assert.Equal(token, AhpToken.Read(data));
+        var id = owner.Client.CreateSession("original", workspace);
+        await using var observer = await LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+        Assert.Equal("original", observer.Client.FindSession(id)!.Title);
+    }
+
+    [Fact]
     public async Task ConnectionCanBeReleasedByBothReceiveLoopAndServerShutdown()
     {
         var connection = new AhpWebSocketServer.Connection(new TcpClient(), new System.Net.WebSockets.ClientWebSocket());
@@ -608,11 +686,13 @@ public class LocalAhpWebSocketTests
     public async Task CompositionRootOpensOneFakeHost()
     {
         var (data, workspace, port) = NewEndpoint("composition-root");
-        await using var session = await HostEngines.ListenOrAttachAsync(fake: true, data, port);
+        await using var session = await HostEngines.ListenAsync(fake: true, data, port);
         Assert.True(session.OwnsHost);
         Assert.NotNull(session.Host);
         Assert.Equal(port, session.Port);
-        var threadId = session.Client.CreateSession("Demo", workspace);
+        await using var attached = await HostEngines.ListenOrAttachAsync(fake: true, data, port);
+        Assert.False(attached.OwnsHost);
+        var threadId = attached.Client.CreateSession("Demo", workspace);
         Assert.NotNull(session.Host.FindSession(threadId));
         Assert.Equal(threadId, session.Client.FindSession(threadId)!.Id);
     }

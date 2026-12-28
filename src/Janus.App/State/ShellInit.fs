@@ -98,11 +98,11 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               ActiveTurnStartedUtcMs = Map.empty
               TraceFilter = AllTrace } }
 
-    WorkbenchActions.checkFiles (refreshModelCatalog initial, Cmd.none)
+    if client.UsesTransport then WorkbenchActions.checkFiles (initial, Cmd.ofMsg RefreshModelCatalog)
+    else WorkbenchActions.checkFiles (refreshModelCatalog initial, Cmd.none)
 
 let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option) =
     initWithSettings client workspace railState railStatePath UserPreferences.defaults None
 
 let init (client: IAhpClient) workspace =
     initWithRailState client workspace RailState.defaults None
-

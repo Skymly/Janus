@@ -8,7 +8,7 @@ For approval scopes, temporary verification files, check results, stream retries
 
 ## Run desktop
 
-First instance becomes Host and binds `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). It writes a random token to `%AppData%\Janus\ahp-token` and accepts that value for the process lifetime. A second App process, `janus acp`, and any other AHP client read that file and send it as `token` on `initialize`. A missing or wrong token is rejected. The file does not stop a process running as the same user. One rollout: `%AppData%\Janus\rollout.jsonl`.
+Desktop and `janus acp` discover or launch an independent `janus host` Gateway on `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). A data directory has one writer even if clients specify different ports. `gateway.json` describes the running instance; clients read `%AppData%\Janus\ahp-token` for authenticated AHP `initialize`. A missing or wrong token is rejected. These files do not stop a process running as the same user. One rollout: `%AppData%\Janus\rollout.jsonl`.
 
 Fake model (UI and approval flow):
 
@@ -110,7 +110,7 @@ dotnet run --project src/Janus.Cli -- acp
 
 `Directory.Build.props` sets the default `VersionPrefix` to `1.0.0`. Override it for a release with e.g. `dotnet build Janus.slnx -c Release -p:Version=1.2.3-rc.1`. AssemblyMeta captures the version and Git information at build time. ACP and MCP implementation identifiers and Janus HTTP User-Agent headers use the product version without `+` build metadata. Protocol versions are independent.
 
-Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. `janus acp` attaches to the running Host when the port is taken; otherwise it starts Host in-process. An attaching client reads `%AppData%\Janus\ahp-token` immediately before `initialize`. It does not write `%AppData%\Janus\acp\`.
+Fake model: `$env:JANUS_FAKE = "1"` or `--fake`. All clients must match the Gateway's scripted mode and version. To run under explicit console control, start `janus host` first and stop it with Ctrl+C. Closing all windows leaves ordinary Turns running and pending approvals unresolved; image inputs are tied to their submitting connection. Reconnecting clients authenticate again and load a fresh snapshot.
 
 ## Test
 

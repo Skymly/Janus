@@ -16,6 +16,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     private readonly JanusHost _host;
     private readonly TcpListener _listener;
     private readonly string _token;
+    private readonly Guid _instanceId;
+    private readonly GatewayReceipts _receipts = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly List<Connection> _connections = [];
     private readonly object _sync = new();
@@ -24,7 +26,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     private Task? _accept;
     private bool _disposed;
 
-    public AhpWebSocketServer(JanusHost host, TcpListener listener, string token)
+    public AhpWebSocketServer(JanusHost host, TcpListener listener, string token, Guid instanceId)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
@@ -34,6 +36,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         _host = host;
         _listener = listener;
         _token = token;
+        _instanceId = instanceId;
         _snapshot = host.Snapshot;
         host.ActionAppliedStamped += OnActionApplied;
     }
@@ -216,6 +219,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             return new InitializeResult
             {
                 SessionId = _host.Snapshot.Id,
+                InstanceId = _instanceId,
                 ImagePrompts = _host.SupportsImagePrompts,
                 Scripted = _host.IsScripted,
                 DefaultCoworkWorkspace = _host.DefaultCoworkWorkspace,
@@ -237,7 +241,9 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             }
         }
 
-        return AhpMethods.Dispatch(_host, method, @params, connection.Source);
+        object Dispatch() => AhpMethods.Dispatch(_host, method, @params, connection.Source);
+        return GatewayReceipts.Supports(method) && @params is JsonObject args && args.ContainsKey("requestKey")
+            ? _receipts.Execute(_instanceId, method, args, Dispatch) : Dispatch();
     }
 
     private static string? ReadToken(JsonNode? @params)
@@ -580,5 +586,3 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         }
     }
 }
-
-

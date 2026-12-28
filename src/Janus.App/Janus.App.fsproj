@@ -74,10 +74,12 @@
     <Compile Include="Views\SettingsViewAdapter.fs" />
     <Compile Include="Views\CenterView.fs" />
     <Compile Include="Shell.fs" />
+    <Compile Include="State\GatewayUpdates.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Janus.Host\Janus.Host.csproj" />
+    <ProjectReference Include="..\Janus.Cli\Janus.Cli.csproj" />
     <ProjectReference Include="..\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />
     <ProjectReference Include="..\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />

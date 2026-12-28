@@ -41,14 +41,18 @@ public static class Program
         {
             try
             {
-                await using var session = await HostEngines.ListenAsync(fake);
+                var background = args.Contains("--background");
+                var directory = background ? Environment.GetEnvironmentVariable("JANUS_GATEWAY_DIRECTORY") : null;
+                if (background && string.IsNullOrWhiteSpace(directory)) return 1;
+                await using var session = await HostEngines.ListenAsync(fake, directory);
                 using var cts = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, eventArgs) =>
                 {
                     eventArgs.Cancel = true;
                     cts.Cancel();
                 };
-                await Console.Out.WriteLineAsync($"janus host listening on 127.0.0.1:{session.Port}");
+                if (!background)
+                    await Console.Out.WriteLineAsync($"janus host listening on 127.0.0.1:{session.Port}");
                 try
                 {
                     await Task.Delay(Timeout.Infinite, cts.Token);

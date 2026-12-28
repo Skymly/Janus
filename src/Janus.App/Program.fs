@@ -57,15 +57,37 @@ type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) a
             | None -> UserPreferences.defaultPath ()
         let preferences = UserPreferences.load settingsPath
         Theme.applyToApplication preferences.Theme
-        Program.mkProgram
-            (fun () -> Shell.initWithSettings client workspace initialRail (Some railStatePath) preferences (Some settingsPath))
-            Shell.update (Shell.createView ())
-        |> Program.withHost this
-        |> Program.withSubscription (fun model ->
-            // Elmish keeps the handler for a stable subscription ID across model changes.
+        let init () = Shell.initWithSettings client workspace initialRail (Some railStatePath) preferences (Some settingsPath)
+        let view = Shell.createView ()
+        let subscriptions model =
             latestModel <- Some model
-            ([ "window-events" ], windowEvents) :: Shell.subscriptions model)
-        |> Program.runWithAvaloniaSyncDispatch ()
+            ([ "window-events" ], windowEvents) :: Shell.subscriptions model
+        if client.UsesTransport then
+            let lifetime = new Threading.CancellationTokenSource()
+            this.Closed.Add(fun _ -> lifetime.Cancel(); lifetime.Dispose())
+            let initial, commands = init ()
+            let mutable worker = None
+            let dispatch publish =
+                match worker with
+                | Some post -> post
+                | None ->
+                    let post = GatewayUpdates.start initial publish lifetime.Token
+                    worker <- Some post
+                    post
+            let execute (cmd: Cmd<Msg>) = Cmd.ofEffect (fun publish -> for effect in cmd do effect (dispatch publish))
+            let render model publish =
+                view model (dispatch publish)
+            Program.mkProgram (fun () -> initial, execute commands)
+                (fun (next, effects) _ -> next, execute effects) render
+            |> Program.withHost this
+            |> Program.withSubscription (fun model ->
+                subscriptions model |> List.map (fun (key, subscribe) -> key, fun publish -> subscribe (dispatch publish)))
+            |> Program.runWithAvaloniaSyncDispatch ()
+        else
+            Program.mkProgram init Shell.update view
+            |> Program.withHost this
+            |> Program.withSubscription subscriptions
+            |> Program.runWithAvaloniaSyncDispatch ()
 
 type App(client: IAhpClient, workspace: string) =
     inherit Application()

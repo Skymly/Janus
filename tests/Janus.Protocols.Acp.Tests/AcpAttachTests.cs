@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json.Nodes;
 using System.Net.Sockets;
@@ -9,6 +10,64 @@ namespace Janus.Protocols.Acp.Tests;
 
 public class AcpAttachTests
 {
+    [Fact]
+    public async Task ConcurrentColdStartSharesIndependentGatewayAndOutlivesClients()
+    {
+        var (data, workspace, port) = NewEndpoint("cold-start");
+        try
+        {
+            var clients = await Task.WhenAll(Enumerable.Range(0, 2)
+                .Select(_ => Task.Run(() => HostEngines.ListenOrAttachAsync(true, data, port))));
+            await using var first = clients[0];
+            await using var second = clients[1];
+            Assert.False(first.OwnsHost || second.OwnsHost);
+            var owner = GatewayLease.Read(data)!;
+            Assert.NotEqual(Environment.ProcessId, owner.Pid);
+            Assert.True(owner.Scripted);
+            Assert.Equal(port, owner.Port);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => HostEngines.ListenOrAttachAsync(true, data, FreePort()));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => HostEngines.ListenOrAttachAsync(false, data, port));
+            var id = first.Client.CreateSession("shared", workspace);
+            Assert.True(first.Client.TryStartTurn(id, "edit", out var error), error);
+            await first.DisposeAsync();
+            var approval = await WaitFor(() => second.Client.FindActiveTurn(id)?.Items
+                .OfType<Janus.Ahp.Item.Approval>().FirstOrDefault(a => a.status.IsPending));
+            await using (var editor = await AcpPipeFixture.AttachAsync(data, workspace, port))
+            {
+                await editor.RequestAsync("initialize", new { protocolVersion = 1 });
+                await editor.RequestAsync("session/load", new { sessionId = id, cwd = workspace });
+                Assert.Equal("shared", editor.Client.FindSession(id)!.Title);
+            }
+            await second.DisposeAsync();
+            await using (var returning = await HostEngines.ListenOrAttachAsync(true, data, port))
+            {
+                Assert.True(returning.Client.ResolveApproval(id, approval.approvalId, true));
+                var command = await WaitFor(() => returning.Client.FindActiveTurn(id)?.Items
+                    .OfType<Janus.Ahp.Item.Approval>().FirstOrDefault(a => a.status.IsPending && a.approvalId != approval.approvalId));
+                Assert.True(returning.Client.ResolveApproval(id, command.approvalId, true));
+            }
+            await WaitFor(() =>
+            {
+                using var input = File.Open(Path.Combine(data, "rollout.jsonl"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(input);
+                return reader.ReadToEnd().Contains("TurnCompleted") ? id : null;
+            });
+            await using var reopened = await HostEngines.ListenOrAttachAsync(true, data, port);
+            Assert.True(Assert.Single(reopened.Client.FindSession(id)!.Turns).Status.IsCompleted);
+            Assert.Equal(owner, GatewayLease.Read(data));
+        }
+        finally
+        {
+            if (GatewayLease.Read(data) is { } info && info.Pid != Environment.ProcessId)
+            {
+                using var child = Process.GetProcessById(info.Pid);
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync();
+            }
+            Directory.Delete(data, true);
+        }
+    }
+
     [Fact]
     public async Task LegacyRolloutKeepsResourceAndConversationIdentitiesAcrossAttachLoadAndAppend()
     {

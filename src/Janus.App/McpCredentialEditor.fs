@@ -43,13 +43,26 @@ let createForm (client: IAhpClient) (sessionId: string) (definition: McpDefiniti
     save.Click.Add(fun _ ->
         let secret = input.Text |> Option.ofObj |> Option.defaultValue ""
         input.Text <- ""
-        let mutable failure = null
-        try
-            if client.SaveMcpCredential(sessionId, definition.DefinitionId, definition.ConfigHash, variable, secret, &failure) then
+        let store () =
+            let mutable failure = null
+            try
+                if client.SaveMcpCredential(sessionId, definition.DefinitionId, definition.ConfigHash, variable, secret, &failure) then None
+                else Some (if isNull failure then "无法保存 MCP 凭据。" else string failure)
+            with _ -> Some "无法连接 Gateway，保存结果未确认。"
+        let finish result =
+            save.IsEnabled <- true
+            match result with
+            | None ->
                 onSaved ()
                 onClose ()
-            else error.Text <- if isNull failure then "无法保存 MCP 凭据。" else string failure
-        with _ -> error.Text <- "无法连接 Host，凭据未保存。")
+            | Some reason -> error.Text <- reason
+        if client.UsesTransport then
+            save.IsEnabled <- false
+            task {
+                let! result = Threading.Tasks.Task.Run(fun () -> store ())
+                finish result
+            } |> ignore
+        else finish (store ()))
     cancel.Click.Add(fun _ -> input.Text <- ""; onClose ())
     content, (fun () -> input.Text <- "")
 

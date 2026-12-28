@@ -27,6 +27,7 @@ public sealed class PromptSource(Action<Guid, string?> receipt) : IDisposable
 /// their text-only contract and cannot silently accept an image description.</summary>
 public interface IAhpPromptClient : IAhpClient
 {
+    event EventHandler? ConnectionLost { add { } remove { } }
     CancellationToken Disconnected => CancellationToken.None;
     bool SupportsImagePrompts { get; }
     bool TrySubmitPrompt(string sessionId, string text, ImagePrompt? images, Guid request, PromptSource source, out string? error);
@@ -36,6 +37,7 @@ public interface IAhpPromptClient : IAhpClient
 
 public interface IAhpClient
 {
+    bool UsesTransport => false;
     HostState Snapshot { get; }
     string DefaultCoworkWorkspace => Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
 

@@ -22,12 +22,10 @@ public static class HostEngines
         string? dataDirectory = null,
         int? port = null,
         CancellationToken cancellationToken = default) =>
-        LocalAhp.ListenOrAttachAsync(
+        LocalGateway.ConnectAsync(
             dataDirectory ?? LocalAhp.DefaultDataDirectory,
-            Create(fake),
             port ?? LocalAhp.ResolvePort(),
-            cancellationToken,
-            fake ? null : () => ProviderResolution.FromProcess());
+            fake, cancellationToken);
 
     public static Task<LocalAhpSession> ListenAsync(
         bool fake,

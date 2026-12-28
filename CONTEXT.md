@@ -4,6 +4,10 @@
 
 ## Language
 
+**Gateway**：
+在本机独立运行、独占一个数据目录的 Host。它维护 HostState，不属于任何窗口。
+_Avoid_：Client；单个 Session；远程中继
+
 **HostState**：
 Host 上可被多个 client 同时订阅的权威资源，里面有 Session、终端、changeset。
 _Avoid_：Session（对话）；Connection

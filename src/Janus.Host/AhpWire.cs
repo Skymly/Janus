@@ -84,6 +84,7 @@ internal sealed class JsonRpcResponse
 
 internal sealed class InitializeResult
 {
+    public Guid InstanceId { get; init; }
     public string ProtocolVersion { get; set; } = AhpJson.ProtocolVersion;
     public string SessionId { get; set; } = "";
     public bool ImagePrompts { get; set; }

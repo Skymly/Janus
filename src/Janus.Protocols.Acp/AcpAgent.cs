@@ -37,12 +37,12 @@ public sealed class AcpAgent : IDisposable
         _source = new PromptSource(OnPromptReceipt);
         _client.ActionApplied += OnActionApplied;
         _client.SnapshotChanged += OnSnapshotChanged;
+        if (client is IAhpPromptClient peer) peer.ConnectionLost += ConnectionLost;
     }
 
     public async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
     {
         using var source = _source;
-        using var disconnected = (_client as IAhpPromptClient)?.Disconnected.Register(OnDisconnected);
         using var reader = new StreamReader(input, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
         var lines = new JsonRpcNdjson.LineReader(reader);
         _output = new StreamWriter(output, new UTF8Encoding(false), bufferSize: 1024, leaveOpen: true)
@@ -453,7 +453,7 @@ public sealed class AcpAgent : IDisposable
             CancellationToken.None);
     }
 
-    private void OnDisconnected()
+    private void ConnectionLost(object? sender, EventArgs args)
     {
         // Neither a receipt nor a terminal action is guaranteed after a disconnect.
         foreach (var request in _submissions.Keys) OnPromptReceipt(request, null);
@@ -1179,6 +1179,7 @@ public sealed class AcpAgent : IDisposable
     {
         _client.ActionApplied -= OnActionApplied;
         _client.SnapshotChanged -= OnSnapshotChanged;
+        if (_client is IAhpPromptClient peer) peer.ConnectionLost -= ConnectionLost;
         _source.Dispose();
         _submissions.Clear();
         foreach (var waiter in _clientReplies.Values)
