@@ -27,6 +27,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         "ReadSkillResource",
         "ReadMemory",
         "SearchMemory",
+        "SearchWiki",
+        "ReadWiki",
         "LoadPathRules"
     };
 
@@ -153,6 +155,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 ? (request.WorkMode ?? WorkModes.Default)
                 : null;
             ctx.FeedbackEnabled = workMode is not { AllowRunCommand:false } and not { AllowWriteFile:false };
+            var wiki = new WikiReader(WikiCatalog.Current);
             var tools = new List<AITool>
             {
                 AIFunctionFactory.Create(ctx.ReadFileAsync, "ReadFile", "Text and Rules. Use 1-based inclusive lines or 0-based UTF-16 startChar. Binary returns metadata."),
@@ -163,7 +166,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 AIFunctionFactory.Create(ctx.ViewImageAsync, "ViewImage", ctx.ViewImageHelp),
                 AIFunctionFactory.Create(ctx.ValidateSvgAsync, "ValidateSvg", "Validate static SVG and references."),
                 AIFunctionFactory.Create(ctx.RenderSvgAsync, "RenderSvg", "Render static SVG offline."),
-                AIFunctionFactory.Create(ctx.PreviewArtifactAsync, "PreviewArtifact", "Preview workspace artifact.")
+                AIFunctionFactory.Create(ctx.PreviewArtifactAsync, "PreviewArtifact", "Preview workspace artifact."),
+                AIFunctionFactory.Create(wiki.SearchWiki, "SearchWiki", "Find offline official Janus help by symptom, topic or error code. Limit 1-10."),
+                AIFunctionFactory.Create(wiki.ReadWiki, "ReadWiki", "Read a packaged Janus Wiki ID or exact section heading, never a file path or URL.")
             };
             if (workMode is null || workMode.AllowWriteFile)
             {
@@ -320,7 +325,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             var inputBudget = contextWindow is > 0 && maxOutput is > 0 && contextWindow > maxOutput ? contextWindow.Value - maxOutput.Value : 0;
             // Compress descriptions, not schemas, permission checks or the actual invocation table.
             var requestTools = inputBudget>0 && LoopCompaction.EstimateOptions(new ChatOptions { Tools=tools })>inputBudget/2
-                ? tools.Select(tool=>tool is AIFunction f && f.Description.Length>100 && f is not McpFunction
+                ? tools.Select(tool=>tool is AIFunction f && f.Description.Length>BriefTool.Limit + 3 && f is not McpFunction
                     ? (AITool)new BriefTool(f) : tool).ToList() : tools;
             var turnPrompt = messages[^1];
             var dialogue = priorDialogue is null ? null : new HashSet<ChatMessage>(priorDialogue, ReferenceEqualityComparer.Instance);
@@ -1251,8 +1256,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
 internal sealed class BriefTool(AIFunction function) : AIFunction
 {
+    internal const int Limit = 64;
     public override string Name => function.Name;
-    public override string Description => function.Description[..96]+"…";
+    public override string Description => function.Description[..Limit]+"…";
     public override System.Text.Json.JsonElement JsonSchema => function.JsonSchema;
     protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments,CancellationToken cancellationToken) =>
         function.InvokeAsync(arguments,cancellationToken);

@@ -6,6 +6,7 @@
     <Project Path="src/Janus.Host/Janus.Host.csproj" />
     <Project Path="src/Janus.Protocols.Acp/Janus.Protocols.Acp.csproj" />
     <Project Path="src/Janus.Runtime/Janus.Runtime.csproj" />
+    <Project Path="src/Janus.Wiki.Build/Janus.Wiki.Build.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Janus.Ahp.Tests/Janus.Ahp.Tests.fsproj" />

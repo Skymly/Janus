@@ -10,6 +10,8 @@
     <ProjectProperty Include="Product;Version" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../Janus.Wiki.Build/Janus.Wiki.Build.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <EmbeddedResource Include="$(IntermediateOutputPath)wiki.json" LogicalName="Janus.Wiki.json" />
     <EmbeddedResource Include="ProgressContract.cs" LogicalName="ProgressContract.cs" />
     <InternalsVisibleTo Include="Janus.Runtime.Tests" />
     <InternalsVisibleTo Include="Janus.Host.Tests" />
@@ -17,6 +19,9 @@
     <InternalsVisibleTo Include="Janus.Host" />
     <InternalsVisibleTo Include="Janus.Protocols.Acp" />
   </ItemGroup>
+  <Target Name="BuildOfficialWiki" BeforeTargets="PrepareResources" DependsOnTargets="ResolveProjectReferences">
+    <Exec Command="dotnet &quot;../Janus.Wiki.Build/bin/$(Configuration)/$(TargetFramework)/Janus.Wiki.Build.dll&quot; &quot;../../wiki&quot; &quot;$(IntermediateOutputPath)wiki.json&quot; &quot;$(Version)&quot;" />
+  </Target>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.0" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.0" />

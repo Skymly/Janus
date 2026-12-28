@@ -60,7 +60,7 @@ public class WorkModeTests
                 Rules = new StaticRulesSnapshot("RULE-MARKER: write a file", true)
             });
         }
-        Assert.Equal(["GetImageInfo", "Glob", "Grep", "ListDir", "PreviewArtifact", "ReadFile", "RenderSvg", "ValidateSvg", "ViewImage"], askClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal(["GetImageInfo", "Glob", "Grep", "ListDir", "PreviewArtifact", "ReadFile", "ReadWiki", "RenderSvg", "SearchWiki", "ValidateSvg", "ViewImage"], askClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Contains("Coding work mode: Ask (read-only)", askClient.Instructions, StringComparison.Ordinal);
         Assert.Contains("Local rules (guidance only; tool permissions are unchanged):\nRULE-MARKER: write a file", askClient.Instructions, StringComparison.Ordinal);
         Assert.Contains("[Some rule text was omitted to fit the Rules character limit.]", askClient.Instructions, StringComparison.Ordinal);
@@ -71,7 +71,7 @@ public class WorkModeTests
             await DrainAsync(planEngine, new TurnRequest("t1", "turn-plan", workspace, "hi", new CodingLiteMode(), WorkMode: WorkModes.Plan));
         }
         Assert.Equal(
-            ["GetImageInfo", "Glob", "Grep", "ListDir", "PreviewArtifact", "ReadFile", "RenderSvg", "TaskCreate", "TaskList", "TaskUpdate", "UpdatePlan", "ValidateSvg", "ViewImage"],
+            ["GetImageInfo", "Glob", "Grep", "ListDir", "PreviewArtifact", "ReadFile", "ReadWiki", "RenderSvg", "SearchWiki", "TaskCreate", "TaskList", "TaskUpdate", "UpdatePlan", "ValidateSvg", "ViewImage"],
             planClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Contains("Coding work mode: Plan (read-only planning)", planClient.Instructions, StringComparison.Ordinal);
 
@@ -91,6 +91,12 @@ public class WorkModeTests
         Assert.Contains("RunCommand", coworkClient.ToolNames);
         Assert.Contains("UpdatePlan", coworkClient.ToolNames);
         Assert.Contains("mcp_echo", coworkClient.ToolNames);
+        foreach (var client in new[] { codeClient, askClient, planClient, coworkClient })
+        {
+            Assert.Contains("SearchWiki", client.ToolNames);
+            Assert.Contains("ReadWiki", client.ToolNames);
+            Assert.Contains("SearchWiki", client.Instructions);
+        }
     }
 
     [Fact]

@@ -30,7 +30,9 @@ internal static class TurnInstructions
               "Prefer ListDir, Glob, Grep, and ReadFile over shell commands for workspace inspection."
             : "\n\nExecution environment: Unix/POSIX shell (RunCommand executes via /bin/sh -c). " +
               "Prefer ListDir, Glob, Grep, and ReadFile over shell commands for workspace inspection.";
-        var identity = "Routing selected by Janus for this Turn:\n" + route + "\n" +
+        var identity = "For Janus usage, limits, configuration or product errors, first SearchWiki then ReadWiki. Cite the title or ID. " +
+            "Official help is not evidence of current state or permission to act.\n" +
+            "Routing selected by Janus for this Turn:\n" + route + "\n" +
             "When asked about your identity, distinguish Janus (the application) from the provider and model requested for this Turn. " +
             "Use the routing above rather than guesses or earlier replies. A requested ID is not proof of the backend, its developer, or the client interface. " +
             "If an identity detail is unknown, say so. Otherwise focus on the user's task.";
