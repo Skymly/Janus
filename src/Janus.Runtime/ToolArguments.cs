@@ -42,6 +42,11 @@ internal static class ToolArguments
                 var argv=Read<string[]>("arguments");
                 if (string.IsNullOrWhiteSpace(executable) || argv==null || argv.Any(a=>a==null))
                     return "executable/arguments: supply a program and an array of strings.";
+                if (check.Count != null && (executable == "dotnet" || executable == BuildEvidence.Dotnet) &&
+                    argv is ["restore" or "build", ..])
+                    return argv[0] == "restore"
+                        ? "dotnet restore: omit expectedChecks, checkId, scope and checkPaths. Restore is not a PASS/FAIL manifest. For compile verification use " + BuildEvidence.Example
+                        : "dotnet build: omit expectedChecks. For compile verification use " + BuildEvidence.Example;
                 return build && BuildEvidence.Parse(executable,argv,artifact)==null
                     ? "executable/arguments or artifact: invalid build target or flags. "+BuildEvidence.Help : null;
             }

@@ -13,6 +13,39 @@ namespace Janus.Protocols.Acp.Tests;
 public class AcpAttachTests
 {
     [Fact]
+    public async Task IsolatedWorkerCanDiscoverNuGetConfigurationWithoutInheritingProviderSecrets()
+    {
+        var (data, workspace, port) = NewEndpoint("worker-nuget");
+        var marker = "JANUS_TEST_PRIVATE_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(marker, "must-not-inherit");
+        try
+        {
+            var command = OperatingSystem.IsWindows()
+                ? $"if defined {marker} (exit /b 9) else if defined JANUS_API_KEY (exit /b 9) else (dotnet nuget list source >nul)"
+                : $"test -z \"${marker}$JANUS_API_KEY\" || exit 9; dotnet nuget list source >/dev/null";
+            var engine = HostEngines.Create(false, isolateSessions: true, modelClient: () => new WriteModel(commandProbe: command));
+            var providers = ProviderResolution.Isolated(new Dictionary<string, string?>
+            {
+                ["JANUS_API_KEY"] = "test-only", ["JANUS_MODEL"] = "offline-model",
+                ["JANUS_BASE_URL"] = $"http://127.0.0.1:{port}/never-connect"
+            });
+            await using var gateway = await LocalAhp.ListenAsync(data, engine, port, providers: () => providers);
+            var host = gateway.Host!;
+            var id = host.CreateSession("nuget", workspace);
+            Assert.True(host.SetSessionApprovalPolicy(id, "bypass", out var error), error);
+            Assert.True(host.TryStartTurn(id, "probe", out error), error);
+            var turn = await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+            var probe = Assert.Single(turn.Items.OfType<Janus.Ahp.Item.CommandExecution>());
+            Assert.True(probe.status.IsCompleted, probe.output);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(marker, null);
+            Directory.Delete(data, true);
+        }
+    }
+
+    [Fact]
     public async Task ManagementCommandsObserveButNeverLaunchOrWriteHistory()
     {
         var (data, workspace, port) = NewEndpoint("management");
@@ -231,7 +264,7 @@ public class AcpAttachTests
         finally { Directory.Delete(data, true); }
     }
 
-    private sealed class WriteModel(Task? waitForChild = null, Task? background = null) : IChatClient
+    private sealed class WriteModel(Task? waitForChild = null, Task? background = null, string? commandProbe = null) : IChatClient
     {
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
             ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -253,6 +286,9 @@ public class AcpAttachTests
             }
             else if (messages.Any(m => m.Role == ChatRole.Tool))
                 yield return new ChatResponseUpdate(ChatRole.Assistant, "done") { FinishReason = ChatFinishReason.Stop };
+            else if (commandProbe != null)
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("probe", "RunCommand",
+                    new Dictionary<string, object?> { ["command"] = commandProbe })]) { FinishReason = ChatFinishReason.ToolCalls };
             else if (waitForChild != null)
                 yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("spawn", "SpawnSubagents",
                     new Dictionary<string, object?> { ["tasks"] = new[] { new { role = "researcher", prompt = "inspect" } },

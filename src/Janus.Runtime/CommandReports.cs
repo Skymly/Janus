@@ -28,9 +28,17 @@ internal sealed class CommandReports
         var report=doc.RootElement;
         if (report.GetProperty("exitCode") is not {ValueKind:JsonValueKind.Number} code || code.GetInt32()==0)
             return null;
-        var diagnostic=FirstError(report.GetProperty("stderr").GetString() ?? "") ??
+        var diagnostic = FirstError(report.GetProperty("stderr").GetString() ?? "") ??
             FirstError(report.GetProperty("stdout").GetString() ?? "");
-        return diagnostic==null ? null : CheckResult.ProbeId(code.GetRawText(),diagnostic);
+        if (diagnostic == null) return null;
+        // MSBuild prefixes the same diagnostic with an SDK path and appends the project.
+        // Ignore those locations only for loop feedback, never for verification or display.
+        var at = diagnostic.IndexOf("error", StringComparison.OrdinalIgnoreCase);
+        if (at < 0) at = diagnostic.IndexOf("错误", StringComparison.Ordinal);
+        if (at >= 0) diagnostic = diagnostic[at..];
+        var project = diagnostic.LastIndexOf(" [", StringComparison.Ordinal);
+        if (project > 0 && diagnostic.TrimEnd().EndsWith(']')) diagnostic = diagnostic[..project];
+        return CheckResult.ProbeId(code.GetRawText(), diagnostic.Trim());
     }
 
     private sealed record Entry(string Id, string Text, string Stdout, string Stderr);

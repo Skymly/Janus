@@ -29,7 +29,7 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
     private string? _pausedCall;
     private string? _previousScan;
     private long _pausedAt;
-    private readonly Dictionary<string,(string Error,int Count)> _diagnostics=[];
+    private readonly Dictionary<string,int> _diagnostics = [];
 
     internal void ResetPause()
     {
@@ -73,7 +73,8 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         var allReadOnly = true;
         var failedSignature = (string?)null;
         var failedTool = (string?)null;
-        var recurring=false;
+        var recurring = false;
+        HashSet<string>? observed = null;
 
         for (var i = 0; i < calls.Length; i++)
         {
@@ -86,15 +87,14 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
             var resultText = results[i]?.ToString() ?? string.Empty;
             if (call.Name is "RunCommand" or "RunProcess" or "RunScript" or "RunAvaloniaCheck" or "RunTurnFile")
             {
-                var key=Signature(call);
-                if (statuses[i]!=CommandExecutionStatus.Failed || CommandReports.FailureKey(resultText) is not { } error)
-                    _diagnostics.Remove(key);
-                else
+                // A different wrapper or target can hit the same blocker. Count at most once
+                // per batch: parallel calls cannot have acted on one another's diagnostics.
+                if (statuses[i] == CommandExecutionStatus.Failed &&
+                    CommandReports.FailureKey(resultText) is { } error && (observed ??= []).Add(error))
                 {
-                    var prior=_diagnostics.GetValueOrDefault(key);
-                    var count=prior.Error==error ? prior.Count+1 : 1;
-                    _diagnostics[key]=(error,count);
-                    recurring |= count==repeatFailureThreshold;
+                    var count = _diagnostics.GetValueOrDefault(error) + 1;
+                    _diagnostics[error] = count;
+                    recurring |= count % repeatFailureThreshold == 0;
                 }
             }
             if (statuses[i] is CommandExecutionStatus.Failed or CommandExecutionStatus.Declined or CommandExecutionStatus.Unknown)
@@ -162,7 +162,9 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
         return null;
     }
 
-    private const string Reconsider="[Loop Guard] Same command and diagnostic keep recurring. Check the target, configuration, actual inputs and executed artifact against the first error. Do not assume unmentioned files compiled. Test a different premise or report the blocker.";
+    private const string Reconsider = "[Loop Guard] The same diagnostic keeps recurring. Stop retrying equivalent commands. " +
+        "Use one minimal probe outside the failing target, changing one variable. Check the target, configuration, actual inputs and executed artifact against the first error. " +
+        "If there is no new evidence, mark the task blocked and report the limitation. Do not assume unmentioned files compiled.";
 
     internal static string Signature(FunctionCallContent call)
     {
@@ -185,7 +187,7 @@ internal static class CompletionGate
 {
     internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit) =>
         attempts < limit && checks.TakeVerificationReminder() is { } cases
-            ? $"[Verification Check] {cases}. Fix manifest diagnostics first (counts, stdout vs stderr); rerun safe checks after input or test corrections only. Preserve the original probe for product fixes. For a faulty test use the offered baseline, not a reused version. Otherwise report limits. Do not repeat side effects. Preserve deliverables, links and launch instructions."
+            ? $"[Verification Check] {cases}. Address the first actual diagnostic. Only fix the manifest if reported invalid (counts, stdout vs stderr). Preserve the original probe for product fixes. For a faulty test use the offered baseline. Retest after changes only; do not repeat side effects. If blocked, mark the task blocked, identify what remains untested and keep links and launch instructions. Do not claim completion or rule out code defects."
             : null;
 
     internal static string? CheckOpenTasks(

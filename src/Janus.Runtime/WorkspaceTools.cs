@@ -25,6 +25,14 @@ public sealed partial class WorkspaceTools
         HasLocalPreviews || PreviewUnavailable || HasBackgroundLaunch;
     internal int InvalidToolCalls { get; set; }
     internal bool GuardDelivery => HasVerificationScope || HasProcess || Reports.HasUnstarted || InvalidToolCalls>0;
+    // Keep the verdict about measured checks separate from the scope of the handoff.
+    internal bool HandoffNeedsReview => Checks.DeliveryState switch
+    {
+        "review" => true,
+        _ when HasDisplacedTasks || TaskBoardSnapshot.Any(step => step.Status is PlanStepStatus.Blocked or PlanStepStatus.Failed) => true,
+        "verified" => false,
+        _ => Checks.HasDelivery || Reports.HasUnstarted || HasProcess && !Reports.OnlyZeroExits
+    };
     internal bool CanKeepDocumentReply => DeliverableVersion > 0 && !HasVerificationScope && Reports.OnlyZeroExits;
     internal CommandReports Reports { get; } = new();
     // Only set after launching a process with older evidence in scope.
@@ -332,10 +340,13 @@ public sealed partial class WorkspaceTools
         string[]? args = shell switch
         {
             "powershell" or "pwsh" => ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-                Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes("$ErrorActionPreference='Stop'\n" + script))],
+                // Formatting cmdlets can succeed after a failed native command. Explicit exit still wins.
+                Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(
+                    "$ErrorActionPreference='Stop'\n" + script + "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"))],
             // text=True in subprocess.run uses the interpreter's default encoding, even for redirected SDK output.
             "python" => ["-X", "utf8", "-c", script],
-            "sh" or "bash" => ["-e", "-c", script],
+            "bash" => ["-e", "-o", "pipefail", "-c", script],
+            "sh" => ["-e", "-c", script],
             _ => null
         };
         if (args is null || EnvironmentInfo.Interpreter(shell) is not { } executable)

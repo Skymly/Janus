@@ -369,7 +369,9 @@ internal sealed partial class VerificationLedger
     // A missing prerequisite is useful feedback for this Turn, never a persisted verdict.
     private readonly Dictionary<(string Id, string Scope), string> _deferred = [];
     internal int ProgressVersion { get; private set; }
-    internal string DeliveryState => NeedsReview || MissingLinks || VisualGap || Open ? "review" :
+    // A stated limitation qualifies the handoff but does not itself offer a recoverable action.
+    internal bool NeedsDeliveryReview => NeedsReview || MissingLinks || VisualGap;
+    internal string DeliveryState => NeedsDeliveryReview || UnverifiedRequirements || _deferred.Count != 0 ? "review" :
         CurrentPasses>0 ? "verified" : HasEarlierPasses ? "previous" : "undeclared";
     internal int Version { get; private set; }
     internal bool HasDelivery { get; private set; }

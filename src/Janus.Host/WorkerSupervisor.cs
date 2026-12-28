@@ -87,10 +87,10 @@ internal sealed class WorkerSlot(WorkerBudget budget, string executable)
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory
         };
-        launch.Environment.Clear();
-        foreach (var key in new[] { "SystemRoot", "WINDIR", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "TMPDIR",
-            "USERPROFILE", "HOME", "DOTNET_ROOT", "DOTNET_PROCESSOR_COUNT", "LANG", "LOCALAPPDATA" })
-            if (Environment.GetEnvironmentVariable(key) is { } value) launch.Environment[key] = value;
+        // The worker also launches user tools. NuGet needs both the user and machine configuration roots.
+        CustomizationProcessEnvironment.CopyStandardVariables(launch);
+        if (Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT") is { } count)
+            launch.Environment["DOTNET_PROCESSOR_COUNT"] = count;
         if (mode == "external")
             foreach (var key in new[] { "JANUS_ACP_CLIENT_COMMAND", "JANUS_ACP_CLIENT_ARGS" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) launch.Environment[key] = value;

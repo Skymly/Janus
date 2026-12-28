@@ -54,6 +54,121 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     [Fact]
+    public async Task ExpensiveExplorationGetsOneEarlyFeedbackReminderWithoutChangingTheBudget()
+    {
+        var model = new Model(i => i <= 4
+            ? [Call("probe"+i, "ProbeEnvironment", new { names = new[] { "probe"+i } }),
+                new UsageContent(new UsageDetails { InputTokenCount = 24000, OutputTokenCount = 9000 })]
+            : [new TextContent("done")]);
+        var events = await Run(model);
+        Assert.DoesNotContain(model.Calls[1].Messages, m => m.Text.Contains("[Early feedback]"));
+        Assert.Single(model.Calls[2].Messages, m => m.Text.Contains("[Early feedback]"));
+        Assert.Single(model.Calls.Last().Messages, m => m.Text.Contains("[Early feedback]"));
+        Assert.Equal(36000, events.OfType<TurnUsageEvent>().Last().OutputTokens);
+    }
+
+    [Fact]
+    public async Task BuildAndBehaviorCorrectionsChooseOneContractBeforeDispatch()
+    {
+        var model = new Model(i => i switch
+        {
+            1 => [Call("restore", "RunProcess", new { executable = "dotnet", arguments = new[] { "restore", "Missing.fsproj" },
+                expectedChecks = 1, checkId = "compile", scope = "release" })],
+            2 => [Call("bad", "DeclareBehavior", new { id = "app", kind = "build", behavior = "compile",
+                checkId = "compile", scope = "release", caseName = "private/name" })],
+            3 => [Call("mixed", "DeclareBehavior", new { id = "app", kind = "build", behavior = "compile",
+                reason = "blocked", checkId = "compile" })],
+            4 => [Call("fixed", "DeclareBehavior", new { id = "app", kind = "build", behavior = "compile", reason = "blocked" })],
+            _ => [new TextContent("done")]
+        });
+        var events = await Run(model);
+        Assert.DoesNotContain(events, e => e is CommandExecutionEvent);
+        Assert.Contains("omit expectedChecks", model.Results[0]);
+        Assert.Contains("\"caseName\":\"build\"", model.Results[1]);
+        Assert.DoesNotContain("private/name", model.Results[1]);
+        Assert.Contains("reason", model.Results[2]);
+        Assert.DoesNotContain("\"caseName\":", model.Results[2]);
+        Assert.Single(events.OfType<ToolCallEvent>(), e => e.Name == "Behavior");
+    }
+
+    [Fact]
+    public async Task FailedDeliveryDoesNotEndorseSuccessOrEnvironmentOnlyClaimsFromEitherDraft()
+    {
+        var model = new Model(i => i switch
+        {
+            1 => [Call("test", "RunCommand", new { command = "echo FAIL game", checkId = "game", scope = "unit", expectedChecks = 1 })],
+            2 => [new TextContent("中国象棋工程已完成，位于当前工作区。\n[源文件](Game.fs)\n代码本身与该环境问题无关。")],
+            _ => [new TextContent("构建尚未通过。这是唯一的未决阻塞。\n非工程代码问题。\n运行：`dotnet run`")]
+        });
+        var events = await Run(model);
+        var reply = events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.StartsWith("**交付待复核**", reply);
+        Assert.DoesNotContain("工程已完成", reply);
+        Assert.DoesNotContain("无关", reply);
+        Assert.DoesNotContain("唯一", reply);
+        Assert.DoesNotContain("非工程代码问题", reply);
+        Assert.Contains("Game.fs", reply);
+        Assert.Contains("dotnet run", reply);
+        Assert.Contains("game/unit/game", reply);
+        Assert.Contains(model.Calls.Last().Messages, m => m.Text.Contains("game/unit/game") && m.Text.Contains("diagnostic"));
+    }
+
+    [Fact]
+    public async Task SameDiagnosticAcrossTargetsAndScriptsPromptsAnIsolatedProbeNotAnotherBlindRetry()
+    {
+        var model = new Model(i => i switch
+        {
+            1 or 3 => [Call("c"+i, "RunCommand", new
+            {
+                command = $"echo sdk{i}/NuGet.targets: error : missing root [project{i}]" + (Windows ? " & exit 1" : "; exit 1")
+            })],
+            2 => [Call("inspect", "ListDir", new {})],
+            4 => [Call("script", "RunScript", new { shell = Shell,
+                script = Windows ? "Write-Output 'error : missing root'; exit 1" : "echo 'error : missing root'; exit 1" })],
+            5 => [Call("recheck", "RunCommand", new { command = "echo recovered" })],
+            _ => [new TextContent("done")]
+        });
+        var events = await Run(model);
+        var guard = Assert.Single(model.Calls[4].Messages, m => m.Text.Contains("[Loop Guard]"));
+        Assert.Contains("minimal", guard.Text);
+        Assert.DoesNotContain("missing root", guard.Text);
+        Assert.Equal(CommandExecutionStatus.Completed, events.OfType<CommandExecutionEvent>().Last().Status);
+    }
+
+    [Fact]
+    public async Task ScriptFormattingDoesNotTurnANativeFailureIntoAPassingCheck()
+    {
+        var model = new Model(i => i == 1 ? [Call("probe", "RunScript", new
+        {
+            shell = Windows ? "powershell" : "bash",
+            script = Windows
+                ? "cmd /c exit 7 | Out-Null\nWrite-Output 'PASS build'"
+                : "(exit 7) | cat\nprintf 'PASS build\\n'",
+            checkId = "build", scope = "app", expectedChecks = 1
+        })] : [new TextContent("done")]);
+        var events = await Run(model);
+        Assert.Equal(CommandExecutionStatus.Failed, events.OfType<CommandExecutionEvent>().Last().Status);
+        Assert.Equal(7, JsonSerializer.Deserialize<JsonElement>(model.Results.Single()).GetProperty("exitCode").GetInt32());
+        Assert.Contains(events.OfType<ToolCallEvent>(), e => e.Name == "ReviewNeeded");
+    }
+
+    [Fact]
+    public async Task OnePassingCheckCannotSettleAnExplicitlyUnverifiedRequirement()
+    {
+        var model = new Model(i => i == 1 ? [
+            Call("run", "RunCommand", new { command="echo PASS ready", checkId="suite", scope="unit", expectedChecks=1 }),
+            Call("gap", "DeclareBehavior", new { id="input", kind="interaction", behavior="second input", reason="no device" })
+        ] : [new TextContent("项目已完成。运行：`demo`")]);
+        var events = await Run(model);
+        var reply = events.OfType<AgentMessageEvent>().Last().Text;
+        Assert.Contains("当前版本通过 1 项", reply);
+        Assert.Contains("no device", reply);
+        Assert.DoesNotContain("项目已完成", reply);
+        Assert.Equal("review", Assert.Single(events.OfType<ToolCallEvent>(), t => t.Name=="Evidence").Arguments);
+        Assert.DoesNotContain(events.OfType<ToolCallEvent>(), t => t.Name=="ReviewNeeded");
+    }
+
+    [Fact]
     public async Task FinishedPlanAndUndeclaredLogDoNotVerifyDelivery()
     {
         var model = new Model(i => i switch
@@ -61,7 +176,7 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
             1 => [Call("p","TaskCreate",new {id="feature",label="workflow"}), Call("w","WriteFile",new { path="main.cs",contents="// app" })],
             2 => [Call("r","RunCommand",new { command="echo PASS workflow && echo DONE failures=0" })],
             3 => [Call("d","TaskUpdate",new { id="feature",status="completed" })],
-            _ => [new TextContent("[程序](main.cs)\n运行：`dotnet run`。\n全部"),new TextContent("通过。尚未检查布局。")]
+            _ => [new TextContent("工程已完成。\n[程序](main.cs)\n运行：`dotnet run`。\n全部"),new TextContent("通过。尚未检查布局。")]
         });
         var events = await Run(model);
         Assert.Equal("// app", File.ReadAllText(FileAt("main.cs")));
@@ -75,6 +190,7 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.Contains("[程序](main.cs)", reply);
         Assert.Contains("dotnet run", reply);
         Assert.Contains("尚未检查布局", reply);
+        Assert.DoesNotContain("工程已完成", reply);
         Assert.DoesNotContain(events.OfType<AgentMessageEvent>(), e => e.Text.Contains("全部通过"));
     }
 

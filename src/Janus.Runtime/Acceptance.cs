@@ -12,12 +12,13 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
     internal const int Limit = 32;
     private const int TextLimit = 200;
     private static readonly string[] Kinds = ["build","startup","interaction","visual","other"];
-    private const string Examples =
-        """Example: {"id":"again","kind":"interaction","behavior":"Second input","checkId":"ui","scope":"pointer","caseName":"second"}""" +
-        """ OR {"id":"appearance","kind":"visual","behavior":"Full view","reason":"No vision route"}""";
+    private const string Linked = """{"id":"again","kind":"interaction","behavior":"Second input","checkId":"ui","scope":"pointer","caseName":"second"}""";
+    private const string Unlinked = """{"id":"appearance","kind":"visual","behavior":"Full view","reason":"No vision route"}""";
+    private const string Build = """{"id":"app","kind":"build","behavior":"Compile app","checkId":"compile","scope":"release","caseName":"build"}""";
+    private const string Examples = "Example: " + Linked + " OR " + Unlinked;
     internal static readonly string Help = $"Map requirements, no verdict. Max {Limit} IDs; reuse id to update. " +
         "For critical interaction set evidence=effect or settled, target=control name, observe=window state. Use controlled RunAvaloniaCheck actions. " +
-        "Use checkId + scope + caseName (literal for expectedStdout) or caseNames:[\"first\",\"second\"] (ALL required). " +
+        "Use checkId + scope + caseName (build for build=true, literal for expectedStdout) or caseNames:[\"first\",\"second\"] (ALL required). " +
         "Use scopeChange with a reason only after user Steer changes a requirement. Use exact emitted IDs. Alternatively supply reason alone. " + Examples;
 
     // Keep a flat object for providers without support for conditional schemas.
@@ -89,7 +90,12 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
         var candidate = new Acceptance(values.GetValueOrDefault("id",""),values.GetValueOrDefault("kind",""),
             values.GetValueOrDefault("behavior",""),values.GetValueOrDefault("checkId"),values.GetValueOrDefault("scope"),
             values.GetValueOrDefault("caseName"),values.GetValueOrDefault("reason"),names,values.GetValueOrDefault("evidence"),values.GetValueOrDefault("target"),values.GetValueOrDefault("observe"),values.GetValueOrDefault("scopeChange"));
-        if (candidate.Error() is { } error) return error+". "+Examples;
+        if (candidate.Error() is { } error)
+        {
+            // Show one valid shape, never echo untrusted field values or invent a binding.
+            var example = candidate.Reason != null ? Unlinked : candidate.Kind == "build" ? Build : Linked;
+            return error + ". Example: " + example;
+        }
         if (ids.Count>=Limit && !ids.Contains(candidate.Id)) return $"id: max {Limit}; update an existing id. "+Examples;
         ids.Add(candidate.Id);
         item = candidate;
@@ -146,6 +152,7 @@ internal sealed partial class VerificationLedger
     private bool MissingLink(Acceptance row) => row.Reason == null && BarrierFor(row)==null &&
         (Weak(row) || row.Names.Any(name=>!TryEvidence(row,name,out _)));
     internal bool MissingLinks => _behaviors.Values.Any(MissingLink);
+    private bool UnverifiedRequirements => _behaviors.Values.Any(row => row.Reason != null && row.ScopeChange == null);
     // Explicit visual requirements remain actionable without requesting another
     // model step merely because an optional inspection was unavailable.
     internal bool VisualGap => _behaviors.Values.Any(row => row.Kind=="visual" &&

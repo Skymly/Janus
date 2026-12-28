@@ -12,6 +12,18 @@ let private finish = TurnCompleted("t","1")
 let private replay events = (Reducer.replay (seed @ events)).Sessions.Head
 
 [<Fact>]
+let blockedPlanStillShowsTheTurnVerdictAndKeepsReviewVisible () =
+    let step = { a with Status = PlanStepStatus.Completed }
+    let review = ItemUpserted("t","1",ToolCall("1:review","janus.checks","ReviewNeeded","",CommandStatus.Failed,""))
+    let evidence = ItemUpserted("t","1",ToolCall("1:evidence","janus.checks","Evidence","review",CommandStatus.Completed,""))
+    let partial = replay [plan [ step; b ]; review; evidence; finish]
+    Assert.Contains("待复核", TaskBoard.telemetryDetails partial)
+    Assert.Contains("1/2", GoalProgress.deliveryStatus partial |> Option.get)
+    let finished = replay [plan [step]; review; evidence; finish]
+    Assert.Equal(Some "p", TaskBoardCard.anchoredPlanId HostState.empty finished)
+    Assert.Equal(None, TaskBoardCard.anchoredPlanId HostState.empty (replay [plan [step];finish]))
+
+[<Fact>]
 let timingBreakdownIsSeparateAndNotInventedForOldTurns () =
     let details timing =
         let usage =
@@ -22,6 +34,8 @@ let timingBreakdownIsSeparateAndNotInventedForOldTurns () =
     Assert.DoesNotContain("审批等待",details null)
     Assert.Contains("审批等待 3 分 48 秒 · 模型等待 2 秒 · 工具执行 750 ms",
                     details { ApprovalMs = 228788L; ModelMs = 2600L; ToolMs = 750L })
+    Assert.Contains("模型占本轮 89%", details { ApprovalMs = 0L; ModelMs = 206603L; ToolMs = 25000L })
+    Assert.DoesNotContain("模型占本轮", details null)
 
 [<Fact>]
 let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
@@ -52,6 +66,7 @@ let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
     Assert.Contains("最近请求：第 2 步", details)
     Assert.Contains("输出 321 tok", details)
     Assert.Contains("耗时最长的已记录请求：第 1 步", details)
+    Assert.Contains("输出最多的已记录请求：第 1 步", details)
     Assert.Contains("输出 3089 tok", details)
     let old = replay [stream 1 "Streaming" "{}" CommandStatus.Running]
     Assert.Equal("正在接收模型输出", TurnActivity.current old.Turns.Head)

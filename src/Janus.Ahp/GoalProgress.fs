@@ -89,12 +89,25 @@ let current (session: Session) =
 let deliveryStatus (session: Session) =
     let scope = current session
     match scope.Current, List.tryLast scope.Attempts with
-    | Some (_,_,steps), Some turn when steps |> List.forall (fun step -> step.Status = PlanStepStatus.Completed) ->
+    | Some (_,_,steps), Some turn ->
         let verdict =
             turn.Items |> List.tryPick (function
                 | ToolCall(id,"janus.checks","Evidence",state,CommandStatus.Completed,_) when id = turn.Id + ":evidence" -> Some state
                 | _ -> None)
-        if turn.Status = Failed || turn.Status = Aborted then Some "本轮已中断，验收未完成"
+        let doneCount = steps |> List.filter (fun s -> s.Status = PlanStepStatus.Completed) |> List.length
+        if doneCount < steps.Length then
+            if turn.Status <> Completed then None
+            else
+                let blocked = steps |> List.filter (fun s -> s.Status = PlanStepStatus.Blocked) |> List.length
+                let progress = sprintf "计划 %d/%d" doneCount steps.Length
+                let status = if blocked > 0 then sprintf " · %d 阻塞" blocked else " · 未完成"
+                match verdict with
+                | Some "review" -> Some (progress + status + " · 交付待复核")
+                | Some "verified" -> Some (progress + status + " · 已声明检查通过")
+                | Some "previous" -> Some (progress + status + " · 当前未复测")
+                | Some "undeclared" -> Some (progress + status + " · 未声明检查")
+                | _ -> None
+        elif turn.Status = Failed || turn.Status = Aborted then Some "本轮已中断，验收未完成"
         elif scope.NeedsReview then Some "原目标待核验"
         elif session.ActiveTurn.IsSome then Some "开发已完成，本轮仍在执行或补验"
         elif scope.ReviewOnly || verdict = Some "review" then Some "本轮已结束，仍有待核对项"

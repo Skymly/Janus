@@ -129,13 +129,17 @@ let attemptDetail (turn: Turn) =
     else
         let latest = all |> List.last |> snd
         let times = all |> List.choose (fun (_,json) -> metric "ElapsedMs" json |> Option.map (fun ms -> ms,json))
+        let outputs = complete |> List.choose (fun (_,json) -> metric "Output" json |> Option.map (fun n -> n,json))
         [ yield sprintf "已完成 %d 步 · 流式尝试 %d 次 · HTTP 发送 %s · 有用量 %d 步%s" complete.Length all.Length count known.Length activity
           if (metric "ElapsedMs" latest).IsSome then
               yield "最近请求：" + stepInfo 0L latest
               yield layers latest
           if times.Length > 1 then
               let _,slowest = List.maxBy fst times
-              yield "耗时最长的已记录请求：" + stepInfo 0L slowest ]
+              yield "耗时最长的已记录请求：" + stepInfo 0L slowest
+          if outputs.Length > 1 then
+              let _,largest = List.maxBy fst outputs
+              yield "输出最多的已记录请求：" + stepInfo 0L largest ]
         |> String.concat Environment.NewLine
 
 let usageCoverage (turn: Turn) =

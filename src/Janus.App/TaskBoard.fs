@@ -255,8 +255,11 @@ let timingDetail (usage: TurnUsage) =
     | Some t when t.ApprovalMs >= 0L && t.ModelMs >= 0L && t.ToolMs >= 0L &&
                   t.ApprovalMs <= usage.ElapsedMs && t.ModelMs <= usage.ElapsedMs - t.ApprovalMs &&
                   t.ToolMs <= usage.ElapsedMs - t.ApprovalMs - t.ModelMs ->
-        Some (sprintf "审批等待 %s · 模型等待 %s · 工具执行 %s"
-                  (duration t.ApprovalMs) (duration t.ModelMs) (duration t.ToolMs))
+        let share =
+            if usage.ElapsedMs > 0L then sprintf " · 模型占本轮 %.0f%%" (100. * float t.ModelMs / float usage.ElapsedMs)
+            else ""
+        Some (sprintf "审批等待 %s · 模型等待 %s · 工具执行 %s%s"
+                  (duration t.ApprovalMs) (duration t.ModelMs) (duration t.ToolMs) share)
     | _ -> None
 
 let telemetryDetails (session: Session) =

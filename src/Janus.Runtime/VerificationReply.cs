@@ -15,6 +15,10 @@ internal static class VerificationReply
         @"(?:^|[^\w./\\-])(?:pass(?:ed|es|ing)?|verified|confirmed|all green|no (?:issues|failures)|looks? (?:good|correct)|(?:saw|seen|viewed|inspected|reviewed|checked).{0,24}(?:image|screenshot|preview))\b|✅", Options);
     private static readonly Regex Limitation = new(
         @"(?:未能?|无法|没有)(?:通过|看图|验证|查看|看到)|\b(?:not|never|haven't|hasn't|couldn't) (?:verified|confirmed|seen|viewed|checked|passed)\b", Options);
+    private static readonly Regex UnsupportedHandoff = new(
+        @"(?:已(?:经)?|全部|均|都)[*_\s]*(?:完成|交付|实现全部需求)|唯一(?:的)?(?:未决|剩余)?(?:阻塞|问题|障碍)|" +
+        @"(?:非|不是|不在)(?:工程|项目)?代码|(?:与|和)(?:工程|项目)?代码(?:本身)?无关|代码(?:本身)?.{0,12}(?:无关|没问题|无误)|" +
+        @"\b(?:all done|fully implemented|(?:task|project|work|implementation) (?:is )?(?:complete|finished)|(?:only|sole) (?:remaining )?(?:blocker|issue)|not a code issue)\b", Options);
     private static readonly Regex Caveat = new(@"未|限制|无法|不支持|尚需|待复测|\b(?:limitations?|unsupported|unverified|not tested)\b", Options);
     private static readonly Regex ClaimContinuation = new(@"^\s*(?:覆盖|涵盖|共计?\s*\d+\s*项|包括以下用例)", Options);
     private static readonly Regex VerificationHeading = new(
@@ -37,7 +41,7 @@ internal static class VerificationReply
     private static bool ContainsClaim(ReadOnlySpan<char> part) =>
         Verdict.IsMatch(part) && Verdict.IsMatch(Limitation.Replace(part.ToString(), ""));
 
-    private static string FilterClaims(string text)
+    private static string FilterClaims(string text, bool review)
     {
         var kept = new StringBuilder();
         var start = 0;
@@ -82,7 +86,7 @@ internal static class VerificationReply
             var part = text.AsSpan(start, i + 1 - start);
             // Only discard an explicit continuation of the claim. The next
             // clause can be an independent change, limitation or instruction.
-            var remove = ContainsClaim(part) ||
+            var remove = ContainsClaim(part) || review && UnsupportedHandoff.IsMatch(part) ||
                 removedClause && ClaimContinuation.IsMatch(part) && !Caveat.IsMatch(part) && !Handoff.IsMatch(part);
             removedClause = remove && text[i]=='，';
             if (!remove)
@@ -101,8 +105,12 @@ internal static class VerificationReply
                     // A run command and a verdict can share a line without
                     // punctuation. Don't put the verdict back with the command.
                     var value = m.Value;
-                    if (value[0] is not ('[' or '!') && Verdict.Match(value) is { Success:true } claim)
-                        value = value[..claim.Index].TrimEnd();
+                    if (value[0] is not ('[' or '!'))
+                    {
+                        if (Verdict.Match(value) is { Success:true } claim) value = value[..claim.Index].TrimEnd();
+                        if (review && UnsupportedHandoff.Match(value) is { Success:true } unsupported)
+                            value = value[..unsupported.Index].TrimEnd();
+                    }
                     if (value.Length > 0) kept.AppendLine(value);
                 }
                 if (text[i] == '\n') kept.Append('\n');
@@ -121,9 +129,9 @@ internal static class VerificationReply
         return VerificationHeading.IsMatch(line) ? 6 : 0;
     }
 
-    internal static string Delivery(string text)
+    internal static string Delivery(string text, bool review = false)
     {
-        var filtered = FilterClaims(text);
+        var filtered = FilterClaims(text, review);
         if (filtered == text.Trim()) return filtered;
         return RemoveEmptyHeadings(filtered);
     }
@@ -173,14 +181,15 @@ internal static class VerificationReply
         return string.Join("\n\n",lines);
     }
 
-    internal static string Compose(string text, string evidence, string fallbackDelivery, bool canKeepDocumentReply = false)
+    internal static string Compose(string text, string evidence, string fallbackDelivery, bool canKeepDocumentReply = false, bool review = false)
     {
-        var delivery = KeepHandoff(Delivery(text),Delivery(fallbackDelivery));
+        var delivery = KeepHandoff(Delivery(text, review), Delivery(fallbackDelivery, review));
         // Keep the command facts in the trace even when an ordinary document
         // update needs no extra verdict or correction in the copyable reply.
-        if (canKeepDocumentReply && delivery.Length > 0 && delivery == text.Trim()) return text;
+        if (!review && canKeepDocumentReply && delivery.Length > 0 && delivery == text.Trim()) return text;
         var body = delivery.Length == 0 ? "" : "**模型交付说明**\n\n" + delivery + "\n\n---\n\n";
-        return body + "**Janus 验证状态**\n\n" + evidence;
+        var notice = review ? "**交付待复核** · 本轮已结束，仍有检查或需求未核实。\n\n" : "";
+        return notice + body + "**Janus 验证状态**\n\n" + evidence;
     }
 
     private static int FencedCommandEnd(string[] lines, int heading)

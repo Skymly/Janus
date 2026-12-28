@@ -31,14 +31,14 @@ let telemetrySummary = TaskBoard.telemetrySummary
 let activeStepLabel = TaskBoard.activeStepLabel
 let pulseText = TaskBoard.pulseText
 
+let private showPlan (session: Session) hasChildren (plan: Inspector.PlanDetail) =
+    session.ActiveTurn.IsSome || hasChildren || plan.CompletedCount < plan.TotalCount ||
+    ((GoalProgress.current session).ReviewOnly && Janus.Host.JanusHost.CanContinue session)
+
 let anchoredPlanId (hostState: HostState) (session: Session) : string option =
-    match Inspector.latestPlan session, Inspector.latestPlanId session with
-    | Some plan, Some id ->
-        let hasUnfinished = plan.Steps |> List.exists (fun s -> s.Status <> PlanStepStatus.Completed)
-        let children = Inspector.subagents hostState session.Id
-        if session.ActiveTurn.IsSome || hasUnfinished || not children.IsEmpty then Some id
-        else None
-    | _ -> None
+    Inspector.latestPlan session
+    |> Option.filter (fun plan -> showPlan session (not (hostState.SubagentsFor session.Id).IsEmpty) plan)
+    |> Option.map _.PlanId
 
 let private dot (size: float) (fill: IBrush) =
     Ellipse.create [
@@ -288,14 +288,6 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) :
         let activeTurn = session.ActiveTurn
         let latestPlan = Inspector.latestPlan session
         let children = Inspector.subagents hostState session.Id
-        let hasUnfinished =
-            match latestPlan with
-            | Some plan -> plan.Steps |> List.exists (fun s -> s.Status <> PlanStepStatus.Completed)
-            | None -> false
-        let showCard =
-            match latestPlan with
-            | Some _ when activeTurn.IsSome || hasUnfinished || not children.IsEmpty -> true
-            | _ -> false
         let parentBanner =
             match session.Parent with
             | None -> []
@@ -437,7 +429,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) :
                 | _ -> false)
         let boardCard =
             match latestPlan with
-            | Some plan when showCard ->
+            | Some plan when showPlan session (not children.IsEmpty) plan ->
                 let linkedChildren =
                     children |> List.filter (fun child -> child.ParentTurnId = session.Turns[plan.TurnNumber-1].Id)
                 let collapsed = Set.contains session.Id model.Timeline.CollapsedTaskBoards
@@ -526,7 +518,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) :
                                     ]
                                     |> iview ]
                                   @ [ TextBlock.create [
-                                          TextBlock.text ("模型计划 · " + TurnActivity.planClock session.Turns[plan.TurnNumber-1])
+                                          TextBlock.text ("模型计划 · 完成标记不代表验证通过 · " + TurnActivity.planClock session.Turns[plan.TurnNumber-1])
                                           TextBlock.foreground p.Muted
                                           TextBlock.fontSize Theme.typeScaleMicro.Size
                                           TextBlock.textTrimming TextTrimming.CharacterEllipsis

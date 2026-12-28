@@ -139,6 +139,15 @@ let inspectorChildren (model: Model) (p: Theme.Palette) dispatch (session: Sessi
                                           ProgressBar.background p.SurfaceAlt
                                       ]
                                       |> iview
+                                      match if current then GoalProgress.deliveryStatus session else None with
+                                      | Some status ->
+                                          TextBlock.create [
+                                              TextBlock.text status
+                                              TextBlock.foreground p.TextSecondary
+                                              TextBlock.textWrapping TextWrapping.Wrap
+                                              TextBlock.fontSize Theme.typeScaleCaption.Size
+                                          ] |> iview
+                                      | None -> ()
                                       match readyHint with
                                       | Some hint ->
                                           TextBlock.create [

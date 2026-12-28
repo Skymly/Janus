@@ -344,6 +344,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             Dictionary<string,string> deliveredReads=[];
             int lastVersion = 0, verificationPasses = 0;
             bool growthWarned = false;
+            bool explorationWarned = false;
             var completionNudges = 0;
             long totalInputTokens = 0;
             long totalOutputTokens = 0;
@@ -717,7 +718,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         completionNudges++;
                         // Rechecks often return only a verdict. Keep the filtered handoff
                         // through tool batches; a new user steer starts a fresh one.
-                        if (guarded && VerificationReply.Delivery(response.Text) is { Length: > 0 } draft)
+                        if (guarded && VerificationReply.Delivery(response.Text, ctx.HandoffNeedsReview) is { Length: > 0 } draft)
                             fallbackDelivery = VerificationReply.KeepHandoff(draft,fallbackDelivery);
                         foreach (var message in response.Messages)
                         {
@@ -742,7 +743,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     if (ctx.HasBackgroundLaunch || ctx.HasHook(HookStage.AfterTurnComplete)) await ctx.RecheckAsync();
                     await ctx.ReconcileDiskAsync();
                     await ctx.EmitFeedbackAsync();
-                    if (ctx.Checks.NeedsReview || ctx.Checks.VisualGap || ctx.Checks.MissingLinks)
+                    if (ctx.Checks.NeedsDeliveryReview)
                     {
                         var reasons = new List<string>();
                         if (ctx.Checks.NeedsReview) reasons.Add("存在失败或待复测项");
@@ -757,7 +758,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         await writer.WriteAsync(new ToolCallEvent(request.SessionId, request.TurnId, request.TurnId + ":evidence",
                             CheckResult.Server,"Evidence",ctx.Checks.DeliveryState,CommandExecutionStatus.Completed,evidence),cancellationToken);
                         await writer.WriteAsync(new AgentMessageEvent(request.SessionId, request.TurnId, agentItemId,
-                            VerificationReply.Compose(response.Text, evidence, fallbackDelivery, ctx.CanKeepDocumentReply)), cancellationToken);
+                            VerificationReply.Compose(response.Text, evidence, fallbackDelivery, ctx.CanKeepDocumentReply,
+                                review: ctx.HandoffNeedsReview)), cancellationToken);
                         anyAgentEmitted = true;
                     }
 
@@ -781,7 +783,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
                 PublishUsage();
                 if (guarded && agentSeen &&
-                    progressMessages.Filter(VerificationReply.Delivery(response.Text), ctx.Checks.ProgressVersion) is { Length: > 0 } progress)
+                    progressMessages.Filter(VerificationReply.Delivery(response.Text, ctx.HandoffNeedsReview), ctx.Checks.ProgressVersion) is { Length: > 0 } progress)
                 {
                     await writer.WriteAsync(new AgentMessageEvent(request.SessionId, request.TurnId, agentItemId, progress), cancellationToken);
                     if (completed!=null) Annotate(completed with { PublishedMs=Offset() });
@@ -873,6 +875,16 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 if (await ctx.RemindPlanAsync())
                     messages.Add(new ChatMessage(ChatRole.User,
                         "[Plan Check] Only update a task if its state has changed. Otherwise continue work without acknowledging the board."));
+                // Use model time, not wall time: a slow command or a pending approval isn't expensive exploration.
+                if (!explorationWarned && iteration >= 2 && _harness.NoProgressIterations > 0 &&
+                    request.Mode.Name == "coding" && ctx.FeedbackEnabled && ctx.DeliverableVersion == 0 &&
+                    !ctx.Checks.HasCases && (latestUsage?.ModelMs >= 120_000 || totalOutputTokens >= 16_384))
+                {
+                    explorationWarned = true;
+                    messages.Add(new ChatMessage(ChatRole.User,
+                        "[Early feedback] Exploration has used substantial model time or output. Reuse the observations so far; " +
+                        "batch independent lookups and prefer the smallest testable step. For analysis only, summarize findings. Do not expand the requested scope."));
+                }
                 if (ctx.DeliverableVersion != lastVersion)
                 {
                     lastVersion = ctx.DeliverableVersion;
