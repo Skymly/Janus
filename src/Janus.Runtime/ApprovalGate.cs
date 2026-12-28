@@ -34,6 +34,7 @@ public sealed class ApprovalGate
             }
         }
 
+        using var wait = JanusTelemetry.Start("Approval.Wait");
         using var registration = cancellationToken.Register(() => source.TrySetCanceled(cancellationToken));
         return await source.Task.ConfigureAwait(false);
     }

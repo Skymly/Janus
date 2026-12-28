@@ -10,6 +10,8 @@ For approval scopes, temporary verification files, check results, stream retries
 
 Desktop and `janus acp` discover or launch an independent `janus host` Gateway on `127.0.0.1` (`JANUS_AHP_PORT`, default 8741). A data directory has one writer even if clients specify different ports. `gateway.json` describes the running instance; clients read `%AppData%\Janus\ahp-token` for authenticated AHP `initialize`. A missing or wrong token is rejected. These files do not stop a process running as the same user. One rollout: `%AppData%\Janus\rollout.jsonl`.
 
+The same Kestrel listener serves `GET /ready` with bearer authentication. `Janus` publishes .NET activities and metrics without prompt, workspace or credential labels. For local development only, set `JANUS_OTLP_ENDPOINT=http://127.0.0.1:4318` before starting `janus host` to export trace timing via OTLP/HTTP JSON. Export is off by default and drops spans under pressure; no collector is required.
+
 Fake model (UI and approval flow):
 
 ```powershell

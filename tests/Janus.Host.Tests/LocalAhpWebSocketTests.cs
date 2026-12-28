@@ -15,6 +15,78 @@ namespace Janus.Host.Tests;
 public class LocalAhpWebSocketTests
 {
     [Fact]
+    public async Task ClosingLocalCollectorCannotBlockOrExposeGatewayRequests()
+    {
+        var (data, workspace, port) = NewEndpoint("no-collector");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        using var collector = new TcpListener(IPAddress.Loopback, 0);
+        collector.Start();
+        await using var export = LocalTraceExport.Start("http://" + collector.LocalEndpoint);
+        Assert.NotNull(export);
+        Assert.Null(LocalTraceExport.Start("http://example.invalid:4318"));
+        await using var attached = await LocalGateway.ConnectAsync(data, port, true);
+        var id = attached.Client.CreateSession("private-title", workspace);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using (var connection = await collector.AcceptTcpClientAsync(timeout.Token))
+        {
+            var stream = connection.GetStream();
+            using var buffer = new MemoryStream();
+            var bytes = new byte[8192];
+            string payload;
+            do
+            {
+                var n = await stream.ReadAsync(bytes, timeout.Token);
+                Assert.True(n > 0);
+                buffer.Write(bytes, 0, n);
+                payload = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+            } while (!payload.Contains("0\r\n\r\n", StringComparison.Ordinal));
+            Assert.Contains("POST /v1/traces", payload);
+            Assert.Contains("\"traceId\"", payload);
+            Assert.DoesNotContain("private-title", payload);
+            Assert.DoesNotContain(AhpToken.Read(data), payload);
+        }
+        collector.Stop();
+        Assert.True(attached.Client.SetSessionWorkMode(id, "ask", out _));
+        Assert.True(attached.Client.TryStartTurn(id, "private-prompt", out _));
+        await WaitFor(() => owner.Client.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+    }
+
+    [Fact]
+    public async Task TokenFailureReturnsStableRedactedEvidenceWithoutReflectingInput()
+    {
+        var (data, _, port) = NewEndpoint("gateway-error");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        using var socket = new System.Net.WebSockets.ClientWebSocket();
+        socket.Options.Proxy = null;
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/"), CancellationToken.None);
+        var before = DateTimeOffset.UtcNow;
+        var reply = await SendTextAsync(socket, AhpJson.Request(1, "initialize", new { token = "private-sentinel" }));
+        Assert.DoesNotContain("private-sentinel", reply);
+        Assert.DoesNotContain(AhpToken.Read(data), reply);
+        var error = JsonNode.Parse(reply)!["result"]!;
+        Assert.Equal("AHP_TOKEN_REJECTED", error["code"]?.ToString());
+        Assert.Equal("gateway", error["source"]?.ToString());
+        Assert.Equal("gateway.authentication", error["wikiId"]?.ToString());
+        Assert.InRange(error["observedAt"]!.GetValue<DateTimeOffset>(), before, DateTimeOffset.UtcNow);
+        Assert.True(error["requiresUserAction"]!.GetValue<bool>());
+        Assert.False(error["retryable"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task ReadinessIsAuthenticatedAndDoesNotExposeTheDirectoryOrToken()
+    {
+        var (data, _, port) = NewEndpoint("gateway-ready");
+        await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
+            { BaseAddress = new Uri($"http://127.0.0.1:{port}/"), Timeout = TimeSpan.FromSeconds(5) };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("ready")).StatusCode);
+        var token = AhpToken.Read(data);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        Assert.Equal("ready", await client.GetStringAsync("ready"));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("admin")).StatusCode);
+    }
+
+    [Fact]
     public async Task LostCreateResponseCanBeRecoveredButKeyCannotChangeArguments()
     {
         var (data, workspace, port) = NewEndpoint("gateway-receipts");
@@ -95,7 +167,7 @@ public class LocalAhpWebSocketTests
     [Fact]
     public async Task ConnectionCanBeReleasedByBothReceiveLoopAndServerShutdown()
     {
-        var connection = new AhpWebSocketServer.Connection(new TcpClient(), new System.Net.WebSockets.ClientWebSocket());
+        var connection = new AhpWebSocketServer.Connection(new System.Net.WebSockets.ClientWebSocket());
         var disconnected = connection.Source.Closed;
         await connection.DisposeAsync();
         await connection.DisposeAsync();

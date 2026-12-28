@@ -104,7 +104,7 @@ public static class LocalAhp
     private static async Task<LocalAhpSession> HostAsync(
         string dataDirectory,
         ITurnEngine engine,
-        TcpListener listener,
+        Socket listener,
         int port,
         Func<ProviderResolution>? providers)
     {
@@ -118,13 +118,13 @@ public static class LocalAhp
             host = new JanusHost(dataDirectory, engine, providers);
             var token = AhpToken.WriteNew(dataDirectory);
             server = new AhpWebSocketServer(host, listener, token, lease.InstanceId);
-            server.Start();
+            await server.StartAsync().ConfigureAwait(false);
             lease.Publish(port, host.IsScripted);
             return new LocalAhpSession(host, host, ownsHost: true, server, port, lease);
         }
         catch
         {
-            listener.Stop();
+            listener.Dispose();
             if (server != null) await server.DisposeAsync().ConfigureAwait(false);
             if (host != null) await host.DisposeAsync().ConfigureAwait(false);
             lease?.Dispose();
@@ -171,18 +171,18 @@ public static class LocalAhp
     private static bool IsTokenStartupFailure(InvalidOperationException ex) =>
         ex.Message is "AHP token file is missing." or "AHP token file is empty." or "AHP token rejected.";
 
-    private static bool TryBind(int port, out TcpListener listener)
+    private static bool TryBind(int port, out Socket listener)
     {
-        listener = new TcpListener(IPAddress.Loopback, port);
+        listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         try
         {
             listener.ExclusiveAddressUse = true;
-            listener.Start();
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
             return true;
         }
         catch (SocketException)
         {
-            listener.Stop();
+            listener.Dispose();
             return false;
         }
     }

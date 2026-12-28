@@ -554,6 +554,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     agentSeen = reasoningSeen = false;
                     try
                     {
+                        using var modelSpan = JanusTelemetry.Start("Model.Request");
                         using var modelTime = ctx.Timer.Model();
                         using var stream = new StreamText(writer, request.SessionId, request.TurnId, agentItemId, reasoningItemId);
                         await foreach (var update in _client.GetStreamingResponseAsync(outgoing, chatOptions, cancellationToken).ConfigureAwait(false))
@@ -1003,6 +1004,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
 
         async Task Invoke(int slot)
         {
+            using var tool = JanusTelemetry.Start("Tool.Execute");
             var started = Stopwatch.GetTimestamp();
             try
             {

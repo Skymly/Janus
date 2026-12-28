@@ -2,11 +2,15 @@ using System.Buffers;
 using System.Net.Sockets;
 using Janus.Ahp;
 using System.Net.WebSockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Janus.Runtime;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using AhpAction = Janus.Ahp.Action;
 
 namespace Janus.Host;
@@ -14,7 +18,8 @@ namespace Janus.Host;
 internal sealed class AhpWebSocketServer : IAsyncDisposable
 {
     private readonly JanusHost _host;
-    private readonly TcpListener _listener;
+    private readonly WebApplication _app;
+    private readonly ILogger<AhpWebSocketServer> _logger;
     private readonly string _token;
     private readonly Guid _instanceId;
     private readonly GatewayReceipts _receipts = new();
@@ -23,10 +28,10 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     private readonly object _sync = new();
     private HostState _snapshot;
     private long _seq;
-    private Task? _accept;
+    private volatile bool _ready;
     private bool _disposed;
 
-    public AhpWebSocketServer(JanusHost host, TcpListener listener, string token, Guid instanceId)
+    public AhpWebSocketServer(JanusHost host, Socket listener, string token, Guid instanceId)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
@@ -34,17 +39,32 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         }
 
         _host = host;
-        _listener = listener;
+        var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
+        builder.Logging.ClearProviders();
+        // Hand Kestrel the reserved loopback socket. Rebinding after replay would
+        // open a window for another program to take the authenticated endpoint.
+        builder.WebHost.UseKestrelCore().UseSockets(options => options.CreateBoundListenSocket = _ => listener)
+            .ConfigureKestrel(options =>
+            {
+                options.AddServerHeader = false;
+                options.Listen((System.Net.IPEndPoint)listener.LocalEndPoint!);
+            });
+        builder.Services.AddRouting();
+        _app = builder.Build();
+        _logger = _app.Services.GetRequiredService<ILogger<AhpWebSocketServer>>();
+        _app.UseWebSockets();
+        _app.Run(ServeAsync);
         _token = token;
         _instanceId = instanceId;
         _snapshot = host.Snapshot;
         host.ActionAppliedStamped += OnActionApplied;
     }
 
-    public void Start()
+    public async Task StartAsync()
     {
-        // Arm the asynchronous accept before the first attaching client can arrive.
-        _accept = AcceptLoopAsync(_cts.Token);
+        await _app.StartAsync(_cts.Token).ConfigureAwait(false);
+        _ready = true;
+        _logger.LogInformation("Gateway ready");
     }
 
     private void OnActionApplied(object? sender, (AhpAction Action, long TimestampUtc) entry)
@@ -81,77 +101,38 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         }
     }
 
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    private async Task ServeAsync(HttpContext context)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        var request = context.Request;
+        if (request.Headers.Origin.Count > 1 || !IsAllowedOrigin(request.Headers.Origin.ToString()))
         {
-            TcpClient tcp;
-            try
-            {
-                tcp = await _listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            catch (SocketException)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                continue;
-            }
-
-            _ = ServeAsync(tcp, cancellationToken);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
         }
-    }
-
-    private async Task ServeAsync(TcpClient tcp, CancellationToken cancellationToken)
-    {
-        Connection? connection = null;
-        try
+        if (request.Path == "/ready" && HttpMethods.IsGet(request.Method))
         {
-            tcp.NoDelay = true;
-            var webSocket = await AcceptWebSocketAsync(tcp, cancellationToken).ConfigureAwait(false);
-            connection = new Connection(tcp, webSocket);
-            lock (_connections)
-            {
-                _connections.Add(connection);
-            }
-
-            await ReadLoopAsync(connection, cancellationToken).ConfigureAwait(false);
+            var auth = request.Headers.Authorization.ToString();
+            if (!auth.StartsWith("Bearer ", StringComparison.Ordinal) || !AhpToken.Matches(_token, auth[7..]))
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            else if (!_ready) context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            else await context.Response.WriteAsync("ready", context.RequestAborted).ConfigureAwait(false);
+            return;
         }
-        catch (OperationCanceledException)
+        if (request.Path != "/" || !context.WebSockets.IsWebSocketRequest)
         {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
         }
-        catch (WebSocketException)
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, context.RequestAborted);
+        await using var connection = new Connection(await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false));
+        lock (_connections)
         {
+            if (_disposed) return;
+            _connections.Add(connection);
         }
-        catch (IOException)
-        {
-        }
-        finally
-        {
-            if (connection is not null)
-            {
-                lock (_connections)
-                {
-                    _connections.Remove(connection);
-                }
-
-                await connection.DisposeAsync().ConfigureAwait(false);
-            }
-            else
-            {
-                tcp.Dispose();
-            }
-        }
+        try { await ReadLoopAsync(connection, lifetime.Token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or WebSocketException or ObjectDisposedException) { }
+        finally { lock (_connections) _connections.Remove(connection); }
     }
 
     private async Task ReadLoopAsync(Connection connection, CancellationToken cancellationToken)
@@ -188,15 +169,29 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             if (id == null) continue;
 
             object result;
+            using var dispatch = JanusTelemetry.Start("Gateway.Dispatch");
             try
             {
                 result = Handle(connection, method, message?["params"]);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                result = OkResult.Fail(method == AhpMethods.TurnPrompt ? "Unable to submit prompt." : ex.Message);
+                result = OkResult.Fail(method == AhpMethods.TurnPrompt ? "Unable to submit prompt." : "Gateway dispatch failed.", "AHP_DISPATCH_FAILED");
             }
 
+            if (result is OkResult { Ok: false } or ThreadIdResult { Ok: false })
+            {
+                var evidence = GatewayErrors.Describe(result is OkResult failure ? failure.Code : "request_rejected");
+                _logger.LogWarning("Gateway request rejected: {Code}", evidence.Code);
+                JanusTelemetry.Rejections.Add(1);
+                if (result is not OkResult { Code: "method_not_found" })
+                {
+                    var response = System.Text.Json.JsonSerializer.SerializeToNode(evidence, AhpJson.Options)!.AsObject();
+                    response["ok"] = false;
+                    response["error"] = result is OkResult rejection ? rejection.Error : ((ThreadIdResult)result).Error;
+                    result = response;
+                }
+            }
             var reply = result is OkResult { Code: "method_not_found" }
                 ? AhpJson.Failure(id,-32601,"Method not found")
                 : AhpJson.Response(id, result);
@@ -212,7 +207,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             {
                 connection.Authenticated = false;
                 connection.Subscribed = false;
-                return OkResult.Fail("AHP token rejected.");
+                return OkResult.Fail("AHP token rejected.", "AHP_TOKEN_REJECTED");
             }
 
             connection.Authenticated = true;
@@ -256,86 +251,6 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         return token.Trim();
     }
 
-    private static async Task<WebSocket> AcceptWebSocketAsync(TcpClient tcp, CancellationToken cancellationToken)
-    {
-        var stream = tcp.GetStream();
-        var request = await ReadHeadersAsync(stream, cancellationToken).ConfigureAwait(false);
-        var key = FindHeader(request, "Sec-WebSocket-Key");
-        if (string.IsNullOrEmpty(key))
-        {
-            throw new InvalidOperationException("Missing Sec-WebSocket-Key.");
-        }
-
-        if (!IsAllowedOrigin(FindHeader(request, "Origin")))
-        {
-            var deny = Encoding.ASCII.GetBytes(
-                "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-            await stream.WriteAsync(deny, cancellationToken).ConfigureAwait(false);
-            throw new InvalidOperationException("WebSocket origin is not allowed.");
-        }
-
-        var accept = Convert.ToBase64String(
-            SHA1.HashData(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
-        var response =
-            "HTTP/1.1 101 Switching Protocols\r\n" +
-            "Upgrade: websocket\r\n" +
-            "Connection: Upgrade\r\n" +
-            "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-        var bytes = Encoding.ASCII.GetBytes(response);
-        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-        return WebSocket.CreateFromStream(stream, new WebSocketCreationOptions
-        {
-            IsServer = true,
-            KeepAliveInterval = TimeSpan.FromSeconds(30)
-        });
-    }
-
-    private static async Task<string> ReadHeadersAsync(NetworkStream stream, CancellationToken cancellationToken)
-    {
-        var buffer = new MemoryStream();
-        var one = new byte[1];
-        while (buffer.Length < 8192)
-        {
-            var read = await stream.ReadAsync(one, cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-            {
-                throw new IOException("Connection closed during handshake.");
-            }
-
-            buffer.Write(one, 0, 1);
-            if (buffer.Length >= 4)
-            {
-                var bytes = buffer.GetBuffer();
-                var end = (int)buffer.Length;
-                if (bytes[end - 4] == '\r' && bytes[end - 3] == '\n' && bytes[end - 2] == '\r' && bytes[end - 1] == '\n')
-                {
-                    return Encoding.ASCII.GetString(bytes, 0, end);
-                }
-            }
-        }
-
-        throw new InvalidOperationException("HTTP headers too large.");
-    }
-
-    private static string? FindHeader(string request, string name)
-    {
-        foreach (var line in request.Split("\r\n"))
-        {
-            var separator = line.IndexOf(':');
-            if (separator < 0)
-            {
-                continue;
-            }
-
-            if (line[..separator].Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
-            {
-                return line[(separator + 1)..].Trim();
-            }
-        }
-
-        return null;
-    }
-
     internal static bool IsAllowedOrigin(string? origin)
     {
         if (string.IsNullOrWhiteSpace(origin))
@@ -362,18 +277,7 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
         _disposed = true;
         _host.ActionAppliedStamped -= OnActionApplied;
         _cts.Cancel();
-        _listener.Stop();
-        if (_accept is not null)
-        {
-            try
-            {
-                await _accept.ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
-
+        _ready = false;
         Connection[] connections;
         lock (_connections)
         {
@@ -386,6 +290,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             await connection.DisposeAsync().ConfigureAwait(false);
         }
 
+        await _app.StopAsync().ConfigureAwait(false);
+        await _app.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
     }
 
@@ -393,7 +299,6 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
     {
         internal const int MaxMessageBytes = 4 * 1024 * 1024;
         private const int MaxOutboundMessages = 256;
-        private readonly TcpClient _tcp;
         private readonly Channel<Outbound> _outbound = Channel.CreateBounded<Outbound>(
             new BoundedChannelOptions(MaxOutboundMessages)
             {
@@ -409,9 +314,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
 
         private sealed record Outbound(string Payload, TaskCompletionSource<bool>? Completion);
 
-        public Connection(TcpClient tcp, WebSocket webSocket)
+        public Connection(WebSocket webSocket)
         {
-            _tcp = tcp;
             WebSocket = webSocket;
             // The identity is minted here, never chosen by an attached peer.
             // Reply on the sender's socket only, before publishing its approval.
@@ -480,15 +384,11 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                     dropped.Completion?.TrySetException(new IOException("AHP action queue overflowed."));
                 }
 
-                var notice = AhpJson.Notification(
-                    AhpMethods.ResyncRequired,
-                    new
-                    {
-                        seq,
-                        reason = "backpressure",
-                        code = "AHP_ACTION_QUEUE_OVERFLOW",
-                        retryable = true
-                    });
+                var evidence = GatewayErrors.Describe("AHP_ACTION_QUEUE_OVERFLOW");
+                var details = System.Text.Json.JsonSerializer.SerializeToNode(evidence, AhpJson.Options)!.AsObject();
+                details["seq"] = seq;
+                details["reason"] = "backpressure";
+                var notice = AhpJson.Notification(AhpMethods.ResyncRequired, details);
                 return _outbound.Writer.TryWrite(new Outbound(notice, null));
             }
             catch
@@ -533,7 +433,8 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             {
                 if (WebSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 {
-                    await WebSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    await WebSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", timeout.Token)
                         .ConfigureAwait(false);
                 }
             }
@@ -545,7 +446,6 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
             try { await _sendLoop.ConfigureAwait(false); }
             catch { }
             _sendCts.Dispose();
-            _tcp.Dispose();
         }
 
         private async Task SendLoopAsync(CancellationToken cancellationToken)

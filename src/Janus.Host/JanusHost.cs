@@ -1380,6 +1380,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     {
         if (action is not AhpAction.SessionMcpTrustChanged && !action.IsCustomizationsChanged)
         {
+            using var commit = JanusTelemetry.Start("Rollout.Commit");
             _rollout.Append(action, timestampUtc);
         }
         _hostState = hostState;

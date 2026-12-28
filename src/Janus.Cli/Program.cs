@@ -44,6 +44,7 @@ public static class Program
                 var background = args.Contains("--background");
                 var directory = background ? Environment.GetEnvironmentVariable("JANUS_GATEWAY_DIRECTORY") : null;
                 if (background && string.IsNullOrWhiteSpace(directory)) return 1;
+                await using var traces = LocalTraceExport.Start(Environment.GetEnvironmentVariable("JANUS_OTLP_ENDPOINT"));
                 await using var session = await HostEngines.ListenAsync(fake, directory);
                 using var cts = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, eventArgs) =>

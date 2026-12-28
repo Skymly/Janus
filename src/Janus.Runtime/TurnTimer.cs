@@ -17,9 +17,12 @@ internal sealed class TurnTimer(TimeProvider clock)
     {
         var now=clock.GetTimestamp();
         var elapsed=clock.GetElapsedTime(_last,now);
-        if (_approvals>0) _approval+=elapsed;
-        else if (_tools>0) _tool+=elapsed;
-        else if (_models>0) _model+=elapsed;
+        string? operation = null;
+        if (_approvals>0) { _approval+=elapsed; operation = "Approval.Wait"; }
+        else if (_tools>0) { _tool+=elapsed; operation = "Tool.Execute"; }
+        else if (_models>0) { _model+=elapsed; operation = "Model.Request"; }
+        if (operation != null)
+            JanusTelemetry.Duration.Record(elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("operation", operation));
         _last=now;
         return now;
     }
