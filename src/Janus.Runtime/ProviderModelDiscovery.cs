@@ -12,7 +12,7 @@ public sealed record ProviderModelDiscoveryResult(bool Ok, string Message, IRead
 
 public static class ProviderModelDiscovery
 {
-    private enum ModelListService { OpenAiCompatible, OpenRouter, OpenCodeGo, DeepSeek, GoogleGemini, Anthropic }
+    private enum ModelListService { OpenAiCompatible, OpenRouter, OpenCodeGo, DeepSeek, GoogleGemini, Anthropic, KiloGateway, AiMlApi }
 
     private const int MaxResponseBytes = 8 * 1024 * 1024;
     private const string InvalidModelList = "提供商返回的内容不符合 OpenAI 兼容模型列表格式，可手动添加模型。";
@@ -364,8 +364,10 @@ public static class ProviderModelDiscovery
                 continue;
             }
 
-            var name = Text(item, "name") ?? Text(item, "display_name");
-            var capabilities = ParseCapabilities(item, id, service, baseUrl);
+            // AI/ML API lists one row per protocol, with metadata inside the matching row.
+            var info = service == ModelListService.AiMlApi ? Property(item, "info") : default;
+            var name = Text(item, "name") ?? Text(item, "display_name") ?? Text(info, "name");
+            var capabilities = ParseCapabilities(item, info, id, service, baseUrl);
             models.Add(new ProviderModel(id, name, capabilities));
         }
 
@@ -385,18 +387,28 @@ public static class ProviderModelDiscovery
             : null;
     }
 
-    private static ModelCapabilityOverrides? ParseCapabilities(JsonElement item, string id, ModelListService service, string? baseUrl)
+    private static ModelCapabilityOverrides? ParseCapabilities(JsonElement item, JsonElement info, string id, ModelListService service, string? baseUrl)
     {
         var limit = Property(item, "limit");
+        var topProvider = Property(item, "top_provider");
+        var window = Property(item, "context_window");
         var context = PositiveInt(item, "context_length")
             ?? PositiveInt(item, "context_window")
             ?? PositiveInt(item, "max_context_length")
             ?? PositiveInt(item, "inputTokenLimit")
-            ?? PositiveInt(limit, "context");
+            ?? PositiveInt(limit, "context")
+            ?? PositiveInt(window, "context_length")
+            ?? PositiveInt(topProvider, "context_length")
+            ?? PositiveInt(info, "contextLength");
         var maxOutput = PositiveInt(item, "max_output_tokens")
             ?? PositiveInt(item, "max_completion_tokens")
             ?? PositiveInt(item, "outputTokenLimit")
-            ?? PositiveInt(limit, "output");
+            ?? PositiveInt(limit, "output")
+            ?? PositiveInt(item, "max_output_length")
+            ?? PositiveInt(item, "max_output")
+            ?? PositiveInt(window, "max_output_tokens")
+            ?? PositiveInt(topProvider, "max_completion_tokens")
+            ?? PositiveInt(info, "outputMax");
 
         var (levels, defaultLevel) = ReadThinking(item, id, service, baseUrl);
         if (context is null && maxOutput is null && levels is null)
@@ -429,6 +441,15 @@ public static class ProviderModelDiscovery
             return ReadLevels(Property(reasoning, "supported_efforts"), defaultLevel);
         }
 
+        if (service == ModelListService.KiloGateway && HasString(Property(item, "supported_parameters"), "reasoning_effort"))
+        {
+            var variants = Property(Property(item, "opencode"), "variants");
+            if (variants.ValueKind == JsonValueKind.Object)
+            {
+                return ReadLevels(variants.EnumerateObject().Select(v => Text(Property(v.Value, "reasoning"), "effort")), null);
+            }
+        }
+
         if (service == ModelListService.DeepSeek)
         {
             var effort = Property(item, "effort");
@@ -457,14 +478,14 @@ public static class ProviderModelDiscovery
         return (null, null);
     }
 
-    private static (string[]? Levels, string? DefaultLevel) ReadLevels(JsonElement value, string? defaultLevel)
-    {
-        if (value.ValueKind != JsonValueKind.Array)
-        {
-            return (null, null);
-        }
+    private static (string[]? Levels, string? DefaultLevel) ReadLevels(JsonElement value, string? defaultLevel) =>
+        value.ValueKind == JsonValueKind.Array
+            ? ReadLevels(value.EnumerateArray().Select(Text), defaultLevel)
+            : (null, null);
 
-        var levels = value.EnumerateArray().Select(Text).OfType<string>()
+    private static (string[]? Levels, string? DefaultLevel) ReadLevels(IEnumerable<string?> values, string? defaultLevel)
+    {
+        var levels = values.OfType<string>()
             .Where(ModelCapabilityRegistry.IsCanonicalThinkingLevel)
             .Select(level => level.ToLowerInvariant())
             .Distinct(StringComparer.Ordinal)
@@ -476,6 +497,11 @@ public static class ProviderModelDiscovery
 
     private static bool IsChatCandidate(JsonElement item, string id, ModelListService service)
     {
+        if (service == ModelListService.AiMlApi && Text(item, "type") is { } route && route != "openai/chat-completions")
+        {
+            return false;
+        }
+
         var endpointTypes = Property(item, "supported_endpoint_types");
         if (endpointTypes.ValueKind == JsonValueKind.Array && endpointTypes.GetArrayLength() > 0)
         {
@@ -491,7 +517,8 @@ public static class ProviderModelDiscovery
         {
             return endpoints.EnumerateArray().Any(endpoint =>
                 Text(endpoint) is { } path
-                && ("/" + path.Trim('/')).EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase));
+                && (path.Equals("chat.completions", StringComparison.OrdinalIgnoreCase)
+                    || ("/" + path.Trim('/')).EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)));
         }
 
         foreach (var output in new[]
@@ -501,7 +528,9 @@ public static class ProviderModelDiscovery
             Property(item, "output_modalities")
         })
         {
-            if (output.ValueKind == JsonValueKind.Array && output.GetArrayLength() > 0 && !HasString(output, "text"))
+            if (output.ValueKind == JsonValueKind.Array && output.GetArrayLength() > 0
+                && !output.EnumerateArray().Any(modality =>
+                    string.Equals(Text(modality) ?? Text(modality, "type"), "text", StringComparison.OrdinalIgnoreCase)))
             {
                 return false;
             }
@@ -557,6 +586,16 @@ public static class ProviderModelDiscovery
         if (IsOpenRouter(endpoint))
         {
             return ModelListService.OpenRouter;
+        }
+
+        if (IsService(endpoint, "ai-gateway.kilo.ai") && endpoint.AbsolutePath == "/api/v1/models")
+        {
+            return ModelListService.KiloGateway;
+        }
+
+        if (IsService(endpoint, "api.aimlapi.com") && endpoint.AbsolutePath == "/v1/models")
+        {
+            return ModelListService.AiMlApi;
         }
 
         if (IsService(endpoint, "opencode.ai")

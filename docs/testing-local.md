@@ -55,6 +55,12 @@ With neither selection, automatic resolution uses the first match below.
 
 `JANUS_MODEL` and `JANUS_BASE_URL` can override automatically chosen custom providers. Built-in pilots keep their own endpoint and model selection. A selected remote provider with no key does not fall through to MiniMax.
 
+### KiloGateway
+
+Under **设置 → 提供商 → 添加提供商**, select **KiloGateway**. Create a [Kilo personal access token](https://app.kilo.ai/profile) with `kilo-gateway:inference` and enter it in the Windows editor or set `KILO_API_KEY` before starting the Host. Save the preset before selecting its models. Setting the variable alone does not register a provider.
+
+The preset starts with `kilo-auto/efficient`, `openai/gpt-5.4-mini`, and `anthropic/claude-sonnet-4.6`. Keep the upstream prefix in the model field: Janus routes `kilo-gateway/openai/gpt-5.4-mini` to `https://ai-gateway.kilo.ai/api/v1/chat/completions` with `model` set to `openai/gpt-5.4-mini`. The [Kilo model list](https://kilo.ai/docs/gateway/models-and-providers) is public. Fetching it checks reachability, not the token, model access, or balance. Sending a Turn can incur charges.
+
 ## First-party provider pilots
 
 Three built-in pilots need no `providers.json`:

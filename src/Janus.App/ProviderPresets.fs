@@ -284,6 +284,31 @@ let all : Preset list =
                 "https://api.longcat.chat/openai/v1" "https://longcat.chat" "https://longcat.chat/platform/api_keys"
                 "LongCat OpenAI 兼容接口。" [ "LONGCAT_API_KEY" ] None [ simpleModel "LongCat-Flash-Chat" "LongCat Flash Chat" (Some 1_000_000) ] ]
 
+      preset "bailing" "蚂蚁百灵 (Ant Ling)" "BL" vendorCategory "ant-ling.com" [ "antling"; "百灵"; "ling" ]
+          [ variant "default" "官方接口" "蚂蚁百灵" "bailing"
+                "https://api.ant-ling.com/v1" "https://www.ant-ling.com" "https://chat.ant-ling.com/platform/api"
+                "在百灵 API 控制台创建令牌，作为 API Key 填入。" [ "BAILING_API_TOKEN" ] None
+                [ simpleModel "Ling-3.3-flash" "Ling 3.3 Flash" None ] ]
+
+      preset "inception" "Inception" "IN" vendorCategory "inceptionlabs.ai" [ "mercury"; "inception labs" ]
+          [ variant "default" "官方接口" "Inception" "inception"
+                "https://api.inceptionlabs.ai/v1" "https://www.inceptionlabs.ai" "https://platform.inceptionlabs.ai/dashboard/api-keys"
+                "Mercury 扩散语言模型，使用 Inception Platform 的 API Key。" [ "INCEPTION_API_KEY" ] None
+                [ simpleModel "mercury-3" "Mercury 3" (Some 1_000_000)
+                  simpleModel "mercury-2.5" "Mercury 2.5" (Some 260_000) ] ]
+
+      preset "arcee" "Arcee AI" "AR" vendorCategory "arcee.ai" [ "trinity"; "arceeai" ]
+          [ variant "default" "官方接口" "Arcee AI" "arcee"
+                "https://api.arcee.ai/api/v1" "https://www.arcee.ai" "https://platform.arcee.ai/api/api-keys"
+                "使用 Arcee Platform 密钥访问 Trinity 等模型。" [ "ARCEE_API_KEY" ] None
+                [ simpleModel "trinity-large-thinking" "Trinity Large Thinking" None ] ]
+
+      preset "upstage" "Upstage Solar" "UP" vendorCategory "upstage.ai" [ "solar" ]
+          [ variant "default" "官方接口" "Upstage Solar" "upstage"
+                "https://api.upstage.ai/v1" "https://www.upstage.ai" "https://console.upstage.ai/docs/getting-started"
+                "在 Upstage 控制台创建 API Key，调用 Solar 对话模型。" [ "UPSTAGE_API_KEY" ] None
+                [ simpleModel "solar-pro-4" "Solar Pro 4" None ] ]
+
       // 第三方平台
       preset "opencode" "OpenCode" "OC" thirdPartyCategory "opencode.ai" [ "opencode-go"; "opencode-zen"; "zen"; "go" ]
           [ variant "go" "编程订阅 (Go)" "OpenCode Go" "opencode-go"
@@ -294,6 +319,15 @@ let all : Preset list =
                 "https://opencode.ai/zen/v1" "https://opencode.ai/zen" "https://opencode.ai/console"
                 "OpenCode Zen 按量付费网关，点击「获取模型列表」可导入最新模型目录。"
                 [ "OPENCODE_ZEN_API_KEY"; "OPENCODE_API_KEY" ] None [] ]
+
+      preset "kilo-gateway" "KiloGateway" "KG" thirdPartyCategory "kilo.ai" [ "Kilo AI Gateway"; "Kilo Code"; "kilocode"; "kilo-auto" ]
+          [ variant "default" "Kilo AI Gateway" "KiloGateway" "kilo-gateway"
+                "https://ai-gateway.kilo.ai/api/v1" "https://kilo.ai/docs/gateway" "https://app.kilo.ai/profile"
+                "使用带 kilo-gateway:inference 权限的个人访问令牌。模型 ID 须保留厂商前缀，例如 openai/gpt-5.4-mini。公开模型列表不验证推理权限。"
+                [ "KILO_API_KEY" ] None
+                [ simpleModel "kilo-auto/efficient" "Kilo Auto Efficient" (Some 1_000_000)
+                  simpleModel "openai/gpt-5.4-mini" "GPT-5.4 Mini" (Some 400_000)
+                  simpleModel "anthropic/claude-sonnet-4.6" "Claude Sonnet 4.6" (Some 1_000_000) ] ]
 
       preset "openrouter" "OpenRouter" "OR" thirdPartyCategory "openrouter.ai" [ "open router" ]
           [ variant "default" "全球主站" "OpenRouter" "openrouter"
@@ -430,7 +464,102 @@ let all : Preset list =
                 "https://cloud.infini-ai.com/maas/v1" "https://cloud.infini-ai.com" "https://cloud.infini-ai.com/iam/secret/key"
                 "无问芯穹 GenStudio OpenAI 兼容 MaaS 接口。" [ "INFINI_API_KEY" ] None [] ]
 
+      preset "poe" "Poe" "PO" thirdPartyCategory "poe.com" [ "quora"; "poe bot" ]
+          [ variant "default" "Poe API" "Poe" "poe"
+                "https://api.poe.com/v1" "https://poe.com" "https://poe.com/api/keys"
+                "使用 Poe API Key，模型 ID 填写 Poe 上的机器人名称。" [ "POE_API_KEY" ] None
+                [ simpleModel "gpt-5.4-mini" "GPT-5.4 Mini" (Some 400_000)
+                  simpleModel "claude-sonnet-4.6" "Claude Sonnet 4.6" (Some 983_040) ] ]
+
+      preset "aimlapi" "AI/ML API" "AM" thirdPartyCategory "aimlapi.com" [ "ai ml api"; "aiml" ]
+          [ variant "default" "OpenAI 兼容接口" "AI/ML API" "aimlapi"
+                "https://api.aimlapi.com/v1" "https://aimlapi.com" "https://aimlapi.com/app/keys"
+                "请创建有对话接口权限的 API Key，不要使用管理密钥。" [ "AIMLAPI_API_KEY" ] None
+                [ simpleModel "openai/gpt-5.4-mini" "GPT-5.4 Mini" (Some 400_000) ] ]
+
+      preset "nano-gpt" "NanoGPT" "NG" thirdPartyCategory "nano-gpt.com" [ "nano gpt" ]
+          [ variant "default" "官方接口" "NanoGPT" "nano-gpt"
+                "https://api.nano-gpt.com/api/v1" "https://nano-gpt.com" "https://nano-gpt.com/api"
+                "如只使用订阅额度，请在 NanoGPT 密钥设置中选择 Subscription only。" [ "NANOGPT_API_KEY"; "NANO_GPT_API_KEY" ] None
+                [ simpleModel "z-ai/glm-5.3" "GLM 5.3" (Some 1_048_576) ] ]
+
+      preset "llmgateway" "LLM Gateway" "LG" thirdPartyCategory "llmgateway.io" [ "devpass"; "llm-gateway" ]
+          [ variant "default" "全球网关" "LLM Gateway" "llmgateway"
+                "https://api.llmgateway.io/v1" "https://llmgateway.io" "https://llmgateway.io/dashboard"
+                "使用项目 API Key。选择 auto 自动路由，或指定目录中的模型 ID。" [ "LLM_GATEWAY_API_KEY"; "LLMGATEWAY_API_KEY" ] None
+                [ simpleModel "auto" "Auto Route" None
+                  simpleModel "gpt-5.4-mini" "GPT-5.4 Mini" (Some 400_000) ] ]
+
+      preset "abacus" "Abacus.AI RouteLLM" "AB" thirdPartyCategory "abacus.ai" [ "chatllm"; "route-llm" ]
+          [ variant "default" "自助版" "Abacus.AI RouteLLM" "abacus"
+                "https://routellm.abacus.ai/v1" "https://abacus.ai" "https://abacus.ai/app/route-llm-apis"
+                "使用 ChatLLM 中的 RouteLLM API Key。企业版请改用工作区专属地址。" [ "ABACUS_API_KEY" ] None
+                [ simpleModel "route-llm" "RouteLLM" None
+                  simpleModel "route-llm-code" "RouteLLM Code" (Some 1_000_000) ] ]
+
+      preset "synthetic" "Synthetic" "SY" thirdPartyCategory "synthetic.new" [ "syn:"; "hf:" ]
+          [ variant "default" "OpenAI 兼容接口" "Synthetic" "synthetic"
+                "https://api.synthetic.new/openai/v1" "https://synthetic.new" "https://dev.synthetic.new/docs/api/overview"
+                "使用 syn: 别名跟随平台推荐模型，或保留 hf: 前缀指定模型。" [ "SYNTHETIC_API_KEY" ] None
+                [ simpleModel "syn:large:text" "Synthetic Large" None
+                  simpleModel "hf:openai/gpt-oss-120b" "GPT-OSS 120B" (Some 131_072) ] ]
+
+      preset "nearai" "NEAR AI Cloud" "NA" thirdPartyCategory "cloud.near.ai" [ "nearai"; "near-ai" ]
+          [ variant "default" "OpenAI 兼容接口" "NEAR AI Cloud" "nearai"
+                "https://cloud-api.near.ai/v1" "https://near.ai" "https://cloud.near.ai"
+                "在 NEAR AI Cloud 的 API Keys 页面创建密钥。此连接使用标准 HTTPS 接口。" [ "NEARAI_API_KEY" ] None
+                [ simpleModel "z-ai/glm-5.3-flash" "GLM 5.3 Flash" (Some 1_048_576) ] ]
+
+      preset "io-net" "io.net Intelligence" "IO" thirdPartyCategory "io.net" [ "io intelligence"; "ionet" ]
+          [ variant "default" "IO Intelligence" "io.net Intelligence" "io-net"
+                "https://api.intelligence.io.solutions/api/v1" "https://io.net" "https://ai.io.net/ai/api-keys"
+                "使用 IO Intelligence 密钥，保留模型 ID 中的组织名和大小写。" [ "IOINTELLIGENCE_API_KEY" ] None
+                [ simpleModel "meta-llama/Llama-3.3-70B-Instruct" "Llama 3.3 70B Instruct" (Some 128_000) ] ]
+
+      preset "prime" "Prime Intellect" "PI" thirdPartyCategory "primeintellect.ai" [ "prime inference"; "pinference" ]
+          [ variant "default" "Prime Inference" "Prime Intellect" "prime"
+                "https://api.pinference.ai/api/v1" "https://www.primeintellect.ai" "https://app.primeintellect.ai/dashboard/tokens"
+                "请为 Prime API Key 开启 Inference 权限。模型目录同时包含托管和网关模型。" [ "PRIME_API_KEY" ] None
+                [ simpleModel "PrimeIntellect/INTELLECT-4" "INTELLECT-4" (Some 1_048_576) ] ]
+
       // 云服务商
+      preset "amazon-bedrock" "Amazon Bedrock" "AWS" cloudCategory "aws.amazon.com" [ "aws"; "bedrock-mantle"; "亚马逊" ]
+          [ variant "mantle" "Bedrock Mantle (us-east-1)" "Amazon Bedrock" "amazon-bedrock"
+                "https://bedrock-mantle.us-east-1.api.aws/v1" "https://aws.amazon.com/bedrock/" "https://console.aws.amazon.com/bedrock/home?region=us-east-1#/api-keys"
+                "使用 us-east-1 的 Bedrock API Key，不是 AWS 访问密钥对。切换区域时请同步修改地址和密钥，选择支持 /v1/chat/completions 的模型。"
+                [ "AWS_BEARER_TOKEN_BEDROCK" ] None [ simpleModel "openai.gpt-oss-120b" "GPT-OSS 120B" (Some 131_072) ] ]
+
+      preset "huawei-maas" "华为云 MaaS" "HW" cloudCategory "huaweicloud.com" [ "huawei"; "modelarts"; "盘古"; "openpangu" ]
+          [ variant "default" "西南-贵阳一" "华为云 MaaS" "huawei-maas"
+                "https://api.modelarts-maas.com/openai/v1" "https://www.huaweicloud.com" "https://support.huaweicloud.com/console-functions-maas/maas_0001.html"
+                "使用华为云 MaaS 的 API Key。若无法获取列表，请按模型广场中的 model 参数填写。" [ "MAAS_API_KEY" ] None
+                [ simpleModel "glm-5.3" "GLM 5.3" (Some 1_048_576)
+                  simpleModel "openpangu-2.1-pro" "openPangu 2.1 Pro" None ] ]
+
+      preset "qiniu-ai" "七牛云 AI" "QN" cloudCategory "qiniu.com" [ "qiniu"; "qnaigc"; "七牛" ]
+          [ variant "default" "大模型推理" "七牛云 AI" "qiniu-ai"
+                "https://api.qnaigc.com/v1" "https://www.qiniu.com" "https://portal.qiniu.com/ai-inference/api-key"
+                "使用七牛云 AI 大模型推理密钥，不是对象存储的访问密钥。" [ "QINIU_API_KEY" ] None
+                [ simpleModel "qwen3-max" "Qwen3 Max" (Some 262_144) ] ]
+
+      preset "digitalocean" "DigitalOcean Inference" "DO" cloudCategory "digitalocean.com" [ "gradient"; "do-ai" ]
+          [ variant "default" "Serverless Inference" "DigitalOcean Inference" "digitalocean"
+                "https://inference.do-ai.run/v1" "https://www.digitalocean.com" "https://cloud.digitalocean.com/model-studio/manage-keys"
+                "使用 Model Access Key。inference-router 会为每次请求自动选择模型。" [ "DIGITALOCEAN_INFERENCE_KEY" ] None
+                [ simpleModel "inference-router" "Inference Router" None ] ]
+
+      preset "coreweave" "CoreWeave Inference" "CW" cloudCategory "coreweave.com" [ "wandb"; "W&B"; "weights and biases"; "forge" ]
+          [ variant "default" "Serverless Inference" "CoreWeave Inference" "coreweave"
+                "https://api.inference.wandb.ai/v1" "https://www.coreweave.com" "https://forge.coreweave.com/settings"
+                "使用 Forge API Key。可在高级选项添加 OpenAI-Project 请求头指定团队和项目。" [ "WANDB_API_KEY" ] None
+                [ simpleModel "meta-llama/Llama-3.3-70B-Instruct" "Llama 3.3 70B Instruct" (Some 131_072) ] ]
+
+      preset "vultr" "Vultr Inference" "VU" cloudCategory "vultr.com" [ "vultrinference"; "serverless inference" ]
+          [ variant "default" "Serverless Inference" "Vultr Inference" "vultr"
+                "https://api.vultrinference.com/v1" "https://www.vultr.com" "https://docs.vultr.com/products/compute/serverless-inference/management/connection"
+                "请在 Serverless Inference 订阅详情页复制专用 API Key。" [ "VULTR_INFERENCE_API_KEY" ] None
+                [ simpleModel "glm-5.3-flash" "GLM 5.3 Flash" (Some 1_048_576) ] ]
+
       preset "azure" "Azure OpenAI / Foundry" "AZ" cloudCategory "ai.azure.com" [ "microsoft"; "azure openai"; "foundry"; "微软" ]
           [ variant "openai" "Azure OpenAI v1" "Azure OpenAI" "azure-openai"
                 "https://<resource>.openai.azure.com/openai/v1" "https://oai.azure.com" "https://portal.azure.com"

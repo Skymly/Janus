@@ -1045,8 +1045,67 @@ let inlineUsageFormattingShowsBalancesRemainingQuotasResetCountdownsAndErrors ()
     Assert.Equal("Credits 12.5 USD", customSummary.Lines[0].Segments |> List.map (fun s -> s.Text) |> String.concat "")
 
 [<Fact>]
+let cloudAndGatewayPresetsCanBeAddedWithoutFetchingModels () =
+    let ids =
+        [ "bailing"; "inception"; "arcee"; "upstage"; "kilo-gateway"; "poe"; "aimlapi"; "nano-gpt"; "llmgateway"; "abacus"
+          "synthetic"; "nearai"; "io-net"; "prime"; "amazon-bedrock"; "huawei-maas"; "qiniu-ai"; "digitalocean"; "coreweave"; "vultr" ]
+    let endpoints = Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    for id in ids do
+        let preset = ProviderPresets.all |> List.find (fun p -> p.Id = id)
+        let variant = preset.Variants.Head
+        Assert.True(endpoints.Add(variant.BaseUrl), sprintf "Duplicate endpoint for %s" id)
+        Assert.False(ProviderEditor.hasUrlPlaceholder variant.BaseUrl)
+        for url in [ variant.BaseUrl; variant.Website; variant.KeyUrl ] do
+            Assert.Equal("https", Uri(url).Scheme)
+        Assert.NotEmpty(variant.EnvNames)
+        Assert.NotEmpty(variant.Models)
+        let models = Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        for model in variant.Models do
+            Assert.False(String.IsNullOrWhiteSpace model.Id)
+            Assert.True(models.Add(model.Id), sprintf "Duplicate model for %s" id)
+
+[<Fact>]
+let kiloGatewayPresetSavesAndResolvesTheFullUpstreamModelId () =
+    let preset = ProviderPresets.search "KiloGateway" (Some ProviderPresets.thirdPartyCategory) |> Assert.Single
+    Assert.Equal(preset.Id, (ProviderPresets.search "Kilo Code" None |> Assert.Single).Id)
+    let variant = preset.Variants.Head
+    let path = Path.GetTempFileName()
+    try
+        File.WriteAllText(path, "{}")
+        Dispatcher.UIThread.Invoke(fun () ->
+            let owner = Window()
+            let mutable cleanup = ignore
+            try
+                let resolution = ProviderResolution((fun _ -> null), ProviderCatalog.Load(path), CatalogPath = path)
+                let target = ProviderEditor.CustomProvider(variant.SuggestedId, Some preset, Some variant.Key, None)
+                let mutable saved = None
+                let callbacks : ProviderEditor.FormCallbacks =
+                    { OnBack = ignore; OnSaved = (fun change -> saved <- change.ModelId); OnSelectTarget = ignore; OnSwitchPreset = ignore }
+                let form = ProviderEditor.buildFormView owner path resolution target true callbacks (fun dispose -> cleanup <- dispose)
+                let controls = form.GetLogicalDescendants() |> Seq.toList
+                let combo = controls |> List.pick (function :? ComboBox as c when AutomationProperties.GetName c = "默认使用模型" -> Some c | _ -> None)
+                combo.SelectedItem <- "anthropic/claude-sonnet-4.6"
+                let add = controls |> List.pick (function :? Button as b when string b.Content = "添加" -> Some b | _ -> None)
+                add.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+                Assert.Equal(Some "kilo-gateway/anthropic/claude-sonnet-4.6", saved)
+            finally
+                cleanup ()
+                owner.Close())
+
+        let catalog = ProviderCatalog.Load(path)
+        let env name : string | null = if name = "KILO_API_KEY" then "fixture" else null
+        let resolution = ProviderResolution(env, catalog)
+        match ChatClientFactory.TryResolveCatalogModel(resolution, "kilo-gateway/anthropic/claude-sonnet-4.6") with
+        | true, NonNull settings, _ ->
+            Assert.Equal("https://ai-gateway.kilo.ai/api/v1", settings.BaseUrl)
+            Assert.Equal("anthropic/claude-sonnet-4.6", settings.Model)
+            Assert.Equal("fixture", settings.ApiKey)
+        | _, _, error -> failwithf "Unable to resolve KiloGateway: %s" error
+    finally File.Delete path
+
+[<Fact>]
 let expandedOpenCodeProviderPresetsAndEditorConfigHelpersAreValid () =
-    Assert.True(ProviderPresets.all.Length >= 55)
+    Assert.True(ProviderPresets.all.Length >= 80)
     let presetIds = ProviderPresets.all |> List.map (fun p -> p.Id.ToLowerInvariant())
     Assert.Equal(presetIds.Length, (presetIds |> List.distinct).Length)
     for preset in ProviderPresets.all do

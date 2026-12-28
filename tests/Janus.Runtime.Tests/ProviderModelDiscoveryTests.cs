@@ -98,6 +98,88 @@ public class ProviderModelDiscoveryTests
         Assert.Equal("Local", result.Models[2].Name);
     }
 
+    [Fact]
+    public async Task KiloGatewayKeepsNamespacedIdsAndOnlyImportsAdvertisedReasoningEfforts()
+    {
+        using var http = new HttpClient(new ProbeHandler((request, _) =>
+        {
+            Assert.Equal("https://ai-gateway.kilo.ai/api/v1/models", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer fixture", request.Headers.Authorization!.ToString());
+            return Task.FromResult(Json("""
+                { "data": [
+                  { "id": "openai/gpt-5.4-mini", "context_length": 400000,
+                    "top_provider": { "max_completion_tokens": 128000 },
+                    "supported_parameters": ["tools", "reasoning_effort"],
+                    "opencode": { "variants": {
+                      "none": { "reasoning": { "enabled": false, "effort": "none" } },
+                      "xhigh": { "reasoning": { "effort": "xhigh" } },
+                      "fast": { "reasoning": { "effort": "invalid" } }
+                    } } },
+                  { "id": "kilo-auto/efficient", "supported_parameters": ["reasoning"],
+                    "top_provider": { "context_length": 1000000, "max_completion_tokens": 65536 },
+                    "opencode": { "variants": { "high": { "reasoning": { "effort": "high" } } } } },
+                  { "id": "lab/image", "architecture": { "output_modalities": ["image"] } }
+                ] }
+                """));
+        }));
+
+        var result = await ProviderModelDiscovery.ListAsync("https://ai-gateway.kilo.ai/api/v1", "fixture", http, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(["openai/gpt-5.4-mini", "kilo-auto/efficient"], result.Models.Select(m => m.Id));
+        var mini = result.Models[0].Capabilities!;
+        Assert.Equal(["none", "xhigh"], mini.ThinkingLevels!);
+        Assert.Equal(128_000, mini.MaxOutputTokens);
+        var auto = result.Models[1].Capabilities!;
+        Assert.Equal(1_000_000, auto.DefaultContextWindowTokens);
+        Assert.Null(auto.ThinkingLevels);
+    }
+
+    [Fact]
+    public async Task AiMlApiSelectsTheChatRowBeforeDeduplicatingModels()
+    {
+        using var http = new HttpClient(new ProbeHandler((_, _) => Task.FromResult(Json("""
+            { "data": [
+              { "id": "lab/example", "type": "anthropic/messages" },
+              { "id": "lab/example", "type": "openai/chat-completions",
+                "info": { "name": "Example", "contextLength": 400000, "outputMax": 128000 } },
+              { "id": "lab/video", "type": "internal/video-generations/submit" },
+              { "id": "lab/responses", "type": "openai/responses/submit" }
+            ] }
+            """))));
+
+        var result = await ProviderModelDiscovery.ListAsync("https://api.aimlapi.com/v1", null, http, CancellationToken.None);
+
+        var model = Assert.Single(result.Models);
+        Assert.Equal("lab/example", model.Id);
+        Assert.Equal("Example", model.Name);
+        Assert.Equal(400_000, model.Capabilities!.DefaultContextWindowTokens);
+        Assert.Equal(128_000, model.Capabilities.MaxOutputTokens);
+    }
+
+    [Fact]
+    public async Task RecognizesDottedChatEndpointsAndTypedOutputModalities()
+    {
+        using var http = new HttpClient(new ProbeHandler((_, _) => Task.FromResult(Json("""
+            { "data": [
+              { "id": "mercury-3", "supported_endpoints": ["chat.completions"], "max_output_length": 65536 },
+              { "id": "mercury-decide", "supported_endpoints": ["decisions"] },
+              { "id": "glm-5.3-flash", "output_modalities": [{"type":"text","streaming":true}] },
+              { "id": "music", "output_modalities": [{"type":"audio"}] },
+              { "id": "poe-bot", "context_window": { "context_length": 400000, "max_output_tokens": 128000 } },
+              { "id": "gateway", "max_output": 32000, "top_provider": { "max_completion_tokens": 64000 } }
+            ] }
+            """))));
+
+        var result = await ProviderModelDiscovery.ListAsync("https://api.example.test/v1", null, http, CancellationToken.None);
+
+        Assert.Equal(["mercury-3", "glm-5.3-flash", "poe-bot", "gateway"], result.Models.Select(m => m.Id));
+        Assert.Equal(65_536, result.Models[0].Capabilities!.MaxOutputTokens);
+        Assert.Equal(400_000, result.Models[2].Capabilities!.DefaultContextWindowTokens);
+        Assert.Equal(128_000, result.Models[2].Capabilities!.MaxOutputTokens);
+        Assert.Equal(32_000, result.Models[3].Capabilities!.MaxOutputTokens);
+    }
+
     [Theory]
     [InlineData("https://openrouter.ai/api/v1", null, "https://openrouter.ai/api/v1/models")]
     [InlineData("https://openrouter.ai/api/v1", "router-test-key", "https://openrouter.ai/api/v1/models/user")]
