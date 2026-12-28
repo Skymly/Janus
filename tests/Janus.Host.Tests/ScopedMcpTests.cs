@@ -151,6 +151,7 @@ public class ScopedMcpTests
         var pending = tools.CallMcpAsync("desk", "echo", "sensitive invocation");
         var approval = Assert.Single(events.OfType<ApprovalRequestedEvent>());
         Assert.True(host.SetMcpDefinitionTrust(one, definition.DefinitionId, definition.ConfigHash, false, out error), error);
+        Assert.Contains(host.GetDiagnostics(one, "mcp").Facts, f => f.StartsWith("TrustRequired:"));
         Trust(host, one, "desk");
         Assert.True(approvals.TryResolve(approval.ApprovalId, true));
         using var failure = JsonDocument.Parse(await pending);

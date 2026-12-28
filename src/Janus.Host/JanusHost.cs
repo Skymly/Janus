@@ -97,6 +97,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     public string DefaultCoworkWorkspace => WorkspacePath.Resolve(_dataDirectory, "cowork", "");
     public HostState Snapshot => _hostState;
     public WorkerObservation[] Workers => _turns.Workers;
+    public DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => _turns.Diagnostics.Read(sessionId, area);
     public JanusBuild HostBuild => JanusBuildInfo.Current;
 
     public event EventHandler? SnapshotChanged;

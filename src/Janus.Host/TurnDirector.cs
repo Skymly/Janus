@@ -47,6 +47,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     private long _epoch;
     private readonly WorkerSupervisor? _workers;
     internal WorkerObservation[] Workers => _workers?.Snapshot() ?? [];
+    internal GatewayDiagnostics Diagnostics { get; }
     private readonly string _dataDirectory;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly KnowledgeCatalog _knowledge;
@@ -117,6 +118,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             _workers = new WorkerSupervisor(composite);
         _models = models;
         _hostState = hostState;
+        Diagnostics = new GatewayDiagnostics(hostState, scopedMcp, () => Workers);
         _apply = apply;
         _onEvent = onEvent;
         _dataDirectory = Path.GetFullPath(dataDirectory);
@@ -283,6 +285,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             ? new HostSubagentOrchestrator(this, _hostGate, sessionId, turnId, subagentDepth)
             : null;
         var prior = SessionHistory.FromCompleted(session);
+        var epoch = ++_epoch;
         var request = new TurnRequest(
             sessionId,
             turnId,
@@ -300,6 +303,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             ModelCapabilities: capabilities)
         {
             Rules = rules,
+            Diagnostics = area => Diagnostics.Read(sessionId, area, epoch),
             Customizations = knowledge,
             ContextRetention = TurnContextRetention.FromHistory(
                 recovery?.Prompt ?? text,
@@ -327,7 +331,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             SubagentDepth = subagentDepth,
             AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null
         };
-        var start = SessionStart.From(request, ++_epoch);
+        var start = SessionStart.From(request, epoch);
+        Diagnostics.Begin(start.Identity, request);
         ISessionExecutor liveTurn = _workers != null && session.ParentOrNull == null
             ? _workers.Dispatch(start, request, approvals, _onEvent)
             : new InProcessSessionExecutor(start, _engine, request, approvals, _onEvent);
@@ -594,6 +599,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         if (ev.SessionId != identity.SessionId || ev.TurnId != identity.TurnId ||
             !_active.TryGetValue(identity.SessionId, out var owner) || owner.Start.Identity != identity)
             return;
+        Diagnostics.Observe(identity, ev);
         if (ev is TurnStartedEvent)
         {
             return;

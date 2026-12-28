@@ -29,6 +29,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
         "SearchMemory",
         "SearchWiki",
         "ReadWiki",
+        "GetDiagnostics",
         "LoadPathRules"
     };
 
@@ -156,6 +157,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 : null;
             ctx.FeedbackEnabled = workMode is not { AllowRunCommand:false } and not { AllowWriteFile:false };
             var wiki = new WikiReader(WikiCatalog.Current);
+            var diagnostics = new DiagnosticReader(request);
             var tools = new List<AITool>
             {
                 AIFunctionFactory.Create(ctx.ReadFileAsync, "ReadFile", "Text and Rules. Use 1-based inclusive lines or 0-based UTF-16 startChar. Binary returns metadata."),
@@ -168,7 +170,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 AIFunctionFactory.Create(ctx.RenderSvgAsync, "RenderSvg", "Render static SVG offline."),
                 AIFunctionFactory.Create(ctx.PreviewArtifactAsync, "PreviewArtifact", "Preview workspace artifact."),
                 AIFunctionFactory.Create(wiki.SearchWiki, "SearchWiki", "Find offline official Janus help by symptom, topic or error code. Limit 1-10."),
-                AIFunctionFactory.Create(wiki.ReadWiki, "ReadWiki", "Read a packaged Janus Wiki ID or exact section heading, never a file path or URL.")
+                AIFunctionFactory.Create(wiki.ReadWiki, "ReadWiki", "Read a packaged Janus Wiki ID or exact section heading, never a file path or URL."),
+                AIFunctionFactory.Create(diagnostics.GetDiagnostics, "GetDiagnostics",
+                    "Read-only: product, gateway, current-session, current-turn, current-worker, provider, mcp, recent-errors.")
             };
             if (workMode is null || workMode.AllowWriteFile)
             {
@@ -622,6 +626,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         }
                         var reason = ex switch
                         {
+                            HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } or ClientResultException { Status: 429 } => "HTTP_429",
                             HttpIOException io => io.HttpRequestError.ToString(),
                             TimeoutException => "模型响应超时",
                             _ => ex.GetType().Name

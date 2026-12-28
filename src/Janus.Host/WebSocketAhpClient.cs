@@ -22,6 +22,9 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     private volatile bool _ready;
     public event EventHandler? ConnectionLost;
     public bool UsesTransport => true;
+    public Runtime.DiagnosticSnapshot GetDiagnostics(string sessionId, string area) =>
+        SendRequest(AhpMethods.Diagnostics, new { threadId = sessionId, area })?["snapshot"]
+            ?.Deserialize<Runtime.DiagnosticSnapshot>(AhpJson.Options) ?? Runtime.DiagnosticSnapshot.Missing(area, "query-failed");
     private readonly SemaphoreSlim _send = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonNode?>> _pending = new();
     private readonly ConcurrentDictionary<Guid, PromptSource> _prompts = new();

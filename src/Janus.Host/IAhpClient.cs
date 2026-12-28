@@ -38,6 +38,7 @@ public interface IAhpPromptClient : IAhpClient
 public interface IAhpClient
 {
     bool UsesTransport => false;
+    DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => DiagnosticSnapshot.Missing(area);
     HostState Snapshot { get; }
     string DefaultCoworkWorkspace => Janus.Runtime.Modes.Resolve("cowork").DefaultWorkspace;
 

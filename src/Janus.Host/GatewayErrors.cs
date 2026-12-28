@@ -18,6 +18,8 @@ public static class GatewayErrors
             "AHP_KEY_CONFLICT" => ("protocol", "Request identity conflict.", null, false),
             "AHP_RECEIPTS_FULL" => ("capacity", "Request receipt capacity reached.", null, true),
             "AHP_DISPATCH_FAILED" => ("execution", "Gateway dispatch failed.", null, false),
+            "HTTP_429" => ("provider", "Provider rate limited a request.", "troubleshooting.rate-limit", true),
+            "TURN_FAILED" => ("execution", "A Turn did not complete.", "gateway.workers", false),
             "request_too_large" => ("protocol", "Request exceeds the size limit.", null, false),
             "method_not_found" => ("protocol", "Method not found.", null, false),
             _ => ("request", "Request rejected.", null, false)

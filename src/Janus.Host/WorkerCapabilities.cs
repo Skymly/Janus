@@ -45,6 +45,7 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
         switch (frame.Method)
         {
             case "GrantSource": return owner.Approvals.Source(Request.SessionId, frame.Read<ApprovalKind>());
+            case "Diagnostics": return Request.Diagnostics!(frame.Read<string>());
             case "Lease":
             case "Reserve":
             case "Scan":
@@ -127,10 +128,18 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
             Tools = call.Tools.Select(tool => (AITool)AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, tool.Schema)).ToList() };
         if (call.Effort != null) (options.AdditionalProperties ??= [])["reasoning_effort"] = call.Effort;
         if (call.Tier != null) (options.AdditionalProperties ??= [])["service_tier"] = call.Tier;
-        await foreach (var update in client.GetStreamingResponseAsync(call.Messages, options, stop).ConfigureAwait(false))
+        try
         {
-            update.RawRepresentation = null;
-            await pipe.SendAsync(worker, Epoch, "Update", update, frame.Id, stop).ConfigureAwait(false);
+            await foreach (var update in client.GetStreamingResponseAsync(call.Messages, options, stop).ConfigureAwait(false))
+            {
+                update.RawRepresentation = null;
+                await pipe.SendAsync(worker, Epoch, "Update", update, frame.Id, stop).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests }
+            or System.ClientModel.ClientResultException { Status: 429 })
+        {
+            await pipe.SendAsync(worker, Epoch, "RateLimited", true, frame.Id, stop).ConfigureAwait(false);
         }
     }
 

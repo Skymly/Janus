@@ -10,6 +10,15 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         var command = args.Length > 0 ? args[0] : "";
+        if (args is ["doctor"])
+        {
+            var isolated = Environment.GetEnvironmentVariable("JANUS_GATEWAY_DIRECTORY");
+            var directory = isolated ?? LocalAhp.DefaultDataDirectory;
+            Console.WriteLine(Doctor.Inspect(directory, LocalAhp.ResolvePort(),
+                isolated == null ? ProviderCatalog.ResolvePath() : Path.Combine(directory, "providers.json"),
+                isolated == null ? PilotKeyStore.RootDirectory : Path.Combine(directory, "credentials")));
+            return 0;
+        }
         if (args is ["--version"])
         {
             var build = JanusBuildInfo.Current;
@@ -74,6 +83,7 @@ public static class Program
         if (!string.Equals(command, "acp", StringComparison.OrdinalIgnoreCase))
         {
             await Console.Error.WriteLineAsync("Usage: janus --version");
+            await Console.Error.WriteLineAsync("       janus doctor");
             await Console.Error.WriteLineAsync("       janus host [--fake]");
             await Console.Error.WriteLineAsync("       janus acp [--fake]");
             await Console.Error.WriteLineAsync("       janus compact-rollout <source.jsonl> <new-copy.jsonl>");

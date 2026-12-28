@@ -17,6 +17,7 @@ public sealed class InProcessAhpClient : IAhpPromptClient, IDisposable
 
     public string DefaultCoworkWorkspace => _host.DefaultCoworkWorkspace;
     public HostState Snapshot => _snapshot;
+    public Runtime.DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => _host.GetDiagnostics(sessionId, area);
     public JanusBuild HostBuild => _host.HostBuild;
 
     public event EventHandler? SnapshotChanged;

@@ -13,6 +13,38 @@ namespace Janus.Protocols.Acp.Tests;
 public class AcpAttachTests
 {
     [Fact]
+    public async Task DoctorWithNoGatewayReportsUnknownWithoutOpeningCredentialsOrChangingFiles()
+    {
+        var (data, _, port) = NewEndpoint("doctor");
+        try
+        {
+            using var occupied = new TcpListener(IPAddress.Loopback, port);
+            occupied.Start();
+            File.WriteAllText(Path.Combine(data, "providers.json"), "{\"private-marker\":");
+            File.WriteAllText(Path.Combine(data, "ahp-token"), "private-marker");
+            var before = Directory.GetFiles(data);
+            var launch = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "janus.exe" : "janus"))
+                { UseShellExecute = false, RedirectStandardOutput = true, ArgumentList = { "doctor" } };
+            launch.Environment["JANUS_GATEWAY_DIRECTORY"] = data;
+            launch.Environment["JANUS_AHP_PORT"] = port.ToString();
+            launch.Environment["JANUS_FAKE"] = "1";
+            using var child = Process.Start(launch)!;
+            var output = await child.StandardOutput.ReadToEndAsync();
+            await child.WaitForExitAsync();
+            Assert.Equal(0, child.ExitCode);
+            Assert.Contains("providers: invalid format", output);
+            Assert.Contains("gateway: unknown", output);
+            Assert.Contains("port: occupied", output);
+            Assert.Contains("gateway.authentication", output);
+            Assert.DoesNotContain("private-marker", output);
+            Assert.DoesNotContain(data, output);
+            Assert.False(occupied.Pending());
+            Assert.Equal(before, Directory.GetFiles(data));
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    [Fact]
     public async Task WorkerLossLeavesUnsettledWriteUnknownAndFencesOldApproval()
     {
         var (data, workspace, port) = NewEndpoint("worker-model");
@@ -35,10 +67,12 @@ public class AcpAttachTests
                 return item.approvalId;
             }
             var old = await Start();
+            Assert.Contains("WaitingApproval", host.GetDiagnostics(id, "current-turn").Facts);
             var first = host.Workers.Single();
             using (var worker = Process.GetProcessById(first.Pid)) worker.Kill(true);
             var failed = await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsFailed));
             Assert.Contains(failed.Items.OfType<Janus.Ahp.Item.ToolCall>(), tool => tool.status.IsUnknown);
+            Assert.Contains("Faulted", host.GetDiagnostics(id, "current-worker").Facts);
             Assert.False(File.Exists(Path.Combine(workspace, "result.txt")));
             var fresh = await Start();
             Assert.True(host.Workers.Single().Epoch > first.Epoch);

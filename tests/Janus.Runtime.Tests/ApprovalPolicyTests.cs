@@ -194,7 +194,7 @@ public class ApprovalPolicyTests
                 WorkMode: WorkModes.Ask,
                 ApprovalPolicy: ApprovalPolicyKind.Bypass);
             await DrainAsync(engine, request);
-            Assert.Equal(["GetImageInfo", "Glob", "Grep", "ListDir", "PreviewArtifact", "ReadFile", "ReadWiki", "RenderSvg", "SearchWiki", "ValidateSvg", "ViewImage"], askBypassClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
+            Assert.Equal(["GetDiagnostics", "GetImageInfo", "Glob", "Grep", "ListDir", "PreviewArtifact", "ReadFile", "ReadWiki", "RenderSvg", "SearchWiki", "ValidateSvg", "ViewImage"], askBypassClient.ToolNames.OrderBy(n => n, StringComparer.Ordinal).ToArray());
         }
     }
 

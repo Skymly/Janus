@@ -73,6 +73,10 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
                 if (_streams.TryGetValue(frame.Id, out var stream) && !stream.Writer.TryWrite(frame.Read<Microsoft.Extensions.AI.ChatResponseUpdate>()))
                     stream.Writer.TryComplete(new IOException("Model stream overflow."));
                 break;
+            case "RateLimited":
+                if (_pending.TryGetValue(frame.Id, out var limited))
+                    limited.TrySetException(new HttpRequestException("HTTP 429", null, System.Net.HttpStatusCode.TooManyRequests));
+                break;
             case "Ack":
             case "Denied":
                 if (_pending.TryGetValue(frame.Id, out var pending))
@@ -165,6 +169,7 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
                 CreateApprovalClient = launch.CanJudge ? () => new RemoteModel(this, "approval") : null,
                 CreateCompactionClient = launch.CanCompact ? () => new RemoteModel(this, "compact") : null,
                 SaveFrame = bytes => Call<string?>("Frame", bytes),
+                Diagnostics = area => Call<DiagnosticSnapshot>("Diagnostics", area),
                 AuditWorkspace = launch.CanAudit ? (edits, ct) => CallAsync<WorkspaceAudit>("Audit", edits, ct).GetAwaiter().GetResult() : null,
                 InitialTasks = launch.Tasks, InitialTaskTitle = launch.TaskTitle, RetiredTasks = launch.Retired,
                 Subagents = launch.ChildLimit == 0 ? null : remote, SubagentDepth = start.SubagentDepth, AllowedWritePaths = start.AllowedWritePaths

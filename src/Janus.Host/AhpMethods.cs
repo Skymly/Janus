@@ -9,6 +9,7 @@ namespace Janus.Host;
 internal static class AhpMethods
 {
     public const string Initialize = "initialize";
+    public const string Diagnostics = "gateway/diagnostics";
     public const string Subscribe = "session/subscribe";
     public const string ResyncRequired = "session/resync-required";
     public const string SessionCreate = "thread/create";
@@ -150,6 +151,7 @@ internal static class AhpMethods
         method switch
         {
             SessionCreate => Create(host, @params),
+            Diagnostics => new { ok = true, snapshot = host.GetDiagnostics(ReadString(@params, "threadId"), ReadString(@params, "area")) },
             FrameRead => new { ok = true, png = host.ReadFrame(ReadString(@params,"threadId"),
                 ReadString(@params,"turnId"),ReadString(@params,"artifactId")) },
 
