@@ -1,9 +1,12 @@
+using System.Threading.Channels;
+
 namespace Janus.Runtime;
 
 public sealed class SteerMailbox
 {
     private readonly object _gate = new();
-    private readonly List<(string Id, string Text)> _messages = [];
+    private readonly Channel<(string Id, string Text)> _messages =
+        Channel.CreateBounded<(string, string)>(new BoundedChannelOptions(128) { SingleReader = true });
     private readonly HashSet<string> _seen = [];
     private readonly List<string> _consumed = [];
     private bool _closed;
@@ -16,7 +19,9 @@ public sealed class SteerMailbox
         lock (_gate)
         {
             if (_closed) return false;
-            if (string.IsNullOrWhiteSpace(id) || _seen.Add(id)) _messages.Add((id, text));
+            if (_seen.Contains(id)) return true;
+            if (!_messages.Writer.TryWrite((id, text))) return false;
+            if (!string.IsNullOrWhiteSpace(id)) _seen.Add(id);
             return true;
         }
     }
@@ -26,8 +31,9 @@ public sealed class SteerMailbox
     {
         lock (_gate)
         {
-            if (_messages.Count != 0) return false;
+            if (_messages.Reader.TryPeek(out _)) return false;
             _closed = true;
+            _messages.Writer.TryComplete();
             return true;
         }
     }
@@ -38,10 +44,12 @@ public sealed class SteerMailbox
     {
         lock (_gate)
         {
-            var result = _messages.ToArray();
-            foreach (var message in result)
+            var result = new List<(string Id, string Text)>();
+            while (_messages.Reader.TryRead(out var message))
+            {
+                result.Add(message);
                 if (!string.IsNullOrWhiteSpace(message.Id)) _consumed.Add(message.Id);
-            _messages.Clear();
+            }
             return result;
         }
     }

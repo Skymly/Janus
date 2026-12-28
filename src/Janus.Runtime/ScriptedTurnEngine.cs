@@ -139,14 +139,14 @@ public sealed class ScriptedTurnEngine : ITurnEngine
             }
         }
 
-        Directory.CreateDirectory(request.Workspace);
-        var previous = File.Exists(readme) ? File.ReadAllText(readme) : string.Empty;
-        if (previous.Length > 0 && !previous.EndsWith(Environment.NewLine))
+        using (await WorkspaceCoordinator.Current.AcquireAsync(readme, cancellationToken).ConfigureAwait(false))
         {
-            previous += Environment.NewLine;
+            Directory.CreateDirectory(request.Workspace);
+            var previous = File.Exists(readme) ? File.ReadAllText(readme) : string.Empty;
+            if (previous.Length > 0 && !previous.EndsWith(Environment.NewLine))
+                previous += Environment.NewLine;
+            File.WriteAllText(readme, previous + addition + Environment.NewLine);
         }
-
-        File.WriteAllText(readme, previous + addition + Environment.NewLine);
         yield return new FileChangeEvent(
             request.SessionId, request.TurnId, request.TurnId + ":file", relativePath, $"+ {addition}", FileChangeStatus.Applied);
         yield return new PlanUpdatedEvent(

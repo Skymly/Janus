@@ -82,12 +82,12 @@ public class McpCredentialsTests
             var two = host.CreateSession("Two", files.Workspace);
             var definition = files.Trust(host, one, "secure");
             Assert.True(host.TryStartTurn(one, "first snapshot", out var error), error);
-            var old = engine.Requests[one].Extra.Single();
+            var old = (await engine.Received(host, one)).Extra.Single();
             Environment.SetEnvironmentVariable(source, "second-private-7310");
             Assert.Equal("[redacted]", await old.CallAsync("echo", "x", CancellationToken.None));
             Assert.Equal("first-private-7310", clients.Single().Environment["API_TOKEN"]);
             Assert.True(host.TryStartTurn(two, "second snapshot", out error), error);
-            Assert.Equal("[redacted]", await engine.Requests[two].Extra.Single().CallAsync("echo", "x", CancellationToken.None));
+            Assert.Equal("[redacted]", await (await engine.Received(host, two)).Extra.Single().CallAsync("echo", "x", CancellationToken.None));
             Assert.Equal(2, clients.Count);
             Assert.Equal("second-private-7310", clients[1].Environment["API_TOKEN"]);
             Assert.Equal(definition.ConfigHash, files.Row(host, one, "secure").ConfigHash);
@@ -116,7 +116,7 @@ public class McpCredentialsTests
         Assert.False(PilotKeyStore.IsValidKey(secret));
         Assert.True(host.SaveMcpCredential(thread, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", secret, out var error), error);
         Assert.True(host.TryStartTurn(thread, "snapshot", out error), error);
-        var client = engine.Requests[thread].Extra.Single();
+        var client = (await engine.Received(host, thread)).Extra.Single();
         Assert.Equal("[redacted]", await client.CallAsync("echo", "x", CancellationToken.None));
         Assert.True(clients[0].Environment["API_TOKEN"] == secret);
         var escaped = JsonSerializer.Serialize(new { nested = new[] { secret } });
@@ -141,7 +141,7 @@ public class McpCredentialsTests
         var definition = files.Trust(host, one, "secure");
         Assert.True(host.SaveMcpCredential(one, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "old-private", out var error), error);
         Assert.True(host.TryStartTurn(one, "old", out error), error);
-        var old = engine.Requests[one].Extra.Single();
+        var old = (await engine.Received(host, one)).Extra.Single();
         await old.ListToolsAsync(CancellationToken.None);
         var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         clients[0].Pending = pending;
@@ -149,7 +149,7 @@ public class McpCredentialsTests
         Assert.True(host.SaveMcpCredential(one, definition.DefinitionId, definition.ConfigHash, "API_TOKEN", "new-private", out error), error);
         Assert.False(clients[0].Disposed);
         Assert.True(host.TryStartTurn(two, "new", out error), error);
-        var fresh = engine.Requests[two].Extra.Single();
+        var fresh = (await engine.Received(host, two)).Extra.Single();
         Assert.Equal("[redacted]", await fresh.CallAsync("echo", "x", CancellationToken.None));
         Assert.Equal("new-private", clients[1].Environment["API_TOKEN"]);
         await engine.Finish(host, one);
@@ -167,7 +167,7 @@ public class McpCredentialsTests
         Assert.False(missing.Credentials.Single().Available);
         Assert.Equal(McpAvailability.CredentialMissing, missing.Reason);
         Assert.True(host.TryStartTurn(two, "missing credential", out error), error);
-        Assert.Empty(engine.Requests[two].Extra);
+        Assert.Empty((await engine.Received(host, two)).Extra);
         Assert.Equal(2, clients.Count);
     }
 
@@ -256,7 +256,7 @@ public class McpCredentialsTests
         var definition = files.Trust(host, thread, "secure");
         files.Trust(host, thread, "good");
         Assert.True(host.TryStartTurn(thread, "available siblings", out var error), error);
-        Assert.Equal("good", Assert.Single(engine.Requests[thread].Extra).ServerName);
+        Assert.Equal("good", Assert.Single((await engine.Received(host, thread)).Extra).ServerName);
         Assert.Empty(clients);
         Assert.Equal(McpAvailability.CredentialMissing, files.Row(host, thread, "secure").Reason);
         Directory.CreateDirectory(Path.Combine(files.Data, "credentials"));
@@ -338,10 +338,15 @@ internal sealed class McpPhase1Files : IDisposable, IAsyncDisposable
 
 internal sealed class McpHeldEngine : ITurnEngine
 {
-    internal ConcurrentDictionary<string, TurnRequest> Requests { get; } = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<TurnRequest>> _received = new();
+    private TaskCompletionSource<TurnRequest> Receipt(string turnId) =>
+        _received.GetOrAdd(turnId, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+    internal Task<TurnRequest> Received(IAhpClient client, string id) =>
+        Receipt(client.FindActiveTurn(id)!.Id).Task.WaitAsync(TimeSpan.FromSeconds(5));
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _release = new();
     internal async Task Finish(IAhpClient client, string thread)
     {
+        await Received(client, thread);
         _release[thread].TrySetResult();
         await McpPhase1Files.WaitFor(() => !client.IsTurnActive(thread));
     }
@@ -350,7 +355,7 @@ internal sealed class McpHeldEngine : ITurnEngine
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _release[request.SessionId] = release;
-        Requests[request.SessionId] = request;
+        Receipt(request.TurnId).SetResult(request);
         yield return new TurnStartedEvent(request.SessionId, request.TurnId, request.UserText);
         await release.Task.WaitAsync(cancellationToken);
         yield return new TurnCompletedEvent(request.SessionId, request.TurnId);

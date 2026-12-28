@@ -6,23 +6,22 @@ namespace Janus.Runtime;
 // even a fully shared reader conflicts with a subsequent exclusive open.
 // Coordinate passive scans with the background processes we actually launch.
 // Only bookkeeping takes the lock. Never wait for a scan or a process under it.
-internal static class WorkspaceSampling
+internal sealed partial class WorkspaceCoordinator
 {
-    private static readonly Lock Gate = new();
-    private static readonly HashSet<Scan> Scans = [];
-    private static readonly HashSet<Reservation> Commands = [];
-    private static readonly Scan Uncoordinated = new("", true);
+    private readonly Lock Gate = new();
+    private readonly HashSet<Scan> Scans = [];
+    private readonly HashSet<Reservation> Commands = [];
     // A pass can reuse measurements across multiple scopes. Do not retain a
     // finished pass or flush unrelated workspaces' bounded sampling budgets.
-    private static readonly ConditionalWeakTable<VerificationInputs, string> CachedRoots = new();
+    private readonly ConditionalWeakTable<VerificationInputs, string> CachedRoots = new();
 
-    internal sealed class Scan(string root, bool reuseCache) : IDisposable
+    private sealed class Scan(WorkspaceCoordinator owner, string root, bool reuseCache) : IWorkspaceScan
     {
         internal string Root => root;
-        internal bool ReuseCache => reuseCache;
+        public bool ReuseCache => reuseCache;
         private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private volatile bool _interrupted;
-        internal bool Interrupted => _interrupted;
+        public bool Interrupted => _interrupted;
 
         internal Task Interrupt()
         {
@@ -32,12 +31,11 @@ internal static class WorkspaceSampling
 
         // Called only after closing *all* handles, including enumerators.
         // Either publication wins, or a command wins and this result is discarded.
-        internal bool Finish()
+        public bool Finish()
         {
-            if (!OperatingSystem.IsWindows()) return true;
-            lock (Gate)
+            lock (owner.Gate)
             {
-                if (Scans.Remove(this)) _closed.TrySetResult();
+                if (owner.Scans.Remove(this)) _closed.TrySetResult();
                 return !_interrupted;
             }
         }
@@ -45,19 +43,19 @@ internal static class WorkspaceSampling
         public void Dispose() => Finish();
     }
 
-    internal sealed class Reservation(string root) : IDisposable
+    private sealed class Reservation(WorkspaceCoordinator owner, string root) : IDisposable
     {
         internal string Root => root;
 
         public void Dispose()
         {
-            lock (Gate) Commands.Remove(this);
+            lock (owner.Gate) owner.Commands.Remove(this);
         }
     }
 
-    internal static Scan? TryScan(string root, VerificationInputs? pass = null)
+    public IWorkspaceScan? TryScan(string root, VerificationInputs? pass = null)
     {
-        if (!OperatingSystem.IsWindows()) return Uncoordinated;
+        root = Path.GetFullPath(root);
         lock (Gate)
         {
             if (Commands.Any(c => WorkspacePath.PathsOverlap(c.Root, root))) return null;
@@ -67,17 +65,17 @@ internal static class WorkspaceSampling
                 reuse = CachedRoots.TryGetValue(pass, out var previous) && previous == root;
                 if (!reuse) CachedRoots.AddOrUpdate(pass, root);
             }
-            var scan = new Scan(root, reuse);
+            var scan = new Scan(this, root, reuse);
             Scans.Add(scan);
             return scan;
         }
     }
 
-    internal static async Task<Reservation?> ReserveAsync(string root, CancellationToken token)
+    public async Task<IDisposable?> ReserveAsync(string root, CancellationToken token)
     {
-        if (!OperatingSystem.IsWindows()) return null;
+        root = Path.GetFullPath(root);
         token.ThrowIfCancellationRequested();
-        var command = new Reservation(root);
+        var command = new Reservation(this, root);
         Task[] draining;
         lock (Gate)
         {

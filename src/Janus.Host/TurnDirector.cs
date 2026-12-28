@@ -42,7 +42,8 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly HostModelCatalog _models;
     private readonly Func<HostState> _hostState;
     private readonly Action<AhpAction> _apply;
-    private readonly Func<RuntimeEvent, Task> _onEvent;
+    private readonly Func<ExecutionIdentity, RuntimeEvent, Task> _onEvent;
+    private long _epoch;
     private readonly string _dataDirectory;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly KnowledgeCatalog _knowledge;
@@ -50,8 +51,8 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly PluginCatalog _plugins;
     private readonly SemaphoreSlim? _hostGate;
     private readonly HarnessRuntimeSettings? _harnessSettings;
-    private readonly Dictionary<string, TurnSession> _active = new();
-    private TurnSession[]? _closing;
+    private readonly Dictionary<string, ISessionExecutor> _active = new();
+    private ISessionExecutor[]? _closing;
     // The reducer owns queue order and descriptions. These are volatile receipts
     // and payloads only. Two submissions can have identical descriptions.
     private readonly List<(string SessionId, string InputId, QueuedInput Input)> _queuedInputs = [];
@@ -99,7 +100,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         HostModelCatalog models,
         Func<HostState> hostState,
         Action<AhpAction> apply,
-        Func<RuntimeEvent, Task> onEvent,
+        Func<ExecutionIdentity, RuntimeEvent, Task> onEvent,
         string dataDirectory,
         ScopedMcpRegistry scopedMcp,
         HookRegistry hooks,
@@ -204,7 +205,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         PromptSource? source = null,
         Guid requestId = default,
         AhpAction? submission = null,
-        string? inputId = null)
+        string? inputId = null,
+        Action<string, string?>? baseline = null)
     {
         if (_closing != null) { error = "Host is closing."; return false; }
         error = null;
@@ -264,7 +266,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
         knowledge = knowledge with { Hooks = _hooks.Snapshot(session, workspace, plugins) };
         if (session.Mode == "coding" && session.ParentOrNull is null && session.Turns.IsEmpty)
-            _reviews.Start(sessionId, workspace, turnId);
+            (baseline ?? _reviews.Prepare(workspace))(sessionId, turnId);
         if (submission != null) _apply(submission);
         _apply(started);
         source?.Bind(requestId, turnId);
@@ -320,7 +322,8 @@ internal sealed class TurnDirector : IAsyncDisposable
             SubagentDepth = subagentDepth,
             AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null
         };
-        var liveTurn = new TurnSession(_engine, request, approvals, _onEvent);
+        var start = SessionStart.From(request, ++_epoch);
+        var liveTurn = new InProcessSessionExecutor(start, _engine, request, approvals, _onEvent);
         _active[sessionId] = liveTurn;
         if (images != null && source != null)
             _imageSenders[sessionId] = (source, source.Closed.Register(liveTurn.Cancel));
@@ -328,7 +331,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         return true;
     }
 
-    private static async Task ReleaseMcpAsync(TurnSession turn, IReadOnlyList<IMcpClient> scoped)
+    private static async Task ReleaseMcpAsync(ISessionExecutor turn, IReadOnlyList<IMcpClient> scoped)
     {
         try { await turn.Completion.ConfigureAwait(false); }
         finally
@@ -547,7 +550,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             var childDecision = decision == Janus.Runtime.ApprovalDecision.AcceptForSession
                 ? Janus.Runtime.ApprovalDecision.AcceptForTurn : decision;
             if (!_active.TryGetValue(forwarded.ChildSessionId, out var childLive)
-                || !childLive.Approvals.TryResolve(approvalId, childDecision))
+                || !childLive.Capabilities.TryResolve(forwarded.ChildTurnId, approvalId, childDecision))
             {
                 discard(approvalId);
                 return false;
@@ -569,7 +572,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         if (decision is not (Janus.Runtime.ApprovalDecision.Accept or Janus.Runtime.ApprovalDecision.Decline)
             && _active.TryGetValue(sessionId, out var pending) && pending.Approvals.RequiresSingleUse(approvalId))
             return false;
-        if (!_active.TryGetValue(sessionId, out var live) || !live.Approvals.TryResolve(approvalId, decision))
+        if (!_active.TryGetValue(sessionId, out var live) || !live.Capabilities.TryResolve(turn.Id, approvalId, decision))
         {
             discard(approvalId);
             return false;
@@ -579,8 +582,11 @@ internal sealed class TurnDirector : IAsyncDisposable
         return true;
     }
 
-    public void HandleRuntimeEvent(RuntimeEvent ev)
+    public void HandleRuntimeEvent(ExecutionIdentity identity, RuntimeEvent ev)
     {
+        if (ev.SessionId != identity.SessionId || ev.TurnId != identity.TurnId ||
+            !_active.TryGetValue(identity.SessionId, out var owner) || owner.Start.Identity != identity)
+            return;
         if (ev is TurnStartedEvent)
         {
             return;
@@ -607,16 +613,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             return;
         }
 
-        if (ev is ApprovalRequestedEvent requested
-            && _active.TryGetValue(ev.SessionId, out var live)
-            && live.Request.TurnId == ev.TurnId)
-        {
-            _ = live.Approvals.WaitAsync(
-                requested.SessionId,
-                requested.Kind,
-                requested.ApprovalId,
-                CancellationToken.None, requested.SingleUse, requirePrompt: true);
-        }
+        if (ev is ApprovalRequestedEvent requested && !owner.Capabilities.Register(requested)) return;
 
         var result = Reducer.reduce(_hostState(), action);
         if (!result.IsError)
@@ -633,6 +630,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             && _active.TryGetValue(ev.SessionId, out var ended)
             && ended.Request.TurnId == ev.TurnId)
         {
+            ended.Capabilities.Close();
             _active.Remove(ev.SessionId);
             if (_imageSenders.Remove(ev.SessionId, out var sender)) sender.Closed.Unregister();
             CancelChildrenForParentTurn(ev.TurnId);
@@ -1052,7 +1050,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
     }
 
-    private bool StartSubagentEntry(SubagentEntry entry, TurnSession parentLive)
+    private bool StartSubagentEntry(SubagentEntry entry, ISessionExecutor parentLive)
     {
         entry.Started = true;
         entry.Watch.Start();

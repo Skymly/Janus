@@ -71,7 +71,7 @@ public sealed partial class WorkspaceTools : IDisposable
         }
 
         var start = CreateShellStartInfo(command);
-        var reservation = await WorkspaceSampling.ReserveAsync(start.WorkingDirectory, _cancellationToken).ConfigureAwait(false);
+        var reservation = await WorkspaceCoordinator.Current.ReserveAsync(start.WorkingDirectory, _cancellationToken).ConfigureAwait(false);
         Process? process;
         try
         {
@@ -219,7 +219,7 @@ public sealed partial class WorkspaceTools : IDisposable
     }
 
     private sealed class BackgroundCommandJob(string jobId, string itemId, string command, Process process, int maxBufferChars,
-        WorkspaceSampling.Reservation? reservation)
+        IDisposable? reservation)
     {
         private readonly object _lock = new();
         private readonly StringBuilder _buffer = new();
@@ -257,7 +257,7 @@ public sealed partial class WorkspaceTools : IDisposable
 
         // Natural exit must unblock scans even when the model never reads
         // this job again. Turn cancellation is not proof of process exit.
-        private async Task ReleaseOnExitAsync(WorkspaceSampling.Reservation held)
+        private async Task ReleaseOnExitAsync(IDisposable held)
         {
             await process.WaitForExitAsync().ConfigureAwait(false);
             held.Dispose();

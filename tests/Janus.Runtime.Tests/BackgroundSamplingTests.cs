@@ -294,7 +294,7 @@ public sealed class BackgroundSamplingTests : IDisposable
         using var tools = Tools(launch: start => child = Process.Start(start));
         _ = JobId(await tools.StartBackgroundCommandAsync(held.Command));
         Assert.NotNull(child);
-        Assert.Null(WorkspaceSampling.TryScan(Root));
+        Assert.Null(WorkspaceCoordinator.Local.TryScan(Root));
         held.Release();
         await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal(0, child.ExitCode);
@@ -302,7 +302,7 @@ public sealed class BackgroundSamplingTests : IDisposable
         // or sample can drive the completion of the unobserved command.
         Assert.True(SpinWait.SpinUntil(() =>
         {
-            using var scan = WorkspaceSampling.TryScan(Root);
+            using var scan = WorkspaceCoordinator.Local.TryScan(Root);
             return scan != null;
         }, TimeSpan.FromSeconds(5)));
         Assert.NotNull(await new VerificationInputs(Root, default).CaptureAsync(null));

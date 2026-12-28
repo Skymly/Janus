@@ -14,7 +14,9 @@ public sealed class TurnSession : IAsyncDisposable
     {
         Request = request;
         Approvals = approvals;
-        _loop = RunAsync(engine, request, approvals, onEvent);
+        // An engine can block synchronously before its first yield. Never enter
+        // it on the Gateway's dispatch stack.
+        _loop = Task.Run(() => RunAsync(engine, request, approvals, onEvent));
     }
 
     public TurnRequest Request { get; }
@@ -22,7 +24,7 @@ public sealed class TurnSession : IAsyncDisposable
     public Task Completion => _loop;
     public bool IsCancellationRequested => _cts.IsCancellationRequested;
 
-    public void Cancel() => _cts.Cancel();
+    public void Cancel() => _ = _cts.CancelAsync();
 
     internal bool TryPostSteer(string inputId, string text) =>
         !_cts.IsCancellationRequested && _mailbox.TryPost(inputId, text);

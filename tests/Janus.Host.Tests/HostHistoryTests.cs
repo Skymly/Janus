@@ -32,6 +32,7 @@ public class HostHistoryTests
             {
                 var threadId = host.CreateSession("Rules", workspace, mode);
                 Assert.True(host.TryStartTurn(threadId, "first", out var firstError), firstError);
+                await WaitFor(() => capture.Last?.UserText == "first");
                 var first = capture.Last!.Rules;
                 Assert.Equal(mode == "external" ? "" : "GLOBAL-RULE-MARKER\n\nFIRST-WORKSPACE-MARKER", first.Text);
                 Assert.False(first.Truncated);
@@ -39,6 +40,7 @@ public class HostHistoryTests
                 File.WriteAllText(workspacePath, "SECOND-WORKSPACE-MARKER");
                 await WaitFor(() => host.FindActiveTurn(threadId) is null);
                 Assert.True(host.TryStartTurn(threadId, "second", out var secondError), secondError);
+                await WaitFor(() => capture.Last?.UserText == "second");
                 var second = capture.Last!.Rules;
                 Assert.Equal(mode == "external" ? "" : "GLOBAL-RULE-MARKER\n\nSECOND-WORKSPACE-MARKER", second.Text);
                 Assert.Equal(mode == "external" ? "" : "GLOBAL-RULE-MARKER\n\nFIRST-WORKSPACE-MARKER", first.Text);
@@ -101,10 +103,9 @@ public class HostHistoryTests
         await WaitFor(() => host.FindActiveTurn(threadId) is null);
 
         Assert.True(host.TryStartTurn(threadId, "what is the codeword?", out _));
+        await WaitFor(() => host.FindActiveTurn(threadId) is null);
         Assert.DoesNotContain(capture.Last!.Prior, item => item is UserMessageHistory current && current.Text == "what is the codeword?");
         Assert.Contains(capture.Last.Prior, item => item is UserMessageHistory remembered && remembered.Text.Contains("janus-0.7"));
-        await WaitFor(() => host.FindActiveTurn(threadId) is null);
-
         var turn2 = host.FindSession(threadId)!.Turns[1];
         var agent = turn2.Items.OfType<Item.AgentMessage>().Last();
         Assert.Contains("janus-0.7", agent.text);

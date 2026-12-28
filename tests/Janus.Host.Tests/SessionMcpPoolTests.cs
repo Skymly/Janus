@@ -56,7 +56,7 @@ public class SessionMcpPoolTests
         var thread = host.CreateSession("Replace", files.Workspace, mode);
         AttachTrusted(host, thread, "before");
         Assert.True(host.TryStartTurn(thread, "held", out var error), error);
-        var old = engine.Requests[thread].Extra.Single();
+        var old = (await engine.Received(host, thread)).Extra.Single();
         var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         clients[0].Pending = pending;
         var call = old.CallAsync("echo", "x", CancellationToken.None);
@@ -75,10 +75,10 @@ public class SessionMcpPoolTests
         await McpPhase1Files.WaitFor(() => clients[0].Disposed);
         Assert.False(clients[1].Disposed);
         Assert.True(host.TryStartTurn(thread, "next snapshot", out error), error);
-        Assert.Equal("after", await engine.Requests[thread].Extra.Single().CallAsync("echo", "x", CancellationToken.None));
+        Assert.Equal("after", await (await engine.Received(host, thread)).Extra.Single().CallAsync("echo", "x", CancellationToken.None));
         await engine.Finish(host, thread);
         Assert.True(host.TryStartTurn(thread, "reuse", out error), error);
-        Assert.Equal("after", await engine.Requests[thread].Extra.Single().CallAsync("echo", "x", CancellationToken.None));
+        Assert.Equal("after", await (await engine.Received(host, thread)).Extra.Single().CallAsync("echo", "x", CancellationToken.None));
         Assert.Equal(2, clients.Count);
     }
 
@@ -92,7 +92,7 @@ public class SessionMcpPoolTests
         var thread = host.CreateSession("Revoke", files.Workspace);
         AttachTrusted(host, thread, "before");
         Assert.True(host.TryStartTurn(thread, "old snapshot", out var error), error);
-        var request = engine.Requests[thread];
+        var request = (await engine.Received(host, thread));
         var old = request.Extra.Single();
         Assert.True(host.AttachSessionMcp(thread, "desk", "after", null, out error), error);
         var current = host.FindSession(thread)!.McpBindings.Single();
@@ -127,11 +127,11 @@ public class SessionMcpPoolTests
         Assert.True(host.AttachSessionMcp(two, "desk", "same", null, out var error), error);
         Assert.Equal(binding.DefinitionId, host.FindSession(two)!.McpBindings.Single().DefinitionId);
         Assert.True(host.TryStartTurn(two, "untrusted", out error), error);
-        Assert.Empty(engine.Requests[two].Extra);
+        Assert.Empty((await engine.Received(host, two)).Extra);
         await engine.Finish(host, two);
         Assert.True(host.SetSessionMcpTrust(two, "desk", binding.DefinitionId, true, out error), error);
         foreach (var thread in new[] { one, two }) Assert.True(host.TryStartTurn(thread, "held", out error), error);
-        var other = engine.Requests[two].Extra.Single();
+        var other = (await engine.Received(host, two)).Extra.Single();
         Assert.True(host.SetSessionMcpTrust(one, "desk", binding.DefinitionId, false, out error), error);
         Assert.True(clients[0].Disposed);
         Assert.False(clients[1].Disposed);
@@ -156,14 +156,14 @@ public class SessionMcpPoolTests
         files.Trust(host, thread, "desk");
         AttachTrusted(host, thread, "thread-specific");
         Assert.True(host.TryStartTurn(thread, "old", out var error), error);
-        var old = engine.Requests[thread].Extra.Single();
+        var old = (await engine.Received(host, thread)).Extra.Single();
         Assert.True(clear ? host.ClearSessionMcp(thread, out error) : host.DetachSessionMcp(thread, "desk", out error), error);
         Assert.False(clients[0].Disposed);
         Assert.Equal("thread-specific", await old.CallAsync("echo", "x", CancellationToken.None));
         await engine.Finish(host, thread);
         await McpPhase1Files.WaitFor(() => clients[0].Disposed);
         Assert.True(host.TryStartTurn(thread, "inherited", out error), error);
-        Assert.Equal("inherited", await engine.Requests[thread].Extra.Single().CallAsync("echo", "x", CancellationToken.None));
+        Assert.Equal("inherited", await (await engine.Received(host, thread)).Extra.Single().CallAsync("echo", "x", CancellationToken.None));
         Assert.Equal(2, clients.Count);
     }
 
@@ -179,7 +179,7 @@ public class SessionMcpPoolTests
         AttachTrusted(host, thread, "echo");
         Assert.True(host.SetSessionWorkMode(thread, workMode, out var error), error);
         Assert.True(host.TryStartTurn(thread, "read only", out error), error);
-        Assert.Empty(engine.Requests[thread].Extra);
+        Assert.Empty((await engine.Received(host, thread)).Extra);
         Assert.Equal(McpAvailability.ReadOnlyWorkMode, files.Row(host, thread, "desk").Reason);
     }
 

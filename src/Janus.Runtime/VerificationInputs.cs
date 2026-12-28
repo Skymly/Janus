@@ -71,7 +71,7 @@ internal sealed class VerificationInputs(string workspace, CancellationToken tok
             if (root.StartsWith(@"\\",StringComparison.Ordinal) || root == Path.GetPathRoot(root) ||
                 root == Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
                 return _cache[key] = new(null,null,InputProblem.Unsafe);
-            using var scan = WorkspaceSampling.TryScan(root, this);
+            using var scan = WorkspaceCoordinator.Current.TryScan(root, this);
             if (scan == null) return new(null, null, InputProblem.Background);
             // A command may have run to completion between calls on this pass.
             if (!scan.ReuseCache) _cache.Clear();

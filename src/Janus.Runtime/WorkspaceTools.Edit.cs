@@ -75,7 +75,7 @@ public sealed partial class WorkspaceTools
             return "Path Rules were loaded. Review them before retrying EditFile; no file was modified.\n" + rules.Text;
         }
 
-        using (await WorkspacePathLock.AcquireAsync(full, _cancellationToken).ConfigureAwait(false))
+        using (await WorkspaceCoordinator.Current.AcquireAsync(full, _cancellationToken).ConfigureAwait(false))
         {
             using var version = await WorkspaceFileVersion.ReadAsync(full, _cancellationToken).ConfigureAwait(false);
             if (version.HasAliases) return await MultiLinkConflictAsync(path).ConfigureAwait(false);

@@ -99,6 +99,7 @@ public class SessionMcpTrustTests
                     Assert.True(resumed.SetSessionMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
                     Assert.Equal(2, starts.Count);
                     Assert.True(resumed.TryStartTurn(thread, "hold", out error), error);
+                    await WaitFor(() => engine.Request != null);
                     var oldOne = engine.Request!.Extra.Single(client => client.ServerName == "one");
                     var oldTwo = engine.Request.Extra.Single(client => client.ServerName == "two");
                     var directory = Path.Combine(data, "customizations", "mcp-bindings");
@@ -261,6 +262,7 @@ public class SessionMcpTrustTests
                 Assert.True(host.SetSessionMcpTrust(thread, one.Name, one.DefinitionId, true, out error), error);
                 Assert.True(host.SetSessionMcpTrust(thread, two.Name, two.DefinitionId, true, out error), error);
                 Assert.True(host.TryStartTurn(thread, "hold", out error), error);
+                await WaitFor(() => engine.Request != null);
                 var old = engine.Request!.Extra.Single(c => c.ServerName == "one");
                 var other = engine.Request.Extra.Single(c => c.ServerName == "two");
                 await old.ListToolsAsync(CancellationToken.None);

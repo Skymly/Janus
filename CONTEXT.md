@@ -12,6 +12,10 @@ _Avoid_：Client；单个 Session；远程中继
 Host 上可被多个 client 同时订阅的权威资源，里面有 Session、终端、changeset。
 _Avoid_：Session（对话）；Connection
 
+**Worker**：
+为一条 Session 执行 Turn 的受管执行者。替换 Worker 会改变执行代次，不改变对话身份或历史。
+_Avoid_：Session；Client；Gateway
+
 **Session**：
 一条持久对话，包括受控子对话。不是连接或执行进程。对应 Codex Thread、AHP `ahp-chat:`、ACP 连接里的 session。界面中文外壳是「对话」。
 _Avoid_：Chat；Conversation；HostState；会话

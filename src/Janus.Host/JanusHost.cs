@@ -170,10 +170,18 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
 
     public bool TryStartTurn(string sessionId, string text, out string? error)
     {
+        var observed = FindSession(sessionId);
+        var baseline = observed is { Mode: "coding", ParentOrNull: null, Turns.IsEmpty: true }
+            ? _reviews.Prepare(WorkspacePath.Resolve(_dataDirectory, observed.Mode, observed.Workspace)) : null;
         _gate.Wait();
         try
         {
-            return _turns.TryStart(sessionId, text, out error);
+            if (baseline != null && !ReferenceEquals(observed, FindSession(sessionId)))
+            {
+                error = "Session changed during workspace capture. Check the current state.";
+                return false;
+            }
+            return _turns.TryStart(sessionId, text, false, 0, null, out error, baseline: baseline);
         }
         finally
         {
@@ -1351,12 +1359,12 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
         DiscardedApprovals = [.. DiscardedApprovals, approvalId];
     }
 
-    private async Task OnRuntimeEventAsync(RuntimeEvent ev)
+    private async Task OnRuntimeEventAsync(ExecutionIdentity identity, RuntimeEvent ev)
     {
         await _gate.WaitAsync();
         try
         {
-            _turns.HandleRuntimeEvent(ev);
+            _turns.HandleRuntimeEvent(identity, ev);
         }
         finally
         {

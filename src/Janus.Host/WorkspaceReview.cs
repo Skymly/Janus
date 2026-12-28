@@ -91,15 +91,21 @@ internal sealed class WorkspaceReviews(string dataDirectory, TimeProvider? clock
         }
     }
 
-    internal void Start(string id, string workspace, string? firstTurnId = null)
+    internal void Start(string id, string workspace, string? firstTurnId = null) =>
+        Prepare(workspace)(id, firstTurnId);
+
+    // Capture without the Host gate. Only the winner of start validation may
+    // publish this baseline; a racing start cannot invalidate an active Turn.
+    internal Action<string, string?> Prepare(string workspace)
     {
-        Forget(id);
-        if (Capture(workspace, out _) is not { } captured) return;
-        var snapshot = captured with { FirstTurnId = firstTurnId };
-        lock (_starts)
+        var captured = Capture(workspace, out _);
+        return (id, firstTurnId) =>
         {
-            Remember(id, new(snapshot, !Persist(id, snapshot)));
-        }
+            Forget(id);
+            if (captured == null) return;
+            var snapshot = captured with { FirstTurnId = firstTurnId };
+            lock (_starts) Remember(id, new(snapshot, !Persist(id, snapshot)));
+        };
     }
 
     // All publication, invalidation and cache replacement is serialized on
@@ -143,7 +149,7 @@ internal sealed class WorkspaceReviews(string dataDirectory, TimeProvider? clock
             if (!Directory.Exists(root) || Paths.Equals(root, Path.GetPathRoot(root)) ||
                 Paths.Equals(root, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) ||
                 Paths.Equals(root, dataDirectory)) return null;
-            using var scan = WorkspaceSampling.TryScan(root);
+            using var scan = WorkspaceCoordinator.Local.TryScan(root);
             if (scan == null)
             {
                 issue = WorkspaceReviewIssue.BackgroundCommand;
