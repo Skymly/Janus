@@ -1,21 +1,7 @@
+using Janus.Protocols.Worker;
 using Janus.Runtime;
 
 namespace Janus.Host;
-
-internal sealed record ExecutionIdentity(string SessionId, string TurnId, long Epoch);
-internal sealed record WorkspaceReference(string Id, string LocalRoot);
-
-// Explicit allowlist. Never serialize TurnRequest: it owns live clients,
-// credentials, delegates, and the Gateway's capability implementations.
-internal sealed record SessionStart(int Version, ExecutionIdentity Identity, WorkspaceReference Workspace,
-    string UserText, string Mode, WorkModeDescriptor? WorkMode, ApprovalPolicyKind ApprovalPolicy,
-    bool ForceCompact, int SubagentDepth, string[]? AllowedWritePaths, StaticRulesSnapshot Rules)
-{
-    internal static SessionStart From(TurnRequest request, long epoch) => new(1,
-        new(request.SessionId, request.TurnId, epoch), new(request.SessionId, Path.GetFullPath(request.Workspace)),
-        request.UserText, request.Mode.Name, request.WorkMode, request.ApprovalPolicy, request.ForceCompact,
-        request.SubagentDepth, request.AllowedWritePaths?.ToArray(), request.Rules);
-}
 
 internal interface ISessionExecutor : IAsyncDisposable
 {

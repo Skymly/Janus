@@ -7,6 +7,8 @@ public sealed class CompositeTurnEngine : ITurnEngine, IAsyncDisposable
     private int _disposed;
 
     public bool IsScripted { get; init; }
+    internal bool IsolateSessions { get; init; }
+    internal Func<Microsoft.Extensions.AI.IChatClient>? ModelClient { get; init; }
 
     public bool SupportsImageInput(ModelSettings model, string wireModel) => _fallback.SupportsImageInput(model, wireModel);
 

@@ -202,15 +202,17 @@ public sealed partial class WorkspaceTools
             try
             {
                 _cancellationToken.ThrowIfCancellationRequested();
-                using var process = hook.Start(_cancellationToken);
-                if (process is null) result = new(HookOutcome.Revoked);
+                using var process = hook.InvokeRemote == null ? hook.Start(_cancellationToken) : null;
+                if (process is null && hook.InvokeRemote == null) result = new(HookOutcome.Revoked);
                 else
                 {
                     await Publish(HookOutcome.Running);
                     var timeout = Math.Min(hook.TimeoutMs ?? HookProcess.DefaultTimeoutMs, _limits.CommandTimeoutMs);
                     var output = Math.Min(hook.OutputChars ?? _limits.CommandOutputChars, _limits.CommandOutputChars);
                     _externalToolRan=true;
-                    result = await HookProcess.RunAsync(process, stage, input, timeout, output, _cancellationToken).ConfigureAwait(false);
+                    result = hook.InvokeRemote is { } remote
+                        ? await remote(input, timeout, output, _cancellationToken).ConfigureAwait(false)
+                        : await HookProcess.RunAsync(process!, stage, input, timeout, output, _cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)

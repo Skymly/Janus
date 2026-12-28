@@ -5,6 +5,8 @@
     <Project Path="src/Janus.Cli/Janus.Cli.csproj" />
     <Project Path="src/Janus.Host/Janus.Host.csproj" />
     <Project Path="src/Janus.Protocols.Acp/Janus.Protocols.Acp.csproj" />
+    <Project Path="src/Janus.Protocols.Worker/Janus.Protocols.Worker.csproj" />
+    <Project Path="src/Janus.Worker/Janus.Worker.csproj" />
     <Project Path="src/Janus.Runtime/Janus.Runtime.csproj" />
     <Project Path="src/Janus.Wiki.Build/Janus.Wiki.Build.csproj" />
   </Folder>

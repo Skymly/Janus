@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../Janus.Protocols.Worker/Janus.Protocols.Worker.csproj" />
     <ProjectReference Include="..\Janus.Ahp\Janus.Ahp.fsproj" />
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />
   </ItemGroup>

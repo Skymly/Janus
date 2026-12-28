@@ -2,6 +2,7 @@ namespace Janus.Runtime;
 
 public sealed class ApprovalGate
 {
+    internal Func<ApprovalKind, ApprovalOutcomeStatus?>? CurrentGrant { get; set; }
     // The Host registers before publishing; the engine may wait after the client replies.
     // Keep the decision readable until the Turn ends.
     private readonly Dictionary<string, Request> _requests = new();
@@ -23,7 +24,7 @@ public sealed class ApprovalGate
                     throw new InvalidOperationException("Approval identity mismatch.");
                 source = existing.Source;
             }
-            else if (!singleUse && !requirePrompt && _grants.ContainsKey((sessionId, kind)))
+            else if (!singleUse && !requirePrompt && CurrentGrant == null && _grants.ContainsKey((sessionId, kind)))
             {
                 return ApprovalDecision.Accept;
             }
@@ -39,16 +40,11 @@ public sealed class ApprovalGate
         return await source.Task.ConfigureAwait(false);
     }
 
-    public bool IsGranted(string sessionId, ApprovalKind kind)
-    {
-        lock (_gate)
-        {
-            return _grants.ContainsKey((sessionId, kind));
-        }
-    }
+    public bool IsGranted(string sessionId, ApprovalKind kind) => Source(sessionId, kind) != null;
 
     internal ApprovalOutcomeStatus? Source(string sessionId, ApprovalKind kind)
     {
+        if (CurrentGrant != null) return CurrentGrant(kind);
         lock (_gate) return _grants.TryGetValue((sessionId, kind), out var source) ? source : null;
     }
 

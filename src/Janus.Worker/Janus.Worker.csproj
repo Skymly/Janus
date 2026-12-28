@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Janus.Protocols.Worker/Janus.Protocols.Worker.csproj" />
+    <ProjectReference Include="../Janus.Protocols.Acp/Janus.Protocols.Acp.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,15 +1,122 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Net;
 using System.Text.Json.Nodes;
 using System.Net.Sockets;
 using System.Text.Json;
 using Janus.Host;
 using Janus.Runtime;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Protocols.Acp.Tests;
 
 public class AcpAttachTests
 {
+    [Fact]
+    public async Task WorkerLossLeavesUnsettledWriteUnknownAndFencesOldApproval()
+    {
+        var (data, workspace, port) = NewEndpoint("worker-model");
+        try
+        {
+            var engine = HostEngines.Create(false, isolateSessions: true, modelClient: () => new WriteModel());
+            var providers = ProviderResolution.Isolated(new Dictionary<string, string?>
+            {
+                ["JANUS_API_KEY"] = "private-test-sentinel", ["JANUS_MODEL"] = "offline-model",
+                ["JANUS_BASE_URL"] = $"http://127.0.0.1:{port}/never-connect"
+            });
+            await using var gateway = await LocalAhp.ListenAsync(data, engine, port, providers: () => providers);
+            var host = gateway.Host!;
+            var id = host.CreateSession("write", workspace);
+            async Task<string> Start()
+            {
+                Assert.True(host.TryStartTurn(id, "write", out var error), error);
+                var item = await WaitFor(() => host.FindActiveTurn(id)?.Items.OfType<Janus.Ahp.Item.Approval>().FirstOrDefault()
+                    ?? (host.IsTurnActive(id) ? null : throw new InvalidOperationException(host.Workers.Single().LastPhase)));
+                return item.approvalId;
+            }
+            var old = await Start();
+            var first = host.Workers.Single();
+            using (var worker = Process.GetProcessById(first.Pid)) worker.Kill(true);
+            var failed = await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsFailed));
+            Assert.Contains(failed.Items.OfType<Janus.Ahp.Item.ToolCall>(), tool => tool.status.IsUnknown);
+            Assert.False(File.Exists(Path.Combine(workspace, "result.txt")));
+            var fresh = await Start();
+            Assert.True(host.Workers.Single().Epoch > first.Epoch);
+            Assert.False(host.ResolveApproval(id, old, true));
+            Assert.True(host.ResolveApproval(id, fresh, true));
+            await WaitFor(() => host.FindSession(id)?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+            Assert.Equal("safe", File.ReadAllText(Path.Combine(workspace, "result.txt")));
+            Assert.DoesNotContain("private-test-sentinel", File.ReadAllText(Path.Combine(data, "rollout.jsonl")));
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    private sealed class WriteModel : IChatClient
+    {
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            if (messages.Any(m => m.Role == ChatRole.Tool))
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "done") { FinishReason = ChatFinishReason.Stop };
+            else
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("write", "WriteFile",
+                    new Dictionary<string, object?> { ["path"] = "result.txt", ["contents"] = "safe" })])
+                    { FinishReason = ChatFinishReason.ToolCalls };
+        }
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task ThreeSessionsHaveIndependentProcessesAndLosingOneDoesNotEndItsPeers()
+    {
+        var (data, workspace, port) = NewEndpoint("process-isolation");
+        var children = new List<Process>();
+        try
+        {
+            await using (var gateway = await HostEngines.ListenAsync(true, data, port))
+            {
+                var host = gateway.Host!;
+                var ids = Enumerable.Range(0, 3).Select(i => host.CreateSession("Session " + i, workspace)).ToArray();
+                Assert.True(host.SetSessionPinned(ids[0], true, out _));
+                Assert.True(host.SetSessionArchived(ids[1], true, out _));
+                Assert.True(host.SetSessionArchived(ids[1], false, out _));
+                Assert.Empty(host.Workers);
+                foreach (var id in ids) Assert.True(host.TryStartTurn(id, "edit", out _));
+                var approvals = await Task.WhenAll(ids.Select(id => WaitFor(() => host.FindActiveTurn(id)?.Items
+                    .OfType<Janus.Ahp.Item.Approval>().FirstOrDefault(a => a.status.IsPending))));
+                foreach (var id in ids)
+                {
+                    var worker = Assert.Single(host.Workers, w => w.SessionId == id);
+                    Assert.NotEqual(Environment.ProcessId, worker.Pid);
+                    children.Add(Process.GetProcessById(worker.Pid));
+                }
+                Assert.Equal(3, children.Select(p => p.Id).Distinct().Count());
+                children[0].Kill(entireProcessTree: true);
+                await WaitFor(() => host.FindSession(ids[0])?.Turns.FirstOrDefault(t => t.Status.IsFailed));
+                Assert.False(host.ResolveApproval(ids[0], approvals[0].approvalId, true));
+                Assert.NotNull(host.Workers.Single(w => w.SessionId == ids[0]).ExitCode);
+                foreach (var i in new[] { 1, 2 })
+                {
+                    Assert.True(host.ResolveApproval(ids[i], approvals[i].approvalId, false));
+                    await WaitFor(() => host.FindSession(ids[i])?.Turns.FirstOrDefault(t => t.Status.IsCompleted));
+                }
+                Assert.True(host.TryStartTurn(ids[1], "again", out _));
+                await WaitFor(() => host.FindActiveTurn(ids[1])?.Items.OfType<Janus.Ahp.Item.Approval>().FirstOrDefault());
+                Assert.Equal(children[1].Id, host.Workers.Single(w => w.SessionId == ids[1]).Pid);
+            }
+            Assert.All(children, child => Assert.True(child.HasExited));
+        }
+        finally
+        {
+            foreach (var child in children) child.Dispose();
+            Directory.Delete(data, true);
+        }
+    }
+
     [Fact]
     public async Task ConcurrentColdStartSharesIndependentGatewayAndOutlivesClients()
     {

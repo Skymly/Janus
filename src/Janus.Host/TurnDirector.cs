@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Janus.Ahp;
+using Janus.Protocols.Worker;
 using Janus.Runtime;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
@@ -44,6 +45,8 @@ internal sealed class TurnDirector : IAsyncDisposable
     private readonly Action<AhpAction> _apply;
     private readonly Func<ExecutionIdentity, RuntimeEvent, Task> _onEvent;
     private long _epoch;
+    private readonly WorkerSupervisor? _workers;
+    internal WorkerObservation[] Workers => _workers?.Snapshot() ?? [];
     private readonly string _dataDirectory;
     private readonly ScopedMcpRegistry _scopedMcp;
     private readonly KnowledgeCatalog _knowledge;
@@ -110,6 +113,8 @@ internal sealed class TurnDirector : IAsyncDisposable
     {
         _reviews = reviews;
         _engine = engine;
+        if (engine is CompositeTurnEngine { IsolateSessions: true } composite)
+            _workers = new WorkerSupervisor(composite);
         _models = models;
         _hostState = hostState;
         _apply = apply;
@@ -323,7 +328,9 @@ internal sealed class TurnDirector : IAsyncDisposable
             AllowedWritePaths = allowedWritePaths is { Count: > 0 } ? allowedWritePaths : null
         };
         var start = SessionStart.From(request, ++_epoch);
-        var liveTurn = new InProcessSessionExecutor(start, _engine, request, approvals, _onEvent);
+        ISessionExecutor liveTurn = _workers != null && session.ParentOrNull == null
+            ? _workers.Dispatch(start, request, approvals, _onEvent)
+            : new InProcessSessionExecutor(start, _engine, request, approvals, _onEvent);
         _active[sessionId] = liveTurn;
         if (images != null && source != null)
             _imageSenders[sessionId] = (source, source.Closed.Register(liveTurn.Cancel));
@@ -1248,6 +1255,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         }
 
         _active.Clear();
+        if (_workers != null) await _workers.DisposeAsync().ConfigureAwait(false);
         if (_engine is IAsyncDisposable disposable)
         {
             await disposable.DisposeAsync().ConfigureAwait(false);

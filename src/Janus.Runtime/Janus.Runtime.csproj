@@ -17,6 +17,8 @@
     <InternalsVisibleTo Include="Janus.Host.Tests" />
     <InternalsVisibleTo Include="Janus.App" />
     <InternalsVisibleTo Include="Janus.Host" />
+    <InternalsVisibleTo Include="Janus.Worker" />
+    <InternalsVisibleTo Include="Janus.Protocols.Worker" />
     <InternalsVisibleTo Include="Janus.Protocols.Acp" />
   </ItemGroup>
   <Target Name="BuildOfficialWiki" BeforeTargets="PrepareResources" DependsOnTargets="ResolveProjectReferences">

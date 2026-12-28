@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Janus.Ahp;
+using Janus.Protocols.Worker;
 using Janus.Runtime;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
@@ -95,6 +96,7 @@ public sealed class JanusHost : IAhpPromptClient, IAsyncDisposable
     internal bool IsScripted { get; }
     public string DefaultCoworkWorkspace => WorkspacePath.Resolve(_dataDirectory, "cowork", "");
     public HostState Snapshot => _hostState;
+    public WorkerObservation[] Workers => _turns.Workers;
     public JanusBuild HostBuild => JanusBuildInfo.Current;
 
     public event EventHandler? SnapshotChanged;

@@ -5,7 +5,8 @@ namespace Janus.Protocols.Acp;
 
 public static class HostEngines
 {
-    public static ITurnEngine Create(bool fake, CompactSettings? compact = null)
+    public static ITurnEngine Create(bool fake, CompactSettings? compact = null, bool isolateSessions = false,
+        Func<Microsoft.Extensions.AI.IChatClient>? modelClient = null)
     {
         var command = fake ? null : Environment.GetEnvironmentVariable("JANUS_ACP_CLIENT_COMMAND");
         var args = string.IsNullOrWhiteSpace(command) ? null : Environment.GetEnvironmentVariable("JANUS_ACP_CLIENT_ARGS");
@@ -14,7 +15,7 @@ public static class HostEngines
             : new ExternalAcpTurnEngine((workspace, token) => AcpProcess.ConnectAsync(command, args, workspace, token), compact);
         return new CompositeTurnEngine(
             fake ? new ScriptedTurnEngine(compact) : ChatClientFactory.CreateModelTurnEngine(compact),
-            external) { IsScripted = fake };
+            external) { IsScripted = fake, IsolateSessions = isolateSessions, ModelClient = modelClient };
     }
 
     public static Task<LocalAhpSession> ListenOrAttachAsync(
@@ -34,7 +35,7 @@ public static class HostEngines
         CancellationToken cancellationToken = default) =>
         LocalAhp.ListenAsync(
             dataDirectory ?? LocalAhp.DefaultDataDirectory,
-            Create(fake),
+            Create(fake, isolateSessions: true),
             port ?? LocalAhp.ResolvePort(),
             cancellationToken,
             fake ? null : () => ProviderResolution.FromProcess());

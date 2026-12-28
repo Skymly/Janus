@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Janus.Runtime/Janus.Runtime.csproj" />
+    <InternalsVisibleTo Include="Janus.Host" />
+    <InternalsVisibleTo Include="Janus.Worker" />
+    <InternalsVisibleTo Include="Janus.Host.Tests" />
+  </ItemGroup>
+</Project>

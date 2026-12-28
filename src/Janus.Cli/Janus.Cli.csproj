@@ -7,6 +7,7 @@
     <RootNamespace>Janus.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Janus.Worker/Janus.Worker.csproj" />
     <ProjectReference Include="..\Janus.Protocols.Acp\Janus.Protocols.Acp.csproj" />
     <ProjectReference Include="..\Janus.Host\Janus.Host.csproj" />
     <ProjectReference Include="..\Janus.Runtime\Janus.Runtime.csproj" />
