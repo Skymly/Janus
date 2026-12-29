@@ -169,7 +169,7 @@ public static class LocalAhp
     }
 
     private static bool IsTokenStartupFailure(InvalidOperationException ex) =>
-        ex.Message is "AHP token file is missing." or "AHP token file is empty." or "AHP token rejected.";
+        ex.Message is AhpToken.Missing or AhpToken.Empty or AhpToken.Busy or "AHP token rejected.";
 
     private static bool TryBind(int port, out Socket listener)
     {

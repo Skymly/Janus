@@ -1080,6 +1080,37 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
+    public async Task AttachRetriesWhileTheTokenFileIsLocked()
+    {
+        var (data, _, port) = NewEndpoint("ws-token-locked");
+        await using var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        Task<LocalAhpSession> attaching;
+        using (File.Open(AhpToken.PathFor(data), FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            attaching = LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port);
+            Assert.False(attaching.IsCompletedSuccessfully);
+        }
+
+        await using var client = await attaching.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(client.OwnsHost);
+        Assert.True(hostSide.OwnsHost);
+    }
+
+    [Fact]
+    public async Task PersistentlyLockedTokenFileDoesNotImplyAnUnrelatedPortOccupant()
+    {
+        var (data, _, port) = NewEndpoint("ws-token-busy");
+        await using var hostSide = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+        using var writer = File.Open(AhpToken.PathFor(data), FileMode.Open, FileAccess.Write, FileShare.None);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            LocalAhp.ListenOrAttachAsync(data, new ScriptedTurnEngine(), port).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("AHP token file is busy.", ex.Message);
+        Assert.IsAssignableFrom<IOException>(ex.InnerException);
+        Assert.True(hostSide.OwnsHost);
+    }
+
+    [Fact]
     public async Task MissingOrWrongTokenCannotSubscribeOrCreate()
     {
         var (data, workspace, port) = NewEndpoint("ws-token-reject");

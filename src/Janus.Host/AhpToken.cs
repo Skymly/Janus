@@ -6,6 +6,9 @@ namespace Janus.Host;
 internal static class AhpToken
 {
     public const string FileName = "ahp-token";
+    public const string Missing = "AHP token file is missing.";
+    public const string Empty = "AHP token file is empty.";
+    public const string Busy = "AHP token file is busy.";
 
     public static string PathFor(string dataDirectory) =>
         Path.Combine(dataDirectory, FileName);
@@ -44,20 +47,32 @@ internal static class AhpToken
 
     public static string Read(string dataDirectory)
     {
-        var path = PathFor(dataDirectory);
-        if (!File.Exists(path))
+        string token;
+        try
         {
-            throw new InvalidOperationException("AHP token file is missing.");
+            token = File.ReadAllText(PathFor(dataDirectory)).Trim();
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new InvalidOperationException(Missing, ex);
+        }
+        catch (IOException ex) when (IsLockConflict(ex))
+        {
+            throw new InvalidOperationException(Busy, ex);
         }
 
-        var token = File.ReadAllText(path).Trim();
         if (token.Length == 0)
         {
-            throw new InvalidOperationException("AHP token file is empty.");
+            throw new InvalidOperationException(Empty);
         }
 
         return token;
     }
+
+    private static bool IsLockConflict(IOException ex) =>
+        OperatingSystem.IsWindows()
+            ? (ex.HResult & 0xffff) is 32 or 33 // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+            : ex.HResult is 11 or 35; // EAGAIN on Linux and macOS
 
     public static bool Matches(string expected, string? presented)
     {
