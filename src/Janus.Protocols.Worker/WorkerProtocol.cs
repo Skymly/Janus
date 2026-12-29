@@ -24,7 +24,7 @@ internal sealed record Launch(SessionStart Start, bool Scripted, string? TracePa
     TurnContextRetention Retention, string? Model, string? Provider, ModelOptions? Options, ModelCapabilities? Capabilities,
     string? Variant, ImagePrompt.Part[]? Images, string? Vision, bool CanCompact, bool CanJudge, bool CanAudit,
     string[] Servers, string? Index, string? Skill, int ChildLimit, PlanStepState[]? Tasks,
-    string? TaskTitle, string[]? Retired, HookDescriptor[] Hooks);
+    string? TaskTitle, string[]? Retired, HookDescriptor[] Hooks, int CheckCount = 0);
 internal sealed record HookDescriptor(string Id, string Name, HookStage Stage, string? Tool, int? Timeout, int? Output, bool HighRisk);
 internal sealed record HookCall(int Handle, byte[] Input, int Timeout, int Output);
 internal sealed record Steer(string Id, string Text);
@@ -33,6 +33,9 @@ internal sealed record Sample(int Pid, long PrivateBytes, long CpuMs);
 internal sealed record ToolSchema(string Name, string Description, JsonElement Schema);
 internal sealed record ModelCall(string Route, ChatMessage[] Messages, string? Instructions, int? MaxTokens,
     ToolSchema[] Tools, ReasoningOptions? Reasoning, string? Effort, string? Tier);
+// Only a closed category and numeric status cross the pipe. Provider messages may contain credentials.
+internal enum ModelFailureKind { Permanent, Http, Timeout, Transport, Incomplete }
+internal sealed record ModelFailure(ModelFailureKind Kind, int? Status = null);
 internal sealed record Frame(int Version, Guid WorkerId, long Epoch, string Method, long Id, JsonElement Data)
 {
     internal T Read<T>() => Data.Deserialize<T>(WorkerPipe.Json) ?? throw new InvalidDataException();

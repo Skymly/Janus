@@ -431,7 +431,7 @@ let fixedRendererCapturesOnlySelectedSurfaceOrReportsFailure (target:string) =
     }
 
 [<Fact>]
-let completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair () =
+let failedInputKeepsVerificationOpenAndOriginalFrameSurvivesRepair () =
     task {
         let root = Directory.CreateTempSubdirectory("janus-journey-")
         let work = root.CreateSubdirectory("work").FullName
@@ -465,7 +465,7 @@ let completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair () =
                 Assert.Contains("`demo`",text)
                 Assert.Contains("[文件](src/input.txt)",text)
                 Assert.DoesNotContain("全部通过",text)
-                Assert.Equal(1,(Inspector.latestPlan thread |> Option.get).CompletedCount)
+                Assert.Equal(0,(Inspector.latestPlan thread |> Option.get).CompletedCount)
                 Assert.True(turn.Items |> List.exists (function CommandExecution(_,_,_,s) -> s.Contains("PASS rendered") | _ -> false))
                 let u,key = saved thread |> Array.exactlyOne
                 Assert.Equal(turn.Id,u)
@@ -481,6 +481,7 @@ let completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair () =
                 use owner = host data (function
                     | 1 -> [call "fix" "WriteFile" ["path",box "Pad.cs";"contents",box repaired]]
                     | 2 -> [run;frame "Surface" true false]
+                    | 3 -> [call "close" "TaskUpdate" ["id",box "test";"status",box "completed"]]
                     | _ -> claim())
                 use client = owner.Subscribe()
                 let! before,_,prior = observe client id true
@@ -493,6 +494,7 @@ let completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair () =
                 do! drain client id
                 let! thread,turn,text = observe client id false
                 Assert.Contains("当前版本通过 35 项，未解决 0 项",text)
+                Assert.Equal(1,(Inspector.latestPlan thread |> Option.get).CompletedCount)
                 Assert.Contains("外观未核实",text)
                 Assert.Equal(2,(saved thread).Length)
                 Assert.NotEqual(key,saved thread |> Array.last |> snd)

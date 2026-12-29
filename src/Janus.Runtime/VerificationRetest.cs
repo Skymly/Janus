@@ -170,7 +170,7 @@ internal sealed partial class VerificationLedger
             " · 保留原检查身份，修改源码后先重建。测试修订需完整复测并核对等价性，不能用 baseline 替代。";
         if (result.Native!=null || result.Build!=null || result.Visual != null || result.Id.StartsWith("vision-",StringComparison.Ordinal)) return "";
         foreach (var name in result.Failed.Concat(result.Passed))
-            if (_cases.TryGetValue(new(result.Id,result.Scope,name),out var old) && old.State=="失败" &&
+            if (_cases.TryGetValue(FindCase(result,name),out var old) && old.State=="失败" &&
                 old.Result is { Probe:not null, Stamp:not null, Visual:null } prior &&
                 prior.Stamp.Workspace == result.Stamp?.Workspace)
             {
@@ -189,7 +189,7 @@ internal sealed partial class VerificationLedger
         CheckResult? original = null;
         foreach (var name in run.Passed)
         {
-            if (!_cases.TryGetValue(new(run.Id,run.Scope,name),out var old) || old.Drift != null) return null;
+            if (!_cases.TryGetValue(FindCase(run,name),out var old) || old.Drift != null) return null;
             if (old.State == "通过" && old.Result == run) continue;
             var prior = old.Result;
             if (old.State != "失败" || old.Blocked == null || prior is not { Complete:true, Stamp:not null, Probe:not null }
@@ -224,6 +224,10 @@ internal sealed partial class VerificationLedger
 
     internal string? TakeVerificationReminder()
     {
+        if (LayoutReminder() is { } layout) return layout;
+        // A declaration alone already reports its missing link in-band. Reserve an extra
+        // model step for an actual delivery or a gap in measured checks.
+        if (!HasDelivery && !HasCases) return null;
         List<string> cases = [];
         foreach (var (key,e) in _cases)
         {
@@ -233,12 +237,19 @@ internal sealed partial class VerificationLedger
                 e.Result.Execution is "未获授权" or "Hook 拦截，未执行") continue;
             var content = e.CurrentContent ?? e.Result.Stamp?.Content;
             var edit = e.ValidThrough < Version && e.CurrentContent == null ? LastEdit(e.Result) : 0;
-            if (_reminded.Add((key.Id,key.Scope,key.Case,content,edit)) && cases.Count < 8)
-                cases.Add($"{key.Id}/{key.Scope}/{key.Case}");
+            if (cases.Count == 8) break;
+            if (_reminded.Add((key.Id,key.Scope,key.Label,content,edit)))
+                cases.Add($"{key.Id}/{key.Scope}/{key.Label}");
         }
-        foreach (var row in _behaviors.Values.Where(Weak))
-            if (_reminded.Add((row.Id,"interaction",row.Target!,row.Observe,0)))
-                cases.Add($"{row.Id} needs controlled RunAvaloniaCheck actions on {row.Target} observing {row.Observe}");
+        foreach (var row in _behaviors.Values.Where(row => MissingLink(row) || ScriptOnly(row)))
+        {
+            if (cases.Count >= 8) break;
+            if (!_reminded.Add((row.Id,"behavior",row.Target ?? row.Kind,row.Observe,0))) continue;
+            cases.Add(row.Kind == "interaction"
+                ? $"{row.Id} needs controlled RunAvaloniaCheck actions" +
+                  (row.Target == null ? " and an effect or settled binding" : $" on {row.Target} observing {row.Observe}")
+                : $"{row.Id} missing {row.CheckId}/{row.Scope}/{ListNames(row.Names)}");
+        }
         return cases.Count == 0 ? null : string.Join(", ",cases);
     }
 }

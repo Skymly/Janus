@@ -73,7 +73,10 @@ public sealed record FileChangeEvent(
     string ItemId,
     string Path,
     string Patch,
-    FileChangeStatus Status) : RuntimeEvent(SessionId, TurnId);
+    FileChangeStatus Status) : RuntimeEvent(SessionId, TurnId)
+{
+    public string? WrittenDigest { get; init; }
+}
 
 public sealed record ApprovalRequestedEvent(
     string SessionId,

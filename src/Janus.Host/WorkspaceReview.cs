@@ -274,10 +274,14 @@ internal sealed class WorkspaceReviews(string dataDirectory, TimeProvider? clock
         foreach (var turn in session.Turns)
         {
             if (turn.PreviousWorkspaceOrNull!=null && turn.PreviousWorkspaceOrNull!=session.Workspace) continue;
+            var versions = turn.Items.OfType<Janus.Ahp.Item.ToolCall>()
+                .Where(c => c.server == CheckResult.Server && c.name == "EditVersion" && c.status.IsCompleted &&
+                    c.arguments.Length == 64 && c.arguments.All(char.IsAsciiHexDigit))
+                .ToDictionary(c => c.id, c => c.arguments, StringComparer.Ordinal);
             foreach (var item in turn.Items)
             {
                 if (item is Janus.Ahp.Item.FileChange f && f.status.IsApplied)
-                    history[f.path.Replace('\\','/')]=null;
+                    history[f.path.Replace('\\','/')] = versions.GetValueOrDefault(f.id + ":digest");
                 if (item is Janus.Ahp.Item.ToolCall { server:CheckResult.Server,name:"Workspace" } c &&
                     c.id==turn.Id+":workspace" && c.status.IsCompleted)
                 {

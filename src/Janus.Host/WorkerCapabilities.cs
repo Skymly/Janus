@@ -26,9 +26,14 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
                 var result = await InvokeAsync(frame, stop).ConfigureAwait(false);
                 await pipe.SendAsync(worker, Epoch, "Ack", result, frame.Id).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                try { await pipe.SendAsync(worker, Epoch, "Denied", false, frame.Id).ConfigureAwait(false); }
+                try
+                {
+                    if (frame.Method == "Model" && !stop.IsCancellationRequested)
+                        await pipe.SendAsync(worker, Epoch, "ModelFailure", Classify(ex), frame.Id).ConfigureAwait(false);
+                    else await pipe.SendAsync(worker, Epoch, "Denied", false, frame.Id).ConfigureAwait(false);
+                }
                 catch (Exception) when (stop.IsCancellationRequested) { }
             }
             finally { Interlocked.Decrement(ref _pending); }
@@ -46,6 +51,10 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
         {
             case "GrantSource": return owner.Approvals.Source(Request.SessionId, frame.Read<ApprovalKind>());
             case "Diagnostics": return Request.Diagnostics!(frame.Read<string>());
+            case "InitialChecks" when Request.InitialChecks is { } ledger:
+                var offset = frame.Read<int>();
+                if ((uint)offset >= ledger.History.Count) throw new InvalidDataException();
+                return ledger.History.GetRange(offset, Math.Min(32, ledger.History.Count - offset));
             case "Lease":
             case "Reserve":
             case "Scan":
@@ -112,6 +121,22 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
         }
     }
 
+    private static ModelFailure Classify(Exception ex)
+    {
+        for (Exception? error = ex; error != null; error = error.InnerException)
+        {
+            if (error is HttpRequestException { StatusCode: { } status })
+                return new(ModelFailureKind.Http, (int)status);
+            if (error is System.ClientModel.ClientResultException client)
+                return client.Status == 0 ? new(ModelFailureKind.Transport) : new(ModelFailureKind.Http, client.Status);
+            if (error is TimeoutException or OperationCanceledException) return new(ModelFailureKind.Timeout);
+            if (error is IOException or HttpRequestException or System.Net.Sockets.SocketException)
+                return new(ModelFailureKind.Transport);
+            if (error is IncompleteResponseException) return new(ModelFailureKind.Incomplete);
+        }
+        return new(ModelFailureKind.Permanent);
+    }
+
     private async Task ModelAsync(Frame frame, CancellationToken stop)
     {
         var call = frame.Read<ModelCall>();
@@ -128,18 +153,10 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
             Tools = call.Tools.Select(tool => (AITool)AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, tool.Schema)).ToList() };
         if (call.Effort != null) (options.AdditionalProperties ??= [])["reasoning_effort"] = call.Effort;
         if (call.Tier != null) (options.AdditionalProperties ??= [])["service_tier"] = call.Tier;
-        try
+        await foreach (var update in client.GetStreamingResponseAsync(call.Messages, options, stop).ConfigureAwait(false))
         {
-            await foreach (var update in client.GetStreamingResponseAsync(call.Messages, options, stop).ConfigureAwait(false))
-            {
-                update.RawRepresentation = null;
-                await pipe.SendAsync(worker, Epoch, "Update", update, frame.Id, stop).ConfigureAwait(false);
-            }
-        }
-        catch (Exception ex) when (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests }
-            or System.ClientModel.ClientResultException { Status: 429 })
-        {
-            await pipe.SendAsync(worker, Epoch, "RateLimited", true, frame.Id, stop).ConfigureAwait(false);
+            update.RawRepresentation = null;
+            await pipe.SendAsync(worker, Epoch, "Update", update, frame.Id, stop).ConfigureAwait(false);
         }
     }
 

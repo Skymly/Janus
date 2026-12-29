@@ -67,15 +67,31 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             }
         }
 
+        void Restore(VerificationStep step)
+        {
+            if (ledger.Restore(step)) ledger.History.Add(step);
+            else unreadable = true;
+        }
+
         void Apply(Item item, Dictionary<string,Item.CommandExecution> commands)
         {
-            if (item is Item.FileChange f && f.status.IsApplied) ledger.Edited(f.path);
+            if (item is Item.FileChange f && f.status.IsApplied) Restore(new(Edit: f.path));
+            if (item is Item.ToolCall { server: CheckResult.Server, name: "Frame" } frame &&
+                frame.status.IsCompleted && frame.id.EndsWith(":frame", StringComparison.Ordinal))
+            {
+                try
+                {
+                    if (System.Text.Json.JsonSerializer.Deserialize<FrameEvidence>(frame.arguments)?.Layout is { } layout)
+                        Restore(new(Layout: layout));
+                }
+                catch (System.Text.Json.JsonException) { unreadable = true; }
+            }
             if (item is Item.ToolCall { server: CheckResult.Server, name: "Behavior" } behavior &&
                 behavior.status.IsCompleted && behavior.id.EndsWith(":behavior",StringComparison.Ordinal) &&
                 Acceptance.Read(behavior.arguments) is { } mapping)
-                ledger.Declare(mapping,replay:true);
+                Restore(new(Behavior: mapping));
             if (item is Item.ToolCall { server: CheckResult.Server, name: "WriteConflict" } conflict &&
-                conflict.id.EndsWith(":conflict", StringComparison.Ordinal)) ledger.Invalidate();
+                conflict.id.EndsWith(":conflict", StringComparison.Ordinal)) Restore(new(Conflict: true));
             if (item is Item.ToolCall { server: CheckResult.Server, name: "Verification" } c &&
                 c.id.EndsWith(":check", StringComparison.Ordinal))
             {
@@ -95,7 +111,7 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
                         (command.status.IsCompleted || !check.Complete && check.Failed.Length > 0) &&
                         !check.Failed.Contains("literal") && !check.Passed.Contains("literal"))
                         check = check with { Probe = CheckResult.ProbeId(command.command,null) };
-                    ledger.Record(check, replay:true);
+                    Restore(new(Check: check));
                 }
             }
             if (item is Item.ToolCall { server: CheckResult.Server, name: "Revision" } revision &&
@@ -103,8 +119,9 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
             {
                 try
                 {
-                    if (System.Text.Json.JsonSerializer.Deserialize<CheckRevision>(revision.arguments) is not { } link ||
-                        !ledger.ConfirmRevision(link)) unreadable=true;
+                    if (System.Text.Json.JsonSerializer.Deserialize<CheckRevision>(revision.arguments) is { } link)
+                        Restore(new(Revision: link));
+                    else unreadable=true;
                 }
                 catch (System.Text.Json.JsonException) { unreadable=true; }
             }
@@ -115,13 +132,13 @@ internal sealed record TurnRecovery(string Intent, string Input, string Prompt,
                 {
                     var change=System.Text.Json.JsonSerializer.Deserialize<InputDrift>(drift.arguments);
                     if (change is { Stamp.Valid:true,Reason:VerificationLedger.RemovedProject,Problem:null,BuildRun:not null })
-                        unreadable |= !ledger.Retire(change);
+                        Restore(new(Drift: change));
                     else if (change is { Stamp.Valid:true } &&
                         (change.BuildRun==null ? change.Reason is "文档变化" or "输入变化" or "无法核对输入" :
                             Guid.TryParseExact(change.BuildRun,"N",out _) && change.Reason is "产物变化或缺失" or "无法核对产物") &&
                         (change.Problem == null || Enum.IsDefined(change.Problem.Value)) &&
                         (change.CurrentContent == null || change.CurrentContent.Length == 64 && change.CurrentContent.All(char.IsAsciiHexDigit)))
-                        ledger.Invalidate(change);
+                        Restore(new(Drift: change));
                     else unreadable = true;
                 }
                 catch (System.Text.Json.JsonException) { unreadable = true; }

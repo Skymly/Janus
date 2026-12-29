@@ -9,6 +9,7 @@ internal sealed record FrameEvidence(string Target, string Scope, string CaseNam
     string? ArtifactId = null, string? Retention = null,string? State=null,string? InputDigest=null,double? LayoutWidth=null,double? LayoutHeight=null)
 {
     public string Source => "Avalonia.Headless";
+    public LayoutReview? Layout { get; init; }
     internal string Capture => $"{Source} · {Target} · {Width}×{Height} · {Scale:G}x · {Scope}/{CaseName} · {Purpose}。" +
         $" {Local} 遮挡、原生窗口及未检查区域未知。" + (Retention == null ? "" : " " + Retention);
     internal string Summary => Capture + " " + Inspection;
@@ -110,11 +111,24 @@ public sealed partial class WorkspaceTools
                 risks.Add(id+":"+(cause=="" ? "visible" : cause));
             }
             int seen=0;
+            var observations = new List<string>();
             foreach (var child in target.GetVisualDescendants().OfType<Control>())
             {
-                if (++seen>1024 || risks.Count>12) break;
+                if (++seen>1024) break;
                 if (declared.Contains(child.Name)) continue;
                 var cause=LayoutIssue(child,window,target);
+                // Limit automatic review to application content. Template parts, decoration and
+                // scrollable descendants routinely extend beyond the viewport by design.
+                if (target == window && cause is "" or "outside" or "partial" &&
+                    child.TemplatedParent == null && (child.Focusable || child is TextBlock or ItemsControl) &&
+                    !child.GetVisualAncestors().OfType<ScrollViewer>().Any() &&
+                    !child.GetVisualAncestors().Any(a=>a.Opacity<=0 || a.Clip!=null))
+                {
+                    var name=child.Name;
+                    if (string.IsNullOrEmpty(name)) name=child.GetType().Name+"-"+seen;
+                    if (name.Length<=64 && name.All(c=>char.IsLetterOrDigit(c) || c is '.' or '-' or '_'))
+                        observations.Add((cause=="" ? "in=" : "out=")+name);
+                }
                 if (cause.Length==0) continue;
                 // Hidden template parts should not crowd a clipped label out of the receipt.
                 var group=cause is "hidden" or "empty" or "unknown" ? visibility : risks;
@@ -126,6 +140,7 @@ public sealed partial class WorkspaceTools
             }
             risks.AddRange(visibility);
             if (seen>1024 || risks.Count>12) risks=risks.Take(12).Append("scan:limited").ToList();
+            risks.AddRange(observations);
             manifest.WriteLine(FormattableString.Invariant($"{window.RenderScaling:R} {hash}")+
                 (risks.Count==0 ? "" : " "+string.Join(" ",risks)));
             window.Close();
@@ -166,6 +181,9 @@ public sealed partial class WorkspaceTools
                 !double.TryParse(scaleText,NumberStyles.Float,CultureInfo.InvariantCulture,out var scale) ||
                 !double.IsFinite(scale) || scale <= 0) throw new InvalidDataException();
             double? w=null,h=null;
+            var clipped = risks.Where(s=>s.StartsWith("out=",StringComparison.Ordinal)).Select(s=>s[4..]).ToArray();
+            var visible = risks.Where(s=>s.StartsWith("in=",StringComparison.Ordinal)).Select(s=>s[3..]).ToArray();
+            risks = risks.Where(s=>!s.Contains('=')).ToArray();
             if (frame.State!=null)
             {
                 if (risks.Length==0 || risks[0].Split(':') is not ["size",var sw,var sh] ||
@@ -190,6 +208,16 @@ public sealed partial class WorkspaceTools
             evidence = new(frame.Target,frame.Scope,frame.Check,frame.Purpose,scale,image.Width,image.Height,digest,
                 _request.Clock.GetUtcNow().ToUnixTimeMilliseconds(),ArtifactPreview.InspectEdges(image,original:true)+" "+LayoutDetail(risks),
                 "未执行独立检查，外观未核实。",State:frame.State,InputDigest:before.Stamp?.Content,LayoutWidth:w,LayoutHeight:h);
+            var probe = CheckResult.ProbeId(display, frame.Scope + "/" + frame.Check);
+            if (clipped.Length > 0 || Checks.HasLayoutReview(probe))
+            {
+                var stable = before.Stamp != null && before.Stamp == (await SampleAsync(inputs,frame.Check,frame.Scope)).Stamp;
+                var scan = new LayoutReview(probe, frame.Scope, frame.Check, image.Width, image.Height,
+                    clipped, stable ? visible : []);
+                if (!scan.Valid) throw new InvalidDataException();
+                Checks.ReviewLayout(scan);
+                evidence = evidence with { Layout = scan };
+            }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         {

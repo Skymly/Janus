@@ -10,7 +10,7 @@ using Microsoft.Extensions.AI;
 
 namespace Janus.Protocols.Acp.Tests;
 
-public class AcpAttachTests
+public partial class AcpAttachTests
 {
     [Fact]
     public async Task IsolatedWorkerCanDiscoverNuGetConfigurationWithoutInheritingProviderSecrets()

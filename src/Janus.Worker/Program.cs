@@ -84,9 +84,17 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
                 if (_streams.TryGetValue(frame.Id, out var stream) && !stream.Writer.TryWrite(frame.Read<Microsoft.Extensions.AI.ChatResponseUpdate>()))
                     stream.Writer.TryComplete(new IOException("Model stream overflow."));
                 break;
-            case "RateLimited":
-                if (_pending.TryGetValue(frame.Id, out var limited))
-                    limited.TrySetException(new HttpRequestException("HTTP 429", null, System.Net.HttpStatusCode.TooManyRequests));
+            case "ModelFailure":
+                if (_streams.ContainsKey(frame.Id) && _pending.TryGetValue(frame.Id, out var failed))
+                    failed.TrySetException(frame.Read<ModelFailure>() switch
+                    {
+                        { Kind: ModelFailureKind.Http, Status: int status } =>
+                            new HttpRequestException("Model request failed.", null, (System.Net.HttpStatusCode)status),
+                        { Kind: ModelFailureKind.Timeout } => new TimeoutException(),
+                        { Kind: ModelFailureKind.Transport } => new IOException("Model transport interrupted."),
+                        { Kind: ModelFailureKind.Incomplete } => new IncompleteResponseException("上游响应不完整"),
+                        _ => new InvalidOperationException("Model request failed.")
+                    });
                 break;
             case "Ack":
             case "Denied":
@@ -143,6 +151,22 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
         catch (OperationCanceledException) { }
     }
 
+    private async Task<VerificationLedger?> RestoreChecksAsync(int count)
+    {
+        if (count == 0) return null;
+        var ledger = new VerificationLedger();
+        // Page separately from the prompt so long-running goals do not inflate the launch frame.
+        for (var offset = 0; offset < count;)
+        {
+            var steps = await CallAsync<VerificationStep[]>("InitialChecks", offset, Stop);
+            if (steps.Length == 0 || steps.Length > count - offset) throw new InvalidDataException();
+            foreach (var step in steps)
+                if (!ledger.Restore(step)) throw new InvalidDataException();
+            offset += steps.Length;
+        }
+        return ledger;
+    }
+
     internal async Task RunAsync(Launch launch)
     {
         var start = launch.Start;
@@ -184,6 +208,7 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
                 Diagnostics = area => Call<DiagnosticSnapshot>("Diagnostics", area),
                 AuditWorkspace = launch.CanAudit ? (edits, ct) => CallAsync<WorkspaceAudit>("Audit", edits, ct).GetAwaiter().GetResult() : null,
                 InitialTasks = launch.Tasks, InitialTaskTitle = launch.TaskTitle, RetiredTasks = launch.Retired,
+                InitialChecks = await RestoreChecksAsync(launch.CheckCount),
                 Subagents = launch.ChildLimit == 0 ? null : remote, SubagentDepth = start.SubagentDepth, AllowedWritePaths = start.AllowedWritePaths
             };
             ITurnEngine engine = launch.Scripted || start.Mode == "external"

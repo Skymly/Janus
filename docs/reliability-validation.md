@@ -1,5 +1,22 @@
 # 验收、执行与请求开销的离线对照
 
+## 跨进程恢复与交付复核（基线 `3eadaf2`）
+
+下列回归使用隔离数据目录、离线模型和临时工程。模型异常用例启动实际 Gateway 与 Worker。它们能复现失败的传递路径，历史上游服务的原始异常仍然未知。
+
+| 行为 | 回归入口 | 核对内容 |
+|---|---|---|
+| 模型故障 | `WorkerPreservesModelFailureCategory` | 503、429 和流中断可以重试，403 保留状态且不重试。撤回中断草稿，异常正文不写入 Rollout。 |
+| 验证恢复 | `WorkerRecoveryRetainsFailedChecksAndEdits` | 继续和重试都恢复检查、行为声明与编辑顺序。无关的通过不能解除已有失败。 |
+| 核心交互 | `PrintedTagsCannotVerifyInputEffects` | 脚本输出只证明声明的断言。交互仍缺实际输入与业务效果时，提示补测并保留待复核状态。 |
+| 同名断言 | `SameCaseObservingTwoPropertiesRetainsBothVerdictsAndCountsActions` | 同一用例的控件与观测属性分别绑定。刷新一个属性不覆盖另一个属性的失败。 |
+| 文件核对 | `WorkerRecoveryRetainsFailedChecksAndEdits` | 以应用编辑时的字节摘要为准。中断后区分外部改写与内容一致，旧记录缺失摘要时不反推。 |
+| 交付合并 | `RecoveryHandoffUnifiesEquivalentSectionsWithoutDroppingUniqueFilesOrCaveats` | 合并常见文件和命令段落，保留单独的交付物与限制。 |
+| 统计和任务板 | `LaterFailureReopensCompletedVerificationAndPreventsPrematureClosure`、`failedInputKeepsVerificationOpenAndOriginalFrameSurvivesRepair` | 分开统计断言和行为缺口。明确标为验证的收尾任务在检查失败时重新打开，修复复测后可以完成。 |
+| 布局复测 | `UndeclaredClippedControlRequiresRepairAndRecaptureAtTheSameSize` | 整窗采集发现应用控件越界后要求检查、修复并按原参数复测。放大测试窗口不能清除原提示。滚动区、隐藏元素和模板部件不单凭几何推断失败。 |
+
+自动检查依赖已声明的行为和实际采集到的控件。未声明的需求、原生窗口外观和有意裁切仍需人工复核。模型只有在工具权限和执行预算允许时才能继续修改和复测。
+
 ## 长任务执行与验证闭环（基线 `a985f19`）
 
 ### 真实 Turn：只读观测
@@ -116,7 +133,7 @@ Windows、.NET 11、隔离数据根和临时工程。以下是可重复的缺陷
 
 **同名视觉失败**：`SameCaseRetestResolvesOnlyTheInspectedImageEvenOnReplay` 给页眉和页脚两张同内容的 SVG 使用同一检查编号。修复前两次 FAIL 只记一条，单独修复页眉会误报全部解决。修复后按两种顺序分别修改并复测，未解决数均为 2 → 1 → 0。`ContinueAfterRestartKeepsTheOtherFailedVisualTarget` 用两个控件的结构化判定核对 Host 重启后交给继续轮次的剩余目标。
 
-**联合路径**：`completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair` 由固定 `IChatClient` 驱动真实 `CodingLiteTurnEngine` 和工具，编译临时 Avalonia 工程、注入指针、采集 Skia 帧，经 Host、AHP 快照编解码、对话/轨迹投影和两次重启。即使尺寸 PASS、任务完成、模型自称通过，仍能看到错点、旧回调和未核实的外观。继续后修改源码，按原身份复测 35 项通过、未解决 0 项；新图另有 ID，原 Turn 的 PNG 逐字节不变。不等于已验收原生输入或实际显示器画面。
+**联合路径**由 `failedInputKeepsVerificationOpenAndOriginalFrameSurvivesRepair` 验证。固定 `IChatClient` 驱动真实 `CodingLiteTurnEngine` 和工具，编译临时 Avalonia 工程、注入指针、采集 Skia 帧，经 Host、AHP 快照编解码、对话/轨迹投影和两次重启。尺寸断言通过后，错点和旧回调仍会阻止验证任务完成。继续后修改源码，按原身份复测 35 项通过、未解决 0 项，再完成验证任务。新图另有 ID，原 Turn 的 PNG 逐字节不变。原生输入和实际显示器画面另行验收。
 
 ```powershell
 dotnet test tests/Janus.App.Tests --nologo --filter "FullyQualifiedName~ReliabilityJourneyTests|FullyQualifiedName~GoalProgressTests"

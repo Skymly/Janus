@@ -634,6 +634,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         var reason = ex switch
                         {
                             HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } or ClientResultException { Status: 429 } => "HTTP_429",
+                            HttpRequestException { StatusCode: { } code } => $"HTTP_{(int)code}",
+                            ClientResultException { Status: > 0 } result => $"HTTP_{result.Status}",
                             HttpIOException io => io.HttpRequestError.ToString(),
                             TimeoutException => "模型响应超时",
                             _ => ex.GetType().Name
@@ -702,6 +704,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 if (callCount == 0)
                 {
                     await ctx.RecheckAsync(forCompletion:true);
+                    await ctx.ReconcileVerificationTaskAsync();
                     var allowWriteMode = workMode is null || workMode.AllowWriteFile;
                     var verification = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges);
                     var completionNudge = verification ?? CompletionGate.CheckOpenTasks(
@@ -742,6 +745,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     await ctx.RunLifecycleHookAsync(HookStage.AfterTurnComplete).ConfigureAwait(false);
                     if (ctx.HasBackgroundLaunch || ctx.HasHook(HookStage.AfterTurnComplete)) await ctx.RecheckAsync();
                     await ctx.ReconcileDiskAsync();
+                    await ctx.ReconcileVerificationTaskAsync();
                     await ctx.EmitFeedbackAsync();
                     if (ctx.Checks.NeedsDeliveryReview)
                     {
@@ -749,6 +753,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                         if (ctx.Checks.NeedsReview) reasons.Add("存在失败或待复测项");
                         if (ctx.Checks.MissingLinks) reasons.Add("声明的行为缺少对应断言");
                         if (ctx.Checks.VisualGap) reasons.Add("仍有目标外观未核实，请核对验证状态");
+                        if (ctx.Checks.LayoutGap) reasons.Add("窗口控件越界待复核");
                         await writer.WriteAsync(new ToolCallEvent(request.SessionId, request.TurnId, request.TurnId + ":review",
                             CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed,string.Join("；",reasons)), cancellationToken);
                     }
@@ -871,6 +876,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 }
 
                 if (ctx.RecheckAfterBatch) await ctx.RecheckAsync();
+                await ctx.ReconcileVerificationTaskAsync();
                 ctx.AppendImages(messages);
                 if (await ctx.RemindPlanAsync())
                     messages.Add(new ChatMessage(ChatRole.User,

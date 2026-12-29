@@ -26,7 +26,7 @@
 
 | 路径 | 实际观察与验证范围 |
 |---|---|
-| A | `controlledDeliveryRequiresRealEventsSettledEffectsAndGeometry` 中内部调用通过，任务 1/1，断开事件失败、缺信号未核实、扩展后底部越界，共 3 项未解决。重启 Host 后修复，按同一身份复测 4 项通过，未把 Headless 当作原生或独立视觉。`completedBoardCannotHideBadInputAndOriginalFrameSurvivesRepair` 另验反序回调、35 项修复、旧图像素、跨 Turn 访问和两次重启。原生实测独立执行，详见下表 |
+| A | `controlledDeliveryRequiresRealEventsSettledEffectsAndGeometry` 中内部调用通过，任务 1/1，断开事件失败、缺信号未核实、扩展后底部越界，共 3 项未解决。重启 Host 后修复，按同一身份复测 4 项通过，未把 Headless 当作原生或独立视觉。`failedInputKeepsVerificationOpenAndOriginalFrameSurvivesRepair` 另验反序回调、35 项修复、旧图像素、跨 Turn 访问和两次重启。原生实测独立执行，详见下表 |
 | B | `measuredProjectSurvivesRevisionOrRepairAcrossHostRestart` 两个分支均构建和运行临时 .NET 程序。修订分支验证 3 行中 2 条合法、明确失败 old、已观察正例不采信、模型看到的 stderr 修正建议、缩小范围所缺的 input、脚本覆盖与漂移。继续后直接从模型收到的引用关联新 PASS。产品分支保持原测试，修改实现再构建得到 3 项通过。两个分支再次打开 Host 后未解决数都是 0。`templateAndScriptBuildOnlyVerifyTheRealDiskBytes` 独立比较脚本修复前后的真实构建、历史补丁与磁盘摘要 |
 | C | `LongStreamReorderAndSteerDeliverOneVerifiedReply` 驱动真实 HTTP 解析路径。首个 SSE 间隔 98,960 ms，99,000 ms 调度。6 次模型请求、4 次明确审批，原 ID 反序且依赖与备注保留。第 1 步失败，第 5 步实测通过，只发布 1 条中间意图和 1 份终稿。`ChatStreamIntegrityTests` 另验不完整批次无写入、无授权及重试。`RecoveryAndSteerSurviveCompactionAndRetryWithoutDuplicatingLiveState` 检查压缩与恢复 |
 | D | `DocumentsAndQuestionsDoNotDemandChecks`、`NoRunnableTargetDoesNotSuggestOrDispatchBuild`、`OverwriteHonorsWorkModeAndRestrictedPaths` 覆盖非 UI、无目标与受限模式。`ReviewRecoveryTests`、`HostRolloutTests`、`retryChecksDiskBeforeFirstModelCallAfterRestart`、`staleScriptEvidenceSurvivesRestartAndConvergesAfterRealRetest` 检查旧历史、重试前核对及另起目标。AHP 编解码、ACP 媒体同意与重放、桌面 MCP、凭据脱敏及缺字段降级依靠现有套件，不含旧版独立客户端二进制联调 |

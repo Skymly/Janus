@@ -228,6 +228,9 @@ public sealed class EvidenceChainTests : IDisposable
         await tools.RunCommandToolAsync(ReadCases,checkId:"q",scope:"set",expectedChecks:2);
         await tools.DeclareBehaviorAsync(new("flow","interaction","run twice","q","set",null,null,["select","compute"]));
         Assert.Contains("业务效果未核实",tools.Checks.Coverage);
+        Assert.Equal("review", tools.Checks.DeliveryState);
+        Assert.Contains("flow", tools.Checks.TakeVerificationReminder());
+        Assert.Null(tools.Checks.TakeVerificationReminder());
     }
 
     [Theory]

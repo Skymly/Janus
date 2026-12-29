@@ -75,7 +75,8 @@ internal sealed partial class VerificationLedger
     {
         lock (_used)
         {
-            var key=new CaseKey(link.CheckId,link.Scope,link.OldCase);
+            var key = _cases.Keys.FirstOrDefault(k => k.Id == link.CheckId && k.Scope == link.Scope &&
+                k.Case == link.OldCase && _cases[k].Result.Run == link.Failure);
             var replacement=key with { Case=link.NewCase };
             if (string.IsNullOrWhiteSpace(link.Reason) || link.Reason.Length>240 || link.Reason.Any(char.IsControl) ||
                 !CheckResult.Valid(link.NewCase) || !CheckResult.Valid(link.OldCase) ||
@@ -83,6 +84,7 @@ internal sealed partial class VerificationLedger
                 old.Result is not { Native:null,Build:null,Visual:null,Stamp:not null,Run:not null,Probe:not null } prior ||
                 prior.Run!=link.Failure || link.Retest==link.Failure ||
                 Retest(link) is not { Native:null,Build:null,Complete:true,Visual:null,Stamp:not null,Probe:not null,Run:not null } next ||
+                FindCase(next, link.NewCase) != replacement ||
                 next.Version!=Version || prior.Stamp.Workspace!=next.Stamp.Workspace || prior.Stamp.Scope!=next.Stamp.Scope ||
                 next.MissingInputs || prior.Artifact!=null && (next.Artifact?.Path!=prior.Artifact.Path ||
                     prior.Observed?.Except(next.Passed.Concat(next.Failed).Append(link.OldCase)).Any()==true) ||

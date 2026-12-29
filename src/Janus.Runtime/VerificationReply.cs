@@ -28,7 +28,10 @@ internal static class VerificationReply
         @"^[ \t]*(?:[-*][ \t]+|#{1,6}[ \t]+)?(?:\*\*)?(?:运行|启动|run|start)(?:方式|命令|方法)?(?:\*\*)?[ \t]*(?:[:：]|$)(?:\*\*)?[ \t]*(?:(`[^`\r\n]+`|[^。；\r\n]+)[。；]?)?", Options);
     private static readonly Regex LaunchLead = new(@"^(?:也可以|也可|或者|或|可|请)?(?:先)?(?:构建后)?(?:运行|启动)(?:生成的程序|程序|应用)?[:：]$",Options);
     private static readonly Regex DescribedFile = new(@"^[-*+]\s+\[[^\]]+\]\(([^)]+)\)\s*[:：—-]\s*.+$",Options);
-    private static readonly Regex FileHeading = new(@"^(?:\*\*|#{1,6}\s+)(?:主要文件|文件清单|交付物|Files|Deliverables)(?:[（(][^）)]*[）)])?(?:\*\*)?$",Options);
+    private static readonly Regex FileHeading = new(@"^(?:\*\*|#{1,6}\s+)(?:文件|相对链接|主要文件|文件清单|交付物|Files|Deliverables)(?:[（(][^）)]*[）)])?(?:\*\*)?$",Options);
+    private static readonly Regex LimitsHeading = new(@"^(?:\*\*|#{1,6}\s+)(?:剩余限制|已知限制|局限|限制|Limitations)(?:\*\*)?[:：]?\s*(.*)$", Options);
+    private static readonly Regex TestCommand = new(@"^(?:\*\*)?(?:无头)?(?:规则)?自测(?:命令)?(?:\*\*)?[:：]\s*`([^`]+)`\s*$", Options);
+    private static readonly Regex StrayLinkNumber = new(@"^([-*+]\s+\[[^\]]+\]\([^)]+\))\d+(\s+[—-]\s+)", Options);
     private static int FenceLength(ReadOnlySpan<char> line)
     {
         if (line.IsEmpty || line[0] is not ('`' or '~')) return 0;
@@ -262,6 +265,54 @@ internal static class VerificationReply
         return string.Join("\n",lines);
     }
 
+    // Model drafts often use different headings for the same list. Match file paths, not link labels.
+    // Only consume simple top-level rows. Nested lists, quoted text and code stay with their parents.
+    private static string MergeSections(string latest, string[] older)
+    {
+        var lines = latest.Split('\n').ToList();
+        var files = lines.FindIndex(s => FileHeading.IsMatch(s.Trim()));
+        var limits = lines.FindIndex(s => LimitsHeading.IsMatch(s.Trim()));
+        if (files < 0 && limits < 0) return latest;
+        var retained = new List<string>();
+        var cautions = new List<string>();
+        var fenced = false;
+        for (var i = 0; i < older.Length; i++)
+        {
+            var line = older[i];
+            if (Fence(line)) { fenced = !fenced; continue; }
+            if (fenced) continue;
+            if (TestCommand.Match(line) is { Success:true } command &&
+                lines.Any(s => s.Trim() == command.Groups[1].Value)) older[i] = "";
+            if (limits >= 0 && LimitsHeading.Match(line) is { Success:true } heading)
+            {
+                var detail = heading.Groups[1].Value.Trim();
+                if (detail.Length > 0)
+                {
+                    if (!latest.Contains(detail, StringComparison.Ordinal)) cautions.Add("- " + detail);
+                    older[i] = "";
+                }
+            }
+            if (files < 0 || !FileHeading.IsMatch(line)) continue;
+            var end = i + 1;
+            while (end < older.Length && DescribedFile.IsMatch(StrayLinkNumber.Replace(older[end], "$1$2"))) end++;
+            if (end == i + 1 || end < older.Length && older[end].Length > 0 && char.IsWhiteSpace(older[end][0])) continue;
+            older[i] = "";
+            while (++i < end)
+            {
+                var row = StrayLinkNumber.Replace(older[i], "$1$2");
+                var path = DescribedFile.Match(row).Groups[1].Value;
+                if (!lines.Any(s => DescribedFile.Match(s) is { Success:true } match && match.Groups[1].Value == path))
+                    retained.Add(row);
+                else if (Caveat.IsMatch(row) && !latest.Contains(row, StringComparison.Ordinal)) continue;
+                older[i] = "";
+            }
+            i--;
+        }
+        if (limits >= 0) lines.InsertRange(limits + 1, cautions);
+        if (files >= 0) lines.InsertRange(lines.FindIndex(s => FileHeading.IsMatch(s.Trim())) + 1, retained);
+        return string.Join("\n", lines);
+    }
+
     internal static string KeepHandoff(string latest, string previous)
     {
         if (latest.Length == 0) return previous;
@@ -274,12 +325,13 @@ internal static class VerificationReply
         previous=previous.ReplaceLineEndings("\n");
         var kept = new StringBuilder();
         var updatedLaunch = HasLaunch(latest);
+        var lines = previous.Split('\n');
+        latest = MergeSections(latest, lines);
         var latestLines=latest.Split('\n');
         var headings = latestLines.Select(s=>s.Trim())
             .Where(s=>HeadingLevel(s)>0 || s.StartsWith("**") && s.EndsWith("**"))
             .Select(s=>s.TrimStart('#').Trim().Trim('*').Split(['（','('],2)[0].Trim())
             .ToHashSet(StringComparer.Ordinal);
-        var lines = previous.Split('\n');
         latest=MergeChildren(latest,lines);
         for (var i=0; i<lines.Length; i++)
         {

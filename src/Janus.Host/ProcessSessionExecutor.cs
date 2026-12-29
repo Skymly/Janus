@@ -54,7 +54,7 @@ internal sealed class ProcessSessionExecutor : ISessionExecutor
         Request.Customizations.Access == null ? null : Request.Customizations.IndexText, Request.Customizations.RequestedSkill,
         Request.Subagents?.MaxConcurrency ?? 0, Request.InitialTasks?.ToArray(), Request.InitialTaskTitle, Request.RetiredTasks?.ToArray(),
         Request.Customizations.Hooks.Select(h => new HookDescriptor(h.DefinitionId, h.Name, h.Stage, h.Tool,
-            h.TimeoutMs, h.OutputChars, h.HighRisk)).ToArray());
+            h.TimeoutMs, h.OutputChars, h.HighRisk)).ToArray(), Request.InitialChecks?.History.Count ?? 0);
 
     private async Task RunAsync()
     {

@@ -377,6 +377,9 @@ public sealed partial class WorkspaceTools
             }
 
             var existing = _taskBoard[index];
+            if (parsedStatus == PlanStepStatus.Completed && IsVerificationStep(existing) && Checks.NeedsDeliveryReview &&
+                _taskBoard.All(t => t.Id == existing.Id || t.Status == PlanStepStatus.Completed))
+                return Conflict("Verification remains open. Resolve outstanding checks or mark the task blocked.");
             updated = existing with
             {
                 Status = parsedStatus ?? existing.Status,
@@ -602,6 +605,29 @@ public sealed partial class WorkspaceTools
     private int _lastPlanStep;
     private bool _planReminder;
     private long? _lastPlanUpdate;
+
+    // Keep implementation tasks independent. Only an explicit verification step can be reopened.
+    private static bool IsVerificationStep(PlanStepState step) =>
+        System.Text.RegularExpressions.Regex.IsMatch(step.Label,
+            @"验证|验收|复测|测试|核验|\b(?:verify|verification|retest|tests?|testing|validate|validation)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    internal async Task ReconcileVerificationTaskAsync()
+    {
+        if (!Checks.NeedsDeliveryReview) return;
+        string title;
+        PlanStepState[] snapshot;
+        lock (_taskBoardLock)
+        {
+            if (_taskBoard.Count == 0 || _taskBoard.Any(t => t.Status != PlanStepStatus.Completed)) return;
+            var index = _taskBoard.FindLastIndex(IsVerificationStep);
+            if (index < 0) return;
+            _taskBoard[index] = _taskBoard[index] with { Status = PlanStepStatus.InProgress };
+            title = _taskBoardTitle;
+            snapshot = _taskBoard.ToArray();
+        }
+        await EmitTaskBoardAsync(title, snapshot).ConfigureAwait(false);
+    }
 
     private Task PlanActivity(bool stale) =>
         EmitToolCallAsync(new ToolCallEvent(_request.SessionId, _request.TurnId, _request.TurnId + ":plan-clock",

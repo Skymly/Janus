@@ -226,9 +226,11 @@ public sealed partial class WorkspaceTools
         if (!approval.Allowed || WorkspacePath.Resolve(_request.Workspace, path) != full) return false;
         await using (var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             await stream.WriteAsync(image.Png, _cancellationToken);
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image.Png));
+        _editedVersions[path.Replace(Path.DirectorySeparatorChar, '/')] = digest;
         TrackEdit(path, null, "PNG");
         await _emit(new FileChangeEvent(_request.SessionId, _request.TurnId, id + ":file", path,
-            $"PNG · {image.Width} × {image.Height}", FileChangeStatus.Applied));
+            $"PNG · {image.Width} × {image.Height}", FileChangeStatus.Applied) { WrittenDigest = digest });
         return true;
     }
 

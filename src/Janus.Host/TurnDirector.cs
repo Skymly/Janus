@@ -637,6 +637,13 @@ internal sealed class TurnDirector : IAsyncDisposable
         if (!result.IsError)
         {
             _apply(action);
+            // A failed or killed Worker may never send the end-of-Turn workspace audit.
+            // Pair the digest of the committed bytes with the applied change before acknowledging it.
+            if (ev is FileChangeEvent { Status: Runtime.FileChangeStatus.Applied, WrittenDigest: { Length: 64 } digest } file &&
+                digest.All(char.IsAsciiHexDigit) && !VerificationInputs.PrivatePath(file.Path))
+                _apply(AhpAction.NewItemUpserted(ev.SessionId, ev.TurnId,
+                    Item.NewToolCall(file.ItemId + ":digest", CheckResult.Server, "EditVersion", digest,
+                        AhpCommandStatus.Completed, "已记录写入版本")));
         }
 
         if (ev is ApprovalRequestedEvent req)

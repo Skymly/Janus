@@ -1333,6 +1333,22 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
     }
 
     [Fact]
+    public async Task LaterFailureReopensCompletedVerificationAndPreventsPrematureClosure()
+    {
+        var model = new Model(i => i switch
+        {
+            1 => [Call("add", "TaskCreate", new { id="verify", label="验证交互" })],
+            2 => [Call("done", "TaskUpdate", new { id="verify", status="completed" })],
+            3 => [Call("test", "RunCommand", new { command="echo FAIL reply", checkId="flow", scope="ui", expectedChecks=1 })],
+            4 => [Call("again", "TaskUpdate", new { id="verify", status="completed" })],
+            _ => [new TextContent("交付。")]
+        });
+        var events = await Run(model);
+        Assert.Equal(PlanStepStatus.InProgress, events.OfType<PlanUpdatedEvent>().Last().Steps.Single().Status);
+        Assert.Equal("review", Assert.Single(events.OfType<ToolCallEvent>(), e => e.Name == "Evidence").Arguments);
+    }
+
+    [Fact]
     public async Task MissingBehaviorLinkRemainsActionableWithoutTurningARealPassIntoFailure()
     {
         var model=new Model(i=>i switch
@@ -1349,6 +1365,7 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.Contains("缺少对应断言",Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="ReviewNeeded").Output);
         var reply=events.OfType<AgentMessageEvent>().Last().Text;
         Assert.Contains("当前版本通过 1 项，未解决 0 项",reply);
+        Assert.Contains("另有 1 项行为待核实", reply);
         Assert.DoesNotContain("关联断言通过",reply);
     }
 

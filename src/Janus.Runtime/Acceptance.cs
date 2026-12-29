@@ -152,15 +152,30 @@ internal sealed partial class VerificationLedger
     private bool MissingLink(Acceptance row) => row.Reason == null && BarrierFor(row)==null &&
         (Weak(row) || row.Names.Any(name=>!TryEvidence(row,name,out _)));
     internal bool MissingLinks => _behaviors.Values.Any(MissingLink);
-    private bool UnverifiedRequirements => _behaviors.Values.Any(row => row.Reason != null && row.ScopeChange == null);
+    private bool ScriptOnly(Acceptance row) => row.Kind == "interaction" && row.Reason == null &&
+        row.Evidence == null && row.Names.All(n => TryEvidence(row, n, out var e) && e.State == "通过");
+    private bool UnverifiedRequirement(Acceptance row) =>
+        row.Reason != null && row.ScopeChange == null || ScriptOnly(row) ||
+        row.Names.Any(n => TryEvidence(row, n, out var e) && (Earlier(e) ||
+            row.Kind != "visual" && e.Result.Visual != null ||
+            row.Kind == "startup" && e.Result.Native?.Passed != true ||
+            row.Kind == "build" && e.Result.Build?.ExitCode != 0));
+    private int BehaviorGaps => _behaviors.Values.Count(row => MissingLink(row) || UnverifiedRequirement(row) ||
+        row.Kind == "visual" && row.Reason != null ||
+        row.Names.Any(n => TryEvidence(row,n,out var e) && (Pending(e) ||
+            row.Kind == "visual" && e.Result.Visual?.Source != "avalonia")));
     // Explicit visual requirements remain actionable without requesting another
     // model step merely because an optional inspection was unavailable.
     internal bool VisualGap => _behaviors.Values.Any(row => row.Kind=="visual" &&
         (row.Reason!=null || row.Names.Any(name => !TryEvidence(row,name,out var e) ||
             e.Result.Visual?.Source!="avalonia" || Pending(e) || Earlier(e))));
 
+    private static CaseKey Binding(Acceptance row, string name) =>
+        new(row.CheckId!, row.Scope!, name, Target: row.Target, Observe: row.Observe);
+
     private bool TryEvidence(Acceptance row,string name,out Evidence evidence) =>
-        _cases.TryGetValue(new(row.CheckId!,row.Scope!,name),out evidence);
+        _cases.TryGetValue(Binding(row, name), out evidence) ||
+        row.Target != null && _cases.TryGetValue(new(row.CheckId!,row.Scope!,name),out evidence);
 
     private static string ListNames(string[] names) => string.Join(", ",names.Take(8)) +
         (names.Length>8 ? $" …（共 {names.Length} 项）" : "");
@@ -196,7 +211,7 @@ internal sealed partial class VerificationLedger
         if (BarrierFor(row) is { } barrier) return "未核实 · "+barrier;
         var names=row.Names;
         var missing=names.Where(n=>!TryEvidence(row,n,out _)).ToArray();
-        var known=names.Except(missing).Select(n=>_cases[new(row.CheckId!,row.Scope!,n)]).ToArray();
+        var known=names.Except(missing).Select(n => { TryEvidence(row,n,out var item); return item; }).ToArray();
         var failed=known.Any(e=>e.State=="失败");
         if (missing.Length>0) return (failed ? "失败；" : "") + $"未核实（未找到断言：{ListNames(missing)}）";
         if (failed) return "失败";
@@ -242,8 +257,8 @@ internal sealed partial class VerificationLedger
              original.Target!=item.Target || original.Observe!=item.Observe ||
              original.Names.Length>item.Names.Length ||
              original.Names.Except(item.Names).Any(name=>TryEvidence(original,name,out _) &&
-                !item.Names.Any(next=>_assigned.TryGetValue(new(item.CheckId!,item.Scope!,next),out var key) &&
-                    key==new CaseKey(original.CheckId!,original.Scope!,name))))) return false;
+                !item.Names.Any(next=>_assigned.TryGetValue(Binding(item,next),out var key) &&
+                    key==Binding(original,name))))) return false;
         _beforeSteer.Remove(item.Id);
         _behaviors[item.Id] = item;
         return true;

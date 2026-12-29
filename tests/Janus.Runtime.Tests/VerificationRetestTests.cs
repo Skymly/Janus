@@ -533,6 +533,22 @@ public sealed class VerificationRetestTests : IDisposable
         Assert.Equal(expected,VerificationReply.Delivery(text));
 
     [Fact]
+    public void RecoveryHandoffUnifiesEquivalentSectionsWithoutDroppingUniqueFilesOrCaveats()
+    {
+        const string draft = "**文件**\n- [App](App.fs) — 包含 `Mode`\n- [Model](Model.fs) — 数据\n" +
+            "- [Demo](Demo.fsproj)38 — 项目\n\n无头规则自测：`demo --test`\n\n**局限**：未验证打印。";
+        const string latest = "**相对链接**\n- [App](App.fs) — 界面\n- [Demo](Demo.fsproj) — 项目\n\n" +
+            "**无头自测命令**\n```sh\ndemo --test\n```\n\n**剩余限制**\n- 未验证导出。";
+        var reply = VerificationReply.Compose(latest, "待复核", draft, review: true);
+        foreach (var text in new[] { "](App.fs)", "](Model.fs)", "](Demo.fsproj)", "demo --test", "未验证打印", "未验证导出" })
+            Assert.Equal(2, reply.Split(text).Length);
+        Assert.DoesNotContain(")38", reply);
+        Assert.DoesNotContain("**文件**", reply);
+        Assert.DoesNotContain("**局限**", reply);
+        Assert.Contains("[App](App.fs) — 界面", reply);
+    }
+
+    [Fact]
     public void ReplacementKeepsUniqueFactsAndRestrictionsFromDraft()
     {
         const string draft = "### 交付物\n支持自动保存。\n只支持 Windows。\n[程序](app.cs)\n运行：`old`";

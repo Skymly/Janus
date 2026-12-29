@@ -52,6 +52,12 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
     public int Deviation { get; init; }
     internal const string ProgressHelp = "progress:{case,end,maxIdle,minSamples,maxSamples}: one stdout line per step: running/paused/done/closed/cancelled/heartbeat + space + nondecreasing completed count. Repeat terminal sample. Declared trace only.";
     public ActionReceipt[]? Actions { get; init; }
+    // A failed action identifies the observation to invalidate but grants no receipt.
+    public ActionObservation[]? Unconfirmed { get; init; }
+    internal bool Pointer(string name) => Points?.Contains(name) == true ||
+        Actions?.Any(a => a.Case == name && a.Method == "click") == true;
+    internal bool AfterCallback(string name) => Settled?.Contains(name) == true ||
+        Actions?.Any(a => a.Case == name && a.Signal != null) == true;
     public string? Run { get; init; }
     public string[]? Roles { get; init; }
     public string[]? Digests { get; init; }
@@ -176,7 +182,7 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
             problem = after.Problem.Value;
         // Retract provenance tags together with the positive manifest. Otherwise
         // replay sees dangling case references and discards real failures too.
-        return this with { Passed = [], Complete = false, Actions=null, Points = null, Settled = null,
+        return this with { Passed = [], Complete = false, Actions=null, Unconfirmed=null, Points = null, Settled = null,
             WorkspaceId = before?.Workspace == after.Workspace ? after.Workspace : null,
             Problem = problem,
             InputIssue = before?.Problem != after.Problem ? Inconsistent :
@@ -217,8 +223,8 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         (Native==null ? "" : $" · {Native.Summary}") +
         (Build==null ? "" : $" · {Build.Summary} · buildRun={Run}") +
         (Deviation>0 ? $" · 首次偏离第 {Deviation} 步" : "") +
-        (Points == null ? "" : $" · 指针 {Points.Length} 项") +
-        (Settled == null ? "" : $" · 回调后状态 {Settled.Length} 项") +
+        (Passed.Count(Pointer) is var clicks && clicks > 0 ? $" · 指针 {clicks} 项" : "") +
+        (Passed.Count(AfterCallback) is var callbacks && callbacks > 0 ? $" · 回调后状态 {callbacks} 项" : "") +
         (Unobserved == null ? "" : " · 未核实（信号缺失或超时）" + string.Join(", ",Unobserved.Take(8))) +
         (Basis is null ? "" : $" · 基准 {Basis}") +
         (Excluded is { Length: > 0 } ? $" · 声明不适用 {string.Join(", ", Excluded.Take(8))}（待核实）" : "");
@@ -229,6 +235,10 @@ internal sealed record CheckResult(string Id, string Scope, int Version, string[
         {
             var c = JsonSerializer.Deserialize<CheckResult>(json);
             if (c is not { Passed.Length: <= 128, Failed.Length: <= 128, Version: >= 0 } || !Valid(c.Id) || !Valid(c.Scope)
+                || c.Unconfirmed != null && (c.Actions == null || !c.Complete || c.Unconfirmed.Length > 128 ||
+                    c.Unconfirmed.Any(a => a == null || !Valid(a.Target) || !DesktopAction.Identifier(a.Observe) ||
+                        !c.Failed.Contains(a.Case) && c.Unobserved?.Contains(a.Case) != true) ||
+                    c.Unconfirmed.DistinctBy(a => a.Case).Count() != c.Unconfirmed.Length)
                 || c.Actions!=null && (c.Actions.Length>128 || c.Actions.Any(a=>a==null || !Valid(a.Case) ||
                     !Valid(a.Target) || !Valid(a.Method) || !DesktopAction.Identifier(a.Observe) ||
                     a.Signal!=null && !DesktopAction.Identifier(a.Signal) || !c.Passed.Contains(a.Case)))
@@ -317,21 +327,51 @@ internal readonly record struct CheckDeclaration(string? Expected, string? Id, s
         {
             if (!Actions.Select(a=>a.Case).SequenceEqual(check.Observed ?? []))
                 check=check with { Complete=false,Passed=[],Points=null,Settled=null };
-            else check=check with { Actions=Actions.Where(a=>check.Passed.Contains(a.Case))
-                .Select(a=>new ActionReceipt(a.Case,a.Target,a.Key ?? "click",a.Observe,a.Signal)).ToArray() };
+            else check=check with
+            {
+                Actions=Actions.Where(a=>check.Passed.Contains(a.Case))
+                    .Select(a=>new ActionReceipt(a.Case,a.Target,a.Key ?? "click",a.Observe,a.Signal)).ToArray(),
+                Unconfirmed=Actions.Where(a=>!check.Passed.Contains(a.Case))
+                    .Select(a=>new ActionObservation(a.Case,a.Target,a.Observe)).ToArray()
+            };
         }
         return check == null ? null : check with
             { Inputs = Inputs, Roles = Roles, Run = Guid.NewGuid().ToString("N"), Probe = CheckResult.ProbeId(command, Expected), PointerProbe = PointerProbe };
     }
 }
 
+// Replay only validated verification facts in order. No command text, approvals, or live capabilities.
+internal sealed record VerificationStep(string? Edit = null, Acceptance? Behavior = null, CheckResult? Check = null,
+    CheckRevision? Revision = null, InputDrift? Drift = null, bool Conflict = false, LayoutReview? Layout = null);
+
 internal sealed partial class VerificationLedger
 {
+    internal List<VerificationStep> History { get; } = [];
+
+    internal bool Restore(VerificationStep step)
+    {
+        switch (step)
+        {
+            case { Edit: { } path }: Edited(path); break;
+            case { Behavior: { } behavior }: return Declare(behavior, replay: true);
+            case { Check: { } check }: Record(check, replay: true); break;
+            case { Revision: { } revision }: return ConfirmRevision(revision);
+            case { Drift: { Reason: RemovedProject } retired }: return Retire(retired);
+            case { Drift: { } change }: Invalidate(change); break;
+            case { Layout: { Valid: true } scan }: ReviewLayout(scan); break;
+            case { Conflict: true }: Invalidate(); break;
+            default: return false;
+        }
+        return true;
+    }
+
     private readonly record struct Evidence(CheckResult Result, string State, int ValidThrough, string? Drift = null,
         string? Blocked = null, string? CurrentContent = null, CheckResult? Candidate = null, InputProblem? DriftProblem = null);
-    private readonly record struct CaseKey(string Id, string Scope, string Case, int Slot = 0)
+    private readonly record struct CaseKey(string Id, string Scope, string Case, int Slot = 0,
+        string? Target = null, string? Observe = null)
     {
         internal CaseKey Next() => this with { Slot = Slot + 1 };
+        internal string Label => Target == null ? Case : $"{Case} ({Target} → {Observe})";
     }
     private readonly Dictionary<CaseKey, Evidence> _cases = [];
     private readonly Dictionary<(string Id,string Scope),CheckResult> _barriers = [];
@@ -341,6 +381,10 @@ internal sealed partial class VerificationLedger
     private CaseKey FindCase(CheckResult result, string name, bool addingFailure = false)
     {
         var first = new CaseKey(result.Id,result.Scope,name);
+        if (result.Actions?.FirstOrDefault(a => a.Case == name) is { } action)
+            return first with { Target = action.Target, Observe = action.Observe };
+        if (result.Unconfirmed?.FirstOrDefault(a => a.Case == name) is { } attempt)
+            return first with { Target = attempt.Target, Observe = attempt.Observe };
         var key = first;
         while (_cases.TryGetValue(key,out var prior))
         {
@@ -370,8 +414,8 @@ internal sealed partial class VerificationLedger
     private readonly Dictionary<(string Id, string Scope), string> _deferred = [];
     internal int ProgressVersion { get; private set; }
     // A stated limitation qualifies the handoff but does not itself offer a recoverable action.
-    internal bool NeedsDeliveryReview => NeedsReview || MissingLinks || VisualGap;
-    internal string DeliveryState => NeedsDeliveryReview || UnverifiedRequirements || _deferred.Count != 0 ? "review" :
+    internal bool NeedsDeliveryReview => NeedsReview || MissingLinks || VisualGap || LayoutGap;
+    internal string DeliveryState => NeedsDeliveryReview || BehaviorGaps != 0 || _deferred.Count != 0 ? "review" :
         CurrentPasses>0 ? "verified" : HasEarlierPasses ? "previous" : "undeclared";
     internal int Version { get; private set; }
     internal bool HasDelivery { get; private set; }
@@ -406,7 +450,7 @@ internal sealed partial class VerificationLedger
     internal int Accepted(CheckResult run) => run.Run==null ? 0 :
         _cases.Values.Count(e=>e.Result.Run==run.Run && !Pending(e) && !Earlier(e));
     internal bool NeedsReview => _cases.Values.Any(Pending);
-    internal bool Open => _deferred.Count != 0 || NeedsReview;
+    internal bool Open => _deferred.Count != 0 || NeedsReview || LayoutGap;
     internal void DeferVision(string id, string scope, string reason) => _deferred[(id, scope)] = reason;
 
     // A lost write race is not a Janus edit. It does mean that prior evidence
@@ -442,7 +486,7 @@ internal sealed partial class VerificationLedger
     internal string Record(CheckResult result, bool replay = false)
     {
         if (result.Version != Version)
-            result = result with { Complete = false, Passed = [], Actions=null, Version = Version };
+            result = result with { Complete = false, Passed = [], Actions=null, Unconfirmed=null, Version = Version };
         TrackProducer(result);
         if (OtherIdentity(result) is { } original)
         {
@@ -470,6 +514,23 @@ internal sealed partial class VerificationLedger
                     _cases[key] = item with { ValidThrough = Version - 1 };
         }
         if (result.Failed.Length > 0 && result.Stamp != null) AnchorLegacyFailures(result);
+        // Replacing a script assertion with a controlled observation must not double count it.
+        // A failed script still requires its own correction chain.
+        if (result.Actions != null)
+            foreach (var name in result.Observed ?? [])
+            {
+                var key = new CaseKey(result.Id, result.Scope, name);
+                if (!_cases.TryGetValue(key, out var previous)) continue;
+                if (previous.State == "通过" && previous.Result.Visual == null &&
+                    previous.Result.Build == null && previous.Result.Native == null)
+                    _cases.Remove(key);
+                // Older receipts named the observation only for successful actions. An exact
+                // probe can supply its identity, but the usual correction checks must still run.
+                else if (previous.Result is { Actions: not null, Unconfirmed: null, Probe: { } probe } &&
+                    probe == result.Probe && FindCase(result, name) is { Target: not null } observed &&
+                    _cases.TryAdd(observed, previous))
+                    _cases.Remove(key);
+            }
         foreach (var name in result.Failed)
         {
             var key = FindCase(result,name,addingFailure:true);
@@ -494,7 +555,7 @@ internal sealed partial class VerificationLedger
         int corrected=0, repaired=0;
         foreach (var name in result.Unobserved ?? [])
         {
-            var key = new CaseKey(result.Id,result.Scope,name);
+            var key = FindCase(result,name);
             if (!_cases.TryGetValue(key,out var prior) || prior.State != "失败")
                 _cases[key] = new(result, "未核实（信号缺失或超时）", result.Version);
         }
@@ -539,18 +600,23 @@ internal sealed partial class VerificationLedger
             var scopes = _cases.Where(entry => !Pending(entry.Value) && !Earlier(entry.Value))
                 .GroupBy(entry => (entry.Key.Id, entry.Key.Scope))
                 .Take(6).Select(group => $"{group.Key.Id}/{group.Key.Scope}（{group.Count()} 项）：" +
-                    string.Join("、", group.Take(4).Select(entry => entry.Key.Case)) + (group.Count() > 4 ? "…" : "")).ToArray();
+                    string.Join("、", group.Take(4).Select(entry => entry.Key.Label)) + (group.Count() > 4 ? "…" : "")).ToArray();
             var current = _cases.Where(p=>!Pending(p.Value) && !Earlier(p.Value)).ToArray();
             var target = current.Count(p=>p.Value.Result.Visual?.Source=="avalonia");
             var preview = current.Count(p=>p.Value.Result.Visual?.Source=="preview");
-            var points = current.Count(p=>p.Value.Result.Points?.Contains(p.Key.Case)==true);
-            var settled = current.Count(p=>p.Value.Result.Settled?.Contains(p.Key.Case)==true);
+            var points = current.Count(p => p.Value.Result.Pointer(p.Key.Case));
+            var settled = current.Count(p => p.Value.Result.AfterCallback(p.Key.Case));
             var failed = _cases.Values.Count(e=>e.State=="失败" && e.Result.Visual!=null);
             var label = $"声明断言 {current.Length-target-preview} 项（含指针 {points}、回调后状态 {settled}）" +
                 $" · 独立视觉：目标 {target}、普通预览 {preview} 项通过，失败 {failed} 项" +
                 (target==0 ? " · 目标外观未核实" : " · 仅限受检目标和问题");
             var summary = Summary;
-            if (_cases.Count > 0) summary = summary.Insert(summary.IndexOf('。')+1," " + label);
+            if (_cases.Count > 0)
+            {
+                var gaps = BehaviorGaps;
+                var coverage = gaps == 0 ? "" : $" 另有 {gaps} 项行为待核实。";
+                summary = summary.Insert(summary.IndexOf('。')+1, coverage + " " + label);
+            }
             var inspected = current.Where(p=>p.Value.Result.Visual!=null).Take(6).Select(p=>
             {
                 var v = p.Value.Result.Visual!;
@@ -570,6 +636,7 @@ internal sealed partial class VerificationLedger
         {
             var limits = _deferred.Count == 0 ? "" : "视觉效果尚未核实：\n" + string.Join("\n",
                 _deferred.Take(6).Select(entry => $"{entry.Key.Id}/{entry.Key.Scope} · {entry.Value}"));
+            if (LayoutGap) limits = (LayoutSummary + "\n" + limits).TrimEnd();
             if (!HasCases) return limits;
             var earlier = _cases.Where(x => Earlier(x.Value)).ToArray();
             var pending = _cases.Where(x => Pending(x.Value))
@@ -578,6 +645,7 @@ internal sealed partial class VerificationLedger
             string Once(string? detail) => !string.IsNullOrEmpty(detail) && reported.Add(detail) ? detail : "";
             var lines = pending.Take(12).Select(x =>
                 $"{x.Key.Id}/{x.Key.Scope}/{x.Key.Case} · {(x.Value.State == "通过" ? "旧版通过" : x.Value.State)}" +
+                (x.Key.Target == null ? "" : $" · {x.Key.Target} → {x.Key.Observe}") +
                 (x.Value.State == "失败" ? $" v{x.Value.Result.Version}" : "") +
                 (x.Value.Result.Visual is { } visual
                     ? $" · {visual.Target ?? x.Value.Result.Paths} · {visual.Purpose} · {visual.Digest[..12]}" : "") +

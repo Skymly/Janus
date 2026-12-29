@@ -46,7 +46,7 @@ public sealed partial class WorkspaceTools
     internal async Task ReconcileDiskAsync()
     {
         if (_request.AuditWorkspace==null || Audit!=null ||
-            DeliverableVersion==0 && !HasProcess && !HasBackgroundLaunch && !_externalToolRan) return;
+            Checks.Version==0 && !HasProcess && !HasBackgroundLaunch && !_externalToolRan) return;
         Audit=_request.AuditWorkspace(_editedVersions,_cancellationToken);
         // An external read may be the only operation in a Turn. Avoid adding
         // an unrelated tool result when no workspace change was observed.
@@ -261,7 +261,8 @@ public sealed partial class WorkspaceTools
         var patch = UnifiedDiff.Build(target, baseline, contents).Patch;
         if (rebased) patch = "文件已被外部修改，仅显示此后的变更。\n" + patch;
         await _emit(new FileChangeEvent(
-            _request.SessionId, _request.TurnId, approvalId + ":file", target, patch, FileChangeStatus.Applied));
+            _request.SessionId, _request.TurnId, approvalId + ":file", target, patch, FileChangeStatus.Applied)
+            { WrittenDigest = version.WrittenDigest });
         return null;
     }
 
@@ -380,7 +381,7 @@ public sealed partial class WorkspaceTools
         // name into the ledger or rollout, including on a declined invocation.
         if (check.Inputs?.Any(VerificationInputs.PrivatePath) == true)
             check = check with { Inputs = null, Roles=null, Digests=null, Stamp = null, Complete = false, Passed = [], Points = null,
-                Settled = null, Problem = InputProblem.Private };
+                Settled = null, Actions = null, Unconfirmed = null, Problem = InputProblem.Private };
         var resolution = Checks.Record(check) + Checks.MappingHints(check) + Checks.RevisionHint(check);
         ObserveFeedback(check);
         var blocked = Checks.BlockedPasses(check);

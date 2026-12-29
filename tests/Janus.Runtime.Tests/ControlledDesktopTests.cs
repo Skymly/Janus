@@ -84,6 +84,55 @@ public sealed class ControlledDesktopTests : IDisposable
     }
 
     [Fact]
+    public void SameCaseObservingTwoPropertiesRetainsBothVerdictsAndCountsActions()
+    {
+        var ledger = new VerificationLedger();
+        CheckResult Measure(string observe, string status, string? key = null)
+        {
+            var declaration = new CheckDeclaration(null, "ui", "interaction", 1, null, Desktop: true,
+                Actions: [new("selected", "Difficulty", observe, "hard", Key: key, Signal: "Updated", Until: "true")]);
+            return CheckResult.Read(JsonSerializer.Serialize(declaration.Evaluate(observe, 0, status + " selected", true)))!;
+        }
+        foreach (var observe in new[] { "StatusText", "RedText" })
+        {
+            Assert.True(ledger.Declare(new(observe, "interaction", observe, "ui", "interaction", "selected", null,
+                Evidence: "settled", Target: "Difficulty", Observe: observe)));
+            ledger.Record(Measure(observe, "PASS", observe == "RedText" ? "ArrowDown" : null));
+        }
+        Assert.False(ledger.MissingLinks, ledger.Coverage);
+        Assert.Equal(2, ledger.CurrentPasses);
+        Assert.Contains("指针 1、回调后状态 2", ledger.FinalSummary);
+        ledger.Record(Measure("StatusText", "FAIL"));
+        ledger.Record(Measure("RedText", "PASS", "ArrowDown"));
+        Assert.Equal(1, ledger.CurrentPasses);
+        Assert.Contains("StatusText → ui/interaction/selected · 失败", ledger.Coverage);
+        Assert.Contains("RedText 回调后业务效果通过", ledger.Coverage);
+        Assert.True(ledger.NeedsReview);
+    }
+
+    [Fact]
+    public void LegacyControlledFailureCanOnlyBeReboundByTheOriginalProbe()
+    {
+        var ledger = new VerificationLedger();
+        var stamp = new InputStamp(new('A',64), new('B',64), new('C',64), new('D',64));
+        var legacy = new CheckResult("ui","options",0,[],["selected"],true,
+            Stamp:stamp, Probe:CheckResult.ProbeId("status",null)) { Actions=[], Observed=["selected"] };
+        ledger.Record(legacy, replay:true);
+        ledger.Edited("Screen.cs");
+        CheckResult Pass(string property) => legacy with
+        {
+            Passed=["selected"], Failed=[], Version=1, Probe=CheckResult.ProbeId(property,null),
+            Stamp=stamp with { Content=new('E',64) },
+            Actions=[new("selected","Choice","click",property,null)]
+        };
+        ledger.Record(Pass("other"));
+        Assert.True(ledger.NeedsReview);
+        ledger.Record(Pass("status"));
+        Assert.False(ledger.NeedsReview, ledger.FinalSummary);
+        Assert.Equal(2, ledger.CurrentPasses);
+    }
+
+    [Fact]
     public async Task CloseAndPumpRevealsLateUpdates()
     {
         using var tools=Fixture("normal");
@@ -122,6 +171,26 @@ public sealed class ControlledDesktopTests : IDisposable
         Assert.Equal(3,tools.FrameSummaries.Count());
         Assert.All(tools.FrameSummaries,frame=>Assert.Contains("外观未核实",frame));
         Assert.Contains("Invalid command",await Grab("bad",0,false));
+    }
+
+    [Fact]
+    public async Task UndeclaredClippedControlRequiresRepairAndRecaptureAtTheSameSize()
+    {
+        using var tools = Fixture("normal");
+        Task<string> Capture(int height) => tools.CaptureAvaloniaAsync("Screen.csproj", "net11.0", "12.1.6", "Sample",
+            "Screen", "$window", "panel", "view", "layout", ["Screen.cs"], stateId: "minimum", width: 340, height: height);
+        await Capture(85);
+        Assert.True(tools.Checks.NeedsDeliveryReview, tools.Checks.FinalSummary);
+        var reminder = tools.Checks.TakeVerificationReminder();
+        Assert.Contains("Execute", reminder);
+        Assert.Contains("CaptureAvalonia", reminder);
+        Assert.Null(tools.Checks.TakeVerificationReminder());
+        await Capture(240);
+        Assert.True(tools.Checks.NeedsDeliveryReview);
+        var file = Path.Combine(_root.FullName, "Screen.cs");
+        await tools.WriteFileAsync("Screen.cs", File.ReadAllText(file).Replace("Height=60", "Height=25"));
+        await Capture(85);
+        Assert.False(tools.Checks.NeedsDeliveryReview, tools.Checks.FinalSummary);
     }
 
     [Fact]

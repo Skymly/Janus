@@ -58,3 +58,4 @@ internal sealed record DesktopAction(string Case,string Target,string Observe,st
 }
 
 internal sealed record ActionReceipt(string Case,string Target,string Method,string Observe,string? Signal);
+internal sealed record ActionObservation(string Case, string Target, string Observe);
