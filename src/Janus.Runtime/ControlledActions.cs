@@ -11,7 +11,7 @@ internal sealed record DesktopAction(string Case,string Target,string Observe,st
     internal static bool Identifier(string? value) => value is { Length:>0 and <=200 } &&
         Regex.IsMatch(value,@"\A[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\z",RegexOptions.NonBacktracking);
 
-    internal const string Example = """{"appType":"Demo.App","windowType":"Demo.Window","expectedChecks":1,"actions":[{"case":"add","target":"Add","observe":"Count","expected":"1"}]}""";
+    internal const string Example = """{"appType":"Demo.App","windowType":"Demo.Window","expectedChecks":1,"actions":[{"case":"add","target":"Add","observe":"Count","expected":"1","signal":"CompletedCount","until":"1"}]}""";
 
     private string? Issue =>
         !CheckResult.Valid(Case) ? "case: "+CheckResult.IdFormat :
@@ -20,8 +20,9 @@ internal sealed record DesktopAction(string Case,string Target,string Observe,st
         Expected is not { Length:<=200 } ? "expected: invariant string, max 200" :
         Key!=null && (!CheckResult.Valid(Key) || X!=null || Y!=null) ? "key: PhysicalKey name without x/y" :
         X!=null && !double.IsFinite(X.Value) || Y!=null && !double.IsFinite(Y.Value) ? "x/y: finite local coordinates" :
-        Signal==null && Until!=null || Signal!=null && (!Identifier(Signal) || Signal.Contains('.') || Signal==Observe)
-            ? "signal: separate public completion property paired with until" :
+        Signal==null && Until!=null ? "signal: until requires a separate public completion property" :
+        Signal==Observe ? "signal: must differ from observe. Use a completion counter that changes to until, or omit BOTH signal and until for immediate effects only" :
+        Signal!=null && (!Identifier(Signal) || Signal.Contains('.')) ? "signal: use a public completion property name without dots" :
         Signal!=null && Until is not {Length:<=200} ? "until: expected completion value as a string, max 200" :
         TimeoutMs is <1 or >30000 ? "timeoutMs: 1..30000" : null;
 

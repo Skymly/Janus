@@ -58,7 +58,7 @@ let private canContinue (session: Session) (turn: Turn) busy =
 
 // Only collapse a byte-for-byte copy of the runtime's Evidence Item.
 // Assistant headings alone cannot authorize hiding arbitrary Markdown.
-let private displayBlock evidence (block: ItemView.Block) =
+let private displayBlock evidence review (block: ItemView.Block) =
     match evidence with
     | Some (state,(detail:string)) when block.Surface.Role = AgentText && detail.Length > 0 ->
         let text = block.Surface.Detail
@@ -69,7 +69,7 @@ let private displayBlock evidence (block: ItemView.Block) =
         else
             let first = detail.Split('\n',2)[0]
             let limits =
-                [ if state = "review" then "仍有检查或需求待核实。"
+                [ if state = "review" then defaultArg review "仍有检查或需求待核实。"
                   if detail.Contains("业务效果未核实") then "受控输入后的业务效果未核实。"
                   if detail.Contains("未找到对应断言") then "部分行为缺少对应断言。"
                   if detail.Contains("此前通过，未复测") then "另有历史检查未复测。"
@@ -90,9 +90,10 @@ let section (session: Session) (turn: Turn) : TurnSection =
     let evidence = turn.Items |> List.tryPick (function
         | ToolCall(_, "janus.checks", "Evidence", state, CommandStatus.Completed, detail) -> Some (state,detail)
         | _ -> None)
+    let review = GoalProgress.verificationReview turn |> Option.map snd
     { Turn = turn
       Headline = TurnRow.headline turn
-      Blocks = turn.Items |> List.map (fun item -> ItemView.block item actionable |> displayBlock evidence)
+      Blocks = turn.Items |> List.map (fun item -> ItemView.block item actionable |> displayBlock evidence review)
       CanFork = not busy && turn.Status = Completed
       CanRetry = canRetry session turn busy
       CanContinue = canContinue session turn busy }

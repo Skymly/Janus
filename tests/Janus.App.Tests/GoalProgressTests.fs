@@ -24,6 +24,24 @@ let blockedPlanStillShowsTheTurnVerdictAndKeepsReviewVisible () =
     Assert.Equal(None, TaskBoardCard.anchoredPlanId HostState.empty (replay [plan [step];finish]))
 
 [<Fact>]
+let pendingVisionIsNotAFailedFunctionalTaskAndOldReviewStillWorks () =
+    let step = { a with Status = PlanStepStatus.Completed }
+    let report = "视觉待验收 · 未配置独立视觉模型。请在设置 → 模型中选择。"
+    let review = ItemUpserted("t","1",ToolCall("1:review","janus.checks","ReviewNeeded","visual-pending,environment",CommandStatus.Completed,report))
+    let evidence = ItemUpserted("t","1",ToolCall("1:evidence","janus.checks","Evidence","review",CommandStatus.Completed,"验证记录\n详情"))
+    let reply = ItemUpserted("t","1",AgentMessage("m","**Janus 验证状态**\n\n验证记录\n详情"))
+    let session = replay [ plan [step]; review; evidence; reply; finish ]
+    let status = GoalProgress.deliveryStatus session |> Option.get
+    Assert.Contains("视觉待验收",status)
+    Assert.Contains("环境",status)
+    Assert.DoesNotContain("阻塞",status)
+    Assert.True((GoalProgress.current session).ReviewOnly)
+    let blocks = (Conversation.section session session.Turns.Head).Blocks
+    Assert.Contains("设置 → 模型", (blocks |> List.find (fun b -> b.Surface.Role = AgentText)).Surface.Detail)
+    let mixed = replay [ plan [step;b]; review; evidence; finish ]
+    Assert.Contains("1 阻塞", GoalProgress.deliveryStatus mixed |> Option.get)
+
+[<Fact>]
 let timingBreakdownIsSeparateAndNotInventedForOldTurns () =
     let details timing =
         let usage =
@@ -70,6 +88,18 @@ let streamingActivityAndSlowRequestsUseOneItemPerAttempt () =
     Assert.Contains("输出 3089 tok", details)
     let old = replay [stream 1 "Streaming" "{}" CommandStatus.Running]
     Assert.Equal("正在接收模型输出", TurnActivity.current old.Turns.Head)
+
+[<Fact>]
+let cacheDetailsDistinguishLocalPrefixFromProviderHits () =
+    let lines = TurnActivity.cacheDetail """{"Input":66619,"Cached":5105,"Prefix":{"PreviousMessages":17,"SharedMessages":16,"FirstChangedMessage":17,"Change":"tool_result"}}"""
+    for part in ["5,105 / 66,619";"7.7%";"16 / 17 条消息";"工具结果变化";"首次变化在第 17 条"] do
+        Assert.Contains(part,lines)
+    Assert.Equal("",TurnActivity.cacheDetail """{"Input":100}""")
+    Assert.Equal("",TurnActivity.cacheDetail "invalid")
+    Assert.Equal(Some "0.0%",TurnActivity.cacheRate 100L 0L)
+    Assert.Equal(Some "0.1%",TurnActivity.cacheRate 2000L 1L)
+    Assert.Equal(None,TurnActivity.cacheRate 0L 0L)
+    Assert.Equal(None,TurnActivity.cacheRate 100L 101L)
 
 [<Fact>]
 let argumentActivityAndHeartbeatWaitAreNotBodyGeneration () =
@@ -268,7 +298,7 @@ let partialUsageStaysScopedToItsTurnDuringStreaming () =
     Assert.Contains("1 项轨迹",show [])
     Assert.DoesNotContain("步",show [])
     let text = show [TurnUsageUpdated("t","2",usage 1);TurnUsageUpdated("t","2",usage 3)]
-    for part in ["共 2 轮";"模型调用 3 次";"本轮 240 tok";"本轮缓存命中 50%";"当前上下文 5%"] do
+    for part in ["共 2 轮";"模型调用 3 次";"本轮 240 tok";"本轮缓存命中 50.0%";"当前上下文 5%"] do
         Assert.Contains(part,text)
     Assert.DoesNotContain("累计",text)
 

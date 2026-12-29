@@ -1,5 +1,6 @@
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Janus.Ahp;
 using Janus.Host;
 using Janus.Runtime;
@@ -41,7 +42,8 @@ public partial class AcpAttachTests
         }
     }
 
-    private static async Task WithWorker(OfflineModel model, Func<JanusHost, string, Task> run)
+    private static async Task WithWorker(OfflineModel model, Func<JanusHost, string, Task> run, bool responses = false,
+        string? vision = null)
     {
         var (data, workspace, port) = NewEndpoint("worker-recovery");
         try
@@ -49,9 +51,10 @@ public partial class AcpAttachTests
             var engine = HostEngines.Create(false, isolateSessions: true, modelClient: () => model);
             var providers = ProviderResolution.Isolated(new Dictionary<string, string?>
             {
-                ["JANUS_API_KEY"] = "test-only", ["JANUS_MODEL"] = "offline-model",
-                ["JANUS_BASE_URL"] = $"http://127.0.0.1:{port}/never-connect"
-            });
+                ["JANUS_API_KEY"] = "test-only",
+                ["JANUS_MODEL"] = responses ? "openai/gpt-6.3-astra" : "offline-model",
+                ["JANUS_BASE_URL"] = responses ? "https://ai-gateway.kilo.ai/api/v1" : $"http://127.0.0.1:{port}/never-connect"
+            }, ProviderCatalog.Empty with { ModelRoutes = new(Vision:vision) });
             await using var gateway = await LocalAhp.ListenAsync(data, engine, port, providers: () => providers);
             var host = gateway.Host!;
             var id = host.CreateSession("recovery", workspace);
@@ -61,6 +64,69 @@ public partial class AcpAttachTests
             Assert.DoesNotContain("private-detail", await File.ReadAllTextAsync(Path.Combine(data, "rollout.jsonl")));
         }
         finally { Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public async Task WorkerReceivesResponsesCapabilityAndReportsAppendOnlyProgress()
+    {
+        var model = new OfflineModel(i => i switch
+        {
+            1 => new FunctionCallContent("plan", "TaskCreate", new Dictionary<string, object?>
+                { ["id"]="a", ["label"]="task-note-private" }),
+            2 => new FunctionCallContent("read", "ListDir", new Dictionary<string,object?>()),
+            3 => new FunctionCallContent("update", "TaskUpdate", new Dictionary<string,object?>
+                { ["id"]="a", ["status"]="completed" }),
+            _ => new TextContent("done")
+        });
+        await WithWorker(model, async (host,id) =>
+        {
+            var turn = await WorkerTurn(host,id);
+            Assert.True(turn.Status.IsCompleted, turn.ErrorOrNull);
+            var attempts = turn.Items.OfType<Item.ModelAttempt>().ToArray();
+            Assert.Equal(4,attempts.Length);
+            foreach (var attempt in attempts.Skip(1))
+            {
+                Assert.DoesNotContain("task-note-private",attempt.metadata);
+                var prefix = JsonSerializer.Deserialize<JsonElement>(attempt.metadata).GetProperty("Prefix");
+                Assert.Equal("append",prefix.GetProperty("Change").GetString());
+                Assert.Equal(prefix.GetProperty("PreviousMessages").GetInt32(),prefix.GetProperty("SharedMessages").GetInt32());
+                Assert.Equal(JsonValueKind.Null,prefix.GetProperty("FirstChangedMessage").ValueKind);
+            }
+        }, responses:true);
+    }
+
+    [Theory]
+    [InlineData(null,"当前模型")]
+    [InlineData("off","已关闭")]
+    [InlineData("missing/eyes","imageInput")]
+    public async Task WorkerPreservesVisionAvailabilityAndDoesNotReopenFinishedChecks(string? vision,string reason)
+    {
+        var model = new OfflineModel(i => i switch
+        {
+            1 => new FunctionCallContent("plan","TaskCreate",new Dictionary<string,object?>
+                { ["id"]="v", ["label"]="验证功能" }),
+            2 => new FunctionCallContent("look","DeclareBehavior",new Dictionary<string,object?>
+                { ["id"]="board", ["kind"]="visual", ["behavior"]="Board visible", ["checkId"]="vision-board",
+                  ["scope"]="desktop", ["caseName"]="board" }),
+            3 => new FunctionCallContent("run","RunCommand",new Dictionary<string,object?>
+                { ["command"]="echo PASS legal", ["checkId"]="moves", ["scope"]="rules", ["expectedChecks"]=1 }),
+            4 => new FunctionCallContent("close","TaskUpdate",new Dictionary<string,object?>
+                { ["id"]="v", ["status"]="completed" }),
+            _ => new TextContent("运行：dotnet run")
+        });
+        await WithWorker(model,async (host,id) =>
+        {
+            var turn=await WorkerTurn(host,id);
+            Assert.True(turn.Status.IsCompleted,turn.ErrorOrNull);
+            Assert.Equal(5,model.Calls);
+            var review=Assert.Single(turn.Items.OfType<Item.ToolCall>(),t=>t.name=="ReviewNeeded");
+            Assert.Equal(vision=="off" ? "visual-pending" : "visual-pending,environment",review.arguments);
+            Assert.Contains(reason,review.output);
+            Assert.True(GoalProgress.current(host.FindSession(id)!).ReviewOnly);
+            var status = GoalProgress.deliveryStatus(host.FindSession(id)!);
+            Assert.NotNull(status);
+            Assert.Contains("视觉待验收",status.Value);
+        },vision:vision);
     }
 
     [Theory]

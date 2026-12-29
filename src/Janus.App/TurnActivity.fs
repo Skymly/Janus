@@ -25,6 +25,42 @@ let attempts (turn: Turn) =
         | ModelAttempt(_, phase, data, _, _) -> Some (phase, data)
         | _ -> None)
 
+let cacheRate (input:int64) (cached:int64) =
+    if input <= 0L || cached < 0L || cached > input then None
+    else
+        let percent = Math.Round(100M * decimal cached / decimal input, 1, MidpointRounding.AwayFromZero)
+        Some (percent.ToString("F1", Globalization.CultureInfo.InvariantCulture) + "%")
+
+let private cacheLines json =
+    let number (n:int64) = n.ToString("N0", Globalization.CultureInfo.InvariantCulture)
+    [ match metric "Input" json, metric "Cached" json with
+      | Some input, Some cached ->
+          match cacheRate input cached with
+          | Some rate -> yield sprintf "请求缓存命中 %s / %s 输入 tok（%s）" (number cached) (number input) rate
+          | None -> ()
+      | _ -> ()
+      let prefix = field "Prefix" json
+      match metric "SharedMessages" prefix, metric "PreviousMessages" prefix with
+      | Some shared, Some previous when shared <= previous ->
+          let kind = field "Change" prefix
+          let change =
+              match (if kind.ValueKind = JsonValueKind.String then kind.GetString() else null) with
+              | "append" -> "仅追加"
+              | "same" -> "消息相同"
+              | "shorter" -> "消息减少"
+              | "tool_result" -> "工具结果变化"
+              | "instructions" -> "指令变化"
+              | "tools" -> "工具定义变化"
+              | _ -> "消息变化"
+          let position =
+              match metric "FirstChangedMessage" prefix with
+              | Some n when n > 0L && n <= previous -> sprintf " · 首次变化在第 %d 条" n
+              | _ -> ""
+          yield sprintf "与上次请求共享前缀 %d / %d 条消息 · %s%s" shared previous change position
+      | _ -> () ]
+
+let cacheDetail data = metadata data |> cacheLines |> String.concat Environment.NewLine
+
 let private duration (ms: int64) =
     if ms < 1000L then sprintf "%d ms" ms else sprintf "%.1f s" (float ms / 1000.)
 
@@ -133,6 +169,7 @@ let attemptDetail (turn: Turn) =
         [ yield sprintf "已完成 %d 步 · 流式尝试 %d 次 · HTTP 发送 %s · 有用量 %d 步%s" complete.Length all.Length count known.Length activity
           if (metric "ElapsedMs" latest).IsSome then
               yield "最近请求：" + stepInfo 0L latest
+              yield! cacheLines latest
               yield layers latest
           if times.Length > 1 then
               let _,slowest = List.maxBy fst times
@@ -142,14 +179,7 @@ let attemptDetail (turn: Turn) =
               yield "输出最多的已记录请求：" + stepInfo 0L largest ]
         |> String.concat Environment.NewLine
 
-let usageCoverage (turn: Turn) =
-    let all = attempts turn
-    let completed = all |> List.choose (fun (s,data) ->
-        if s = "Completed" || s = "Recovered" then Some(metadata data) else None)
-    let reported name =
-        (not completed.IsEmpty || all.IsEmpty) &&
-        (completed |> List.forall (metric name >> Option.isSome))
-    reported "Input", reported "Output", reported "Cached"
+let usageCoverage = TurnDiagnostics.usageCoverage
 
 let currentAt now (turn: Turn) =
     if turn.Status <> InProgress then
@@ -189,7 +219,7 @@ let displayStatus (surface: ItemSurface) =
     | ToolUse, "Unknown", name when name.StartsWith("janus.tools/", StringComparison.Ordinal) && surface.Id.StartsWith("op:",StringComparison.Ordinal) -> "Unverified"
     | ToolUse, _, "janus.checks/InspectionSkipped" -> "Unverified"
     | ToolUse, _, "janus.checks/Evidence" -> "ReviewNeeded"
-    | ToolUse, "Failed", "janus.checks/ReviewNeeded" -> "ReviewNeeded"
+    | ToolUse, _, "janus.checks/ReviewNeeded" -> "ReviewNeeded"
     | ToolUse, "Failed", "janus.checks/Verification" ->
         try
             use document = JsonDocument.Parse surface.Kind

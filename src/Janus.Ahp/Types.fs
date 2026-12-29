@@ -398,11 +398,28 @@ type Changeset =
 type Terminal =
     { Id: string }
 
+/// Numeric projection for turns outside the client's history page. No transcript or route data.
+[<CLIMutable>]
+type UsageTotals =
+    { Input: int64
+      Output: int64
+      Cached: int64
+      Reported: bool
+      Complete: bool
+      CacheComplete: bool }
+
+[<CLIMutable>]
+type PagedUsage =
+    { Totals: UsageTotals
+      DirectoryOnly: bool
+      ChildIds: string array }
+
 type HostState =
     { Id: string
       Sessions: Session list
       Changesets: Changeset list
       Terminals: Terminal list
+      UsageOutsidePage: Map<string, PagedUsage>
       FocusedSessionId: string option }
 
     member this.TrySession sessionId =
@@ -423,7 +440,7 @@ type HostState =
 
     /// Only follow delegation from a retained Turn. Rollback can leave detached
     /// children in history; forks and unrelated workspace peers are separate.
-    member this.ContributorsFor sessionId =
+    member private this.Contributors(sessionId, includeHidden) =
         match this.TrySession sessionId with
         | None -> []
         | Some root ->
@@ -435,14 +452,27 @@ type HostState =
             let rec visit (session: Session) =
                 [ if seen.Add session.Id then
                       yield session
-                      for turn in session.Turns do
+                      let hidden = if includeHidden then this.UsageOutsidePage.TryFind session.Id else None
+                      for turn in (if hidden |> Option.exists _.DirectoryOnly then [] else session.Turns) do
                           match children.TryFind (session.Id,turn.Id) with
                           | None -> ()
                           | Some rows ->
                               let workspace = turn.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue session.Workspace
                               for _,child in rows do
-                                  if child.Workspace = workspace then yield! visit child ]
+                                  if child.Workspace = workspace then yield! visit child
+                      match hidden with
+                      | Some page ->
+                          for id in page.ChildIds do
+                              match this.TrySession id with
+                              | Some child when child.Parent |> Option.exists (fun p -> p.ParentSessionId = session.Id) ->
+                                  yield! visit child
+                              | _ -> ()
+                      | None -> () ]
             if children.IsEmpty then [root] else visit root
+
+    member this.ContributorsFor sessionId = this.Contributors(sessionId,false)
+
+    member this.UsageContributorsFor sessionId = this.Contributors(sessionId,true)
 
     member this.RecordedChangesFor sessionId =
         let roots =
@@ -462,6 +492,7 @@ module HostState =
           Sessions = []
           Changesets = []
           Terminals = []
+          UsageOutsidePage = Map.empty
           FocusedSessionId = None }
 
 type Action =

@@ -388,7 +388,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                       Button.margin (Thickness(16., 0., 16., 4.))
                       Button.padding (Thickness(8., 2.))
                       automationName<Button> "切换本轮用量详情"
-                      Control.tip "查看本轮耗时、模型和上下文用量"
+                      Control.tip "查看本轮模型、输入缓存、上下文和含子代理的对话用量"
                       Button.onClick ((fun _ -> dispatch (ToggleTurnActivity key)), SubPatchOptions.OnChangeOf key)
                       Button.content (StackPanel.create [
                           StackPanel.spacing 4.
@@ -401,12 +401,17 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                                   automationName<TextBlock> "微型遥测栏"
                               ]
                               if expanded then
-                                  TextBlock.create [
-                                      TextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot session)
-                                      TextBlock.textWrapping TextWrapping.Wrap
-                                      TextBlock.foreground p.TextSecondary
-                                      TextBlock.fontSize Theme.typeScaleCaption.Size
-                                      automationName<TextBlock> "本轮用量详情"
+                                  ScrollViewer.create [
+                                      ScrollViewer.maxHeight (if Chrome.shortCanvas model.Chrome then 112. else 280.)
+                                      ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+                                      ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                                      ScrollViewer.content (TextBlock.create [
+                                          TextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot session)
+                                          TextBlock.textWrapping TextWrapping.Wrap
+                                          TextBlock.foreground p.TextSecondary
+                                          TextBlock.fontSize Theme.typeScaleCaption.Size
+                                          automationName<TextBlock> "本轮用量详情"
+                                      ])
                                   ]
                           ]
                       ])

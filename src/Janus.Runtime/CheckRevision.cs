@@ -55,12 +55,29 @@ internal sealed partial class VerificationLedger
     {
         if (next.Native!=null || next.Build!=null || next.Run==null || next.Stamp==null || next.Visual!=null) return "";
         var pending=_cases.Where(p=>p.Value.State=="失败" && p.Key.Id==next.Id && p.Key.Scope==next.Scope &&
-            p.Value.Result is { Run:not null,Visual:null }).Take(8).ToArray();
+            p.Value.Result is { Run:not null,Visual:null } prior && prior.Run!=next.Run).Take(8).ToArray();
         if (pending.Length==0) return "";
         var prior=pending[0].Value.Result;
-        return $" · 历史待核对 {string.Join(", ",pending.Select(p=>p.Key.Case+"@"+p.Value.Result.Run))} · "+
-            (RevisionBarrier(prior,next) ?? ChangeKind(prior,next)) +
-            (next.Complete && next.Passed.Length>0 ? $" · 修订等价时 ConfirmCheckRevision retest={next.Run}" : "");
+        var summary = $" · 历史待核对 {string.Join(", ",pending.Select(p=>p.Key.Case+"@"+p.Value.Result.Run))} · "+
+            (RevisionBarrier(prior,next) ?? ChangeKind(prior,next));
+        if (!next.Complete || next.Passed.Length==0) return summary;
+        foreach (var (key,e) in pending)
+        {
+            var link=new CheckRevision(next.Id,next.Scope,e.Result.Run!,key.Case,next.Run,key.Case,"equivalence");
+            if (ConfirmRevision(link,validateOnly:true))
+                return summary+$" · 仅在测试等价时 ConfirmCheckRevision checkId={next.Id} scope={next.Scope} "+
+                    $"failure={link.Failure} oldCase={key.Case} retest={next.Run} newCase={key.Case}，reason 说明等价依据";
+            if (!next.Passed.Contains(key.Case))
+            {
+                var eligible=next.Passed.Where(name=>ConfirmRevision(link with { NewCase=name },validateOnly:true)).ToArray();
+                if (eligible.Length!=0)
+                    return summary+$" · 仅在测试等价时 ConfirmCheckRevision checkId={next.Id} scope={next.Scope} "+
+                        $"failure={link.Failure} oldCase={key.Case} retest={next.Run}，核对 newCase 候选 {ListNames(eligible)}，reason 说明等价依据";
+            }
+            if (next.Passed.Contains(key.Case) && FindCase(next,key.Case)!=key)
+                return summary+$" · 同名断言观察项不同，请保留 target={key.Target} observe={key.Observe} 复测，不能互相替代。";
+        }
+        return summary;
     }
 
     internal CheckResult? Retest(CheckRevision link) =>
@@ -71,31 +88,58 @@ internal sealed partial class VerificationLedger
         _cases.TryGetValue(new(link.CheckId,link.Scope,link.OldCase),out var old) &&
         old.Result.Artifact?.Output!=current.Output;
 
-    internal bool ConfirmRevision(CheckRevision link,bool validateOnly=false)
+    internal bool ConfirmRevision(CheckRevision link,bool validateOnly=false) =>
+        ApplyRevision(link,validateOnly)==null;
+
+    // The tool, candidate hints and replay share the same acceptance rules.
+    internal string? ApplyRevision(CheckRevision link,bool validateOnly)
     {
         lock (_used)
         {
             var key = _cases.Keys.FirstOrDefault(k => k.Id == link.CheckId && k.Scope == link.Scope &&
                 k.Case == link.OldCase && _cases[k].Result.Run == link.Failure);
             var replacement=key with { Case=link.NewCase };
-            if (string.IsNullOrWhiteSpace(link.Reason) || link.Reason.Length>240 || link.Reason.Any(char.IsControl) ||
-                !CheckResult.Valid(link.NewCase) || !CheckResult.Valid(link.OldCase) ||
-                !_cases.TryGetValue(key,out var old) || old.State!="失败" ||
-                old.Result is not { Native:null,Build:null,Visual:null,Stamp:not null,Run:not null,Probe:not null } prior ||
-                prior.Run!=link.Failure || link.Retest==link.Failure ||
-                Retest(link) is not { Native:null,Build:null,Complete:true,Visual:null,Stamp:not null,Probe:not null,Run:not null } next ||
-                FindCase(next, link.NewCase) != replacement ||
-                next.Version!=Version || prior.Stamp.Workspace!=next.Stamp.Workspace || prior.Stamp.Scope!=next.Stamp.Scope ||
-                next.MissingInputs || prior.Artifact!=null && (next.Artifact?.Path!=prior.Artifact.Path ||
-                    prior.Observed?.Except(next.Passed.Concat(next.Failed).Append(link.OldCase)).Any()==true) ||
-                !validateOnly && !link.Reviewed && RequiresReview(link) ||
-                next.Probe==prior.Probe && prior.Stamp.Content==next.Stamp.Content ||
-                !next.Passed.Contains(link.NewCase) || next.Failed.Contains(link.OldCase) ||
-                key!=replacement && (!_cases.TryGetValue(replacement,out var valid) || valid.Result.Run!=next.Run ||
-                    Pending(valid) || Earlier(valid) || next.Passed.Contains(link.OldCase) || prior.Passed.Contains(link.NewCase)) ||
-                key!=replacement && _assigned.TryGetValue(replacement,out var former) && former!=key ||
-                _used.Contains((prior.Run,link.OldCase)) || _used.Contains((next.Run,link.NewCase))) return false;
-            if (validateOnly) return true;
+            if (string.IsNullOrWhiteSpace(link.Reason) || link.Reason.Length>240 || link.Reason.Any(char.IsControl))
+                return "reason 需用 1–240 字单行说明测试等价性。";
+            if (!CheckResult.Valid(link.NewCase) || !CheckResult.Valid(link.OldCase))
+                return "oldCase 和 newCase 需要有效断言名。";
+            if (_used.Contains((link.Failure,link.OldCase)) || _used.Contains((link.Retest,link.NewCase)))
+                return "该失败或替代断言已使用，请核对现有修订记录，勿重复确认。";
+            if (!_cases.TryGetValue(key,out var old) || old.State!="失败" || old.Result.Run!=link.Failure)
+            {
+                var known=_cases.Where(p=>p.Key.Id==link.CheckId && p.Key.Scope==link.Scope &&
+                    p.Key.Case==link.OldCase && p.Value.State=="失败" && p.Value.Result.Run!=null)
+                    .Select(p=>"failure="+p.Value.Result.Run+" "+p.Key.Label).Take(3).ToArray();
+                return known.Length==0 ? "此 checkId、scope 和 oldCase 没有可引用的失败，请核对原检查。" :
+                    "failure 需填原失败运行 ID。可用 "+string.Join("、",known);
+            }
+            if (old.Result is not { Native:null,Build:null,Visual:null,Stamp:not null,Run:not null,Probe:not null } prior)
+                return "仅支持具有稳定输入快照的测试修订，构建、原生启动和视觉检查需原样复测。";
+            if (!_latest.TryGetValue((link.CheckId,link.Scope),out var next) ||
+                next is not { Native:null,Build:null,Complete:true,Visual:null,Stamp:not null,Probe:not null,Run:not null } ||
+                next.Run==prior.Run || next.Version!=Version)
+                return "需要当前版本的完整复测。保持原 checkId、scope、checkPaths 及观察项，用修订后的测试取得 PASS。";
+            if (link.Retest!=next.Run) return $"retest 需填最新复测运行 ID，当前 retest={next.Run}。";
+            if (prior.Stamp.Workspace!=next.Stamp.Workspace || prior.Stamp.Scope!=next.Stamp.Scope || next.MissingInputs)
+                return "依赖缺失或范围变化，请在原工作区恢复原 checkPaths 后完整复测。";
+            if (prior.Artifact!=null && (next.Artifact?.Path!=prior.Artifact.Path ||
+                prior.Observed?.Except(next.Passed.Concat(next.Failed).Append(link.OldCase)).Any()==true))
+                return "请对原构建产物路径和完整断言集复测，保留其他断言。";
+            if (!validateOnly && !link.Reviewed && RequiresReview(link)) return "需要用户确认构建产物中的测试修订等价。";
+            if (next.Probe==prior.Probe && prior.Stamp.Content==next.Stamp.Content)
+                return "测试及输入均未改变，请先核对原失败原因，勿重复确认。";
+            if (next.Failed.Contains(link.OldCase)) return "原断言仍失败，请先诊断并复测。";
+            if (!next.Passed.Contains(link.NewCase))
+                return "newCase 必须在最新复测中通过。已通过 "+ListNames(next.Passed);
+            if (FindCase(next,link.NewCase)!=replacement)
+                return key.Target==null ? "检查类型发生变化，请使用原测试方式复测。" :
+                    $"观察项不一致，请用原 target={key.Target} observe={key.Observe} 复测，其他属性请另行声明。";
+            if (key!=replacement && (!_cases.TryGetValue(replacement,out var valid) || valid.Result.Run!=next.Run ||
+                Pending(valid) || Earlier(valid) || next.Passed.Contains(link.OldCase) || prior.Passed.Contains(link.NewCase)))
+                return "替代断言需为当前新增且唯一对应的 PASS，同名修订请令 newCase 等于 oldCase。";
+            if (key!=replacement && _assigned.TryGetValue(replacement,out var former) && former!=key)
+                return "替代断言已用于另一项失败，请提供独立的等价复测。";
+            if (validateOnly) return null;
             _used.Add((prior.Run,link.OldCase));
             _used.Add((next.Run,link.NewCase));
             if (key==replacement) RecordPass(key,next,false);
@@ -105,7 +149,7 @@ internal sealed partial class VerificationLedger
                 _cases.Remove(key);
             }
             RememberResolution($"{link.CheckId}/{link.Scope}/{link.OldCase} → {link.NewCase} · {ChangeKind(prior,next)} · 测试修订已确认，非产品修复证明");
-            return true;
+            return null;
         }
     }
 }
@@ -116,9 +160,15 @@ public sealed partial class WorkspaceTools
         string retest,string newCase,string reason)
     {
         var link=new CheckRevision(checkId,scope,failure,oldCase,retest,newCase,reason);
+        string Reject(string issue)
+        {
+            _toolOutcome=ToolOutcome.Unverified;
+            return "未确认。"+issue;
+        }
+        if (Checks.ApplyRevision(link,validateOnly:true) is { } issue) return Reject(issue);
         // A recompiled assertion is opaque. A new hash and a model-written
         // reason cannot prove it is as strong as the previous test.
-        if (Checks.RequiresReview(link) && Checks.Retest(link) is { } candidate && Checks.ConfirmRevision(link,validateOnly:true))
+        if (Checks.RequiresReview(link) && Checks.Retest(link) is { } candidate)
         {
             var review=await ApproveAsync(new(ApprovalKind.ConfirmRevision,
                 $"确认测试修订等价且未弱化？{checkId}/{scope}：{oldCase} → {newCase}。输入：{candidate.Paths}。模型说明：{reason}。不确定时请拒绝，保留失败。",
@@ -130,14 +180,12 @@ public sealed partial class WorkspaceTools
             }
             link=link with { Reviewed=true };
         }
-        if (Checks.Retest(link) is not { Stamp:not null } run ||
-            run.Artifact is { } used && await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync([used.Path])!=used.Output ||
-            await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync(run.Inputs)!=run.Stamp ||
-            !Checks.ConfirmRevision(link))
-        {
-            _toolOutcome=ToolOutcome.Unverified;
-            return "未确认。核对同目标、原依赖、未使用的失败引用和最新完整复测中的对应 PASS。";
-        }
+        if (Checks.Retest(link) is not { Stamp:not null } run) return Reject("复测引用已过期，请核对最新运行 ID。");
+        if (run.Artifact is { } used && await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync([used.Path])!=used.Output)
+            return Reject("产物已变化或无法读取，请重建并复测原产物。");
+        if (await new VerificationInputs(_request.Workspace,_cancellationToken).CaptureAsync(run.Inputs)!=run.Stamp)
+            return Reject("复测后输入已变化或无法读取，请核对原依赖并复测。");
+        if (Checks.ApplyRevision(link,validateOnly:false) is { } conflict) return Reject(conflict);
         await EmitToolCallAsync(new ToolCallEvent(_request.SessionId,_request.TurnId,OperationId+":revision",
             CheckResult.Server,"Revision",JsonSerializer.Serialize(link),CommandExecutionStatus.Completed,
             $"测试修订已确认 · {oldCase} → {newCase} · 不新增断言"),settles:false);

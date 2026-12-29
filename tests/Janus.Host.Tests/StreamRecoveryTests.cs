@@ -58,6 +58,7 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         store.Append(ActionMapper.FromEvent(attempt with
         {
             Name="Completed", Body=new(180,910,98551,97641),Sse=new(2,910,98551,97641),
+            Input=66619, Cached=5105, Prefix=new(17,16,17,"tool_result"),
             Sdk=new(1,98551,98551,0),Text=new(0,null,null,0), Frames=2,Updates=1,ElapsedMs=112611
         })!);
         store.Append(Janus.Ahp.Action.NewTurnCompleted("t","u"));
@@ -65,6 +66,9 @@ public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
         var item = Assert.Single(host.FindSession("t")!.Turns.Single().Items.OfType<Item.ModelAttempt>());
         var data = JsonSerializer.Deserialize<JsonElement>(item.metadata);
         Assert.Equal("Completed",item.phase);
+        Assert.Equal(7.7m,data.GetProperty("CacheHitPercent").GetDecimal());
+        Assert.Equal(17,data.GetProperty("Prefix").GetProperty("FirstChangedMessage").GetInt32());
+        Assert.Contains("7.7%",item.summary);
         Assert.Equal(97641,data.GetProperty("Sse").GetProperty("MaxGapMs").GetInt64());
         Assert.Equal(180,data.GetProperty("Body").GetProperty("Count").GetInt64());
         Assert.Equal(0,data.GetProperty("Text").GetProperty("Count").GetInt64());

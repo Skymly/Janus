@@ -98,6 +98,15 @@ public static class ChatClientFactory
     public static IChatClient CreateChatClient(ModelSettings settings, string? sessionId = null) =>
         CreateChatClient(settings, sessionId, effectiveOptions: null, pilotHttp: null);
 
+    private static string WireModel(ModelSettings settings, EffectiveModelOptions? options) =>
+        options is { FastMode: true, FastModelId: { Length: > 0 } fast } ? fast : settings.Model;
+
+    // Only this capability bit crosses the Worker boundary. Keep endpoint and headers in the Gateway.
+    internal static bool UsesResponses(ModelSettings? settings, ModelOptions? options, ModelCapabilities? capabilities) =>
+        settings is { IsPilot: false } && Uri.TryCreate(settings.BaseUrl,UriKind.Absolute,out var endpoint) &&
+        KiloResponsesClient.Supports(endpoint, WireModel(settings,
+            capabilities == null ? null : ModelCapabilityRegistry.ResolveEffective(options,capabilities)));
+
     internal static IChatClient CreateChatClient(ModelSettings settings, string? sessionId, HttpClient? pilotHttp) =>
         CreateChatClient(settings, sessionId, effectiveOptions: null, pilotHttp: pilotHttp);
 
@@ -165,9 +174,7 @@ public static class ChatClientFactory
             }
         }
 
-        var wireModel = effectiveOptions is { FastMode: true, FastModelId: { Length: > 0 } fastModel }
-            ? fastModel
-            : settings.Model;
+        var wireModel = WireModel(settings, effectiveOptions);
         var wireThinking = effectiveOptions is { ThinkingWire: ThinkingWireKind.ReasoningEffort, ThinkingLevel: { Length: > 0 } level }
             ? level
             : null;
@@ -193,13 +200,20 @@ public static class ChatClientFactory
         var wireTier = effectiveOptions is { FastMode: true, FastWire: FastWireKind.ServiceTierPriority }
             ? "priority"
             : null;
+        if (KiloResponsesClient.Supports(options.Endpoint, wireModel))
+        {
+            options.AddPolicy(new AttemptCounter.TransportPolicy(), PipelinePosition.BeforeTransport);
+            var sdk = new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options);
+            return new KiloResponsesClient(sdk, settings, wireModel, wireThinking, wireTier);
+        }
+
         var policy = new ModelRequestOptionsPolicy(wireThinking, wireTier, thinkingType);
         options.AddPolicy(policy, PipelinePosition.BeforeTransport);
         options.AddPolicy(new AttemptCounter.TransportPolicy(), PipelinePosition.BeforeTransport);
         var client = new OpenAIClient(new ApiKeyCredential(settings.ApiKey), options)
             .GetChatClient(wireModel)
             .AsIChatClient();
-        return new OpenAIStreamingClient(client, policy.Replay, settings, wireModel);
+        return new ChatCompletionsClient(client, policy.Replay, settings, wireModel);
     }
 
     public static bool TryResolveCatalogModel(
@@ -390,7 +404,7 @@ public static class ChatClientFactory
 
     internal static bool SameImageEndpoint(string? configured, string? actual)
     {
-        // The SDK appends chat/completions with one separator. /v1 and /v1/
+        // The SDK appends the API path with one separator. /v1 and /v1/
         // have the same destination, while /v1// has a different path.
         static string Prefix(Uri uri) => uri.AbsoluteUri.EndsWith('/') ? uri.AbsoluteUri : uri.AbsoluteUri + "/";
         return ProviderModelDiscovery.TryParseBaseUri(configured, out var expected) &&

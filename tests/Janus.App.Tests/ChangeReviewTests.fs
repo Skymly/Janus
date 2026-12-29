@@ -36,6 +36,78 @@ let parentIncludesOnlyRetainedChildWorkAndKeepsItsOwnTurnMetrics () =
     Assert.DoesNotContain("580 tok",TaskBoard.telemetryWithSubagents rollback rollback.Sessions.Head)
 
 [<Fact>]
+let pagedSessionIncludesUnopenedWorkersAndUsesWeightedCacheRates () =
+    let usage i o c : TurnUsage =
+        { InputTokens=i; OutputTokens=o; CachedInputTokens=c; ContextTokens=0L; ElapsedMs=1L; Iterations=1; Metrics=None }
+    let worker name u =
+        [ SubagentSessionCreated(name,name,"/ws","coding",{ ParentSessionId="t"; ParentTurnId="a"; Role="worker"; TaskId=None })
+          TurnStarted(name,"c","private worker prompt")
+          TurnUsageUpdated(name,"c",u)
+          TurnCompleted(name,"c") ]
+    let state = replay "/ws" ([TurnUsageUpdated("t","a",usage 1839673L 29005L 325401L)] @
+                                worker "rules" (usage 114521L 7558L 46435L) @ worker "ai" (usage 101570L 7106L 48840L))
+    let snapshot = Codec.directorySnapshot state "t" |> Codec.hostStateFromDto
+    let parent = snapshot.Sessions.Head
+    Assert.Empty(snapshot.Sessions[1].Turns.Head.Items)
+    let detail = TaskBoard.telemetryWithSubagents snapshot parent
+    for part in ["含 2 个子代理";"2,099,433 tok";"20.5%";"420,676";"2,055,764";"43,669"] do
+        Assert.Contains(part,detail)
+    Assert.DoesNotContain("（部分）",detail)
+    Assert.Contains("本轮缓存命中 17.7%",(TaskBoard.telemetrySummary parent None).Value)
+
+[<Fact>]
+let loadingEarlierPagesNeverDoubleCountsDelegatedUsage () =
+    let usage : TurnUsage =
+        { InputTokens=90L; OutputTokens=10L; CachedInputTokens=80L; ContextTokens=0L; ElapsedMs=1L; Iterations=1; Metrics=None }
+    let run name turn =
+        [TurnStarted(name,turn,"body"); TurnUsageUpdated(name,turn,usage); TurnCompleted(name,turn)]
+    let child name parent turn workspace =
+        SubagentSessionCreated(name,name,workspace,"coding",{ParentSessionId=parent; ParentTurnId=turn; Role="worker"; TaskId=None})
+    let full = Reducer.replay [
+        yield SessionCreated("t","example","/ws","coding")
+        for i in 1..43 do yield! run "t" (string i)
+        yield child "a" "t" "1" "/ws"
+        yield! run "a" "first"
+        yield! run "a" "second"
+        yield child "b" "a" "first" "/ws"
+        yield! run "b" "third"
+        yield child "ignored" "t" "2" "/other"
+        yield! run "ignored" "wrong-workspace"
+        yield child "orphan" "t" "gone" "/ws"
+        yield! run "orphan" "gone" ]
+    let mutable paged = Codec.directorySnapshot full "t" |> Codec.hostStateFromDto
+    for count in [20;40;43] do
+        let parent = paged.Sessions.Head
+        Assert.Equal(count,parent.Turns.Length)
+        let details = TaskBoard.telemetryWithSubagents paged parent
+        Assert.Contains("含 2 个子代理",details)
+        Assert.Contains("4,600 tok",details)
+        Assert.Contains("88.9%",details)
+        if count < 43 then
+            let before = parent.Turns.Head.Id
+            let earlier = Codec.historyPage full "t" before |> Codec.hostStateFromDto
+            paged <- Codec.prependPage paged earlier before
+
+[<Fact>]
+let directoryUpdatesPreserveUnknownAndZeroCacheCoverage () =
+    let usage : TurnUsage =
+        { InputTokens=90L; OutputTokens=10L; CachedInputTokens=0L; ContextTokens=0L; ElapsedMs=1L; Iterations=1; Metrics=None }
+    let start = replay "/ws" [
+        TurnUsageUpdated("t","a",usage)
+        SubagentSessionCreated("s","worker","/ws","coding",{ParentSessionId="t";ParentTurnId="a";Role="worker";TaskId=None})
+        TurnStarted("s","b","private") ]
+    let initial = Codec.directorySnapshot start "t" |> Codec.hostStateFromDto
+    let details (s:HostState) = (TaskBoard.telemetryWithSubagents s s.Sessions.Head).Split(System.Environment.NewLine) |> Array.last
+    Assert.Contains("部分",details initial)
+    let update data =
+        let active = Reducer.apply start (ItemUpserted("s","b",ModelAttempt("id","Completed",data,CommandStatus.Completed,"")))
+        let latest = Reducer.apply active (TurnUsageUpdated("s","b",usage))
+        Codec.replaceDirectoryRow initial (Codec.directoryRow latest latest.Sessions[1]) |> details
+    Assert.Contains("缓存命中率未知",update """{"Input":90,"Output":10}""")
+    Assert.Contains("0.0%",update """{"Input":90,"Output":10,"Cached":0}""")
+    Assert.Contains("部分",update """{"Output":10,"Cached":0}""")
+
+[<Fact>]
 let declinedAttemptsRemainInTraceAndCannotOverwriteSuccessfulEdits () =
     let rejected = row "d" "a.txt" "+x\n+y" FileChangeStatus.Declined
     let proposed = row "d" "a.txt" "+x\n+y" FileChangeStatus.Proposed

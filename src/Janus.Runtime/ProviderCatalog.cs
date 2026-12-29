@@ -9,7 +9,17 @@ namespace Janus.Runtime;
 
 public sealed record ProviderModel(string Id, string? Name, ModelCapabilityOverrides? Capabilities = null);
 
-public sealed record ModelRoutes(string? Main = null, string? Compaction = null, string? Approval = null, string? Vision = null);
+public sealed record ModelRoutes(string? Main = null, string? Compaction = null, string? Approval = null, string? Vision = null)
+{
+    // A model route must be provider-qualified, so this value cannot name a model.
+    public const string VisionOff = "off";
+    internal VisionSelection VisionMode => Vision switch
+    {
+        null => VisionSelection.FollowCurrent,
+        VisionOff => VisionSelection.Disabled,
+        _ => VisionSelection.Specified
+    };
+}
 
 public sealed record PilotModelCatalog(string? DefaultModel, IReadOnlyDictionary<string, ProviderModel> Models)
 {

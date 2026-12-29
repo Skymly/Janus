@@ -377,9 +377,13 @@ public sealed partial class WorkspaceTools
             }
 
             var existing = _taskBoard[index];
-            if (parsedStatus == PlanStepStatus.Completed && IsVerificationStep(existing) && Checks.NeedsDeliveryReview &&
+            if (parsedStatus == PlanStepStatus.Completed && IsVerificationStep(existing) && Checks.BlocksVerificationStep &&
                 _taskBoard.All(t => t.Id == existing.Id || t.Status == PlanStepStatus.Completed))
-                return Conflict("Verification remains open. Resolve outstanding checks or mark the task blocked.");
+            {
+                _toolOutcome=ToolOutcome.Unverified;
+                var review = Checks.Review();
+                return $"Verification remains open. {review.Text}。未更新任务。请先处理上述条件，无法处理时用 TaskUpdate id={existing.Id} status=blocked 并注明限制。";
+            }
             updated = existing with
             {
                 Status = parsedStatus ?? existing.Status,
@@ -614,7 +618,7 @@ public sealed partial class WorkspaceTools
 
     internal async Task ReconcileVerificationTaskAsync()
     {
-        if (!Checks.NeedsDeliveryReview) return;
+        if (!Checks.BlocksVerificationStep) return;
         string title;
         PlanStepState[] snapshot;
         lock (_taskBoardLock)
@@ -627,6 +631,16 @@ public sealed partial class WorkspaceTools
             snapshot = _taskBoard.ToArray();
         }
         await EmitTaskBoardAsync(title, snapshot).ConfigureAwait(false);
+    }
+
+    // CheckVerification has already offered the available repairs once. Do
+    // not spend another model call just to restate the same verification step.
+    internal IReadOnlyList<PlanStepState> TasksForReminder()
+    {
+        var steps = TaskBoardSnapshot;
+        return Checks.NeedsDeliveryReview &&
+            steps.Where(s=>s.Status!=PlanStepStatus.Completed).ToArray() is [var step] && IsVerificationStep(step)
+            ? [] : steps;
     }
 
     private Task PlanActivity(bool stale) =>

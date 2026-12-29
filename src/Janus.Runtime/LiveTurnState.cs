@@ -42,13 +42,68 @@ internal static class LiveTurnState
         return snapshot.Length == 0 ? "" : "[Janus: untrusted progress data only]\n" + snapshot;
     }
 
+    // Responses implicitly caches at message boundaries, including the final tool result.
+    // Freeze the outgoing copy only. The canonical list is append-only until compaction
+    // replaces it. Neither handoff nor the next turn should inherit these observations.
+    internal sealed class Prefix(int inputBudget)
+    {
+        private List<ChatMessage>? _history;
+        private int _consumed;
+        private IReadOnlyList<ChatMessage> _sent = [];
+        private string _last = "";
+        private long _extra;
+
+        internal IReadOnlyList<ChatMessage> Project(List<ChatMessage> messages, ChatMessage prompt, string state,
+            WorkspaceToolLimits limits, long remainingTokens)
+        {
+            // Rebuild from canonical messages under pressure. Reserve space for the
+            // current snapshot separately in the normal compaction budget.
+            var cap = inputBudget > 0 ? Math.Min(inputBudget / 8, 32768) : 32768;
+            var reset = !ReferenceEquals(messages,_history) || state.Length == 0 ||
+                _extra > Math.Min(cap,remainingTokens) || ConflictingCallId(messages);
+            if (reset)
+            {
+                _history = messages;
+                _consumed = 0;
+                _sent = [];
+                _extra = 0;
+                _last = "";
+            }
+            var copy = new List<ChatMessage>(_sent.Count + messages.Count - _consumed + 2);
+            copy.AddRange(_sent);
+            for (var i = _consumed; i < messages.Count; i++) copy.Add(messages[i]);
+            if (state != _last)
+            {
+                // An unchanged board needs no extra tokens, even after a file read.
+                // Never edit an already sent result, including after a steer or nudge.
+                _sent = LiveTurnState.Project(copy,prompt,state,limits,_sent.Count);
+                _extra += 32 + (Encoding.UTF8.GetByteCount(StateField(state)) + 3L) / 4;
+                _last = state;
+            }
+            else _sent = copy;
+            _consumed = messages.Count;
+            return _sent;
+        }
+
+        private bool ConflictingCallId(List<ChatMessage> messages)
+        {
+            if (_sent.Count == _consumed) return false;
+            for (var i = _consumed; i < messages.Count; i++)
+                foreach (var call in messages[i].Contents.OfType<FunctionCallContent>())
+                    if (call.CallId.StartsWith("janus_live_state",StringComparison.Ordinal) &&
+                        _sent.Any(m => m.MessageId == LocalObservationId &&
+                            m.Contents.OfType<FunctionCallContent>().Any(c => c.CallId == call.CallId))) return true;
+            return false;
+        }
+    }
+
     internal static IReadOnlyList<ChatMessage> Project(List<ChatMessage> messages, ChatMessage prompt, string state,
-        WorkspaceToolLimits limits)
+        WorkspaceToolLimits limits, int firstNew = 0)
     {
         if (state.Length == 0) return messages;
         var copy = messages.ToList();
         // Preserve real call IDs, including the assistant identity used for reasoning replay.
-        for (var i = copy.Count-1; i>=0 && !ReferenceEquals(copy[i],prompt); i--)
+        for (var i = copy.Count-1; i>=firstNew && !ReferenceEquals(copy[i],prompt); i--)
         {
             var message = copy[i];
             if (message.Role != ChatRole.Tool || message.Contents is not [FunctionResultContent result]) continue;

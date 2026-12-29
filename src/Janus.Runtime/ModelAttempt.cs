@@ -1,8 +1,45 @@
 using System.ClientModel.Primitives;
+using Microsoft.Extensions.AI;
 
 namespace Janus.Runtime;
 
 public readonly record struct StreamLayer(long Count, long? FirstMs, long? LastMs, long MaxGapMs);
+
+// Counts refer to the logical messages before SDK serialization. No prompt text,
+// arguments, hashes, tool names or identifiers cross the diagnostic boundary.
+public sealed record PromptPrefix(int PreviousMessages, int SharedMessages, int? FirstChangedMessage, string Change);
+
+internal sealed class PromptPrefixTracker
+{
+    private ChatMessage[]? _previous;
+    private string? _instructions;
+    private AITool[] _tools = [];
+
+    internal PromptPrefix? Observe(IReadOnlyList<ChatMessage> messages, ChatOptions options)
+    {
+        var prior = _previous;
+        var instructionsChanged = _instructions != options.Instructions;
+        var toolsChanged = !_tools.SequenceEqual(options.Tools ?? []);
+        _instructions = options.Instructions;
+        _tools = options.Tools?.ToArray() ?? [];
+        _previous = messages.ToArray();
+        if (prior == null) return null;
+        // Canonical messages are immutable within the loop. A projection can also
+        // recreate an equivalent tool result, so compare that payload by value.
+        var shared = 0;
+        while (shared < prior.Length && shared < messages.Count && Same(prior[shared],messages[shared])) shared++;
+        var change = instructionsChanged ? "instructions" : toolsChanged ? "tools" :
+            shared == prior.Length ? shared == messages.Count ? "same" : "append" :
+            shared == messages.Count ? "shorter" :
+            prior[shared].Role == ChatRole.Tool ? "tool_result" : "message";
+        return new(prior.Length,shared,shared < prior.Length ? shared + 1 : null,change);
+    }
+
+    private static bool Same(ChatMessage a, ChatMessage b) => ReferenceEquals(a,b) ||
+        a.Role == ChatRole.Tool && b.Role == ChatRole.Tool &&
+        a.Contents is [FunctionResultContent x] && b.Contents is [FunctionResultContent y] &&
+        x.CallId == y.CallId && Equals(x.Result,y.Result);
+}
 
 internal sealed class LayerMeter
 {
@@ -30,6 +67,9 @@ public sealed record ModelAttemptEvent(string SessionId, string TurnId, int Step
     long? FirstUpdateMs = null, int? Updates = null) : RuntimeEvent(SessionId, TurnId)
 {
     public string ItemId => $"{TurnId}:stream:{Step}:{Attempt}";
+    public PromptPrefix? Prefix { get; init; }
+    public decimal? CacheHitPercent => Input is > 0 && Cached is >= 0 && Cached <= Input
+        ? Math.Round(100m * Cached.Value / Input.Value,1,MidpointRounding.AwayFromZero) : null;
     public int? Frames { get; init; }
     public StreamLayer? Body { get; init; }
     public StreamLayer? Sse { get; init; }
@@ -68,6 +108,7 @@ public sealed record ModelAttemptEvent(string SessionId, string TurnId, int Step
         _ => "等待模型响应"
     }) + (ElapsedMs is > 0 ? " · " + Duration(ElapsedMs.Value) : "") +
         (Output.HasValue ? $" · 输出 {Output} tok" : Updates is > 0 ? $" · {Updates} 次更新" : "") +
+        (CacheHitPercent is { } rate ? FormattableString.Invariant($" · 缓存命中 {rate:F1}%") : "") +
         (Frames is > 0 ? $" · {Frames} 帧" : "") +
         (Body is { } body ? $" · 已读 {body.Count} B" : "") +
         (FirstUpdateMs.HasValue && Name != "Streaming" ? " · 首次更新 " + Duration(FirstUpdateMs.Value) : "");

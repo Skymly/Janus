@@ -6,9 +6,7 @@ using StreamingUpdate = OpenAI.Chat.StreamingChatCompletionUpdate;
 
 namespace Janus.Runtime;
 
-/// <summary>Chat Completions has a finish reason per choice. EOF and the SSE terminator
-/// both end the SDK iterator, neither says that the choice completed.</summary>
-internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? replay, ModelSettings? bound, string? model)
+internal abstract class OpenAIStreamingClient(IChatClient inner, ModelSettings? bound, string? model)
     : DelegatingChatClient(inner)
 {
     // The public engine constructor also accepts an SDK client built outside
@@ -26,7 +24,7 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
                 policies.AddPolicy(new ModelRequestOptionsPolicy(null, null, null),
                     System.ClientModel.Primitives.PipelinePosition.BeforeTransport);
 #pragma warning restore MEAI001
-            return new OpenAIStreamingClient(sdk, null, null, null);
+            return new ChatCompletionsClient(sdk, null, null, null);
         })).Value;
     }
 
@@ -42,6 +40,21 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
             route.Headers.All(h => headers.TryGetValue(h.Key, out var value) && value == h.Value);
     }
 
+    protected static async ValueTask<bool> MoveNextAsync(IAsyncEnumerator<ChatResponseUpdate> source)
+    {
+        try { return await source.MoveNextAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is ArgumentException or JsonException)
+        {
+            throw new IncompleteResponseException("响应格式或结束原因无效");
+        }
+    }
+}
+
+/// <summary>Chat Completions has a finish reason per choice. EOF and the SSE terminator
+/// both end the SDK iterator, neither says that the choice completed.</summary>
+internal sealed class ChatCompletionsClient(IChatClient inner, DeepSeekReplay? replay, ModelSettings? bound, string? model)
+    : OpenAIStreamingClient(inner, bound, model)
+{
     public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,
         ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -169,15 +182,6 @@ internal sealed class OpenAIStreamingClient(IChatClient inner, DeepSeekReplay? r
                 contents.RemoveAt(i);
             }
             else i++;
-        }
-    }
-
-    private static async ValueTask<bool> MoveNextAsync(IAsyncEnumerator<ChatResponseUpdate> source)
-    {
-        try { return await source.MoveNextAsync().ConfigureAwait(false); }
-        catch (Exception ex) when (ex is ArgumentException or JsonException)
-        {
-            throw new IncompleteResponseException("响应格式或结束原因无效");
         }
     }
 }

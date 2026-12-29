@@ -167,7 +167,7 @@ internal sealed class TurnDirector : IAsyncDisposable
     }
 
     private sealed record TurnRoute(ProviderResolution? Resolution, ModelSettings? Model, ModelCapabilities? Capabilities,
-        ModelOptions? Options, string? ImageVariant);
+        ModelOptions? Options, string? ImageVariant, EffectiveModelOptions? Effective);
 
     private TurnRoute? ResolveRoute(Session session, bool forceCompact, bool images, out string? error)
     {
@@ -192,7 +192,8 @@ internal sealed class TurnDirector : IAsyncDisposable
         int? context = session.ContextWindowTokensOrNull.HasValue ? session.ContextWindowTokensOrNull.Value : null;
         bool? fast = session.FastModeOrNull.HasValue ? session.FastModeOrNull.Value : null;
         var options = thinking != null || context != null || fast != null ? new ModelOptions(thinking, context, fast) : null;
-        var variant = capabilities == null ? null : ModelCapabilityRegistry.ResolveEffective(options, capabilities).FastModelId;
+        var effective = capabilities == null ? null : ModelCapabilityRegistry.ResolveEffective(options, capabilities);
+        var variant = effective?.FastModelId;
         var imageVariant = variant is { Length: > 0 } && model != null && resolution != null &&
             ChatClientFactory.TurnCapabilities(resolution, model, variant).ImageInput
             ? variant : null;
@@ -202,7 +203,7 @@ internal sealed class TurnDirector : IAsyncDisposable
             error = "The selected model or mode does not support image input.";
             return null;
         }
-        return new(resolution, model, capabilities, options, imageVariant);
+        return new(resolution, model, capabilities, options, imageVariant, effective);
     }
 
     internal bool TryStart(
@@ -238,7 +239,7 @@ internal sealed class TurnDirector : IAsyncDisposable
         var external = session.Mode == "external";
         var route = ResolveRoute(session, forceCompact, images != null, out error);
         if (route == null) return false;
-        var (resolution, model, capabilities, modelOptions, imageVariant) = route;
+        var (resolution, model, capabilities, modelOptions, imageVariant, effective) = route;
 
         var turnId = Guid.NewGuid().ToString("N");
         var intent = images != null ? ImagePrompt.Intent :
@@ -324,10 +325,8 @@ internal sealed class TurnDirector : IAsyncDisposable
                 ? (edits,token)=>_reviews.Audit(session,turnId,edits,token) : null,
             SaveFrame = bytes => new FrameStore(_dataDirectory).Save(sessionId,turnId,bytes),
             ImageInputVariant = imageVariant,
-            VisionRouteConfigured = !string.IsNullOrWhiteSpace(resolution?.Catalog.ModelRoutes.Vision),
-            Vision = resolution?.Catalog.ModelRoutes.Vision is { Length: > 0 } vision &&
-                vision.Contains('/') && ChatClientFactory.ResolveCapabilities(resolution, vision)?.ImageInput == true
-                ? new VisionRoute(vision, ChatClientFactory.AuxiliaryClientFactory(resolution, vision, sessionId)!) : null,
+            VisionMode = resolution?.Catalog.ModelRoutes.VisionMode ?? VisionSelection.FollowCurrent,
+            Vision = external || forceCompact ? null : VisionRoute.Resolve(resolution, model, effective, _engine, sessionId),
             InitialTaskTitle = recovery?.Title,
             InitialChecks = recovery == null ? null : TurnRecovery.Checks(session),
             InitialTasks = recovery?.Tasks,

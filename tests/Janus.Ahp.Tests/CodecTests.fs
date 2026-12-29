@@ -129,6 +129,7 @@ let sessionWorkModeRoundtripsActionSessionAndLegacyJson () =
                      McpArgs = ""
                      McpBindings = [||]
                      ForgottenKinds = [||]
+                     UsageOutsidePage = null
                      Turns = [||] } |] }
     for rows in [ [||]; Unchecked.defaultof<Codec.ThreadInputDto array> ] do
         let legacy = { legacyDto.Threads[0] with Inputs=rows; QueuedText="next" }

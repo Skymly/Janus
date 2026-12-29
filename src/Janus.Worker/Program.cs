@@ -200,8 +200,9 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
                     }).ToImmutableArray()
                 },
                 ImagePrompt = launch.Images == null ? null : new ImagePrompt(launch.Images), ImageInputVariant = launch.Variant,
-                Vision = launch.Vision == null ? null : new VisionRoute(launch.Vision, () => new RemoteModel(this, "vision")),
-                VisionRouteConfigured = launch.Vision != null,
+                Vision = launch.Vision == null ? null : new VisionRoute(launch.Vision, () => new RemoteModel(this, "vision"),
+                    MaxOutputTokens: launch.VisionMaxOutputTokens),
+                VisionMode = launch.VisionMode,
                 CreateApprovalClient = launch.CanJudge ? () => new RemoteModel(this, "approval") : null,
                 CreateCompactionClient = launch.CanCompact ? () => new RemoteModel(this, "compact") : null,
                 SaveFrame = bytes => Call<string?>("Frame", bytes),
@@ -213,7 +214,8 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
             };
             ITurnEngine engine = launch.Scripted || start.Mode == "external"
                 ? HostEngines.Create(launch.Scripted) : launch.Model == null
-                    ? new ModelTurnEngine(null) : new CodingLiteTurnEngine(new RemoteModel(this, "main"));
+                    ? new ModelTurnEngine(null) : new CodingLiteTurnEngine(new RemoteModel(this, "main"))
+                        { RemoteResponses = launch.UsesResponses };
             await using var disposable = engine as IAsyncDisposable;
             await foreach (var ev in engine.RunAsync(request, _approvals, _mailbox, Stop))
             {

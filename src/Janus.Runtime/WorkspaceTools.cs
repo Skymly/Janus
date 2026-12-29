@@ -78,6 +78,10 @@ public sealed partial class WorkspaceTools
         _request = request;
         Timer = new(request.Clock);
         Checks = request.InitialChecks ?? new();
+        Checks.VisionDisabled = request.VisionMode == VisionSelection.Disabled;
+        Checks.VisionUnavailable = request.Vision == null ? VisionUnavailable :
+            request.WorkMode is { AllowRunCommand:false } or { AllowWriteFile:false } || request.AllowedWritePaths is { Count: > 0 }
+            ? "当前模式或写入范围不支持采集 Avalonia 窗口。" : null;
         _approvals = approvals;
         _emit = emit;
         _cancellationToken = cancellationToken;

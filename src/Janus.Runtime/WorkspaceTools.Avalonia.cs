@@ -14,31 +14,30 @@ public sealed partial class WorkspaceTools
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     internal const string AvaloniaHelp =
-        "Choose C# body alone OR appType + windowType + actions (omit body). Only actions verify effects. " +
+        "C# body alone OR appType + windowType + actions (omit body). Only actions verify effects. " +
         DesktopAction.Example+" " +
-        "Use unique Control.Name, optional PhysicalKey name instead of click, public window scalar property and independent invariant string expected; signal must transition to until. " +
-        "Run a disposable C# interaction test against a workspace .csproj/.fsproj with .NET SDK 8+ and cached Avalonia.Skia + Headless. " +
-        "Match framework (net8.0 etc.) and avaloniaVersion; optional headlessVersion. Body example: " +
+        "target=unique Control.Name, key=optional PhysicalKey instead of click. observe=public window scalar, expected=invariant string. " +
+        "Workspace .csproj/.fsproj, SDK 8+, cached Avalonia.Skia + Headless. Match framework and avaloniaVersion. Body: " +
         "Boot<My.App>(); var w=new My.MainWindow(); w.Show(); ClickControl(w.Start); After(\"first\",()=>w.Settled,()=>w.Count,1); w.Close(); " +
-        "Use ClickControl(control[,localX,localY]) after layout (default center); don't cache window offsets. Click(window,x,y) takes window coordinates. " +
-        "GridPoint(control,columns,rows,col,row[,firstX,firstY,stepX,stepY]) returns local Point from measured equal cells (0-based) or explicit first center and pitch. " +
-        "PressControl(w.Mode,PhysicalKey.ArrowDown) sends a real key. Assert resulting mode AND subsequent behavior. VisibleInWindow(control) checks layout only. " +
-        "PointCases(w.Pad,()=>(w.Id,w.Count),(\"center\",50,30,(3,1)),(\"left\",49,30,(3,2))) clicks local points and asserts observed state, one case per tuple. " +
-        "Use null,null for control center. Test valid offsets, edges, neighbors, blank and moved layout against independent expectations. Fully qualify app types. " +
-        "WaitUntil(Func<bool>, timeoutMs=5000) pumps UI callbacks. Check(name,bool) emits one manifest case. " +
-        "After(\"stale\",()=>w.Settled,()=>(w.Count,w.Busy),(0,false),5000) waits for completion/discard then compares state (one case; null signal = unverified). " +
-        "During(\"paused\",()=>w.Count==before,1200) pumps while sampling a predicate for 1-30000ms (one case); never block UI with Thread.Sleep. " +
-        "Progress(name,end,index=>\"running 1\",maxIdle,minSamples,maxSamples) pumps UI callbacks before each sample. End done/cancelled/closed must be observed twice. " +
-        "Gate work; click reset/cancel/mode while busy, release stale or reversed results, verify state and next input. " +
-        "Include source/test files in checkPaths. expectedChecks must equal all emitted cases, including each PointCases tuple. Interaction cannot verify appearance.";
+        "ClickControl(control[,localX,localY]) defaults to center after layout. Click(window,x,y) uses window coordinates. " +
+        "GridPoint(control,columns,rows,col,row[,firstX,firstY,stepX,stepY]) returns local Point (0-based equal cells or explicit centers). " +
+        "PressControl(w.Mode,PhysicalKey.ArrowDown). VisibleInWindow(control) checks layout only. " +
+        "PointCases(w.Pad,()=>(w.Id,w.Count),(\"center\",null,null,(3,1)),(\"left\",49,30,(3,2))) checks local clicks. " +
+        "WaitUntil(Func<bool>,timeoutMs=5000) pumps UI. Check(name,bool) emits one case. " +
+        "After(\"stale\",()=>w.Settled,()=>(w.Count,w.Busy),(0,false),5000) awaits completion/discard then compares state. " +
+        "During(\"paused\",()=>w.Count==before,1200) pumps and samples for 1-30000ms. Never sleep on UI. " +
+        "Progress(name,end,index=>\"running 1\",maxIdle,minSamples,maxSamples) pumps per sample. Observe done/cancelled/closed twice. " +
+        "Gate stale results across reset/cancel/mode and verify next input. Include source/tests in checkPaths. expectedChecks counts every case and PointCases tuple.";
 
     // Keep the original positional method for callers, while the named wire
     // contract lets an actions-only request omit the script entirely.
     internal Task<string> RunAvaloniaToolAsync(string project,string framework,string avaloniaVersion,
         string checkId,string scope,int expectedChecks,string[] checkPaths,
         [Description("C# script only. Omit for actions; never supply appType or windowType with a script.")] string body="",
-        string? headlessVersion=null,int? timeoutMs=null,string? baseline=null,string? appType=null,string? windowType=null,
-        [Description("Controlled input only. Requires appType and windowType. One action per expected check.")] DesktopAction[]? actions=null) =>
+        string? headlessVersion=null,int? timeoutMs=null,
+        [Description("Faulty test only. Use offered vN, same bindings and paths.")] string? baseline=null,
+        string? appType=null,string? windowType=null,
+        [Description("One per check. Settled requires signal != observe and transition to until. Omit both for immediate effects.")] DesktopAction[]? actions=null) =>
         RunAvaloniaCheckAsync(project,framework,avaloniaVersion,body,checkId,scope,expectedChecks,checkPaths,
             headlessVersion,timeoutMs,baseline,appType,windowType,actions);
 

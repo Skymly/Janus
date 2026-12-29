@@ -17,7 +17,7 @@ internal sealed record Acceptance(string Id, string Kind, string Behavior, strin
     private const string Build = """{"id":"app","kind":"build","behavior":"Compile app","checkId":"compile","scope":"release","caseName":"build"}""";
     private const string Examples = "Example: " + Linked + " OR " + Unlinked;
     internal static readonly string Help = $"Map requirements, no verdict. Max {Limit} IDs; reuse id to update. " +
-        "For critical interaction set evidence=effect or settled, target=control name, observe=window state. Use controlled RunAvaloniaCheck actions. " +
+        "For critical interaction set evidence=effect or settled, target=control name, observe=window state. Each id binds one target and observation. Use a new id for a second observation. Use controlled RunAvaloniaCheck actions. " +
         "Use checkId + scope + caseName (build for build=true, literal for expectedStdout) or caseNames:[\"first\",\"second\"] (ALL required). " +
         "Use scopeChange with a reason only after user Steer changes a requirement. Use exact emitted IDs. Alternatively supply reason alone. " + Examples;
 
@@ -160,15 +160,15 @@ internal sealed partial class VerificationLedger
             row.Kind != "visual" && e.Result.Visual != null ||
             row.Kind == "startup" && e.Result.Native?.Passed != true ||
             row.Kind == "build" && e.Result.Build?.ExitCode != 0));
-    private int BehaviorGaps => _behaviors.Values.Count(row => MissingLink(row) || UnverifiedRequirement(row) ||
+    private bool BehaviorGap(Acceptance row) => MissingLink(row) || UnverifiedRequirement(row) ||
         row.Kind == "visual" && row.Reason != null ||
         row.Names.Any(n => TryEvidence(row,n,out var e) && (Pending(e) ||
-            row.Kind == "visual" && e.Result.Visual?.Source != "avalonia")));
+            row.Kind == "visual" && e.Result.Visual?.Source != "avalonia"));
+    private int BehaviorGaps => _behaviors.Values.Count(BehaviorGap);
     // Explicit visual requirements remain actionable without requesting another
     // model step merely because an optional inspection was unavailable.
-    internal bool VisualGap => _behaviors.Values.Any(row => row.Kind=="visual" &&
-        (row.Reason!=null || row.Names.Any(name => !TryEvidence(row,name,out var e) ||
-            e.Result.Visual?.Source!="avalonia" || Pending(e) || Earlier(e))));
+    private bool PendingVision(Acceptance row) => row.Kind=="visual" && BehaviorGap(row);
+    internal bool VisualGap => _behaviors.Values.Any(PendingVision);
 
     private static CaseKey Binding(Acceptance row, string name) =>
         new(row.CheckId!, row.Scope!, name, Target: row.Target, Observe: row.Observe);
@@ -187,6 +187,14 @@ internal sealed partial class VerificationLedger
             return $" · {row.Id}：CaptureAvalonia 对应 checkId=vision-{name}，scope={row.Scope}，caseName={name}";
         var missing=row.Names.Where(n=>!TryEvidence(row,n,out _)).ToArray();
         if (missing.Length==0) return Weak(row) ? $" · {row.Id} 实际输入后业务效果未核实。RunAvaloniaCheck actions: target={row.Target}, observe={row.Observe}, evidence={row.Evidence}" : "";
+        if (row.Target!=null)
+        {
+            var other=_cases.Keys.Where(k=>k.Id==row.CheckId && k.Scope==row.Scope &&
+                k.Target!=null && missing.Contains(k.Case)).Select(k=>k.Label).Take(3).ToArray();
+            if (other.Length!=0)
+                return $" · {row.Id} 已记录同名不同观察项 {string.Join(", ",other)}。保留原绑定，"+
+                    $"用 RunAvaloniaCheck actions 核对 {ListNames(missing)}，target={row.Target} observe={row.Observe} evidence={row.Evidence}。";
+        }
         var known=_cases.Keys.Where(k=>k.Id==row.CheckId && k.Scope==row.Scope && k.Case!="?")
             .Select(k=>k.Case).Distinct().ToArray();
         if (known.Length==0)
@@ -242,7 +250,8 @@ internal sealed partial class VerificationLedger
         if (item.ScopeChange!=null) return "scopeChange: requires a new user Steer changing the requirement; retain the original scope.";
         if (!_behaviors.TryGetValue(item.Id,out var prior)) return $"id: max {Acceptance.Limit}. Update an existing id.";
         return $"evidence: retain {prior.Evidence}, target={prior.Target}, observe={prior.Observe} and cases {ListNames(prior.Names)}. "+
-            "Use controlled actions or report unverified effects. Only a user Steer permits scopeChange.";
+            $"Keep id={prior.Id} bound to {prior.CheckId}/{prior.Scope}. Use a new id for a different observation. "+
+            "Separate probes do not prove simultaneous effects. Only a user Steer permits scopeChange.";
     }
 
     internal bool Declare(Acceptance item,bool replay=false)

@@ -17,13 +17,13 @@ internal sealed record FrameEvidence(string Target, string Scope, string CaseNam
 
 public sealed partial class WorkspaceTools
 {
-    internal string FrameHelp => (_request.Vision==null ? "Independent vision unavailable: set inspect=false (local only). " : "") +
-        "stateId required with width+height (1..4096), visible (1..8 unique Control.Name) or actions (as RunAvaloniaCheck); scope becomes scope.stateId. " +
-        "Capture the actual initial Avalonia rendered frame, not desktop pixels. Same project/framework/avaloniaVersion/checkPaths as RunAvaloniaCheck. " +
-        "Use fully qualified public appType and windowType with default constructors, target=unique Control.Name or $window. " +
-        "Stable visualCheck (1-57 ID chars) + scope, purpose (single line 1-240). Local inspection only by default. retain=true requests local history; inspect=true requests independent vision with separate per-image consent. " +
-        "Reports local descendant layout risks (off-window, clipped or hidden); inspect intended visibility and scroll state. " +
-        "Link to checkId=vision-<visualCheck>, scope and caseName=<visualCheck>. No script or path.";
+    internal string FrameHelp => (_request.Vision==null ? "Vision unavailable. inspect=false (local only). " :
+        "Omit inspect or use true for per-image vision consent. inspect=false for local only. ") +
+        "Capture rendered Avalonia frame and layout risks. RunAvaloniaCheck project/framework/versions/checkPaths. " +
+        "Fully qualified public appType/windowType with default constructors. target=unique Control.Name or $window. " +
+        "width+height (1..4096), visible (1..8 unique names) or actions require stateId, yielding scope.stateId. " +
+        "Stable visualCheck (1-57 ID chars), scope, purpose (one line 1-240). retain=true requests separate storage consent. " +
+        "Link checkId=vision-<visualCheck>, scope and caseName=<visualCheck>.";
 
     private sealed record FrameRequest(string Target, string Check, string Scope, string Purpose, bool Inspect, bool Retain,string? State,string[]? Visible);
     private readonly List<string> _frames = [];
@@ -56,7 +56,7 @@ public sealed partial class WorkspaceTools
 
     internal Task<string> CaptureAvaloniaAsync(string project, string framework, string avaloniaVersion,
         string appType, string windowType, string target, string visualCheck, string scope, string purpose,
-        string[] checkPaths, bool retain = false, bool inspect = false, string? headlessVersion = null, int? timeoutMs = null,
+        string[] checkPaths, bool retain = false, bool? inspect = null, string? headlessVersion = null, int? timeoutMs = null,
         string? stateId=null,int? width=null,int? height=null,string[]? visible=null,DesktopAction[]? actions=null)
     {
         if (FrameError(appType,windowType,target,visualCheck,scope,purpose,stateId,width,height,visible,actions) is { } invalid)
@@ -145,8 +145,9 @@ public sealed partial class WorkspaceTools
                 (risks.Count==0 ? "" : " "+string.Join(" ",risks)));
             window.Close();
             """;
+        var requestInspection = inspect ?? (_request.Vision != null && !Checks.VisionDeclined);
         return RunDesktopAsync(project,framework,avaloniaVersion,body,visualCheck,scope,0,checkPaths,
-            headlessVersion,timeoutMs,null,new(target,visualCheck,scope,purpose,inspect,retain,stateId,visible));
+            headlessVersion,timeoutMs,null,new(target,visualCheck,scope,purpose,requestInspection,retain,stateId,visible));
     }
 
     private static string LayoutDetail(string[] risks)
@@ -207,7 +208,10 @@ public sealed partial class WorkspaceTools
             image = ImagePrompt.Validate(bytes);
             evidence = new(frame.Target,frame.Scope,frame.Check,frame.Purpose,scale,image.Width,image.Height,digest,
                 _request.Clock.GetUtcNow().ToUnixTimeMilliseconds(),ArtifactPreview.InspectEdges(image,original:true)+" "+LayoutDetail(risks),
-                "未执行独立检查，外观未核实。",State:frame.State,InputDigest:before.Stamp?.Content,LayoutWidth:w,LayoutHeight:h);
+                frame.Inspect ? "等待独立检查，外观未核实。" :
+                (_request.Vision == null ? VisionUnavailable : Checks.VisionDeclined ? "本轮传图未获同意，未再次申请。" :
+                    "本次指定 inspect=false，仅检查本地布局。") + " 外观未核实。",
+                State:frame.State,InputDigest:before.Stamp?.Content,LayoutWidth:w,LayoutHeight:h);
             var probe = CheckResult.ProbeId(display, frame.Scope + "/" + frame.Check);
             if (clipped.Length > 0 || Checks.HasLayoutReview(probe))
             {

@@ -55,11 +55,12 @@ internal sealed class HostModelCatalog(Func<ProviderResolution>? load)
             error = "当前 Host 的模型配置为只读。";
             return false;
         }
-        if (modelId is not null && !ChatClientFactory.TryResolveCatalogModel(resolution, modelId, out _, out error))
+        var disableVision = role == "vision" && modelId == ModelRoutes.VisionOff;
+        if (modelId is not null && !disableVision && !ChatClientFactory.TryResolveCatalogModel(resolution, modelId, out _, out error))
         {
             return false;
         }
-        if (role == "vision" && modelId != null && (!modelId.Contains('/') || ChatClientFactory.ResolveCapabilities(resolution, modelId)?.ImageInput != true))
+        if (role == "vision" && modelId != null && !disableVision && (!modelId.Contains('/') || ChatClientFactory.ResolveCapabilities(resolution, modelId)?.ImageInput != true))
         {
             error = "此模型未启用图像输入。";
             return false;

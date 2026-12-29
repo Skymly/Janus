@@ -185,10 +185,11 @@ internal sealed class StallDetector(int repeatFailureThreshold, int readOnlyStal
 
 internal static class CompletionGate
 {
-    internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit) =>
-        attempts < limit && checks.TakeVerificationReminder() is { } cases
-            ? $"[Verification Check] {cases}. Address the first actual diagnostic. Only fix the manifest if reported invalid (counts, stdout vs stderr). Preserve the original probe for product fixes. For a faulty test use the offered baseline. Retest after changes only; do not repeat side effects. If blocked, mark the task blocked, identify what remains untested and keep links and launch instructions. Do not claim completion or rule out code defects."
-            : null;
+    internal static string? CheckVerification(VerificationLedger checks, int attempts, int limit)
+    {
+        if (attempts >= limit || checks.TakeVerificationReminder(includeAction:true) is not { } cases) return null;
+        return $"[Verification Check] {cases}. Address the first actionable diagnostic. Keep original probes for product fixes and use the offered baseline only for faulty tests. Do not repeat unchanged checks or side effects. If blocked, preserve links, launch instructions and limitations. Do not claim completion or rule out defects.";
+    }
 
     internal static string? CheckOpenTasks(
         IReadOnlyList<PlanStepState> tasks,

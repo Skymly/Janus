@@ -14,6 +14,60 @@ namespace Janus.Host.Tests;
 
 public class LocalAhpWebSocketTests
 {
+    private sealed class UsageEngine : ITurnEngine
+    {
+        internal readonly TaskCompletionSource Finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async IAsyncEnumerable<RuntimeEvent> RunAsync(TurnRequest request, ApprovalGate approvals,
+            SteerMailbox mailbox, [EnumeratorCancellation] CancellationToken token)
+        {
+            if (request.SubagentDepth == 0)
+            {
+                var child = await request.Subagents!.SpawnAsync(new("explorer","inspect workspace"),token);
+                await request.Subagents.WaitAsync([child.SubagentId],30000,token);
+            }
+            else
+            {
+                yield return new AgentMessageEvent(request.SessionId,request.TurnId,"answer","worker-private");
+                yield return new TurnUsageEvent(request.SessionId,request.TurnId,120,10,75,120,1,1);
+                await Finish.Task.WaitAsync(token);
+            }
+            yield return new TurnCompletedEvent(request.SessionId,request.TurnId);
+        }
+    }
+
+    [Fact]
+    public async Task PagedSubscriberGetsWorkerTotalsBeforeCompletionWithoutTheTranscript()
+    {
+        var (data, workspace, port) = NewEndpoint("paged-child-usage");
+        var engine = new UsageEngine();
+        try
+        {
+            await using var gateway = await LocalAhp.ListenAsync(data,engine,port);
+            var id = gateway.Client.CreateSession("parent",workspace);
+            await using var desktop = await LocalGateway.ConnectAsync(data,port,false,paged:true);
+            var client = desktop.Client;
+            client.SelectHistory(id);
+            Assert.True(gateway.Client.TryStartTurn(id,"test",out var error),error);
+            try
+            {
+                var snapshot = await WaitFor(() =>
+                {
+                    var state = client.Snapshot;
+                    return state.UsageOutsidePage.Values.Any(p=>p.Totals.Input==120) ? state : null;
+                });
+                var worker = Assert.Single(snapshot.SubagentsFor(id));
+                Assert.Empty(worker.ActiveTurnOrNull!.Items);
+                Assert.Equal(75,snapshot.UsageOutsidePage[worker.Id].Totals.Cached);
+                Assert.DoesNotContain("worker-private",System.Text.Json.JsonSerializer.Serialize(Codec.hostStateToDto(snapshot)));
+            }
+            finally { engine.Finish.TrySetResult(); }
+            await WaitFor(() => client.FindSession(id)?.Turns.LastOrDefault(t=>t.Status.IsCompleted));
+            var final = Assert.Single(client.Snapshot.UsageOutsidePage.Values);
+            Assert.Equal(10,final.Totals.Output);
+        }
+        finally { Directory.Delete(data,true); }
+    }
+
     [Fact]
     public async Task NonReadingSubscriberCannotBlockAnotherSession()
     {
@@ -549,6 +603,51 @@ public class LocalAhpWebSocketTests
         Assert.Equal("Demo", seen.Title);
         Assert.Equal(workspace, seen.Workspace);
         Assert.Equal(threadId, hostSide.Client.FindSession(threadId)!.Id);
+    }
+
+    [Fact]
+    public async Task VisionFollowsTheSelectedModelUnlessPinnedOrDisabled()
+    {
+        var (data, workspace, port) = NewEndpoint("ws-vision-selection");
+        var path = Path.Combine(data, ProviderCatalog.DefaultFileName);
+        await File.WriteAllTextAsync(path, """
+            {"model":"local/text","providers":{
+              "local":{"baseUrl":"http://localhost:1234/v1","models":{"text":{},"eyes":{"imageInput":true}}},
+              "kilo":{"baseUrl":"https://ai-gateway.kilo.ai/api/v1","apiKey":"fixture",
+                      "models":{"openai/gpt-6.3-astra":{}}}}}
+            """);
+        ProviderResolution Providers() => ProviderResolution.Isolated(new Dictionary<string,string?>(),
+            ProviderCatalog.Load(path)) with { CatalogPath = path };
+        var engine = new HeldTurnEngine();
+        await using var host = await LocalAhp.ListenAsync(data, engine, port, providers: Providers);
+        var client = host.Client;
+        async Task<TurnRequest> Start(string model)
+        {
+            var id = client.CreateSession("Visual", workspace);
+            Assert.True(client.SetSessionModel(id, model, out var error), error);
+            Assert.True(client.TryStartTurn(id, "check", out error), error);
+            return await engine.NextRequestAsync();
+        }
+        const string astra = "kilo/openai/gpt-6.3-astra";
+        var automatic = await Start(astra);
+        Assert.Equal(astra, automatic.Vision?.Target);
+        Assert.False(automatic.ModelCapabilities!.ImageInput);
+        using var first = automatic.Vision!.Create();
+        using var second = automatic.Vision.Create();
+        Assert.NotSame(first, second);
+        Assert.IsType<KiloResponsesClient>(first);
+        Assert.Null(ProviderCatalog.Load(path).ModelRoutes.Vision);
+        Assert.Null((await Start("local/text")).Vision);
+        Assert.Equal("local/eyes", (await Start("local/eyes")).Vision?.Target);
+        Assert.True(client.SetModelRoute("vision", "local/eyes", out var error), error);
+        Assert.Equal("local/eyes", (await Start(astra)).Vision?.Target);
+        ProviderCatalog.SetModelRoute("vision", "removed/eyes", path);
+        Assert.Null((await Start(astra)).Vision);
+        Assert.True(client.SetModelRoute("vision", "off", out error), error);
+        Assert.Equal("off", ProviderCatalog.Load(path).ModelRoutes.Vision);
+        Assert.Null((await Start(astra)).Vision);
+        Assert.True(client.SetModelRoute("vision", null, out error), error);
+        Assert.Equal(astra, (await Start(astra)).Vision?.Target);
     }
 
     [Fact]
@@ -1591,6 +1690,7 @@ public class LocalAhpWebSocketTests
 
     private sealed class HeldTurnEngine : ITurnEngine
     {
+        public bool SupportsImageInput(ModelSettings model, string wireModel) => true;
         private readonly Channel<TurnRequest> _requests = Channel.CreateUnbounded<TurnRequest>();
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

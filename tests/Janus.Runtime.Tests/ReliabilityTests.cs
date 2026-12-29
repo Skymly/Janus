@@ -1797,8 +1797,10 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
         Assert.DoesNotContain(events.OfType<ToolCallEvent>(),e=>e.Name=="TaskList");
     }
 
-    [Fact]
-    public async Task RecoveryAndSteerSurviveCompactionAndRetryWithoutDuplicatingLiveState()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryAndSteerSurviveCompactionAndRetryWithoutDuplicatingLiveState(bool responses)
     {
         var mailbox = new SteerMailbox();
         var model = new Model(i =>
@@ -1817,13 +1819,14 @@ public sealed class ReliabilityTests(ITestOutputHelper log) : IDisposable
             ContextRetention = new("goal",StructuredState:"scope-as-data")
         };
         await using var engine = new CodingLiteTurnEngine(model,harness:new(8,1100,1000),
-            tools:WorkspaceToolLimits.Default with { ResultBytes=1,BatchBytes=1 });
+            tools:WorkspaceToolLimits.Default with { ResultBytes=1,BatchBytes=1 }) { RemoteResponses = responses };
         List<RuntimeEvent> events = [];
         await foreach(var e in engine.RunAsync(request,new ApprovalGate(),mailbox,default)) events.Add(e);
         Assert.IsType<TurnCompletedEvent>(events.Last());
         Assert.Single(events.OfType<PlanUpdatedEvent>());
         Assert.Contains(events,e=>e is CompactionEvent);
-        Assert.Single(events.OfType<ModelAttemptEvent>(),e=>e.Name=="Recovered");
+        var recovered = Assert.Single(events.OfType<ModelAttemptEvent>(),e=>e.Name=="Recovered");
+        Assert.Equal("same",recovered.Prefix?.Change);
         Assert.Equal(3,model.Calls.Count);
         Assert.Single(model.Calls.Select(c=>c.Instructions).Distinct());
         Assert.Equal(model.Calls[1].Messages,model.Calls[2].Messages);

@@ -60,6 +60,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
     }
 
     internal string? BoundRoute { private get; init; }
+    internal bool RemoteResponses { private get; init; }
     public bool SupportsImageInput(ModelSettings model, string wireModel) =>
         _openAI == null || _openAI.Matches(model, wireModel);
 
@@ -191,7 +192,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
             {
                 tools.Add(new BehaviorFunction(ctx));
                 tools.Add(AIFunctionFactory.Create(ctx.ConfirmCheckRevisionAsync,"ConfirmCheckRevision",
-                    "Link one faulty test to its new equivalent after a complete retest. Supply exact failure and retest references, original/new case IDs and reason. Does not grant PASS."));
+                    "Only after a complete equivalent retest. failure=original failed run ID, retest=latest distinct run ID with PASS for newCase, same checkId/scope/inputs/target/observe. oldCase and newCase may match. Explain equivalence in reason. Never use vN as a run ID or reuse a replacement."));
                 tools.Add(AIFunctionFactory.Create(ctx.ProbeEnvironment, "ProbeEnvironment", "Check 1-12 executable names on PATH, without execution, paths or versions."));
                 tools.Add(AIFunctionFactory.Create(ctx.RunCommandToolAsync, "RunCommand", CommandEnvironment.ShellHelp + " Checks as RunProcess."));
                 tools.Add(AIFunctionFactory.Create(ctx.ReadCommandOutput, "ReadCommandOutput", "Read captured stdout/stderr by outputId and 0-based startChar. Last 8 large results in this Turn only."));
@@ -338,6 +339,8 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 ? tools.Select(tool=>tool is AIFunction f && f.Description.Length>BriefTool.Limit + 3 && f is not McpFunction
                     ? (AITool)new BriefTool(f) : tool).ToList() : tools;
             var turnPrompt = messages[^1];
+            var progressPrefix = RemoteResponses || _openAI is KiloResponsesClient ? new LiveTurnState.Prefix(inputBudget) : null;
+            var prefixTracker = new PromptPrefixTracker();
             var dialogue = priorDialogue is null ? null : new HashSet<ChatMessage>(priorDialogue, ReferenceEqualityComparer.Instance);
             var stallDetector = new StallDetector(_harness.StallThreshold, _harness.NoProgressIterations);
             HashSet<(string Tool,string Issue)> lastCorrections=[];
@@ -482,7 +485,9 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     }
                 }
 
-                var outgoing = LiveTurnState.Project(messages,turnPrompt,state,_tools);
+                var outgoing = progressPrefix?.Project(messages,turnPrompt,state,_tools,
+                    inputBudget > 0 ? inputBudget - fixedTokens - estimatedMessages : long.MaxValue)
+                    ?? LiveTurnState.Project(messages,turnPrompt,state,_tools);
                 bool agentSeen = false, reasoningSeen = false;
                 // Buffer constrained replies until the whole response is available. Never stream a
                 // partial claim or publish intermediate drafts from the completion reminders.
@@ -511,6 +516,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                 while (true)
                 {
                     updates.Clear();
+                    var prefix = prefixTracker.Observe(outgoing, chatOptions);
                     using var counter = new AttemptCounter();
                     var started = request.Clock.GetTimestamp();
                     long Elapsed() => (long)request.Clock.GetElapsedTime(started).TotalMilliseconds;
@@ -532,7 +538,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             phase, activity, counter.Count, reason, delay, usage?.InputTokenCount, usage?.OutputTokenCount,
                             cached > 0 ? cached : usage?.CachedInputTokenCount, stopped ?? Elapsed(), consumed.Value.FirstMs, (int)consumed.Value.Count)
                         {
-                            Frames = (int?)frames?.Value.Count, Body = body?.Value, Sse = frames?.Value,
+                            Prefix = prefix, Frames = (int?)frames?.Value.Count, Body = body?.Value, Sse = frames?.Value,
                             Sdk = _openAI == null ? null : sdk.Value, Consumed = consumed.Value, Text = text.Value, TextBuffered = guarded,
                             SentMs=sent,PublishedMs=published,ExecutableMs=executable,
                             ArgumentsMs=executable==null ? null : counter.FirstCompleteArguments ?? firstCall,
@@ -708,7 +714,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     var allowWriteMode = workMode is null || workMode.AllowWriteFile;
                     var verification = CompletionGate.CheckVerification(ctx.Checks, completionNudges, _harness.MaxCompletionNudges);
                     var completionNudge = verification ?? CompletionGate.CheckOpenTasks(
-                            ctx.TaskBoardSnapshot,
+                            ctx.TasksForReminder(),
                             allowWriteMode,
                             ctx.HasStructuredTaskBoard,
                             completionNudges,
@@ -749,13 +755,11 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                     await ctx.EmitFeedbackAsync();
                     if (ctx.Checks.NeedsDeliveryReview)
                     {
-                        var reasons = new List<string>();
-                        if (ctx.Checks.NeedsReview) reasons.Add("存在失败或待复测项");
-                        if (ctx.Checks.MissingLinks) reasons.Add("声明的行为缺少对应断言");
-                        if (ctx.Checks.VisualGap) reasons.Add("仍有目标外观未核实，请核对验证状态");
-                        if (ctx.Checks.LayoutGap) reasons.Add("窗口控件越界待复核");
+                        var review = ctx.Checks.Review();
                         await writer.WriteAsync(new ToolCallEvent(request.SessionId, request.TurnId, request.TurnId + ":review",
-                            CheckResult.Server, "ReviewNeeded", "", CommandExecutionStatus.Failed,string.Join("；",reasons)), cancellationToken);
+                            CheckResult.Server, "ReviewNeeded", review.Codes,
+                            review.Failed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Completed,
+                            review.Text), cancellationToken);
                     }
                     if (guarded)
                     {

@@ -59,7 +59,17 @@ With neither selection, automatic resolution uses the first match below.
 
 Under **设置 → 提供商 → 添加提供商**, select **KiloGateway**. Create a [Kilo personal access token](https://app.kilo.ai/profile) with `kilo-gateway:inference` and enter it in the Windows editor or set `KILO_API_KEY` before starting the Host. Save the preset before selecting its models. Setting the variable alone does not register a provider.
 
-The preset starts with `kilo-auto/efficient`, `openai/gpt-5.4-mini`, and `anthropic/claude-sonnet-4.6`. Keep the upstream prefix in the model field: Janus routes `kilo-gateway/openai/gpt-5.4-mini` to `https://ai-gateway.kilo.ai/api/v1/chat/completions` with `model` set to `openai/gpt-5.4-mini`. The [Kilo model list](https://kilo.ai/docs/gateway/models-and-providers) is public. Fetching it checks reachability, not the token, model access, or balance. Sending a Turn can incur charges.
+The preset starts with `kilo-auto/efficient`, `openai/gpt-5.4-mini`, and `anthropic/claude-sonnet-4.6`. Keep the upstream prefix in the model field. For example, Janus sends `kilo-gateway/openai/gpt-6.3-astra` as `openai/gpt-6.3-astra`. The [Kilo model list](https://kilo.ai/docs/gateway/models-and-providers) is public. Fetching it checks reachability only. Sending a Turn can incur charges.
+
+On the preset base URL `https://ai-gateway.kilo.ai/api/v1`, Janus sends `openai/gpt-5*` and `openai/gpt-6*` through `/responses` for compatibility with [Kilo's ChatGPT subscription connection](https://kilo.ai/docs/ai-providers/openai-chatgpt-plus-pro). Other models continue to use `/chat/completions`. Keep the base URL unchanged when switching models.
+
+Janus keeps [Kilo Responses](https://kilo.ai/docs/gateway/api-reference#openai-responses-api) stateless. It uses [implicit prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching/) at eligible message boundaries. A tool result can end a reusable prefix. Adding explicit markers to earlier user text would leave later tool results uncovered, so Janus keeps implicit writes enabled and sends no explicit-only mode or extra cache writes.
+
+Within one Responses turn the runtime retains the outgoing progress observations and adds a snapshot only when progress changes. Compaction, a cleared board, a conflicting synthetic call ID or context pressure can reset this projection. Older observations are bounded separately from the latest snapshot. Replay and compaction use the original tool history. Other transports retain their single current observation.
+
+The offline KiloResponsesTests compare consecutive SDK request bodies. WorkerReceivesResponsesCapabilityAndReportsAppendOnlyProgress checks the process boundary using an injected offline client. Inspect the request trace for the provider's actual cached input and the shared message count. A stable message prefix alone cannot guarantee a provider cache hit.
+
+Kilo's [Responses endpoint](https://kilo.ai/docs/gateway/api-reference) is stateless. Janus sends `store: false` and replays tool results by `call_id`. To check routing, streaming and tool execution offline, run `dotnet test tests/Janus.Runtime.Tests --filter FullyQualifiedName~KiloResponsesTests`.
 
 ## First-party provider pilots
 

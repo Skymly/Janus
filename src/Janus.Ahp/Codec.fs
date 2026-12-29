@@ -742,6 +742,8 @@ type ThreadDto =
       McpBindings: ThreadMcpBindingDto[]
       ForgottenKinds: string[]
       Inputs: ThreadInputDto[]
+      [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+      UsageOutsidePage: PagedUsage | null
       Turns: TurnDto[] }
 
 [<CLIMutable>]
@@ -871,6 +873,7 @@ let private sessionToDto (session: Session) : ThreadDto =
               Command = null
               Args = null })
       ForgottenKinds = session.ForgottenKinds |> List.toArray
+      UsageOutsidePage = null
       Inputs =
         session.Inputs
         |> List.map (fun input ->
@@ -990,15 +993,32 @@ let private changesetFromDto (dto: ChangesetDto) : Changeset =
               Status = parseFileStatus row.Status } : ChangesetFile)
         |> Array.toList }
 
+let private withUsage (usage: Map<string,PagedUsage>) (row: ThreadDto) =
+    { row with UsageOutsidePage = usage.TryFind row.Id |> Option.toObj }
+
 let hostStateToDto (hostState: HostState) : SessionDto =
     { Id = hostState.Id
       FocusedThreadId = Option.toObj hostState.FocusedSessionId
-      Threads = hostState.Sessions |> List.map sessionToDto |> List.toArray
+      Threads = hostState.Sessions |> List.map (sessionToDto >> withUsage hostState.UsageOutsidePage) |> List.toArray
       Changesets = hostState.Changesets |> List.map changesetToDto |> List.toArray }
+
+// Resolve delegation against retained turns on the Host, before paging removes
+// the parent turn and its workspace. Never infer delegation from the rail alone.
+let private pageUsage (state: HostState) (session: Session) directoryOnly (hidden: Turn list) =
+    let children =
+        state.SubagentsFor session.Id |> List.choose (fun child ->
+            let parent = child.Parent.Value
+            hidden |> List.tryFind (fun t -> t.Id = parent.ParentTurnId)
+            |> Option.bind (fun t ->
+                let workspace = t.Origin |> Option.bind _.PreviousWorkspace |> Option.defaultValue session.Workspace
+                if child.Workspace = workspace then Some child.Id else None))
+    { Totals = TurnDiagnostics.sumUsage hidden
+      DirectoryOnly = directoryOnly
+      ChildIds = List.toArray children }
 
 // Keep the rail's last status and pending badge, never the prompt, queue
 // contents, tool arguments, patches or a copy of the transcript.
-let directoryRow (session: Session) =
+let directoryRow (state: HostState) (session: Session) =
     let last =
         session.Turns |> List.tryLast |> Option.map (fun turn ->
             let badges =
@@ -1014,6 +1034,9 @@ let directoryRow (session: Session) =
             McpBindings = []
             ForgottenKinds = []
             QueuedText = if session.QueuedText.IsEmpty then [] else ["..."] }
+    |> fun row ->
+        if session.Parent.IsNone then row
+        else { row with UsageOutsidePage = pageUsage state session true session.Turns }
 
 let historyPage (state: HostState) id before =
     let session = state.Sessions |> List.find (fun s -> s.Id = id)
@@ -1025,14 +1048,21 @@ let historyPage (state: HostState) id before =
     let keys = turns |> List.map _.Id |> Set.ofList
     let changes = state.Changesets |> List.filter (fun c -> c.SessionId = id && keys.Contains c.TurnId)
     let inputs = session.Inputs |> List.filter (fun i -> i.Status = SessionInputStatus.Pending)
-    hostStateToDto { state with Sessions = [{ session with Turns = turns; Inputs = inputs }]; Changesets = changes }
+    let usage =
+        if start = 0 then Map.empty
+        else Map.empty.Add(id,pageUsage state session false (List.take start session.Turns))
+    hostStateToDto { state with Sessions = [{ session with Turns = turns; Inputs = inputs }]
+                                Changesets = changes; UsageOutsidePage = usage }
 
 let directorySnapshot (state: HostState) selected =
     let page =
         if state.Sessions |> List.exists (fun s -> s.Id = selected) then historyPage state selected ""
         else hostStateToDto { state with Sessions = []; Changesets = [] }
     { page with Threads = state.Sessions |> List.map (fun s ->
-                    if s.Id = selected then page.Threads[0] else directoryRow s) |> List.toArray }
+                    if s.Id = selected then page.Threads[0] else directoryRow state s) |> List.toArray }
+
+let private replaceUsage (state:HostState) id usage =
+    { state with UsageOutsidePage = state.UsageOutsidePage.Change(id,fun _ -> usage) }
 
 let replaceDirectoryRow (state: HostState) (dto: ThreadDto) =
     let row = sessionFromDto dto
@@ -1040,7 +1070,7 @@ let replaceDirectoryRow (state: HostState) (dto: ThreadDto) =
         if state.Sessions |> List.exists (fun s -> s.Id = row.Id) then
             state.Sessions |> List.map (fun s -> if s.Id = row.Id then row else s)
         else state.Sessions @ [row]
-    { state with Sessions = sessions }
+    replaceUsage { state with Sessions = sessions } row.Id (Option.ofObj dto.UsageOutsidePage)
 
 let prependPage (state: HostState) (page: HostState) before =
     let prior = page.Sessions.Head
@@ -1048,7 +1078,8 @@ let prependPage (state: HostState) (page: HostState) before =
         if s.Id <> prior.Id then s
         elif s.Turns.IsEmpty || s.Turns.Head.Id <> before then invalidOp "History cursor changed."
         else { s with Turns = prior.Turns @ s.Turns })
-    { state with Sessions = sessions; Changesets = page.Changesets @ state.Changesets }
+    replaceUsage { state with Sessions = sessions; Changesets = page.Changesets @ state.Changesets }
+                 prior.Id (page.UsageOutsidePage.TryFind prior.Id)
 
 // Older snapshots could replace an applied file with a later rejected attempt.
 let private restoreChangeset (sessions: Session list) (changeset: Changeset) =
@@ -1075,6 +1106,9 @@ let hostStateFromDto (dto: SessionDto) : HostState =
         let sessions = arr dto.Threads |> Array.map sessionFromDto |> Array.toList
         { Id = if System.String.IsNullOrWhiteSpace dto.Id then "default" else dto.Id
           Sessions = sessions
+          UsageOutsidePage =
+            arr dto.Threads |> Array.choose (fun row ->
+                Option.ofObj row.UsageOutsidePage |> Option.map (fun usage -> row.Id,usage)) |> Map.ofArray
           Changesets = arr dto.Changesets |> Array.map changesetFromDto |> Array.choose (restoreChangeset sessions) |> Array.toList
           Terminals = []
           FocusedSessionId =

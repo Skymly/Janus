@@ -57,6 +57,7 @@ internal static class HostStateBuilder
             ListModule.OfSeq([thread]),
             ListModule.OfSeq(Array.Empty<Changeset>()),
             ListModule.OfSeq(Array.Empty<Terminal>()),
+            MapModule.Empty<string, PagedUsage>(),
             FSharpOption<string>.None);
     }
 }

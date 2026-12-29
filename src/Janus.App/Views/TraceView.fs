@@ -211,7 +211,16 @@ let private renderTraceItem (p: Theme.Palette) dispatch actionable frame (item: 
         | CommandExecution(_, _, _, output) ->
             if String.IsNullOrWhiteSpace output then []
             else [ monoBlock p (Some "输出") output 260. ]
-        | ModelAttempt(_,_,data,_,_) -> [ monoBlock p (Some "尝试与用量") data 180. ]
+        | ModelAttempt(_,_,data,_,_) ->
+            let cache = TurnActivity.cacheDetail data
+            [ if not (String.IsNullOrEmpty cache) then
+                  yield TextBlock.create [
+                      TextBlock.text cache
+                      TextBlock.textWrapping TextWrapping.Wrap
+                      TextBlock.foreground p.TextSecondary
+                      TextBlock.fontSize Theme.typeScaleCaption.Size
+                  ] |> iview
+              yield monoBlock p (Some "尝试与用量") data 180. ]
         | ToolCall(_, _, _, arguments, _, output) ->
             [ if not (String.IsNullOrWhiteSpace arguments) then
                   yield monoBlock p (Some "参数 (JSON)") arguments 180.

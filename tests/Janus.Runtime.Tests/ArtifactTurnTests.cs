@@ -76,9 +76,8 @@ public sealed class ArtifactTurnTests : IDisposable
             }
             return Task.CompletedTask;
         },default);
-        Task<string> Grab(string target,bool inspect) => tools.CaptureAvaloniaAsync("Demo.csproj","net11.0","12.1.6",
-            "App","Demo",target,"paint","light","Is the content complete?",["Demo.cs"],inspect:inspect);
-        var full = await Grab("$window",false);
+        var full = await tools.CaptureAvaloniaAsync("Demo.csproj","net11.0","12.1.6",
+            "App","Demo","$window","paint","light","Is the content complete?",["Demo.cs"],inspect:false);
         Assert.True(full.Contains("未发现明显单边裁切"),full);
         Assert.Contains("Below:窗口外",full);
         Assert.Contains("Partial:祖先裁切",full);
@@ -88,7 +87,8 @@ public sealed class ArtifactTurnTests : IDisposable
         Assert.Contains("Below:窗口外",VerificationReply.Evidence(tools));
         Assert.Null(eyes.Pixels);
         Assert.False(tools.Checks.HasCases);
-        var crop = await Grab("Clip",true);
+        var crop = await tools.CaptureAvaloniaAsync("Demo.csproj","net11.0","12.1.6",
+            "App","Demo","Clip","paint","light","Is the content complete?",["Demo.cs"]);
         Assert.DoesNotContain("Below:",crop);
         Assert.True(crop.Contains("底部可能裁切"),crop);
         Assert.Contains("FAIL",crop);
@@ -105,6 +105,8 @@ public sealed class ArtifactTurnTests : IDisposable
         var check = Assert.Single(events.OfType<ToolCallEvent>(),t=>t.Name=="Verification");
         Assert.Equal(hash,CheckResult.Read(check.Arguments)!.Visual!.Digest);
         Assert.True(tools.Checks.NeedsReview);
+        Assert.Equal("visual-failure",tools.Checks.Review().Codes);
+        Assert.True(tools.Checks.BlocksVerificationStep);
     }
 
     [Theory]
@@ -194,6 +196,14 @@ public sealed class ArtifactTurnTests : IDisposable
         Assert.Equal(0,tools.Checks.CurrentPasses);
         var first = events.OfType<ToolCallEvent>().Last(e=>e.Name=="Frame");
         Assert.NotNull(JsonSerializer.Deserialize<FrameEvidence>(first.Arguments)!.ArtifactId);
+        Assert.True(tools.Checks.Declare(new("look","visual","center","vision-panel","light","panel",null)));
+        Assert.False(tools.Checks.BlocksVerificationStep);
+        var local = await tools.CaptureAvaloniaAsync("App.csproj","net11.0","12.1.6",
+            "App","View","Panel","panel","light","Is the red center visible?",["App.cs"]);
+        Assert.Contains("未再次申请",local);
+        Assert.Null(eyes.Pixels);
+        Assert.Equal(2,events.OfType<ApprovalRequestedEvent>().Count());
+        Assert.Equal("visual-pending",tools.Checks.Review().Codes);
         retain = false;
         var original = saved;
         saved = null;
@@ -293,6 +303,74 @@ public sealed class ArtifactTurnTests : IDisposable
         Assert.Contains(instructions,text);
         Assert.Contains("仍需人工确认",text);
         Assert.DoesNotContain("passed", VerificationReply.Delivery("I have not verified the UI but all tests passed."));
+    }
+
+    [Fact]
+    public async Task MissingVisionRouteKeepsVisualReviewWithoutReopeningFunctionalTasksOrCallingAgain()
+    {
+        var checks = new VerificationLedger();
+        checks.Record(new CheckResult("game","ui",0,["move"],[],true));
+        Assert.True(checks.Declare(new("board","visual","appearance","vision-board","ui","board",null)));
+        var model = new Model(_ => [new TextContent("运行：dotnet run")]);
+        var events = await Run(model, Request with {
+            InitialChecks=checks, InitialTasks=[new("v","验证交互",PlanStepStatus.Completed)] });
+        Assert.Single(model.Calls);
+        var review = Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="ReviewNeeded");
+        Assert.Equal("visual-pending,environment",review.Arguments);
+        Assert.Equal(CommandExecutionStatus.Completed,review.Status);
+        Assert.Contains("设置 → 模型",review.Output);
+        Assert.Contains("视觉待验收",events.OfType<AgentMessageEvent>().Last().Text);
+        Assert.Equal("review",checks.DeliveryState);
+        Assert.Empty(events.OfType<ApprovalRequestedEvent>());
+    }
+
+    [Fact]
+    public async Task UnavailableVisionDoesNotMaskFailuresOrSpendExtraCallsOnTheVerificationPlan()
+    {
+        var checks=new VerificationLedger();
+        checks.Record(new CheckResult("game","ui",0,[],["legal"],true));
+        Assert.True(checks.Declare(new("board","visual","appearance","vision-board","ui","board",null)));
+        var model=new Model(_=>[new TextContent("运行：dotnet run")]);
+        var events=await Run(model,Request with { InitialChecks=checks,VisionMode=VisionSelection.Specified,
+            InitialTasks=[new("v","验证对局",PlanStepStatus.Completed)] });
+        Assert.Equal(2,model.Calls.Count);
+        Assert.True(checks.BlocksVerificationStep);
+        var review=Assert.Single(events.OfType<ToolCallEvent>(),e=>e.Name=="ReviewNeeded");
+        Assert.Equal(CommandExecutionStatus.Failed,review.Status);
+        Assert.Equal("functional-failure,visual-pending,environment",review.Arguments);
+        Assert.Contains("game/ui/legal",review.Output);
+        Assert.Contains("imageInput",review.Output);
+        Assert.DoesNotContain("未配置",review.Output);
+        Assert.Empty(events.OfType<ApprovalRequestedEvent>());
+    }
+
+    [Fact]
+    public async Task SettledFunctionStepCanCloseWhenOnlyIndependentInspectionIsUnavailable()
+    {
+        using var tools=new WorkspaceTools(Request,new ApprovalGate(),_=>Task.CompletedTask,default);
+        await tools.TaskCreateAsync("验证交互","v");
+        tools.Checks.Record(new CheckResult("game","ui",0,["move"],[],true));
+        await tools.DeclareBehaviorAsync(new("board","visual","appearance",null,null,null,"尚未验收"));
+        Assert.Contains("视觉待验收",tools.NextCheck);
+        await tools.TaskUpdateAsync("v","completed");
+        await tools.ReconcileVerificationTaskAsync();
+        Assert.Equal(PlanStepStatus.Completed,Assert.Single(tools.TaskBoardSnapshot).Status);
+        Assert.Equal("review",tools.Checks.DeliveryState);
+        tools.Checks.Edited("Board.cs");
+        Assert.Contains("functional-pending",tools.Checks.Review().Codes);
+        Assert.True(tools.Checks.BlocksVerificationStep);
+    }
+
+    [Fact]
+    public async Task ConfiguredVisionOffersOneSpecificCaptureWhenOnlyTheMappingExists()
+    {
+        var checks = new VerificationLedger();
+        checks.Record(new CheckResult("game","ui",0,["move"],[],true));
+        Assert.True(checks.Declare(new("board","visual","appearance","vision-board","ui","board",null)));
+        var model = new Model(_ => [new TextContent("运行：dotnet run")]);
+        await Run(model, Request with { InitialChecks=checks, Vision=new("test/eyes",()=>new Eyes()) });
+        Assert.Equal(2,model.Calls.Count);
+        Assert.Contains(model.Calls[1], m => m.Text.Contains("CaptureAvalonia") && m.Text.Contains("visualCheck=board"));
     }
 
     [Fact]

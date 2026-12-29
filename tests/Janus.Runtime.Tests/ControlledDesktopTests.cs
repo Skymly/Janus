@@ -97,6 +97,12 @@ public sealed class ControlledDesktopTests : IDisposable
         {
             Assert.True(ledger.Declare(new(observe, "interaction", observe, "ui", "interaction", "selected", null,
                 Evidence: "settled", Target: "Difficulty", Observe: observe)));
+            if (observe == "RedText")
+            {
+                Assert.Contains("Difficulty → StatusText",ledger.Review().Action);
+                Assert.Contains("observe=RedText",ledger.Review().Action);
+                Assert.DoesNotContain("更新 DeclareBehavior",ledger.Review().Action);
+            }
             ledger.Record(Measure(observe, "PASS", observe == "RedText" ? "ArrowDown" : null));
         }
         Assert.False(ledger.MissingLinks, ledger.Coverage);
@@ -163,6 +169,7 @@ public sealed class ControlledDesktopTests : IDisposable
         var grown=await Grab("grown",240,true);
         var minimum=await Grab("minimum",85,false);
         Assert.Contains("几何符合",initial);
+        Assert.Contains("设置 → 模型",initial);
         Assert.Contains("Execute:底部",grown);
         Assert.Contains("Execute:底部",minimum);
         Assert.Contains("view.grown",tools.Checks.FinalSummary);

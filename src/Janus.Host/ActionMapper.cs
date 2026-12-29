@@ -66,6 +66,7 @@ internal static class ActionMapper
             {
                 attempt.Step, attempt.Attempt, attempt.LastActivityUtcMs, attempt.HttpAttempts,
                 attempt.Category, attempt.DelayMs, attempt.Input, attempt.Output, attempt.Cached,
+                attempt.CacheHitPercent, attempt.Prefix,
                 attempt.ElapsedMs, attempt.FirstUpdateMs, attempt.Updates, attempt.Frames,
                 attempt.Body, attempt.Sse, attempt.Sdk, attempt.Consumed, attempt.Text, attempt.TextBuffered, attempt.SnapshotUtcMs,
                 attempt.SentMs,attempt.ArgumentDeltas,attempt.ArgumentsMs,attempt.ExecutableMs,attempt.PublishedMs,attempt.DispatchMs,

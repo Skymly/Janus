@@ -411,7 +411,7 @@ internal sealed partial class VerificationLedger
         _cases.Remove(key);
     }
     // A missing prerequisite is useful feedback for this Turn, never a persisted verdict.
-    private readonly Dictionary<(string Id, string Scope), string> _deferred = [];
+    private readonly Dictionary<(string Id, string Scope), (string Code, string Message)> _deferred = [];
     internal int ProgressVersion { get; private set; }
     // A stated limitation qualifies the handoff but does not itself offer a recoverable action.
     internal bool NeedsDeliveryReview => NeedsReview || MissingLinks || VisualGap || LayoutGap;
@@ -451,7 +451,11 @@ internal sealed partial class VerificationLedger
         _cases.Values.Count(e=>e.Result.Run==run.Run && !Pending(e) && !Earlier(e));
     internal bool NeedsReview => _cases.Values.Any(Pending);
     internal bool Open => _deferred.Count != 0 || NeedsReview || LayoutGap;
-    internal void DeferVision(string id, string scope, string reason) => _deferred[(id, scope)] = reason;
+    internal void DeferVision(string id, string scope, string code, string message)
+    {
+        _deferred[(id, scope)] = (code, message);
+        VisionDeclined |= code == "Declined";
+    }
 
     // A lost write race is not a Janus edit. It does mean that prior evidence
     // may describe stale contents. Preserve failures and permit a fresh check.
@@ -635,7 +639,7 @@ internal sealed partial class VerificationLedger
         get
         {
             var limits = _deferred.Count == 0 ? "" : "视觉效果尚未核实：\n" + string.Join("\n",
-                _deferred.Take(6).Select(entry => $"{entry.Key.Id}/{entry.Key.Scope} · {entry.Value}"));
+                _deferred.Take(6).Select(entry => $"{entry.Key.Id}/{entry.Key.Scope} · {entry.Value.Message}"));
             if (LayoutGap) limits = (LayoutSummary + "\n" + limits).TrimEnd();
             if (!HasCases) return limits;
             var earlier = _cases.Where(x => Earlier(x.Value)).ToArray();

@@ -1732,7 +1732,7 @@ let buildFormView
       apiKeyActions
       field (if isBuiltIn then "API 请求地址（内置固定）" else "API 请求地址 *") endpointRow
       modelHeaderBar
-      hint "点击「获取模型列表」选择模型。仅为支持图片的模型勾选「图像输入」，保存后可在「模型」中选择独立视觉检查。"
+      hint "仅为支持图片的模型勾选「图像输入」。独立视觉检查默认跟随当前模型，可在「设置 → 模型」指定其他模型或关闭。"
       modelHeaders
       modelRowsPanel
       field "默认使用模型" defaultModelCombo

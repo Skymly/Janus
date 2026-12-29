@@ -195,9 +195,9 @@ public sealed class EvidenceChainTests : IDisposable
             Assert.Contains(product ? "同时变化" : "仅测试修订",tools.Checks.Summary);
             async Task<string> Confirm(string reference,string oldName,string newName) =>
                 await tools.ConfirmCheckRevisionAsync("queue","finite",reference,oldName,retest.Run!,newName,"corrected independent expected data");
-            Assert.Contains("未确认",await Confirm("other","two","renamed"));
+            Assert.Contains("failure="+failure.Run,await Confirm("other","two","renamed"));
             Put("checks","external change");
-            Assert.Contains("未确认",await Confirm(failure.Run!,"one","one"));
+            Assert.Contains("输入已变化",await Confirm(failure.Run!,"one","one"));
             Put("checks","changed");
             await Task.WhenAll(Enumerable.Range(0,4).Select(_=>Confirm(failure.Run!,"one","one")));
             Assert.True(tools.Checks.NeedsReview);
@@ -218,6 +218,25 @@ public sealed class EvidenceChainTests : IDisposable
         else Assert.Contains("仅声明的实现输入变化",tools.Checks.FinalSummary);
         Assert.Equal(2,tools.Checks.CurrentPasses);
         Assert.False(tools.Checks.NeedsReview);
+    }
+
+    [Fact]
+    public async Task VerificationConflictNamesTheActualFailureAndKeepsTheRequiredObservation()
+    {
+        using var tools=Tools();
+        await tools.TaskCreateAsync("验证对局","verify");
+        tools.Checks.Record(new CheckResult("game","ui",0,[],["blackReply"],true));
+        var binding = new Acceptance("move","interaction","reply","game","ui","blackReply",null,null,"settled","Board","RoundText");
+        await tools.DeclareBehaviorAsync(binding);
+        var conflict=await tools.TaskUpdateAsync("verify","completed");
+        Assert.Contains("game/ui/blackReply",conflict);
+        Assert.Contains("功能检查失败",conflict);
+        Assert.Contains("status=blocked",conflict);
+        Assert.Contains("new id",await tools.DeclareBehaviorAsync(binding with { Observe="Turn" }));
+        var error=DesktopAction.Error("App","Window",[new("move","Board","Turn","Red",Signal:"Turn",Until:"Red")]);
+        Assert.Contains("actions[0].signal",error);
+        Assert.Contains("observe",error);
+        Assert.Contains("until",error);
     }
 
     [Fact]

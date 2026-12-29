@@ -88,6 +88,14 @@ public sealed partial class WorkspaceTools
     {
         get
         {
+            if (Checks.NeedsDeliveryReview && (Checks.HasCases || HasLocalPreviews) &&
+                !(FeedbackEnabled && _change!=null && _lastProbe is { } recent && Checks.EditedSince(recent)))
+            {
+                var review=Checks.Review();
+                return review.Text+
+                    (Checks.BlocksVerificationStep ? "。先处理上述检查，条件不变时勿重复提交完成。" :
+                        " 可结束功能任务并交付，保留外观限制，勿重复复测或申请。");
+            }
             if (!FeedbackEnabled || _change==null) return "";
             const string rules="以用户顺序与授权为准，缺生成步骤或外部依赖先说明。阶段检查不替代最终全量验证。";
             if (_lastProbe is { } probe)

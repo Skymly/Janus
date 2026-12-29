@@ -18,6 +18,26 @@ let intent (turn: Turn) =
         | Some "Compact" when turn.Items |> List.exists (function Compaction _ -> true | _ -> false) -> "compact"
         | _ -> "new"
 
+// Read the completed Turn's own summary. Never reconstruct a past capability
+// or a verdict from today's settings, assistant prose or plan labels.
+let verificationReview (turn: Turn) =
+    let label = function
+        | "functional-failure" -> Some "功能检查失败"
+        | "functional-pending" -> Some "功能待核实"
+        | "layout" -> Some "布局待复核"
+        | "visual-failure" -> Some "视觉检查失败"
+        | "visual-pending" -> Some "视觉待验收"
+        | "environment" -> Some "环境受限"
+        | _ -> None
+    turn.Items |> List.tryPick (function
+        | ToolCall(id,"janus.checks","ReviewNeeded",codes,(CommandStatus.Completed | CommandStatus.Failed),detail)
+            when id = turn.Id + ":review" && not (System.String.IsNullOrEmpty codes) ->
+            let parts = codes.Split(',')
+            let labels = parts |> Array.choose label
+            if parts.Length = labels.Length then Some (String.concat " · " labels,detail)
+            else None
+        | _ -> None)
+
 type Progress =
     { Goal: string
       Attempts: Turn list
@@ -63,9 +83,9 @@ let private compute (session: Session) =
         attempts |> List.tryLast |> Option.exists (fun t -> t.Status = Failed || t.Status = Aborted)
     let unresolved =
         attempts |> List.tryLast |> Option.exists (fun t ->
-            t.Items |> List.exists (function
+            (verificationReview t).IsSome || (t.Items |> List.exists (function
                 | ToolCall(id, "janus.checks", "ReviewNeeded", _, CommandStatus.Failed, _) -> id.EndsWith(":review")
-                | _ -> false))
+                | _ -> false)))
     let goal = attempts |> List.tryHead |> Option.bind firstInput |> Option.defaultValue ""
     let remaining = interrupted || missing || List.exists unfinished steps
     { Goal = goal
@@ -90,6 +110,7 @@ let deliveryStatus (session: Session) =
     let scope = current session
     match scope.Current, List.tryLast scope.Attempts with
     | Some (_,_,steps), Some turn ->
+        let review = verificationReview turn |> Option.map fst
         let verdict =
             turn.Items |> List.tryPick (function
                 | ToolCall(id,"janus.checks","Evidence",state,CommandStatus.Completed,_) when id = turn.Id + ":evidence" -> Some state
@@ -102,7 +123,7 @@ let deliveryStatus (session: Session) =
                 let progress = sprintf "计划 %d/%d" doneCount steps.Length
                 let status = if blocked > 0 then sprintf " · %d 阻塞" blocked else " · 未完成"
                 match verdict with
-                | Some "review" -> Some (progress + status + " · 交付待复核")
+                | Some "review" -> Some (progress + status + " · " + defaultArg review "交付待复核")
                 | Some "verified" -> Some (progress + status + " · 已声明检查通过")
                 | Some "previous" -> Some (progress + status + " · 当前未复测")
                 | Some "undeclared" -> Some (progress + status + " · 未声明检查")
@@ -110,6 +131,7 @@ let deliveryStatus (session: Session) =
         elif turn.Status = Failed || turn.Status = Aborted then Some "本轮已中断，验收未完成"
         elif scope.NeedsReview then Some "原目标待核验"
         elif session.ActiveTurn.IsSome then Some "开发已完成，本轮仍在执行或补验"
+        elif review.IsSome then review
         elif scope.ReviewOnly || verdict = Some "review" then Some "本轮已结束，仍有待核对项"
         elif verdict = Some "verified" then Some "本轮已结束，已声明检查通过"
         elif verdict = Some "previous" then Some "此前通过，当前未复测"

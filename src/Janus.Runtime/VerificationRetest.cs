@@ -222,7 +222,7 @@ internal sealed partial class VerificationLedger
         }
     }
 
-    internal string? TakeVerificationReminder()
+    internal string? TakeVerificationReminder(bool includeAction=false)
     {
         if (LayoutReminder() is { } layout) return layout;
         // A declaration alone already reports its missing link in-band. Reserve an extra
@@ -235,17 +235,21 @@ internal sealed partial class VerificationLedger
             // its jobs. Only an unresolved check needs a model reminder.
             if (!Unresolved(e) || e.Blocked!=null && e.ValidThrough>=Version ||
                 e.Result.Execution is "未获授权" or "Hook 拦截，未执行") continue;
+            if (e.Result.Visual!=null && (VisionUnavailable!=null || VisionDeclined ||
+                _deferred.ContainsKey((key.Id,key.Scope)))) continue;
             var content = e.CurrentContent ?? e.Result.Stamp?.Content;
             var edit = e.ValidThrough < Version && e.CurrentContent == null ? LastEdit(e.Result) : 0;
             if (cases.Count == 8) break;
             if (_reminded.Add((key.Id,key.Scope,key.Label,content,edit)))
-                cases.Add($"{key.Id}/{key.Scope}/{key.Label}");
+                cases.Add($"{key.Id}/{key.Scope}/{key.Label}" + (includeAction && cases.Count==0 ? " · "+NextAction(e) : ""));
         }
-        foreach (var row in _behaviors.Values.Where(row => MissingLink(row) || ScriptOnly(row)))
+        foreach (var row in _behaviors.Values.Where(row => row.Kind=="visual"
+                     ? PendingVision(row) && CanInspect(row) && !row.Names.Any(n=>TryEvidence(row,n,out var e) && Pending(e))
+                     : MissingLink(row) || ScriptOnly(row)))
         {
             if (cases.Count >= 8) break;
             if (!_reminded.Add((row.Id,"behavior",row.Target ?? row.Kind,row.Observe,0))) continue;
-            cases.Add(row.Kind == "interaction"
+            cases.Add(row.Kind == "visual" ? CaptureHint(row) : row.Kind == "interaction"
                 ? $"{row.Id} needs controlled RunAvaloniaCheck actions" +
                   (row.Target == null ? " and an effect or settled binding" : $" on {row.Target} observing {row.Observe}")
                 : $"{row.Id} missing {row.CheckId}/{row.Scope}/{ListNames(row.Names)}");

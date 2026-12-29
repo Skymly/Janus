@@ -234,11 +234,12 @@ let telemetrySummaryWithElapsed (session: Session) (contextWindowTokens: int opt
                   elif usage.Iterations > 0 then yield sprintf "模型调用 %d 次" usage.Iterations
                   match elapsedPart with Some e -> yield e | None -> ()
                   if totalTok > 0L then
-                      yield (if input && output then "本轮 " else "已报告 ") + formatTokens totalTok + " tok"
-                  if input && cache && usage.InputTokens > 0L && usage.CachedInputTokens > 0L then
-                      let hitPct = min 100 (int (usage.CachedInputTokens * 100L / usage.InputTokens))
-                      if hitPct > 0 then
-                          yield sprintf "本轮缓存命中 %d%%" hitPct
+                      let actor = if session.Parent.IsSome then "子代理" else "主代理"
+                      yield actor + (if input && output then "本轮 " else "本轮已报告 ") + formatTokens totalTok + " tok"
+                  if input && cache then
+                      match TurnActivity.cacheRate usage.InputTokens usage.CachedInputTokens with
+                      | Some rate -> yield "本轮缓存命中 " + rate
+                      | None -> ()
                   match contextWindowTokens with
                   | Some ctx when input && ctx > 0 && usage.ContextTokens > 0L ->
                       let pct = min 100 (int (usage.ContextTokens * 100L / int64 ctx))
@@ -290,7 +291,8 @@ let telemetryDetails (session: Session) =
               yield! timingDetail u |> Option.toList
               let input,output,cache = TurnActivity.usageCoverage turn
               let shown present n = if present then number n elif n > 0L then number n + "（部分）" else "未知"
-              yield sprintf "累计输入 %s · 缓存命中 %s · 未命中 %s · 输出 %s"
+              yield sprintf "%s本轮输入 %s · 缓存命中 %s · 未命中 %s · 输出 %s"
+                        (if session.Parent.IsSome then "子代理" else "主代理")
                         (shown input u.InputTokens) (shown cache u.CachedInputTokens)
                         (if input && cache then number (max 0L (u.InputTokens - u.CachedInputTokens)) else "未知")
                         (shown output u.OutputTokens)
@@ -309,19 +311,32 @@ let telemetryDetails (session: Session) =
 
 let telemetryWithSubagents (snapshot: HostState) (session: Session) =
     let details = telemetryDetails session
-    match snapshot.ContributorsFor session.Id with
-    | main :: (_::_ as children) ->
-        let turns = main.Turns @ (children |> List.collect _.Turns)
-        let usage = turns |> List.choose _.Usage
-        let complete = turns |> List.forall (fun t ->
-            let input, output, _ = TurnActivity.usageCoverage t
-            t.Usage.IsSome && input && output)
-        let tokens = usage |> List.sumBy (fun u -> u.InputTokens + u.OutputTokens)
-        let reported =
-            if usage.IsEmpty then "用量未知"
-            else sprintf "%s tok%s" (tokens.ToString("N0", Globalization.CultureInfo.InvariantCulture))
-                     (if complete then "" else "（部分）")
-        details + Environment.NewLine + sprintf "对话累计（含 %d 个子代理）· %s" children.Length reported
+    let number (n:int64) = n.ToString("N0", Globalization.CultureInfo.InvariantCulture)
+    let line label (u:UsageTotals) =
+        let rate = if u.CacheComplete then TurnActivity.cacheRate u.Input u.Cached else None
+        if not u.Reported then label + " · 用量未知"
+        else
+            [ label
+              number (u.Input + u.Output) + " tok" + (if u.Complete then "" else "（部分）")
+              "输入 " + number u.Input
+              "输出 " + number u.Output
+              match rate with
+              | Some pct -> sprintf "缓存命中 %s（%s）" (number u.Cached) pct
+              | None -> "缓存命中率未知" ]
+            |> String.concat " · "
+    match snapshot.UsageContributorsFor session.Id with
+    | main :: children ->
+        let own = TurnDiagnostics.sessionUsage snapshot main
+        [ yield details
+          if not children.IsEmpty then
+              let childUsage = children |> List.map (TurnDiagnostics.sessionUsage snapshot)
+                               |> List.fold TurnDiagnostics.addUsage TurnDiagnostics.emptyUsage
+              yield line (if main.Parent.IsSome then "当前子代理累计" else "主代理累计") own
+              yield line "子代理累计" childUsage
+              yield line (sprintf "对话累计（含 %d 个子代理）" children.Length) (TurnDiagnostics.addUsage own childUsage)
+          elif main.Turns.Length > 1 || snapshot.UsageOutsidePage.ContainsKey main.Id then
+              yield line "对话累计" own ]
+        |> String.concat Environment.NewLine
     | _ -> details
 
 let telemetrySummary (session: Session) (contextWindowTokens: int option) : string option =

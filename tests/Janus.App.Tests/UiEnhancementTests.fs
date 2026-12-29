@@ -95,7 +95,7 @@ let visionMenuOnlyOffersModelsWithImageInput () =
                 let menu = Assert.IsType<MenuFlyout>(button.Flyout)
                 menu.Items |> Seq.cast<MenuItem> |> Seq.map (fun i -> string i.Header) |> Seq.toList
             Assert.Contains("local/text", choices "上下文压缩：跟随主模型")
-            Assert.Equal<string list>(["关闭"; "local/eyes"], choices "独立视觉检查：关闭"))
+            Assert.Equal<string list>(["跟随当前模型"; "关闭"; "local/eyes"], choices "独立视觉检查：跟随当前模型"))
     }
 
 [<Fact>]

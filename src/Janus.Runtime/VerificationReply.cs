@@ -168,6 +168,8 @@ internal static class VerificationReply
         else
             lines.Add((tools.HasProcess ? "仅有命令输出或执行记录，" : "") + "未声明检查，功能未核实。" +
                 (tools.HasLocalPreviews || tools.PreviewUnavailable || checks.VisualGap ? " 目标外观未核实。" : ""));
+        if (checks.DeliveryState=="review" && checks.Review() is { Summary.Length: > 0 } review)
+            lines.Add(review.Text);
         if (tools.Audit!=null) lines.Add(tools.Audit.Summary);
         if (tools.InvalidToolCalls>0) lines.Add($"工具参数错误 {tools.InvalidToolCalls} 次，相关批次未执行，不计作检查。");
         if (tools.Reports.ExecutionSummary is { } execution) lines.Add(execution);

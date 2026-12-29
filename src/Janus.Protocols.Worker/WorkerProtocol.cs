@@ -24,7 +24,8 @@ internal sealed record Launch(SessionStart Start, bool Scripted, string? TracePa
     TurnContextRetention Retention, string? Model, string? Provider, ModelOptions? Options, ModelCapabilities? Capabilities,
     string? Variant, ImagePrompt.Part[]? Images, string? Vision, bool CanCompact, bool CanJudge, bool CanAudit,
     string[] Servers, string? Index, string? Skill, int ChildLimit, PlanStepState[]? Tasks,
-    string? TaskTitle, string[]? Retired, HookDescriptor[] Hooks, int CheckCount = 0);
+    string? TaskTitle, string[]? Retired, HookDescriptor[] Hooks, int CheckCount = 0, bool UsesResponses = false,
+    VisionSelection VisionMode = VisionSelection.FollowCurrent, int VisionMaxOutputTokens = 16);
 internal sealed record HookDescriptor(string Id, string Name, HookStage Stage, string? Tool, int? Timeout, int? Output, bool HighRisk);
 internal sealed record HookCall(int Handle, byte[] Input, int Timeout, int Output);
 internal sealed record Steer(string Id, string Text);

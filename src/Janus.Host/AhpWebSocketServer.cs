@@ -383,8 +383,9 @@ internal sealed class AhpWebSocketServer : IAsyncDisposable
                 // Only delivered actions advance the per-connection cursor.
                 if (id != _selected && state.TrySessionOrNull(id) is { } other)
                 {
-                    if (action.Type == "TurnUsageUpdated" || action.Type == "ItemUpserted" && action.ItemKind != "Approval") return;
-                    TryQueueAction(AhpJson.Notification("action", new { seq = ++_cursor, row = Codec.directoryRow(other),
+                    if (action.Type == "TurnUsageUpdated" && other.ParentOrNull == null ||
+                        action.Type == "ItemUpserted" && action.ItemKind != "Approval") return;
+                    TryQueueAction(AhpJson.Notification("action", new { seq = ++_cursor, row = Codec.directoryRow(state, other),
                         count = other.Turns.Length }), notice.Seq);
                 }
                 else TryQueueAction(AhpJson.Notification("action", new { seq = ++_cursor, action }), notice.Seq);
