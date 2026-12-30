@@ -489,11 +489,21 @@ let private modelSummaryTags (providerId: string) (baseUrl: string | null) (pres
         parts.Add("推理")
     String.concat " · " parts
 
+type ModelCatalogScope =
+    | Remote
+    | GoPublic
+    | GoWorkspace
+    member this.Label =
+        match this with
+        | Remote -> "远端目录"
+        | GoPublic -> "公开目录"
+        | GoWorkspace -> "工作区目录"
+
 let showModelPicker
     (owner: Window)
     (baseUrl: string | null)
-    (apiKey: string | null)
-    (headers: IReadOnlyDictionary<string, string> | null)
+    (catalog: ModelCatalogScope)
+    (refresh: CancellationToken -> Tasks.Task<ProviderModelDiscoveryResult>)
     (initialFetched: ProviderModel array)
     (configuredIds: string list)
     (presetModels: ProviderPresets.PresetModel list)
@@ -519,7 +529,11 @@ let showModelPicker
 
     let titleText = text 19. "选择模型"
     titleText.FontWeight <- FontWeight.SemiBold
-    let subtitle = hint "勾选要在当前供应商启用的模型；取消勾选将从列表中移除。"
+    let subtitle =
+        hint (match catalog with
+              | GoPublic -> "公开目录包含所有对话模型，当前工作区可能无权调用其中部分模型。"
+              | GoWorkspace -> "仅列出当前密钥所属工作区返回的对话模型。可在提供商配置中查看公开目录。"
+              | Remote -> "勾选要启用的模型，取消勾选会将其从配置中移除。")
     let refreshBtn = Button(Content = "刷新列表", Padding = Thickness(10., 5.))
     refreshBtn.Classes.Add "btn-subtle"
     AutomationProperties.SetName(refreshBtn, "刷新远端模型列表")
@@ -548,11 +562,11 @@ let showModelPicker
 
     let updateCounts () =
         let allConfigured = extraIds ()
-        let total = allConfigured.Length + fetched.Length
         let selected =
             (allConfigured |> List.filter checkedSet.Contains |> List.length)
             + (fetched |> Array.filter (fun m -> checkedSet.Contains m.Id) |> Array.length)
-        countLabel.Text <- sprintf "已选 %d / %d 个模型（远端返回 %d 个）" selected total fetched.Length
+        let extra = if allConfigured.IsEmpty then "" else sprintf " · 仅本地 %d" allConfigured.Length
+        countLabel.Text <- sprintf "%s %d%s · 显示 %d · 已选 %d" catalog.Label fetched.Length extra visibleIds.Length selected
         applyBtn.Content <- sprintf "应用 (%d)" selected
 
     let rec renderList () =
@@ -609,7 +623,7 @@ let showModelPicker
             cb.IsCheckedChanged.Add(fun _ ->
                 if cb.IsChecked = Nullable true then checkedSet.Add id |> ignore
                 else checkedSet.Remove id |> ignore
-                updateCounts ())
+                if only then renderList () else updateCounts ())
             let rowBorder =
                 Border(
                     Padding = Thickness(10., 7.),
@@ -628,10 +642,10 @@ let showModelPicker
             listStack.Children.Add lbl
         else
             if not extras.IsEmpty then
-                addSectionHeader "当前已配置（未在远端目录中）"
+                addSectionHeader "已配置，但未在此目录中列出"
                 extras |> List.iteri (fun i id -> addRow id null "" (i = 0))
             if not remoteMatches.IsEmpty then
-                if not extras.IsEmpty then addSectionHeader "供应商可用模型"
+                if not extras.IsEmpty then addSectionHeader catalog.Label
                 remoteMatches
                 |> List.iteri (fun i m ->
                     let tags = modelSummaryTags providerId baseUrl presetModels m
@@ -658,7 +672,7 @@ let showModelPicker
             statusLabel.Text <- "正在从供应商刷新模型列表…"
             task {
                 try
-                    let! result = ProviderModelDiscovery.ListAsync(baseUrl, apiKey, headers, token)
+                    let! result = refresh token
                     if not token.IsCancellationRequested then
                         if result.Ok then
                             fetched <- result.Models |> Seq.toArray
@@ -797,7 +811,8 @@ let credentialHint (credentialId: string | null) (legacyKey: string | null) =
     elif not ProviderCredentialStore.CanSaveLocally then "使用环境变量为当前系统提供密钥。"
     else "密钥使用 Windows DPAPI 加密保存于本机，本地回环服务可留空。"
 
-let buildFormView
+let buildFormViewWithDiscovery
+    (listModels: (string | null) * (string | null) * (IReadOnlyDictionary<string, string> | null) * CancellationToken -> Tasks.Task<ProviderModelDiscoveryResult>)
     (owner: Window)
     (path: string)
     (resolution: ProviderResolution)
@@ -907,6 +922,7 @@ let buildFormView
         status.Text <- value
 
     let modelRowsPanel = StackPanel(Spacing = 7.)
+    let modelHeading = section "模型列表"
     let rows = ResizeArray<ModelRow>()
     let defaultModelCombo = ComboBox(HorizontalAlignment = HorizontalAlignment.Stretch)
     AutomationProperties.SetName(defaultModelCombo, "默认使用模型")
@@ -929,6 +945,7 @@ let buildFormView
             |> Seq.filter (fun s -> s <> "")
             |> Seq.distinctBy (fun s -> s.ToLowerInvariant())
             |> Seq.toArray
+        modelHeading.Text <- sprintf "已配置模型 (%d)" modelIds.Length
         if modelIds.Length = 0 then
             defaultModelCombo.ItemsSource <- [| "（请先添加模型）" |]
             defaultModelCombo.SelectedIndex <- 0
@@ -1210,6 +1227,15 @@ let buildFormView
     let usageEditor = ProviderUsageView.editorWithLayout token (fun () -> optional (clean urlBox.Text)) connection originalUsage true
 
     let mutable fetchedModels: ProviderModel array = [||]
+    let mutable scope = Remote
+    let isGo = pilotOpt |> Option.exists (fun p -> p.Id = "opencode-go")
+    let catalogConnection publicOnly =
+        if publicOnly then (initialUrl : string | null), null, Ok null
+        else
+            let address, key = connection ()
+            address, key, resolvedCustomHeaders ()
+    let catalogBtn = Button(Content = "查看公开目录")
+    catalogBtn.Classes.Add "btn-subtle"
     let fetchBtn = Button(Content = "获取模型列表", Padding = Thickness(12., 7.))
     fetchBtn.Classes.Add "btn-subtle"
     let refreshModelsBtn = Button(Content = "刷新", Padding = Thickness(10., 7.), IsVisible = false)
@@ -1229,13 +1255,30 @@ let buildFormView
         body.IsEnabled <- not value
         saveBtn.IsEnabled <- not value
 
-    let applyPickerResults (latestFetched: ProviderModel array) (checkedIds: Set<string>) =
+    let resetCatalog () =
+        if refreshModelsBtn.IsVisible then status.Text <- ""
+        fetchedModels <- [||]
+        discovered <- Map.empty
+        scope <- Remote
+        fetchBtn.Content <- "获取模型列表"
+        refreshModelsBtn.IsVisible <- false
+        catalogBtn.Content <- "查看公开目录"
+        catalogBtn.IsVisible <- isGo && (clean apiKeyBox.Text <> "" || ProviderPilots.HasCredential(resolution, "opencode-go"))
+
+    resetCatalog ()
+    for field in [ apiKeyBox; envBox; headersBox ] do
+        field.PropertyChanged.Add(fun e ->
+            if e.Property = TextBox.TextProperty then resetCatalog ())
+    clearKey.IsCheckedChanged.Add(fun _ -> resetCatalog ())
+
+    let setCatalog (latestFetched: ProviderModel array) =
         fetchedModels <- latestFetched
-        let map =
-            latestFetched
-            |> Array.map (fun m -> m.Id, m)
-            |> Map.ofArray
-        discovered <- map
+        discovered <- latestFetched |> Array.map (fun m -> m.Id, m) |> Map.ofArray
+        fetchBtn.Content <- sprintf "%s (%d)" (if scope = Remote then "选择模型" else scope.Label) latestFetched.Length
+        refreshModelsBtn.IsVisible <- true
+        catalogBtn.Content <- if scope = GoPublic then "查看工作区目录" else "查看公开目录"
+
+    let applyPickerResults (latestFetched: ProviderModel array) (checkedIds: Set<string>) =
         let currentModels = [ for row in rows -> modelValue row ]
         let nextModels = applyPickerSelection currentModels latestFetched checkedIds
         let presetModels = activeVariant |> Option.map (fun v -> v.Models) |> Option.defaultValue []
@@ -1248,49 +1291,48 @@ let buildFormView
                 else item
             addRow (Some enriched) |> ignore
         syncRowUI ()
-        fetchBtn.Content <- sprintf "选择模型 (%d)" fetchedModels.Length
-        refreshModelsBtn.IsVisible <- true
-        report false (sprintf "已更新模型列表：当前共 %d 个模型。" rows.Count)
+        report false (sprintf "已选 %d 个模型，保存后可在对话中选择。" rows.Count)
 
     let openPickerDialog () =
-        let baseUrl, key = connection ()
-        let headers =
-            match resolvedCustomHeaders () with
-            | Ok h -> h
-            | Error _ -> null
+        let baseUrl, key, headers = catalogConnection (scope = GoPublic)
+        let refresh ct = task {
+            let! result = listModels(baseUrl, key, Result.defaultValue null headers, ct)
+            if result.Ok && not ct.IsCancellationRequested && not token.IsCancellationRequested then
+                setCatalog (result.Models |> Seq.toArray)
+                report false result.Message
+            return result
+        }
         let configured = [ for row in rows -> clean row.Id.Text ] |> List.filter (fun s -> s <> "")
         let presetModels = activeVariant |> Option.map (fun v -> v.Models) |> Option.defaultValue []
         task {
-            let! selection = showModelPicker owner baseUrl key headers fetchedModels configured presetModels (clean idBox.Text)
+            let! selection = showModelPicker owner baseUrl scope refresh fetchedModels configured presetModels (clean idBox.Text)
             match selection with
             | Some (latest, chosen) when not token.IsCancellationRequested ->
                 applyPickerResults latest chosen
             | _ -> ()
         } |> ignore
 
-    let runFetch (openDialogOnSuccess: bool) =
+    let runFetch openDialogOnSuccess publicOnly =
         if not busy then
-            let baseUrl, key = connection ()
+            let baseUrl, key, headerResult = catalogConnection publicOnly
             if hasUrlPlaceholder baseUrl then
                 report true "请先替换 API 地址中的占位符（如 <resource>、<account_id>、<project>）。"
             else
-                match endpoint baseUrl, resolvedCustomHeaders () with
+                match endpoint baseUrl, headerResult with
                 | None, _ -> report true "请输入 HTTPS API 地址，或使用 HTTP 回环地址连接本机服务。"
                 | _, Error headerErr -> report true headerErr
                 | Some _, Ok headers ->
                     setBusy true
-                    report false "正在从供应商拉取完整模型列表…"
+                    report false "正在获取对话模型列表…"
                     task {
                         try
-                            let! result = ProviderModelDiscovery.ListAsync(baseUrl, key, headers, token)
+                            let! result = listModels(baseUrl, key, headers, token)
                             if not token.IsCancellationRequested then
                                 if not result.Ok then
                                     report true result.Message
                                 else
-                                    fetchedModels <- result.Models |> Seq.toArray
-                                    discovered <- fetchedModels |> Array.map (fun m -> m.Id, m) |> Map.ofArray
-                                    fetchBtn.Content <- sprintf "选择模型 (%d)" fetchedModels.Length
-                                    refreshModelsBtn.IsVisible <- true
+                                    scope <- if not isGo then Remote elif String.IsNullOrWhiteSpace key then GoPublic else GoWorkspace
+                                    setCatalog (result.Models |> Seq.toArray)
                                     report false result.Message
                                     if openDialogOnSuccess && fetchedModels.Length > 0 then
                                         setBusy false
@@ -1300,8 +1342,9 @@ let buildFormView
                     } |> ignore
 
     fetchBtn.Click.Add(fun _ ->
-        if fetchedModels.Length > 0 then openPickerDialog () else runFetch true)
-    refreshModelsBtn.Click.Add(fun _ -> runFetch true)
+        if fetchedModels.Length > 0 then openPickerDialog () else runFetch true (scope = GoPublic))
+    refreshModelsBtn.Click.Add(fun _ -> runFetch true (scope = GoPublic))
+    catalogBtn.Click.Add(fun _ -> runFetch true (scope <> GoPublic))
 
     loadPresetModelsBtn.Click.Add(fun _ ->
         match activeVariant with
@@ -1332,9 +1375,7 @@ let buildFormView
             apiKeyBox.Text <- ""
             envBox.Text <- ""
             clearKey.IsChecked <- Nullable false
-            fetchedModels <- [||]
-            fetchBtn.Content <- "获取模型列表"
-            refreshModelsBtn.IsVisible <- false
+            resetCatalog ()
             status.Text <- ""
         lastUrl <- urlBox.Text
         for row in rows do refreshRowThinking row
@@ -1449,9 +1490,7 @@ let buildFormView
                                     for pm in v.Models do addRow (Some(ProviderPresets.toProviderModel pm)) |> ignore
                                     syncRowUI ()
                                     loadPresetModelsBtn.IsVisible <- not v.Models.IsEmpty
-                                    fetchedModels <- [||]
-                                    fetchBtn.Content <- "获取模型列表"
-                                    refreshModelsBtn.IsVisible <- false
+                                    resetCatalog ()
                                     templatesUpdating <- false
                                     updateKeyState ()
                                     buildPresetBar ())
@@ -1500,6 +1539,7 @@ let buildFormView
             let ok, err = PilotKeyStore.TryForget pilot.Id
             if ok then
                 apiKeyBox.Text <- ""
+                resetCatalog ()
                 updateKeyState ()
                 report false "已移除本机保存的密钥（环境变量不受影响）。"
             else
@@ -1507,7 +1547,23 @@ let buildFormView
         | None -> ())
     forgetPilotBtn.IsVisible <- isBuiltIn && PilotKeyStore.CanSaveLocally && (pilotOpt |> Option.exists (fun pl -> PilotKeyStore.HasSavedKey pl.Id))
 
-    let testConnBtn = button "测试连接" (fun () -> runFetch false)
+    let testConnBtn = button "测试连接" (fun () ->
+        let address, key = connection ()
+        match ProviderModelDiscovery.TryParseBaseUri address with
+        | true, NonNull uri when KiloGateway.IsEndpoint uri ->
+            match resolvedCustomHeaders () with
+            | Error msg -> report true msg
+            | Ok headers ->
+                setBusy true
+                report false "正在验证 Kilo 默认模型，不会发起推理…"
+                task {
+                    try
+                        let! result = ProviderModelDiscovery.CheckConnectionAsync(address, key, headers, Option.toObj selectedDefaultModel, token)
+                        if not token.IsCancellationRequested then report (not result.Ok) result.Message
+                    finally
+                        if not token.IsCancellationRequested then setBusy false
+                } |> ignore
+        | _ -> runFetch false false)
     testConnBtn.IsVisible <- not isBuiltIn
 
     let removeBtn = button "移除配置" ignore
@@ -1696,11 +1752,11 @@ let buildFormView
     endpointRow.Children.Add endpointActions
 
     let modelHeaderBar = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"), ColumnSpacing = 12.)
-    let modelHeading = section "模型列表"
     modelHeading.Margin <- Thickness(0.)
     modelHeaderBar.Children.Add modelHeading
     let modelActions = horizontal ()
     modelActions.Children.Add fetchBtn
+    modelActions.Children.Add catalogBtn
     modelActions.Children.Add refreshModelsBtn
     modelActions.Children.Add addManualBtn
     modelActions.Children.Add loadPresetModelsBtn
@@ -1772,3 +1828,5 @@ let buildFormView
     updateKeyState ()
     syncRowUI ()
     root
+
+let buildFormView (owner: Window) = buildFormViewWithDiscovery ProviderModelDiscovery.ListAsync owner

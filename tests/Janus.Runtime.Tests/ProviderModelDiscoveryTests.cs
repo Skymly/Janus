@@ -99,6 +99,43 @@ public class ProviderModelDiscoveryTests
     }
 
     [Fact]
+    public async Task KiloConnectionTestChecksAuthorizationWithoutInferenceOrPublicCatalogFallback()
+    {
+        const string url = "https://ai-gateway.kilo.ai/api/v1";
+        var calls = 0;
+        using var http = new HttpClient(new ProbeHandler(async (request, ct) =>
+        {
+            calls++;
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal(url + "/models/validate", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer fixture", request.Headers.Authorization!.ToString());
+            using var json = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal("openai/gpt-6.3-astra", Assert.Single(json.RootElement.EnumerateObject()).Value.GetString());
+            Assert.True(json.RootElement.TryGetProperty("modelId", out _));
+            return calls switch
+            {
+                1 => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                    { Content = new StringContent("""{"error":"invalid_token","message":"private-detail"}""") },
+                2 => Json("""{"valid":false,"reason":"unavailable"}"""),
+                3 => Json("""{"valid":true}"""),
+                _ => Json("""{"data":[]}""")
+            };
+        }));
+        Task<PilotCheckResult> Check(string? key = "fixture") => ProviderModelDiscovery.CheckConnectionAsync(
+            url, key, null, "openai/gpt-6.3-astra", default, http);
+        Assert.False((await Check(null)).Ok);
+        Assert.Equal(0, calls);
+        var failed = await Check();
+        Assert.False(failed.Ok);
+        Assert.Contains("invalid_token", failed.Message);
+        Assert.DoesNotContain("private-detail", failed.Message);
+        Assert.False((await Check()).Ok);
+        Assert.True((await Check()).Ok);
+        Assert.False((await Check()).Ok);
+        Assert.Equal(4, calls);
+    }
+
+    [Fact]
     public async Task KiloGatewayKeepsNamespacedIdsAndOnlyImportsAdvertisedReasoningEfforts()
     {
         using var http = new HttpClient(new ProbeHandler((request, _) =>
@@ -267,6 +304,8 @@ public class ProviderModelDiscoveryTests
 
         Assert.True(result.Ok);
         Assert.Equal(["hy3", "translated-chat"], result.Models.Select(model => model.Id));
+        Assert.Contains("返回 3 条记录", result.Message);
+        Assert.Contains("2 个对话模型", result.Message);
         var hy3 = result.Models[0].Capabilities!;
         Assert.Equal(256_000, hy3.DefaultContextWindowTokens);
         Assert.Equal(128_000, hy3.MaxOutputTokens);

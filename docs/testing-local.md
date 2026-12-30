@@ -63,6 +63,8 @@ The preset starts with `kilo-auto/efficient`, `openai/gpt-5.4-mini`, and `anthro
 
 On the preset base URL `https://ai-gateway.kilo.ai/api/v1`, Janus sends `openai/gpt-5*` and `openai/gpt-6*` through `/responses` for compatibility with [Kilo's ChatGPT subscription connection](https://kilo.ai/docs/ai-providers/openai-chatgpt-plus-pro). Other models continue to use `/chat/completions`. Keep the base URL unchanged when switching models.
 
+If **技术详情** shows `HTTP 403` with `account_restricted`, contact [Kilo support](https://kilo.ai/support) with the model ID, time and error code. Kilo has restricted the account. Janus recognizes that specific error on the Responses route and keeps the gateway's free-form message out of the session history. Other 403 responses can have different causes.
+
 Janus keeps [Kilo Responses](https://kilo.ai/docs/gateway/api-reference#openai-responses-api) stateless. It uses [implicit prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching/) at eligible message boundaries. A tool result can end a reusable prefix. Adding explicit markers to earlier user text would leave later tool results uncovered, so Janus keeps implicit writes enabled and sends no explicit-only mode or extra cache writes.
 
 Within one Responses turn the runtime retains the outgoing progress observations and adds a snapshot only when progress changes. Compaction, a cleared board, a conflicting synthetic call ID or context pressure can reset this projection. Older observations are bounded separately from the latest snapshot. Replay and compaction use the original tool history. Other transports retain their single current observation.
@@ -72,6 +74,8 @@ The offline KiloResponsesTests compare consecutive SDK request bodies. WorkerRec
 Kilo's [Responses endpoint](https://kilo.ai/docs/gateway/api-reference) is stateless. Janus sends `store: false` and replays tool results by `call_id`. To check routing, streaming and tool execution offline, run `dotnet test tests/Janus.Runtime.Tests --filter FullyQualifiedName~KiloResponsesTests`.
 
 ## First-party provider pilots
+
+For built-in OpenCode Go, **获取模型列表** requests the [Go catalog](https://opencode.ai/docs/console/api/models/) using the configured key. **查看公开目录** requests the same endpoint without credentials. The public list can include models the workspace cannot call. Janus counts chat candidates separately from the raw records, which can include decision and embedding models. The picker also shows previously configured IDs missing from the selected catalog. Choose **应用** and then **保存** to change the models offered in the composer.
 
 Three built-in pilots need no `providers.json`:
 

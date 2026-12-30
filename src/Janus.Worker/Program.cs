@@ -88,6 +88,8 @@ internal sealed class Turn(WorkerPipe pipe, Guid worker, long epoch)
                 if (_streams.ContainsKey(frame.Id) && _pending.TryGetValue(frame.Id, out var failed))
                     failed.TrySetException(frame.Read<ModelFailure>() switch
                     {
+                        { Kind: ModelFailureKind.KiloRejection, Status: 401 or 403 } failure =>
+                            new KiloRejectionException(failure.Status.Value),
                         { Kind: ModelFailureKind.Http, Status: int status } =>
                             new HttpRequestException("Model request failed.", null, (System.Net.HttpStatusCode)status),
                         { Kind: ModelFailureKind.Timeout } => new TimeoutException(),

@@ -15,6 +15,8 @@ let private reason (turn: Turn) =
     let detail = defaultArg turn.Error ""
     if detail = "leftover" then "Host 已重启，本轮已停止"
     elif turn.Status = Aborted then "本轮已停止"
+    elif detail = Janus.Runtime.KiloGateway.InvalidTokenDetail then Janus.Runtime.KiloGateway.InvalidTokenSummary
+    elif detail = Janus.Runtime.KiloGateway.RestrictedDetail then Janus.Runtime.KiloGateway.RestrictedSummary
     elif detail.Contains("ResponseEnded", StringComparison.OrdinalIgnoreCase) then "响应中断，本轮已结束"
     elif detail.Contains("iterations", StringComparison.OrdinalIgnoreCase) then "达到步数上限，本轮已结束"
     else "执行失败，本轮已结束"

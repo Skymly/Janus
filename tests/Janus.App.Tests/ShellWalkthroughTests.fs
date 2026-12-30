@@ -1079,6 +1079,10 @@ let failedTurnShowsErrorInView () =
                 (VirtualDom.create tree).GetLogicalDescendants() |> List.ofSeq
             let controls = render model turn
             Assert.Contains(controls, function :? TextBlock as t -> string t.Text = "执行失败，本轮已结束" | _ -> false)
+            let kilo = render model { turn with Error = Some "模型请求失败（HTTP 403，account_restricted）。Kilo 账户受限，请联系 Kilo 支持。" }
+            Assert.Contains(kilo, function :? TextBlock as t -> string t.Text = "Kilo 账户受限，请联系 Kilo 支持。" | _ -> false)
+            let invalidToken = render model { turn with Error = Some "模型请求失败（HTTP 401，invalid_token）。Kilo 令牌无效，请在提供商设置中更新 API Key。" }
+            Assert.Contains(invalidToken, function :? TextBlock as t -> string t.Text = "Kilo 令牌无效，请在提供商设置中更新 API Key。" | _ -> false)
             let details = controls |> List.pick (function :? Button as b when AutomationProperties.GetName b = "技术详情" -> Some b | _ -> None)
             details.RaiseEvent(RoutedEventArgs(Button.ClickEvent))
             let msg = Assert.Single messages

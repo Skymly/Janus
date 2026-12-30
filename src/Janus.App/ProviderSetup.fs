@@ -420,9 +420,10 @@ let private mount (host: Border) (owner: Window) (refreshAndCheck: string option
                           task {
                               let sw = Stopwatch.StartNew()
                               let _, key = providerConn ()
-                              let! res = ProviderModelDiscovery.ListAsync(provider.BaseUrl, key, providerHeaders, token)
+                              let model = Option.ofObj provider.DefaultModel |> Option.orElseWith (fun () -> Seq.tryHead provider.Models.Keys)
+                              let! res = ProviderModelDiscovery.CheckConnectionAsync(provider.BaseUrl, key, providerHeaders, Option.toObj model, token)
                               sw.Stop()
-                              if res.Ok then return true, sprintf "已连通：%d 个模型，耗时 %d ms" res.Models.Count sw.ElapsedMilliseconds
+                              if res.Ok then return true, sprintf "%s · %d ms" res.Message sw.ElapsedMilliseconds
                               else return false, "✗ " + res.Message
                           }
                       OnSaveUsage = fun nextUsage ->

@@ -1007,6 +1007,75 @@ let providerPresetsAndEditorModelHelpersBehaveLikeCcSwitch () =
     Assert.Equal("Kimi K3.1 Pro", updated[1].Name)
 
 [<Fact>]
+let openCodeGoPickerUsesNoCredentialsForPublicListAndForgetsCachedListsOnKeyChange () =
+    Dispatcher.UIThread.Invoke(fun () ->
+        let owner = Window()
+        let mutable cleanup = ignore
+        try
+            owner.Show()
+            let resolution = ProviderResolution((fun _ -> null), ProviderCatalog.Empty, SavedPilotKey = (fun _ -> "fixture"))
+            let calls = ResizeArray<string option>()
+            let discover (url: string | null, key: string | null, headers: Collections.Generic.IReadOnlyDictionary<string, string> | null, _) =
+                Assert.Equal("https://opencode.ai/inference/go/openai/v1", url)
+                Assert.Null(headers)
+                calls.Add(Option.ofObj key)
+                let models = Array.init (if isNull key then 34 else 6) (fun i -> ProviderModel($"m{i}", null))
+                Threading.Tasks.Task.FromResult(ProviderModelDiscoveryResult(true, "ok", models))
+            let callbacks : ProviderEditor.FormCallbacks =
+                { OnBack = ignore; OnSaved = ignore; OnSelectTarget = ignore; OnSwitchPreset = ignore }
+            let target = ProviderEditor.BuiltInPilot("opencode-go", None, None)
+            let form = ProviderEditor.buildFormViewWithDiscovery discover owner "" resolution target false callbacks (fun dispose -> cleanup <- dispose)
+            let button (root: Control) label =
+                root.GetLogicalDescendants()
+                |> Seq.pick (function :? Button as b when string b.Content = label && b.IsVisible -> Some b | _ -> None)
+            let click root label = (button root label).RaiseEvent(RoutedEventArgs(Button.ClickEvent))
+            click form "获取模型列表"
+            click (Assert.Single owner.OwnedWindows) "取消"
+            button form "工作区目录 (6)" |> ignore
+            click form "查看公开目录"
+            let dialog = Assert.Single owner.OwnedWindows
+            click dialog "刷新列表"
+            click dialog "取消"
+            button form "公开目录 (34)" |> ignore
+            click form "查看工作区目录"
+            click (Assert.Single owner.OwnedWindows) "取消"
+            let key = form.GetLogicalDescendants() |> Seq.pick (function :? TextBox as t when AutomationProperties.GetName t = "API Key" -> Some t | _ -> None)
+            key.Text <- "changed"
+            click form "获取模型列表"
+            Assert.Equal<string option list>([Some "fixture"; None; None; Some "fixture"; Some "changed"], List.ofSeq calls)
+        finally
+            cleanup ()
+            owner.Close())
+
+[<Fact>]
+let openCodeGoPickerSeparatesRemoteLocalVisibleAndSelectedCounts () =
+    Dispatcher.UIThread.Invoke(fun () ->
+        let owner = Window()
+        try
+            owner.Show()
+            let fetched =
+                [| for id in [ "deepseek-v4.1-flash"; "iceman-contributor-free"; "hy4-flash"
+                               "beam-contributor"; "muse-ember-1.1"; "subq-savant-1.5" ] -> ProviderModel(id, null) |]
+            let configured = [ "deepseek-v4.1-flash"; "muse-ember-1.1"; "subq-savant-1.5"; "hy3" ]
+            ProviderEditor.showModelPicker owner "https://opencode.ai/inference/go/openai/v1" ProviderEditor.GoWorkspace (fun _ -> failwith "unexpected fetch")
+                fetched configured [] "opencode-go" |> ignore
+            let dialog = Assert.Single(owner.OwnedWindows)
+            let controls () = dialog.GetLogicalDescendants() |> Seq.toList
+            let checkCounts expected visible =
+                let labels = controls () |> List.choose (function :? TextBlock as t -> Option.ofObj t.Text | _ -> None)
+                Assert.Contains(string expected, labels)
+                let ids = controls () |> List.choose (function :? CheckBox as c -> Option.ofObj (AutomationProperties.GetName c) | _ -> None)
+                Assert.Equal(visible, ids |> List.filter (String.IsNullOrEmpty >> not) |> List.length)
+            checkCounts "工作区目录 6 · 仅本地 1 · 显示 7 · 已选 4" 7
+            let only = controls () |> List.pick (function :? CheckBox as c when string c.Content = "仅看已选" -> Some c | _ -> None)
+            only.IsChecked <- Nullable true
+            checkCounts "工作区目录 6 · 仅本地 1 · 显示 4 · 已选 4" 4
+            let local = controls () |> List.pick (function :? CheckBox as c when AutomationProperties.GetName c = "hy3" -> Some c | _ -> None)
+            local.IsChecked <- Nullable false
+            checkCounts "工作区目录 6 · 仅本地 1 · 显示 3 · 已选 3" 3
+        finally owner.Close())
+
+[<Fact>]
 let inlineUsageFormattingShowsBalancesRemainingQuotasResetCountdownsAndErrors () =
     let now = DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero)
     Assert.Equal(Some "18天12h", ProviderUsageView.formatResetCountdown now (now.AddDays(18.).AddHours(12.)))

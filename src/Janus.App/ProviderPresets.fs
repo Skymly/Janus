@@ -313,7 +313,7 @@ let all : Preset list =
       preset "opencode" "OpenCode" "OC" thirdPartyCategory "opencode.ai" [ "opencode-go"; "opencode-zen"; "zen"; "go" ]
           [ variant "go" "编程订阅 (Go)" "OpenCode Go" "opencode-go"
                 "https://opencode.ai/inference/go/openai/v1" "https://opencode.ai/go" "https://opencode.ai/console"
-                "OpenCode Go 是面向编程场景的订阅服务，可点击「获取模型列表」拉取所有可用订阅模型并查询用量。"
+                "填写密钥后默认获取工作区的对话模型。公开目录可用于对照，实际调用权限由工作区决定。"
                 [ "OPENCODE_API_KEY" ] (Some "opencode-go") openCodeGoModels
             variant "zen" "按量付费 (Zen)" "OpenCode Zen" "opencode-zen"
                 "https://opencode.ai/zen/v1" "https://opencode.ai/zen" "https://opencode.ai/console"

@@ -125,6 +125,8 @@ internal sealed class WorkerCapabilities(ProcessSessionExecutor owner, WorkerPip
     {
         for (Exception? error = ex; error != null; error = error.InnerException)
         {
+            if (error is KiloRejectionException { StatusCode: { } rejected })
+                return new(ModelFailureKind.KiloRejection, (int)rejected);
             if (error is HttpRequestException { StatusCode: { } status })
                 return new(ModelFailureKind.Http, (int)status);
             if (error is System.ClientModel.ClientResultException client)

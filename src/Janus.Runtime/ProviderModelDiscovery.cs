@@ -81,6 +81,29 @@ public static class ProviderModelDiscovery
     public static Task<ProviderModelDiscoveryResult> ListAsync(string? baseUrl, string? apiKey, CancellationToken cancellationToken) =>
         ListAsync(baseUrl, apiKey, headers: null, Client, cancellationToken);
 
+    internal static async Task<PilotCheckResult> CheckConnectionAsync(string? baseUrl, string? apiKey,
+        IReadOnlyDictionary<string, string>? headers, string? model, CancellationToken cancellationToken, HttpClient? http = null)
+    {
+        if (TryParseBaseUri(baseUrl, out var uri) && KiloGateway.IsEndpoint(uri))
+            return await KiloGateway.ValidateAsync(http ?? Client, apiKey, model, headers, cancellationToken).ConfigureAwait(false);
+
+        var result = await ListAsync(baseUrl, apiKey, headers, http ?? Client, cancellationToken).ConfigureAwait(false);
+        return new(result.Ok, result.Message);
+    }
+
+    internal static void ApplyHeaders(HttpRequestMessage request, IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null) return;
+        foreach (var (name, value) in headers)
+        {
+            if (ProviderCatalog.IsValidHeaderName(name) && ProviderCatalog.IsValidHeaderValue(value))
+            {
+                request.Headers.Remove(name);
+                request.Headers.TryAddWithoutValidation(name, value);
+            }
+        }
+    }
+
     public static Task<ProviderModelDiscoveryResult> ListAsync(
         string? baseUrl,
         string? apiKey,
@@ -124,6 +147,7 @@ public static class ProviderModelDiscovery
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var models = new List<ProviderModel>();
+                var returnedCount = 0;
                 var excludedMiniMaxFlash = false;
                 while (true)
                 {
@@ -141,17 +165,7 @@ public static class ProviderModelDiscovery
                         request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
                     }
 
-                    if (headers is { Count: > 0 })
-                    {
-                        foreach (var (name, value) in headers)
-                        {
-                            if (ProviderCatalog.IsValidHeaderName(name) && ProviderCatalog.IsValidHeaderValue(value))
-                            {
-                                request.Headers.Remove(name);
-                                request.Headers.TryAddWithoutValidation(name, value);
-                            }
-                        }
-                    }
+                    ApplyHeaders(request, headers);
 
                     using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
@@ -190,6 +204,7 @@ public static class ProviderModelDiscovery
                         return Failure(InvalidModelList);
                     }
 
+                    returnedCount += listElement.GetArrayLength();
                     var (page, excluded) = ParseModels(
                         listElement,
                         endpoint,
@@ -211,6 +226,8 @@ public static class ProviderModelDiscovery
                     var message = models.Count == 0
                         ? "模型列表接口可访问，未返回适用于对话的模型。"
                         : $"模型列表接口可访问，找到 {models.Count} 个候选模型。";
+                    if (GetListService(endpoint) == ModelListService.OpenCodeGo)
+                        message = $"目录返回 {returnedCount} 条记录，筛选后有 {models.Count} 个对话模型。";
                     var excludedNotice = excludedMiniMaxFlash ? "MiniMax-M3.1-Flash 需要多轮思考回传支持，暂不提供自动导入。" : null;
                     return new ProviderModelDiscoveryResult(true, message + excludedNotice, models) { ExcludedModelNotice = excludedNotice };
                 }

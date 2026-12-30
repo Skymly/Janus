@@ -35,7 +35,7 @@ internal sealed record ToolSchema(string Name, string Description, JsonElement S
 internal sealed record ModelCall(string Route, ChatMessage[] Messages, string? Instructions, int? MaxTokens,
     ToolSchema[] Tools, ReasoningOptions? Reasoning, string? Effort, string? Tier);
 // Only a closed category and numeric status cross the pipe. Provider messages may contain credentials.
-internal enum ModelFailureKind { Permanent, Http, Timeout, Transport, Incomplete }
+internal enum ModelFailureKind { Permanent, Http, Timeout, Transport, Incomplete, KiloRejection }
 internal sealed record ModelFailure(ModelFailureKind Kind, int? Status = null);
 internal sealed record Frame(int Version, Guid WorkerId, long Epoch, string Method, long Id, JsonElement Data)
 {

@@ -652,6 +652,7 @@ public sealed class CodingLiteTurnEngine : ITurnEngine, IAsyncDisposable
                             var detail = ex switch
                             {
                                 IncompleteResponseException => ex.Message,
+                                KiloRejectionException rejection => rejection.Message,
                                 ClientResultException result => PilotTransport.SafeHttpFailure(result.Status, result.Message),
                                 HttpRequestException { StatusCode: { } status } => $"模型请求失败（HTTP {(int)status}）。",
                                 _ => $"模型响应未完整结束（{reason}）。"

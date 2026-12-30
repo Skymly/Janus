@@ -1,3 +1,4 @@
+using System.ClientModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -12,8 +13,7 @@ internal sealed class KiloResponsesClient(OpenAIClient sdk, ModelSettings route,
     : OpenAIStreamingClient(sdk.GetResponsesClient().AsIChatClient(model), route, model)
 {
     internal static bool Supports(Uri? endpoint, string model) =>
-        endpoint is { Scheme: "https", IsDefaultPort: true, IdnHost: "ai-gateway.kilo.ai",
-            AbsolutePath: "/api/v1" or "/api/v1/", UserInfo: "", Query: "", Fragment: "" }
+        KiloGateway.IsEndpoint(endpoint)
         && (model.StartsWith("openai/gpt-5", StringComparison.Ordinal) ||
             model.StartsWith("openai/gpt-6", StringComparison.Ordinal));
 
@@ -42,7 +42,16 @@ internal sealed class KiloResponsesClient(OpenAIClient sdk, ModelSettings route,
         string? responseId = null;
         await using var source = InnerClient.GetStreamingResponseAsync(messages, request, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
-        while (await MoveNextAsync(source).ConfigureAwait(false))
+        async ValueTask<bool> MoveNextResponseAsync()
+        {
+            try { return await MoveNextAsync(source).ConfigureAwait(false); }
+            catch (ClientResultException ex) when (ex.Status is 401 or 403 &&
+                ex.GetRawResponse()?.Content is { } body && KiloGateway.Rejection(ex.Status, body.ToMemory()) is { } rejection)
+            {
+                throw rejection;
+            }
+        }
+        while (await MoveNextResponseAsync().ConfigureAwait(false))
         {
             var update = source.Current;
             var meter = AttemptCounter.Current;

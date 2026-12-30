@@ -42,7 +42,7 @@ public partial class AcpAttachTests
         }
     }
 
-    private static async Task WithWorker(OfflineModel model, Func<JanusHost, string, Task> run, bool responses = false,
+    private static async Task WithWorker(IChatClient model, Func<JanusHost, string, Task> run, bool responses = false,
         string? vision = null)
     {
         var (data, workspace, port) = NewEndpoint("worker-recovery");
@@ -127,6 +127,43 @@ public partial class AcpAttachTests
             Assert.NotNull(status);
             Assert.Contains("视觉待验收",status.Value);
         },vision:vision);
+    }
+
+    private sealed class RejectingGateway(int status, string body) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            Assert.Equal("https://ai-gateway.kilo.ai/api/v1/responses", request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData(403, """{"error":"Request not allowed","error_type":"account_restricted","message":"private-detail"}""", "account_restricted")]
+    [InlineData(401, """{"error":"invalid_token","success":false,"message":"private-detail"}""", "invalid_token")]
+    [InlineData(403, """{"error":"invalid_token","message":"account_restricted private-detail"}""", null)]
+    [InlineData(401, """{"message":"invalid_token private-detail"}""", null)]
+    [InlineData(403, "private-detail", null)]
+    public async Task WorkerPreservesOnlyRecognizedKiloRejections(int status, string body, string? code)
+    {
+        using var handler = new RejectingGateway(status, body);
+        using var http = new HttpClient(handler);
+        var settings = new ModelSettings("test-only", "openai/gpt-6.3-astra", "https://ai-gateway.kilo.ai/api/v1", "kilo-gateway");
+        using var client = ChatClientFactory.CreateChatClient(settings, "session", http);
+        await WithWorker(client, async (host, id) =>
+        {
+            var turn = await WorkerTurn(host, id);
+            Assert.Equal(1, handler.Calls);
+            Assert.Contains($"HTTP {status}", turn.ErrorOrNull);
+            if (code == null) Assert.Equal($"模型请求失败（HTTP {status}）。", turn.ErrorOrNull);
+            else Assert.Contains(code, turn.ErrorOrNull);
+        }, responses: true);
     }
 
     [Theory]
