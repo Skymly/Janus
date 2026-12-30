@@ -50,6 +50,11 @@ let folderGlyph = PathGeometry.Parse("M1,4 H6 L8,6 H15 L13,13 H1 Z")
 let turnsGlyph = PathGeometry.Parse("M2,2 H14 V11 H7 L3,14 V11 H2 Z")
 let copyGlyph = PathGeometry.Parse("M5,5 H14 V14 H5 Z M2,10 V2 H10")
 let forkGlyph = PathGeometry.Parse("M4,3 V14 M4,11 C4,7 12,8 12,3 M10,5 L12,3 14,5")
+let customizationsGlyph = PathGeometry.Parse("M8,1.5 L9.8,6.2 L14.5,8 L9.8,9.8 L8,14.5 L6.2,9.8 L1.5,8 L6.2,6.2 Z")
+let providerGlyph = PathGeometry.Parse("M2,4.5 C2,3.1 4.7,2 8,2 C11.3,2 14,3.1 14,4.5 C14,5.9 11.3,7 8,7 C4.7,7 2,5.9 2,4.5 Z M2,4.5 V11.5 C2,12.9 4.7,14 8,14 C11.3,14 14,12.9 14,11.5 V4.5 M2,8 C2,9.4 4.7,10.5 8,10.5 C11.3,10.5 14,9.4 14,8")
+let modelGlyph = PathGeometry.Parse("M8,2 L14,5.5 L8,9 L2,5.5 Z M2,8.5 L8,12 L14,8.5 M2,11.5 L8,15 L14,11.5")
+let composeGlyph = PathGeometry.Parse("M9,3 H3.5 C2.7,3 2,3.7 2,4.5 V12.5 C2,13.3 2.7,14 3.5,14 H11.5 C12.3,14 13,13.3 13,12.5 V7 M11.5,2.2 L13.8,4.5 L7.5,10.8 L5,11.2 L5.4,8.7 Z")
+let folderOpenGlyph = PathGeometry.Parse("M1.5,4.5 H5.5 L7.2,6.2 H13.5 V7.5 M1.5,4.5 V12.5 H13 L14.8,7.8 H4.2 L2.5,12.5")
 
 type IconPath() =
     inherit Path()

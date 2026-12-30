@@ -37,7 +37,35 @@ let private button dispatch label (action: Support.Action) =
     ] |> iview
 
 let private group (views: IView list) =
-    WrapPanel.create [ WrapPanel.orientation Orientation.Horizontal; WrapPanel.children views ] |> iview
+    WrapPanel.create [
+        WrapPanel.orientation Orientation.Horizontal
+        WrapPanel.itemSpacing 8.
+        WrapPanel.lineSpacing 6.
+        WrapPanel.children views
+    ] |> iview
+
+let private sectionCard (p: Theme.Palette) (title: string) (rows: IView list) =
+    Border.create [
+        Border.background p.SurfaceRaised
+        Border.borderBrush p.BorderHairline
+        Border.borderThickness 1.
+        Border.cornerRadius Theme.cardRadius
+        Border.padding (Thickness(16., 12., 16., 14.))
+        Border.margin (Thickness(0., 0., 0., 12.))
+        Border.child (
+            StackPanel.create [
+                StackPanel.spacing 6.
+                StackPanel.children (
+                    (TextBlock.create [
+                        TextBlock.text title
+                        TextBlock.foreground p.TextSecondary
+                        TextBlock.fontSize 12.
+                        TextBlock.fontWeight FontWeight.SemiBold
+                        TextBlock.margin (Thickness(0., 0., 0., 2.))
+                    ] |> iview)
+                    :: rows)
+            ])
+    ] |> iview
 
 let private name (directory: HostState) id =
     directory.TrySession id |> Option.map (fun s -> Strings.displaySessionTitle s.Title) |> Option.defaultValue id
@@ -92,8 +120,7 @@ let private evidence (p: Theme.Palette) directory state dispatch =
             | _ when id.StartsWith("troubleshooting.", StringComparison.Ordinal) -> Some "只读检查"
             | _ -> None
         button dispatch ("Wiki · " + id) (OpenArticle(id, section))
-    [ heading p "当前运行证据"
-      match state.Focus with
+    [ match state.Focus with
       | None -> text p.Muted "选择对话查看只读诊断。"
       | Some id ->
           group [ text p.Text (name directory id); button dispatch "刷新证据" (Inspect id) ]
@@ -133,8 +160,7 @@ let private evidence (p: Theme.Palette) directory state dispatch =
 
 let private wiki (p: Theme.Palette) state dispatch =
     let edition = WikiCatalog.Current.Manifest
-    [ heading p "官方 Wiki 说明"
-      text p.Muted (sprintf "本地版本 %s · %s" edition.ProductVersion edition.Language)
+    [ text p.Muted (sprintf "本地版本 %s · %s" edition.ProductVersion edition.Language)
       TextBox.create [
           TextBox.classes [ "field-input" ]
           TextBox.placeHolderText "搜索用法、症状或错误码"
@@ -156,4 +182,6 @@ let private wiki (p: Theme.Palette) state dispatch =
               elif not (line.StartsWith("# ") || line.StartsWith("> ")) then text p.TextSecondary line ]
 
 let content p directory state dispatch =
-    agents p directory state dispatch @ evidence p directory state dispatch @ wiki p state dispatch
+    [ sectionCard p "活动进程与对话" (agents p directory state dispatch)
+      sectionCard p "当前运行证据" (evidence p directory state dispatch)
+      sectionCard p "官方 Wiki 说明" (wiki p state dispatch) ]

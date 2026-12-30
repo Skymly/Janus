@@ -48,8 +48,8 @@ let private title section =
 
 let private settingRow (p: Theme.Palette) label help (control: IView) =
     Border.create [
-        Border.borderBrush p.Line
-        Border.borderThickness (Thickness(0., 0., 0., 1.))
+        Border.borderBrush p.BorderHairline
+        Border.borderThickness (Thickness(0., 1., 0., 0.))
         Border.padding (Thickness(0., 13., 0., 13.))
         Border.child (
             Grid.create [
@@ -86,8 +86,8 @@ let private settingRow (p: Theme.Palette) label help (control: IView) =
 
 let private keyedSwitch label isOn enabled key onClick =
     Button.create [
-        Button.width 46.
-        Button.height 25.
+        Button.width 42.
+        Button.height 24.
         Button.padding (Thickness 3.)
         Button.classes [ if isOn then "switch-on" else "switch-off" ]
         Button.cornerRadius Theme.RadiusFull
@@ -96,8 +96,8 @@ let private keyedSwitch label isOn enabled key onClick =
         Button.content (
             Border.create [
                 Border.classes [ "switch-thumb" ]
-                Border.width 17.
-                Border.height 17.
+                Border.width 16.
+                Border.height 16.
                 Border.cornerRadius Theme.RadiusFull
             ])
         Design.Controls.automationName<Button> (label + (if isOn then "，已开启" else "，已关闭"))
@@ -135,10 +135,10 @@ let private picker (p: Theme.Palette) label selected options dispatch =
 let private group (p: Theme.Palette) heading detail rows =
     Border.create [
         Border.background p.Card
-        Border.borderBrush p.Line
+        Border.borderBrush p.BorderHairline
         Border.borderThickness 1.
         Border.cornerRadius Theme.cardRadius
-        Border.padding (Thickness(16., 12., 16., 3.))
+        Border.padding (Thickness(18., 14., 18., 6.))
         Border.margin (Thickness(0., 0., 0., 12.))
         Border.child (
             StackPanel.create [
@@ -385,6 +385,8 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
       | Some discovery ->
           group p "本地配置" "配置由 Host 管理。修改文件后可重载；普通更改和启停从下一轮生效，撤销信任会立即阻止新调用。" [
               WrapPanel.create [
+                  WrapPanel.itemSpacing 8.
+                  WrapPanel.lineSpacing 6.
                   WrapPanel.children [
                       button "重载 Customizations" true RefreshCustomizations
                       button "打开全局配置目录" true (OpenCustomizationsDirectory false)
@@ -396,6 +398,8 @@ let private customizations (state: State) (p: Theme.Palette) dispatch =
           ]
           group p "Plugins" "选择包含 plugin.json 的本地文件夹。安装后可查看包内容并启用。" [
               WrapPanel.create [
+                  WrapPanel.itemSpacing 8.
+                  WrapPanel.lineSpacing 6.
                   WrapPanel.children [
                       button "安装全局 Plugin" true (PickPluginFolder KnowledgeScope.Global)
                       button "安装工作区 Plugin" (discovery.WorkspaceDirectory <> "") (PickPluginFolder KnowledgeScope.Workspace)
@@ -652,7 +656,14 @@ let private settingsContent (state: State) (p: Theme.Palette) description conten
     ] |> iview
 
 let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
-    let sections = [ General, Icons.settings; Sidebar, Icons.rail; Models, Icons.modeGlyph; Providers, Icons.groupsGlyph; Customizations, Icons.settings; Monitor, Icons.clockGlyph; Shortcuts, Icons.keyboard ]
+    let sections =
+        [ General, Icons.settings
+          Sidebar, Icons.rail
+          Models, Icons.modelGlyph
+          Providers, Icons.providerGlyph
+          Customizations, Icons.customizationsGlyph
+          Monitor, Icons.statusGlyph
+          Shortcuts, Icons.keyboard ]
     let sectionContent = settingsContent state p
     let content =
         match state.Section with
@@ -671,60 +682,75 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
             |> iview
         | Shortcuts -> sectionContent "当前可用的键盘操作。快捷键暂不支持自定义。" (shortcuts state p)
 
+    let macLeftInset = if System.OperatingSystem.IsMacOS() then 72. else 18.
+    let winRightSafe = if System.OperatingSystem.IsWindows() then Theme.windowsCaptionInset else 28.
+
     Grid.create [
-        Grid.columnDefinitions "206,*"
+        Grid.columnDefinitions "228,*"
         Grid.children [
             Border.create [
                 Grid.column 0
-                Border.background p.Surface
-                Border.borderBrush p.Line
+                Border.background p.SidebarBg
+                Border.borderBrush p.BorderHairline
                 Border.borderThickness (Thickness(0., 0., 1., 0.))
                 Border.child (
                     DockPanel.create [
-                        DockPanel.margin (Thickness(12., 18., 12., 14.))
                         DockPanel.children [
+                            Border.create [
+                                DockPanel.dock Dock.Top
+                                Border.height Theme.headerHeight
+                                Border.background Brushes.Transparent
+                                Border.padding (Thickness(macLeftInset, 0., 12., 0.))
+                                windowDragRegion
+                                Border.child (
+                                    StackPanel.create [
+                                        StackPanel.orientation Orientation.Horizontal
+                                        StackPanel.spacing 8.
+                                        StackPanel.verticalAlignment VerticalAlignment.Center
+                                        StackPanel.children [
+                                            TextBlock.create [
+                                                TextBlock.text "Janus"
+                                                TextBlock.fontFamily Theme.display
+                                                TextBlock.fontWeight FontWeight.SemiBold
+                                                TextBlock.fontSize Theme.typeScaleTitle.Size
+                                                TextBlock.foreground p.Text
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                            ]
+                                            TextBlock.create [
+                                                TextBlock.text "设置"
+                                                TextBlock.fontSize Theme.typeScaleCaption.Size
+                                                TextBlock.foreground p.Muted
+                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                            ]
+                                        ]
+                                    ]
+                                )
+                            ]
                             Button.create [
                                 DockPanel.dock Dock.Bottom
                                 Button.classes [ "btn-subtle" ]
                                 Button.horizontalAlignment HorizontalAlignment.Stretch
                                 Button.horizontalContentAlignment HorizontalAlignment.Left
                                 Button.content (Icons.label Icons.back "返回对话")
-                                Button.margin (Thickness(0., 10., 0., 0.))
+                                Button.margin (Thickness(12., 10., 12., 14.))
+                                Design.Controls.automationName<Button> "返回对话"
                                 Button.onClick (fun _ -> dispatch Close)
-                            ]
-                            StackPanel.create [
-                                DockPanel.dock Dock.Top
-                                StackPanel.spacing 4.
-                                StackPanel.margin (Thickness(8., 2., 0., 24.))
-                                StackPanel.children [
-                                    TextBlock.create [
-                                        TextBlock.text "JANUS"
-                                        TextBlock.fontSize 9.5
-                                        TextBlock.fontWeight FontWeight.SemiBold
-                                        TextBlock.foreground p.Accent
-                                    ]
-                                    TextBlock.create [
-                                        TextBlock.text "设置"
-                                        TextBlock.fontFamily Theme.display
-                                        TextBlock.fontWeight FontWeight.SemiBold
-                                        TextBlock.fontSize 22.
-                                        TextBlock.foreground p.Text
-                                    ]
-                                ]
                             ]
                             ScrollViewer.create [
                                 ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
                                 ScrollViewer.content (
                                     StackPanel.create [
                                         StackPanel.spacing 4.
+                                        StackPanel.margin (Thickness(12., 10., 12., 0.))
                                         StackPanel.children [
                                             for section, glyph in sections do
                                                 let active = state.Section = section
                                                 Button.create [
                                                     Button.classes [ if active then "nav-row-active" else "nav-row" ]
+                                                    Button.height 34.
                                                     Button.horizontalAlignment HorizontalAlignment.Stretch
                                                     Button.horizontalContentAlignment HorizontalAlignment.Left
-                                                    Button.padding (Thickness(10., 9.))
+                                                    Button.padding (Thickness(10., 0.))
                                                     Button.content (Icons.label glyph (title section))
                                                     Button.onClick ((fun _ -> dispatch (SelectSection section)),
                                                         SubPatchOptions.OnChangeOf section)
@@ -737,36 +763,26 @@ let view (state: State) (p: Theme.Palette) dispatch refreshAndCheck : IView =
             ]
             Border.create [
                 Grid.column 1
-                Border.background p.Background
+                Border.background p.CanvasBg
                 Border.child (
                     DockPanel.create [
                         DockPanel.children [
                             Border.create [
                                 DockPanel.dock Dock.Top
-                                Border.borderBrush p.Line
+                                Border.height Theme.headerHeight
+                                Border.background p.CanvasBg
+                                Border.borderBrush p.BorderHairline
                                 Border.borderThickness (Thickness(0., 0., 0., 1.))
-                                Border.padding (Thickness(28., 13.))
+                                Border.padding (Thickness(28., 0., winRightSafe, 0.))
+                                windowDragRegion
                                 Border.child (
-                                    DockPanel.create [
-                                        DockPanel.children [
-                                            Button.create [
-                                                DockPanel.dock Dock.Right
-                                                Button.classes [ "btn-subtle" ]
-                                                Button.content (Icons.view Icons.close)
-                                                Control.tip "返回对话"
-                                                Design.Controls.automationName<Button> ("返回对话")
-                                                Button.fontSize 11.5
-                                                Button.padding (Thickness(8., 4.))
-                                                Button.onClick (fun _ -> dispatch Close)
-                                            ]
-                                            TextBlock.create [
-                                                TextBlock.text ("设置  /  " + title state.Section)
-                                                TextBlock.foreground p.Muted
-                                                TextBlock.fontSize 11.5
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
-                                            ]
-                                        ]
-                                    ])
+                                    TextBlock.create [
+                                        TextBlock.text ("设置  /  " + title state.Section)
+                                        TextBlock.foreground p.Muted
+                                        TextBlock.fontSize 11.5
+                                        TextBlock.verticalAlignment VerticalAlignment.Center
+                                    ]
+                                )
                             ]
                             content
                         ]

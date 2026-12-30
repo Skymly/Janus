@@ -275,7 +275,10 @@ module DesignStyles =
                 Button.BorderBrushProperty, (if active then dyn "JanusAccentBrush" else Brushes.Transparent)
                 Button.BorderThicknessProperty, Thickness(0., 0., 0., 2.)
                 Button.CornerRadiusProperty, CornerRadius 0. ]
-            presenterState styles [ className ] ":pointerover" "JanusSurfaceHoverBrush" (dyn "JanusTextPrimaryBrush")
+            let hoverPresenter = presenterStyle [ className ] ":pointerover"
+            hoverPresenter.Setters.Add(Setter(ContentPresenter.BackgroundProperty, Brushes.Transparent))
+            hoverPresenter.Setters.Add(Setter(ContentPresenter.ForegroundProperty, dyn "JanusTextPrimaryBrush"))
+            add styles hoverPresenter
 
         for className, on in [ "switch-on", true; "switch-off", false ] do
             let tone = if on then "JanusTextOnAccentBrush" else "JanusTextPrimaryBrush"
@@ -300,10 +303,23 @@ module DesignStyles =
         composerFrame.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusBorderSubtleBrush"))
         composerFrame.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusShadowComposer"))
         add styles composerFrame
+        let composerFrameHover = Style(fun x -> x.OfType<Border>().Class("composer-frame").Class(":pointerover"))
+        composerFrameHover.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusBorderStrongBrush"))
+        add styles composerFrameHover
         let composerFrameFocused = Style(fun x -> x.OfType<Border>().Class("composer-frame").Class(":focus-within"))
         composerFrameFocused.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
         composerFrameFocused.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusFocusRing"))
         add styles composerFrameFocused
+
+        let starterCard = Style(fun x -> x.OfType<Border>().Class("starter-card"))
+        starterCard.Setters.Add(Setter(Border.BackgroundProperty, dyn "JanusSurfaceRaisedBrush"))
+        starterCard.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusBorderHairlineBrush"))
+        starterCard.Setters.Add(Setter(Border.BorderThicknessProperty, Thickness 1.))
+        starterCard.Setters.Add(Setter(Border.CornerRadiusProperty, CornerRadius Theme.RadiusLg))
+        add styles starterCard
+        let starterCardHover = Style(fun x -> x.OfType<Border>().Class("starter-card").Class(":pointerover"))
+        starterCardHover.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusBorderStrongBrush"))
+        add styles starterCardHover
 
         let fieldInput = Style(fun x -> x.OfType<TextBox>().Class("field-input"))
         fieldInput.Setters.Add(Setter(TextBox.BackgroundProperty, dyn "JanusSurfaceRaisedBrush"))
@@ -333,40 +349,63 @@ module DesignStyles =
             templateBorder.Setters.Add(Setter(Border.BorderBrushProperty, Brushes.Transparent))
             add styles templateBorder
 
-        for className, cursor in [ "splitter-v", StandardCursorType.SizeWestEast; "splitter-h", StandardCursorType.SizeNorthSouth ] do
-            for controlKind in [ "Border"; "Thumb" ] do
-                let style =
-                    if controlKind = "Border" then Style(fun x -> x.OfType<Border>().Class(className))
-                    else Style(fun x -> x.OfType<Primitives.Thumb>().Class(className))
-                style.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(cursor)))
-                let backgroundProperty = if controlKind = "Border" then Border.BackgroundProperty else Primitives.Thumb.BackgroundProperty
-                style.Setters.Add(Setter(backgroundProperty, dyn "JanusBorderHairlineBrush"))
-                add styles style
-                let hover =
-                    if controlKind = "Border" then Style(fun x -> x.OfType<Border>().Class(className).Class(":pointerover"))
-                    else Style(fun x -> x.OfType<Primitives.Thumb>().Class(className).Class(":pointerover"))
-                hover.Setters.Add(Setter((if controlKind = "Border" then Border.BackgroundProperty else Primitives.Thumb.BackgroundProperty), dyn "JanusAccentBrush"))
-                add styles hover
+        let splitterV = Style(fun x -> x.OfType<Border>().Class("splitter-v"))
+        splitterV.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.SizeWestEast)))
+        splitterV.Setters.Add(Setter(Border.BackgroundProperty, Brushes.Transparent))
+        splitterV.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusBorderHairlineBrush"))
+        splitterV.Setters.Add(Setter(Border.BorderThicknessProperty, Thickness(1., 0., 0., 0.)))
+        add styles splitterV
+        let splitterVHover = Style(fun x -> x.OfType<Border>().Class("splitter-v").Class(":pointerover"))
+        splitterVHover.Setters.Add(Setter(Border.BorderBrushProperty, dyn "JanusAccentBrush"))
+        splitterVHover.Setters.Add(Setter(Border.BorderThicknessProperty, Thickness(2., 0., 0., 0.)))
+        add styles splitterVHover
+
+        let splitterH = Style(fun x -> x.OfType<Primitives.Thumb>().Class("splitter-h"))
+        splitterH.Setters.Add(Setter(InputElement.CursorProperty, new Cursor(StandardCursorType.SizeNorthSouth)))
+        splitterH.Setters.Add(Setter(Primitives.Thumb.BackgroundProperty, dyn "JanusBorderHairlineBrush"))
+        add styles splitterH
+        let splitterHHover = Style(fun x -> x.OfType<Primitives.Thumb>().Class("splitter-h").Class(":pointerover"))
+        splitterHHover.Setters.Add(Setter(Primitives.Thumb.BackgroundProperty, dyn "JanusAccentBrush"))
+        add styles splitterHHover
 
         let surface (style: Style) backgroundProperty foregroundProperty =
             style.Setters.Add(Setter(backgroundProperty, dyn "JanusSurfaceOverlayBrush"))
             style.Setters.Add(Setter(foregroundProperty, dyn "JanusTextPrimaryBrush"))
             add styles style
-        surface (Style(fun x -> x.OfType<ContextMenu>())) ContextMenu.BackgroundProperty ContextMenu.ForegroundProperty
-        surface (Style(fun x -> x.OfType<MenuFlyoutPresenter>())) MenuFlyoutPresenter.BackgroundProperty MenuFlyoutPresenter.ForegroundProperty
+        let floatingMenu (style: Style) bgProp fgProp borderProp thickProp radiusProp padProp =
+            style.Setters.Add(Setter(bgProp, dyn "JanusSurfaceOverlayBrush"))
+            style.Setters.Add(Setter(fgProp, dyn "JanusTextPrimaryBrush"))
+            style.Setters.Add(Setter(borderProp, dyn "JanusBorderSubtleBrush"))
+            style.Setters.Add(Setter(thickProp, Thickness 1.))
+            style.Setters.Add(Setter(radiusProp, CornerRadius Theme.RadiusMd))
+            style.Setters.Add(Setter(padProp, Thickness 4.))
+            add styles style
+        floatingMenu (Style(fun x -> x.OfType<ContextMenu>())) ContextMenu.BackgroundProperty ContextMenu.ForegroundProperty ContextMenu.BorderBrushProperty ContextMenu.BorderThicknessProperty ContextMenu.CornerRadiusProperty ContextMenu.PaddingProperty
+        floatingMenu (Style(fun x -> x.OfType<MenuFlyoutPresenter>())) MenuFlyoutPresenter.BackgroundProperty MenuFlyoutPresenter.ForegroundProperty MenuFlyoutPresenter.BorderBrushProperty MenuFlyoutPresenter.BorderThicknessProperty MenuFlyoutPresenter.CornerRadiusProperty MenuFlyoutPresenter.PaddingProperty
         surface (Style(fun x -> x.OfType<ToolTip>())) ToolTip.BackgroundProperty ToolTip.ForegroundProperty
         surface (Style(fun x -> x.OfType<ComboBox>())) ComboBox.BackgroundProperty ComboBox.ForegroundProperty
         surface (Style(fun x -> x.OfType<ListBox>())) ListBox.BackgroundProperty ListBox.ForegroundProperty
+
+        let fileListItem = Style(fun x -> x.OfType<ListBox>().Class("file-list").Descendant().OfType<ListBoxItem>())
+        fileListItem.Setters.Add(Setter(ListBoxItem.PaddingProperty, Thickness 0.))
+        fileListItem.Setters.Add(Setter(ListBoxItem.MarginProperty, Thickness 0.))
+        fileListItem.Setters.Add(Setter(ListBoxItem.BackgroundProperty, Brushes.Transparent))
+        add styles fileListItem
+        for state in [ ":pointerover"; ":selected"; ":pressed" ] do
+            let itemState = Style(fun x -> x.OfType<ListBox>().Class("file-list").Descendant().OfType<ListBoxItem>().Class(state).Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
+            itemState.Setters.Add(Setter(ContentPresenter.BackgroundProperty, Brushes.Transparent))
+            add styles itemState
 
         let menuRow = Style(fun x -> x.OfType<MenuItem>())
         menuRow.Setters.Add(Setter(MenuItem.PaddingProperty, Thickness(9., 5.)))
         add styles menuRow
         for state, dimension in [ ":vertical", Primitives.ScrollBar.WidthProperty; ":horizontal", Primitives.ScrollBar.HeightProperty ] do
             let bar = Style(fun x -> x.OfType<Primitives.ScrollBar>().Class(state))
-            bar.Setters.Add(Setter(dimension, 9.))
+            bar.Setters.Add(Setter(dimension, 7.))
             add styles bar
         let scrollThumb = Style(fun x -> x.OfType<Primitives.ScrollBar>().Template().OfType<Primitives.Thumb>())
         scrollThumb.Setters.Add(Setter(Primitives.Thumb.BackgroundProperty, dyn "JanusBorderStrongBrush"))
+        scrollThumb.Setters.Add(Setter(Primitives.Thumb.CornerRadiusProperty, CornerRadius 4.))
         add styles scrollThumb
         let overlayShadow = Style(fun x -> x.OfType<Border>().Class("shadow-overlay"))
         overlayShadow.Setters.Add(Setter(Border.BoxShadowProperty, dyn "JanusShadowOverlay"))

@@ -87,36 +87,25 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (session: Session opti
         Border.maxWidth 640.
         Border.child (
             StackPanel.create [
-                StackPanel.spacing 14.
+                StackPanel.spacing 12.
                 StackPanel.horizontalAlignment HorizontalAlignment.Center
                 StackPanel.children (
                     [ Border.create [
-                          Border.width 50.
-                          Border.height 50.
-                          Border.cornerRadius Theme.RadiusBubble
-                          Border.classes [ "shadow-overlay" ]
-                          Border.background p.AccentSoft
-                          Border.borderBrush p.Accent
+                          Border.width 44.
+                          Border.height 44.
+                          Border.cornerRadius Theme.RadiusFull
+                          Border.background p.SurfaceRaised
+                          Border.borderBrush p.BorderHairline
                           Border.borderThickness (Thickness 1.)
                           Border.horizontalAlignment HorizontalAlignment.Center
-                          Border.child (
-                              TextBlock.create [
-                                  TextBlock.text "J"
-                                  TextBlock.foreground p.RunningDot
-                                  TextBlock.fontFamily Theme.display
-                                  TextBlock.fontSize Theme.typeScaleDisplay.Size
-                                  TextBlock.fontWeight FontWeight.Bold
-                                  TextBlock.horizontalAlignment HorizontalAlignment.Center
-                                  TextBlock.verticalAlignment VerticalAlignment.Center
-                              ]
-                          )
+                          Border.child (Icons.viewSemanticSized 20. Icons.customizationsGlyph p.TextSecondary)
                       ]
                       |> iview
                       TextBlock.create [
                           TextBlock.text headlineText
                           TextBlock.foreground p.Text
                           TextBlock.fontFamily Theme.display
-                          TextBlock.fontSize Theme.typeScaleDisplay.Size
+                          TextBlock.fontSize 26.
                           TextBlock.fontWeight FontWeight.SemiBold
                           TextBlock.horizontalAlignment HorizontalAlignment.Center
                           TextBlock.textAlignment TextAlignment.Center
@@ -169,27 +158,49 @@ let emptyState (model: Model) (p: Theme.Palette) dispatch (session: Session opti
                                  WrapPanel.children (
                                      starterPrompts
                                      |> List.map (fun (glyph, title, prompt) ->
-                                         Button.create [
-                                             Button.width 196.
-                                             Button.height 90.
-                                             Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                                             Button.content (StackPanel.create [
-                                                 StackPanel.spacing 7.
-                                                 StackPanel.children [
-                                                     Icons.label glyph title
-                                                     TextBlock.create [
-                                                         TextBlock.text prompt
-                                                         TextBlock.foreground p.Muted
-                                                         TextBlock.fontSize Theme.typeScaleCaption.Size
-                                                         TextBlock.lineHeight 18.
-                                                         TextBlock.textWrapping TextWrapping.Wrap
-                                                     ]
+                                         Border.create [
+                                             Border.classes [ "starter-card" ]
+                                             Border.clipToBounds true
+                                             Border.child (
+                                                 Button.create [
+                                                     Button.width 196.
+                                                     Button.height 90.
+                                                     Button.cornerRadius Theme.RadiusLg
+                                                     Button.horizontalContentAlignment HorizontalAlignment.Stretch
+                                                     Button.verticalContentAlignment VerticalAlignment.Top
+                                                     Button.content (StackPanel.create [
+                                                         StackPanel.spacing 6.
+                                                         StackPanel.children [
+                                                             StackPanel.create [
+                                                                 StackPanel.orientation Orientation.Horizontal
+                                                                 StackPanel.spacing 6.
+                                                                 StackPanel.verticalAlignment VerticalAlignment.Center
+                                                                 StackPanel.children [
+                                                                     Icons.viewSemanticSized 14. glyph p.TextSecondary
+                                                                     TextBlock.create [
+                                                                         TextBlock.text title
+                                                                         TextBlock.foreground p.Text
+                                                                         TextBlock.fontSize 13.
+                                                                         TextBlock.fontWeight FontWeight.SemiBold
+                                                                         TextBlock.verticalAlignment VerticalAlignment.Center
+                                                                     ]
+                                                                 ]
+                                                             ]
+                                                             TextBlock.create [
+                                                                 TextBlock.text prompt
+                                                                 TextBlock.foreground p.Muted
+                                                                 TextBlock.fontSize Theme.typeScaleCaption.Size
+                                                                 TextBlock.lineHeight 18.
+                                                                 TextBlock.textWrapping TextWrapping.Wrap
+                                                             ]
+                                                         ]
+                                                     ])
+                                                     Button.classes [ "nav-row" ]
+                                                     Button.fontSize Theme.typeScaleCaption.Size
+                                                     Button.padding (Thickness(14., 12.))
+                                                     Button.onClick ((fun _ -> dispatch (ComposerChanged prompt); focus Composer), SubPatchOptions.OnChangeOf prompt)
                                                  ]
-                                             ])
-                                             Button.classes [ "btn-subtle" ]
-                                             Button.fontSize Theme.typeScaleCaption.Size
-                                             Button.padding (Thickness(14., 12.))
-                                             Button.onClick ((fun _ -> dispatch (ComposerChanged prompt); focus Composer), SubPatchOptions.OnChangeOf prompt)
+                                             )
                                          ]
                                          |> iview)
                                  )
@@ -546,8 +557,8 @@ let renderTurnSection (model: Model) (p: Theme.Palette) dispatch (session: Sessi
     let bodyViews = segmentViews @ statusBanner @ footerActions
 
     StackPanel.create [
-        StackPanel.spacing 10.
-        StackPanel.margin (Thickness(0., 4., 0., 12.))
+        StackPanel.spacing 12.
+        StackPanel.margin (Thickness(0., 6., 0., 18.))
         StackPanel.classes [ "turn-section" ]
         StackPanel.children bodyViews
     ]

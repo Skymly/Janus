@@ -13,7 +13,7 @@ open Janus.App.ShellModel
 open Janus.App.ShellQueries
 open Janus.App.ShellServices
 
-let sessionMenuItems (row: SessionRail.Row) dispatch : IView list =
+let sessionMenuItems (p: Theme.Palette) (row: SessionRail.Row) dispatch : IView list =
     [ MenuItem.create [
           MenuItem.header (SessionRail.pinLabel row.Pinned)
           MenuItem.onClick ((fun _ -> dispatch (SetPinned(row.Id, not row.Pinned))), SubPatchOptions.OnChangeOf (row.Id, row.Pinned))
@@ -29,18 +29,20 @@ let sessionMenuItems (row: SessionRail.Row) dispatch : IView list =
           MenuItem.onClick ((fun _ -> dispatch (StartRename row.Id)), SubPatchOptions.OnChangeOf row.Id)
       ]
       |> iview
+      Separator.create [] |> iview
       MenuItem.create [
           MenuItem.header Strings.menuDelete
+          MenuItem.foreground p.Danger
           MenuItem.isEnabled (SessionRail.canDelete row)
           MenuItem.onClick ((fun _ -> dispatch (Delete row.Id)), SubPatchOptions.OnChangeOf row.Id)
       ]
       |> iview ]
 
-let sessionRowMenu (row: SessionRail.Row) dispatch =
-    ContextMenu.create [ ContextMenu.viewItems (sessionMenuItems row dispatch) ]
+let sessionRowMenu (p: Theme.Palette) (row: SessionRail.Row) dispatch =
+    ContextMenu.create [ ContextMenu.viewItems (sessionMenuItems p row dispatch) ]
 
-let sessionRowFlyout (row: SessionRail.Row) dispatch =
-    MenuFlyout.create [ MenuFlyout.viewItems (sessionMenuItems row dispatch) ]
+let sessionRowFlyout (p: Theme.Palette) (row: SessionRail.Row) dispatch =
+    MenuFlyout.create [ MenuFlyout.viewItems (sessionMenuItems p row dispatch) ]
 
 let workspaceGroupFlyout (model: Model) dispatch (group: SessionRail.WorkspaceGroup) previous following =
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
@@ -160,12 +162,12 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
             Button.classes [ (if row.Selected then "nav-row-active" else "nav-row") ]
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
-            Button.margin (Thickness((if keyPrefix = "" && model.RailUi.Rail.GroupByWorkspace then 12. else 0.), 1., 0., 1.))
-            let inset = if compact then 3. else 5.
-            Button.padding (Thickness(8., inset, 6., inset))
+            Button.margin (Thickness(0., 1.))
+            let inset = if compact then 4. else 7.
+            Button.padding (Thickness(10., inset, 8., inset))
             Control.tip tipText
             Button.onClick ((fun _ -> dispatch (SelectSession row.Id)), SubPatchOptions.OnChangeOf row.Id)
-            Button.contextMenu (sessionRowMenu row dispatch)
+            Button.contextMenu (sessionRowMenu p row dispatch)
             Button.content (
                 Grid.create [
                     Grid.columnDefinitions "*,Auto"
@@ -223,7 +225,7 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
                             Button.padding (Thickness(4., 0.))
                             Control.tip "对话操作"
                             Button.onClick (fun args -> args.Handled <- true)
-                            Button.flyout (sessionRowFlyout row dispatch)
+                            Button.flyout (sessionRowFlyout p row dispatch)
                         ]
                     ]
                 ]
@@ -234,31 +236,32 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
 
 let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: SessionRail.WorkspaceGroup) previous following =
     let collapsed = Set.contains group.Key model.RailUi.Rail.CollapsedWorkspaces
-    let chevron = if collapsed then Icons.forward else Icons.chevronDown
+    let compact = model.RailUi.Rail.CompactView
+    let folderIcon = if collapsed then Icons.folderGlyph else Icons.folderOpenGlyph
     let targetWs = if String.IsNullOrWhiteSpace group.FullPath then group.Key else group.FullPath
     let groupHeader =
         Grid.create [
             Grid.classes [ "workspace-row" ]
-            Grid.margin (Thickness(2., 6., 2., 1.))
+            Grid.margin (Thickness(0., 4., 0., 1.))
             Grid.children [
                 Button.create [
                     Button.classes [ "nav-row" ]
                     Button.horizontalAlignment HorizontalAlignment.Stretch
                     Button.horizontalContentAlignment HorizontalAlignment.Stretch
-                    Button.padding (Thickness(4., 3., 6., 3.))
+                    Button.padding (Thickness(10., (if compact then 5. else 7.), 8., (if compact then 5. else 7.)))
                     Control.tip (if String.IsNullOrWhiteSpace group.FullPath then group.Name else group.FullPath)
                     Button.onClick ((fun _ -> dispatch (ToggleWorkspaceGroup group.Key)), SubPatchOptions.OnChangeOf group.Key)
                     Button.content (
                         Grid.create [
-                            Grid.columnDefinitions "18,*,Auto,Auto"
+                            Grid.columnDefinitions "24,*,Auto"
                             Grid.children [
-                                Icons.viewSized 12. chevron
+                                Icons.viewSemanticSized 15. folderIcon p.TextSecondary
                                 TextBlock.create [
                                     Grid.column 1
                                     TextBlock.text group.Name
-                                    TextBlock.foreground p.TextSecondary
-                                    TextBlock.fontSize Theme.typeScaleCaption.Size
-                                    TextBlock.fontWeight FontWeight.SemiBold
+                                    TextBlock.foreground p.Text
+                                    TextBlock.fontSize 13.5
+                                    TextBlock.fontWeight FontWeight.Medium
                                     TextBlock.textTrimming TextTrimming.CharacterEllipsis
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                 ]
@@ -273,16 +276,6 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Sess
                                         Border.background (if group.HasPendingApproval then p.ApprovalBorder else p.RunningDot)
                                         Border.verticalAlignment VerticalAlignment.Center
                                     ]
-                                if not group.IsEmpty then
-                                    TextBlock.create [
-                                        Grid.column 3
-                                        TextBlock.classes [ "hide-on-hover" ]
-                                        TextBlock.margin (Thickness(4., 0., 0., 0.))
-                                        TextBlock.text (sprintf "%d" group.Rows.Length)
-                                        TextBlock.foreground p.Muted
-                                        TextBlock.fontSize Theme.typeScaleMicro.Size
-                                        TextBlock.verticalAlignment VerticalAlignment.Center
-                                    ]
                             ]
                         ]
                     )
@@ -292,7 +285,7 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Sess
                     StackPanel.verticalAlignment VerticalAlignment.Center
                     StackPanel.orientation Orientation.Horizontal
                     StackPanel.spacing 1.
-                    StackPanel.margin (Thickness(0., 0., 2., 0.))
+                    StackPanel.margin (Thickness(0., 0., 4., 0.))
                     StackPanel.children [
                         Button.create [
                             Button.classes [ "btn-icon"; "hover-accessory" ]
@@ -327,12 +320,27 @@ let renderWorkspaceGroup (model: Model) (p: Theme.Palette) dispatch (group: Sess
           TextBlock.create [
               TextBlock.text "暂无对话"
               TextBlock.foreground p.Muted
-              TextBlock.fontSize Theme.typeScaleMicro.Size
-              TextBlock.margin (Thickness(24., 3., 6., 4.))
+              TextBlock.fontSize Theme.typeScaleCaption.Size
+              TextBlock.margin (Thickness(34., 3., 6., 6.))
           ]
           |> iview ]
     else
-        groupHeader :: (group.Rows |> List.map (renderRailRow model p dispatch ""))
+        let childContainer =
+            Border.create [
+                Border.margin (Thickness(17., 1., 0., 6.))
+                Border.borderBrush p.BorderHairline
+                Border.borderThickness (Thickness(1., 0., 0., 0.))
+                Border.padding (Thickness(8., 1., 0., 1.))
+                Border.child (
+                    StackPanel.create [
+                        StackPanel.spacing 1.
+                        StackPanel.children (group.Rows |> List.map (renderRailRow model p dispatch ""))
+                    ]
+                )
+            ]
+            |> View.withKey ("workspace-children:" + group.Key)
+            |> iview
+        [ groupHeader; childContainer ]
 
 let railRows (model: Model) (p: Theme.Palette) dispatch hostState =
     let items = filteredRowsFor hostState model
@@ -368,7 +376,7 @@ let railRows (model: Model) (p: Theme.Palette) dispatch hostState =
                           TextBlock.foreground p.Muted
                           TextBlock.fontSize Theme.typeScaleMicro.Size
                           TextBlock.fontWeight FontWeight.SemiBold
-                          TextBlock.margin (Thickness(6., 4., 6., 2.))
+                          TextBlock.margin (Thickness(10., 10., 6., 4.))
                       ]
                       |> iview ]
                     @ (renderGroups layout.PinnedWorkspaces)
@@ -383,7 +391,7 @@ let railRows (model: Model) (p: Theme.Palette) dispatch hostState =
                           TextBlock.foreground p.Muted
                           TextBlock.fontSize Theme.typeScaleMicro.Size
                           TextBlock.fontWeight FontWeight.SemiBold
-                          TextBlock.margin (Thickness(6., 10., 6., 2.))
+                          TextBlock.margin (Thickness(10., 10., 6., 4.))
                       ]
                       |> iview ]
                     @ (layout.RecentRows |> List.map (renderRailRow model p dispatch "recent:"))

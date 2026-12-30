@@ -356,7 +356,7 @@ let private renderBlock onFile (p: Theme.Palette) (onCopy: string -> unit) (bloc
             | 3 -> 15.5
             | _ -> 14.5
         Border.create [
-            Border.margin (Thickness(0., 6., 0., 2.))
+            Border.margin (Thickness(0., (if level <= 2 then 10. else 8.), 0., 3.))
             Border.child (inlineTextBlock onFile p size FontWeight.SemiBold p.Text spans)
         ]
         |> iview
@@ -366,7 +366,7 @@ let private renderBlock onFile (p: Theme.Palette) (onCopy: string -> unit) (bloc
         let langLabel = if String.IsNullOrWhiteSpace lang then "代码" else lang
         Border.create [
             Border.background p.CodeBg
-            Border.borderBrush p.Line
+            Border.borderBrush p.BorderHairline
             Border.borderThickness (Thickness 1.)
             Border.cornerRadius 8.
             Border.margin (Thickness(0., 2., 0., 2.))
@@ -375,7 +375,7 @@ let private renderBlock onFile (p: Theme.Palette) (onCopy: string -> unit) (bloc
                     StackPanel.children [
                         Border.create [
                             Border.background p.SurfaceAlt
-                            Border.borderBrush p.Line
+                            Border.borderBrush p.BorderHairline
                             Border.borderThickness (Thickness(0., 0., 0., 1.))
                             Border.cornerRadius (CornerRadius(8., 8., 0., 0.))
                             Border.padding (Thickness(10., 5.))
@@ -384,7 +384,8 @@ let private renderBlock onFile (p: Theme.Palette) (onCopy: string -> unit) (bloc
                                     DockPanel.children [
                                         Button.create [
                                             DockPanel.dock Dock.Right
-                                            Button.content "复制代码"
+                                            Button.classes [ "btn-ghost" ]
+                                            Button.content (Icons.labelSized 12. Icons.copyGlyph "复制代码")
                                             Button.fontSize 11.
                                             Button.padding (Thickness(7., 2.))
                                             Button.onClick ((fun _ -> onCopy code), SubPatchOptions.OnChangeOf code)
@@ -504,27 +505,37 @@ let private renderBlock onFile (p: Theme.Palette) (onCopy: string -> unit) (bloc
             ]
         ] |> iview
     | Table(headers, rows) ->
+        let totalRows = 1 + rows.Length
         ScrollViewer.create [
             ScrollViewer.horizontalScrollBarVisibility Primitives.ScrollBarVisibility.Auto
             ScrollViewer.verticalScrollBarVisibility Primitives.ScrollBarVisibility.Disabled
-            ScrollViewer.content (Grid.create [
-                Grid.columnDefinitions (List.replicate headers.Length "Auto" |> String.concat ",")
-                Grid.rowDefinitions (List.replicate (1 + rows.Length) "Auto" |> String.concat ",")
-                Grid.children [
-                    for row, values in List.indexed (headers :: rows) do
-                        for col, value in List.indexed values do
-                            Border.create [
-                                Grid.row row
-                                Grid.column col
-                                Border.background (if row = 0 then p.SurfaceAlt else p.Card)
-                                Border.borderBrush p.Line
-                                Border.borderThickness (Thickness(0., 0., 1., 1.))
-                                Border.maxWidth 320.
-                                Border.padding (Thickness(10., 6.))
-                                Border.child (inlineTextBlock onFile p 13. (if row = 0 then FontWeight.SemiBold else FontWeight.Normal) p.Text value)
-                            ] |> iview
-                ]
-            ])
+            ScrollViewer.content (
+                Border.create [
+                    Border.borderBrush p.BorderHairline
+                    Border.borderThickness (Thickness 1.)
+                    Border.cornerRadius Theme.RadiusMd
+                    Border.clipToBounds true
+                    Border.child (Grid.create [
+                        Grid.columnDefinitions (List.replicate headers.Length "Auto" |> String.concat ",")
+                        Grid.rowDefinitions (List.replicate totalRows "Auto" |> String.concat ",")
+                        Grid.children [
+                            for row, values in List.indexed (headers :: rows) do
+                                let isLastRow = row = totalRows - 1
+                                for col, value in List.indexed values do
+                                    let isLastCol = col = headers.Length - 1
+                                    Border.create [
+                                        Grid.row row
+                                        Grid.column col
+                                        Border.background (if row = 0 then p.SurfaceAlt else p.Card)
+                                        Border.borderBrush p.BorderHairline
+                                        Border.borderThickness (Thickness(0., 0., (if isLastCol then 0. else 1.), (if isLastRow then 0. else 1.)))
+                                        Border.maxWidth 320.
+                                        Border.padding (Thickness(10., 6.))
+                                        Border.child (inlineTextBlock onFile p 13. (if row = 0 then FontWeight.SemiBold else FontWeight.Normal) p.Text value)
+                                    ] |> iview
+                        ]
+                    ])
+                ])
         ] |> iview
     | BlockQuote spans ->
         Border.create [

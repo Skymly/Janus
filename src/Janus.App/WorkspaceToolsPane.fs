@@ -129,7 +129,7 @@ type TerminalPane(root: string) as this =
                           TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center)
     let restart = toolbarButton Icons.refresh "重新启动终端"
     do
-        let bar = DockPanel(Margin = Thickness(8., 5.))
+        let bar = DockPanel(Margin = Thickness(8., 5.), IsVisible = false)
         terminal.Bind(TerminalControl.BackgroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusCodeBgBrush")) |> ignore
         terminal.Bind(TerminalControl.ForegroundProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusTextPrimaryBrush")) |> ignore
         terminal.Bind(TerminalControl.SelectionBrushProperty, Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("JanusSurfaceSelectedBrush")) |> ignore
@@ -141,17 +141,20 @@ type TerminalPane(root: string) as this =
         restart.IsVisible <- false
         terminal.ProcessExited.Add(fun e -> Dispatcher.UIThread.Post(fun () ->
             label.Text <- if e.ExitCodeKnown then sprintf "终端已退出 · %d" e.ExitCode else "终端已退出"
-            restart.IsVisible <- true))
+            restart.IsVisible <- true
+            bar.IsVisible <- true))
         restart.Click.Add(fun _ ->
             task {
                 restart.IsVisible <- false
                 try
                     do! terminal.LaunchProcess()
-                    label.Text <- root
+                    label.Text <- Path.GetFileNameWithoutExtension(shell) + " · " + root
+                    bar.IsVisible <- false
                     terminal.Focus() |> ignore
                 with ex ->
                     label.Text <- ex.Message
                     restart.IsVisible <- true
+                    bar.IsVisible <- true
             } |> ignore)
         DockPanel.SetDock(restart, Dock.Right)
         bar.Children.Add restart

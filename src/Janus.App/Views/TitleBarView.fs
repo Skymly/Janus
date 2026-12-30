@@ -235,8 +235,9 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (
                     |> iview
             let wsLeaf = SessionRail.workspaceName headerInfo.Workspace headerInfo.Mode
             Grid.create [
-                Grid.columnDefinitions "*,Auto,Auto"
+                Grid.columnDefinitions "*,Auto,Auto,Auto"
                 Grid.columnSpacing 6.
+                Grid.horizontalAlignment (if model.RailUi.EditingTitle then HorizontalAlignment.Stretch else HorizontalAlignment.Left)
                 Grid.verticalAlignment VerticalAlignment.Center
                 Grid.children [
                     titleEditor
@@ -247,8 +248,15 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (
                         TextBlock.fontSize Theme.typeScaleCaption.Size
                         TextBlock.verticalAlignment VerticalAlignment.Center
                     ]
-                    Button.create [
+                    TextBlock.create [
                         Grid.column 2
+                        TextBlock.text "·"
+                        TextBlock.foreground p.TextDisabled
+                        TextBlock.fontSize Theme.typeScaleCaption.Size
+                        TextBlock.verticalAlignment VerticalAlignment.Center
+                    ]
+                    Button.create [
+                        Grid.column 3
                         Button.maxWidth 140.
                         Button.isEnabled (selected |> Option.forall (fun t -> t.ActiveTurn.IsNone))
                         Button.content (Icons.label Icons.folderGlyph wsLeaf)
@@ -272,8 +280,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (
 
     let viewTabRow =
         match selected with
-        | None -> []
-        | Some _ ->
+        | Some session when not session.Turns.IsEmpty || model.Chrome.CenterView = Chrome.Trace || model.Chrome.WorkspaceOpen ->
             let dialogActive = model.Chrome.CenterView = Chrome.Dialog
             let traceActive = model.Chrome.CenterView = Chrome.Trace
             let traceLabel = if traceTotal > 0 then sprintf "轨迹 %d" traceTotal else "轨迹"
@@ -310,6 +317,7 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (
                   )
               ]
               |> iview ]
+        | _ -> []
 
     StackPanel.create [
         DockPanel.dock Dock.Top

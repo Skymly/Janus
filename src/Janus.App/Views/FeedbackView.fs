@@ -27,19 +27,26 @@ let view (state: State) (p: Theme.Palette) (dispatch: Msg -> unit) : IView =
         automationName<StackPanel> "反馈通知"
         StackPanel.children [
             for notice in state.Visible do
-                let background, foreground = toneColors notice.Tone p
+                let _, foreground = toneColors notice.Tone p
                 Border.create [
                     Border.maxWidth 560.
-                    Border.padding (Thickness(12., 5., 4., 5.))
-                    Border.cornerRadius Theme.RadiusLg
-                    Border.background background
-                    Border.borderBrush foreground
+                    Border.padding (Thickness(10., 6., 4., 6.))
+                    Border.cornerRadius Theme.RadiusMd
+                    Border.background p.SurfaceOverlay
+                    Border.borderBrush p.BorderSubtle
                     Border.borderThickness 1.
                     Border.classes [ "shadow-overlay" ]
                     automationName<Border> ("反馈 · " + notice.Message)
                     Border.child (
                         DockPanel.create [
                             DockPanel.children [
+                                Border.create [
+                                    DockPanel.dock Dock.Left
+                                    Border.width 3.
+                                    Border.cornerRadius 2.
+                                    Border.background foreground
+                                    Border.margin (Thickness(0., 2., 8., 2.))
+                                ]
                                 Button.create [
                                     DockPanel.dock Dock.Right
                                     Button.content (Icons.viewSized 12. Icons.close)
@@ -51,7 +58,7 @@ let view (state: State) (p: Theme.Palette) (dispatch: Msg -> unit) : IView =
                                 ]
                                 TextBlock.create [
                                     TextBlock.text notice.Message
-                                    TextBlock.foreground foreground
+                                    TextBlock.foreground p.TextPrimary
                                     TextBlock.fontSize Theme.captionSize
                                     TextBlock.margin (Thickness(0., 0., 6., 0.))
                                     TextBlock.verticalAlignment VerticalAlignment.Center

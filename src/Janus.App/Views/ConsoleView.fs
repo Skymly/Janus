@@ -24,6 +24,12 @@ let bottomSlot (model: Model) (p: Theme.Palette) dispatch (selected: Session opt
     let workspaceLeaf =
         if String.IsNullOrWhiteSpace activeWorkspace then "未选择工作区"
         else SessionRail.workspaceName activeWorkspace (selected |> Option.map (fun t -> t.Mode) |> Option.defaultValue model.Preferences.Mode)
+    let shellLabel =
+        if OperatingSystem.IsWindows() then "powershell"
+        else
+            match Environment.GetEnvironmentVariable "SHELL" with
+            | NonNull shell when File.Exists shell -> Path.GetFileNameWithoutExtension shell
+            | _ -> "sh"
     let hasValidDir = not (String.IsNullOrWhiteSpace activeWorkspace) && Directory.Exists activeWorkspace
     let terminalContext : WorkspaceToolsPane.TerminalContext =
         { Workspaces =
@@ -107,7 +113,7 @@ let bottomSlot (model: Model) (p: Theme.Palette) dispatch (selected: Session opt
                                                 TextBlock.verticalAlignment VerticalAlignment.Center
                                             ]
                                             TextBlock.create [
-                                                TextBlock.text ("· " + workspaceLeaf)
+                                                TextBlock.text ("· " + shellLabel + " · " + workspaceLeaf)
                                                 TextBlock.foreground p.Muted
                                                 TextBlock.fontFamily Theme.mono
                                                 TextBlock.fontSize Theme.typeScaleMicro.Size

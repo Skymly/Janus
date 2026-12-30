@@ -310,6 +310,56 @@ let windowShortcutsFollowOverlayChangesAndSkipKeysHandledByChildren () =
     }
 
 [<Fact>]
+let settingsChromeKeepsSingleBackButtonInRailAndClearsTopRightCaptionControls () =
+    task {
+        use harness = new Harness("janus-phase-one-settings-chrome-", ScriptedTurnEngine())
+        onUiThread (fun () ->
+            let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
+            use pointer = new Pointer(2, PointerType.Mouse, true)
+            let press point =
+                window.UpdateLayout()
+                window.MouseMove(point)
+                let hit = Assert.IsAssignableFrom<Control>(window.InputHitTest(point))
+                let down = PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed)
+                let args = PointerPressedEventArgs(hit, pointer, window, point, 0UL, down, KeyModifiers.None)
+                hit.RaiseEvent(args)
+                args.Handled
+            try
+                window.Styles.Add(FluentTheme())
+                window.Show()
+                let root = Assert.IsType<Grid>(window.Content)
+                let openSettings = KeyEventArgs(RoutedEvent = InputElement.KeyDownEvent, Key = Key.OemComma, KeyModifiers = KeyModifiers.Control)
+                window.RaiseEvent openSettings
+                Assert.True(openSettings.Handled)
+                window.UpdateLayout()
+
+                let backButtons =
+                    descendantsOfType<Button> root
+                    |> List.filter (fun button -> button.IsEffectivelyVisible && AutomationProperties.GetName(button) = "返回对话")
+                let back = Assert.Single(backButtons)
+                let backRight = back.TranslatePoint(Point(back.Bounds.Width, 0.), window).Value.X
+                Assert.True(backRight < 260., sprintf "Expected single 返回对话 button in left rail, got right edge %f" backRight)
+
+                if OperatingSystem.IsWindows() then
+                    let topBandButtons =
+                        descendantsOfType<Button> root
+                        |> List.filter (fun button ->
+                            button.IsEffectivelyVisible
+                            && button.TranslatePoint(Point(0., 0.), window).Value.Y < Theme.headerHeight)
+                    for button in topBandButtons do
+                        let rightEdge = button.TranslatePoint(Point(button.Bounds.Width, 0.), window).Value.X
+                        Assert.True(window.Bounds.Width - rightEdge >= 141.,
+                            sprintf "Settings header button '%s' overlaps caption area (rightEdge=%f, width=%f)"
+                                (AutomationProperties.GetName button) rightEdge window.Bounds.Width)
+
+                // Both left and right Settings header bands are draggable.
+                Assert.True(press (Point(60., 20.)))
+                Assert.True(press (Point(window.Bounds.Width / 2., 20.)))
+            finally
+                window.Close())
+    }
+
+[<Fact>]
 let providerUsageDialogUsesThemedFocusAndSubtleSecondaryActions () =
     onUiThread (fun () ->
         let owner = Window()

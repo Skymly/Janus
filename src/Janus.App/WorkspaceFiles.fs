@@ -185,8 +185,11 @@ type Pane(root: string) as this =
         previewBox.Padding <- Thickness(10.)
         Design.Controls.bindBrush rows ListBox.BackgroundProperty "SurfaceRaised" |> ignore
         Design.Controls.bindBrush rows ListBox.ForegroundProperty "TextPrimary" |> ignore
+        rows.Classes.Add "file-list"
         Design.Controls.bindTextTone status "TextMuted" |> ignore
-        let bar = DockPanel(Margin = Thickness(8., 6.))
+        let bar = DockPanel(Margin = Thickness(0.))
+        let barFrame = Border(Padding = Thickness(8., 5.), BorderThickness = Thickness(0., 0., 0., 1.), Child = bar)
+        Design.Controls.bindBrush barFrame Border.BorderBrushProperty "BorderHairline" |> ignore
         for button, hint, dock in [up, "上一级", Dock.Left; refresh, "刷新", Dock.Right] do
             button.Classes.Add "btn-icon"
             ToolTip.SetTip(button, hint)
@@ -213,8 +216,10 @@ type Pane(root: string) as this =
                 Design.Controls.bindTextTone name "TextPrimary" |> ignore
                 content.Children.Add name
                 let button = Button(Content = content,
+                                    Padding = Thickness(8., 5.),
                                     HorizontalAlignment = HorizontalAlignment.Stretch,
                                     HorizontalContentAlignment = HorizontalAlignment.Left)
+                button.Classes.Add "nav-row"
                 Automation.AutomationProperties.SetName(button, entry.Name)
                 button.Click.Add(fun _ -> load entry.RelativePath)
                 button :> (Control | null)
@@ -224,7 +229,7 @@ type Pane(root: string) as this =
         Grid.SetRow(previewBox, 1)
         Grid.SetRow(image, 1)
         Grid.SetRow(status, 2)
-        for child in [bar :> Control; rows; previewBox; image; status] do this.Children.Add child
+        for child in [barFrame :> Control; rows; previewBox; image; status] do this.Children.Add child
         load "."
 
     member _.Navigate(relative, token) =

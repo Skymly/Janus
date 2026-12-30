@@ -107,6 +107,8 @@ let newSessionSelectors (model: Model) (session: Session) dispatch modes =
     WrapPanel.create [
         WrapPanel.horizontalAlignment HorizontalAlignment.Stretch
         WrapPanel.maxWidth 760.
+        WrapPanel.itemSpacing 6.
+        WrapPanel.lineSpacing 4.
         WrapPanel.margin (Thickness(24., 0., 24., 0.))
         WrapPanel.children (workspace :: modes)
     ] |> iview
@@ -192,18 +194,22 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Session optio
                 |> List.map (fun choice ->
                     MenuItem.create [
                         MenuItem.header choice.Label
+                        MenuItem.toggleType MenuItemToggleType.Radio
+                        MenuItem.isChecked (choice.Id = current.Id)
                         Control.tip choice.Description
                         MenuItem.isEnabled (choice.Id <> current.Id)
                         MenuItem.onClick (
                             (fun _ -> dispatch (SetApprovalPolicy(session.Id, choice.Id))),
                             SubPatchOptions.OnChangeOf (session.Id, choice.Id))
                     ] |> iview)
+            let revokeItems =
+                if revoke.IsEmpty then [] else (Separator.create [] |> iview) :: revoke
             [ Button.create [
                 Button.classes ([ "btn-ghost"; "composer-capsule" ] @ (if current.IsElevated then [ "approval-elevated" ] else []))
                 Control.tip (String.concat "\n" (current.Description :: List.map (Janus.Ahp.SessionGrants.description session) grants))
                 automationName<Button> "审批策略"
                 Button.content (Icons.trailing Icons.chevronDown label)
-                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems (items @ revoke) ])
+                Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems (items @ revokeItems) ])
               ] |> iview ]
         | _ -> []
 
@@ -220,6 +226,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Session optio
                 |> List.map (fun choice ->
                     MenuItem.create [
                         MenuItem.header (choiceLabel choice)
+                        MenuItem.toggleType MenuItemToggleType.Radio
+                        MenuItem.isChecked (choice.Id = current.Id)
                         Control.tip (choice.Id |> Option.defaultValue "默认模型")
                         MenuItem.isEnabled (choice.Available && choice.Id <> current.Id)
                         MenuItem.onClick (
@@ -270,6 +278,8 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Session optio
                                 | hint -> opt.Label + " · " + hint
                             MenuItem.create [
                                 MenuItem.header label
+                                MenuItem.toggleType MenuItemToggleType.Radio
+                                MenuItem.isChecked (opt.Tokens = active.Tokens)
                                 MenuItem.isEnabled (opt.Tokens <> active.Tokens)
                                 MenuItem.onClick (
                                     (fun _ -> dispatch (SetContextWindow(session.Id, opt.Tokens))),

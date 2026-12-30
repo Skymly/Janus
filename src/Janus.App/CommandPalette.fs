@@ -20,13 +20,13 @@ let view (p: Theme.Palette) query selectedIndex focus change move close run =
                   TextBlock.text group
                   TextBlock.fontSize 11.
                   TextBlock.foreground p.Muted
-                  TextBlock.margin (Thickness(9., 8., 0., 3.))
+                  TextBlock.margin (Thickness(10., 8., 0., 4.))
               ] :> IView
           Button.create [
               Button.horizontalAlignment HorizontalAlignment.Stretch
               Button.horizontalContentAlignment HorizontalAlignment.Stretch
               Button.classes [ if active then "nav-row-active" else "nav-row" ]
-              Button.padding (Thickness(10., 5.))
+              Button.padding (Thickness(10., 7.))
               Button.onClick (fun _ -> run item.Id)
               if active then
                   Button.onLoaded (fun e ->
@@ -65,44 +65,51 @@ let view (p: Theme.Palette) query selectedIndex focus change move close run =
             Border.horizontalAlignment HorizontalAlignment.Center
             Border.verticalAlignment VerticalAlignment.Top
             Border.margin (Thickness(16., 48., 16., 12.))
-            Border.width 460.
-            Border.background p.SurfaceElevated
-            Border.borderBrush p.LineStrong
+            Border.width 520.
+            Border.background p.SurfaceOverlay
+            Border.borderBrush p.BorderSubtle
             Border.borderThickness 1.
             Border.cornerRadius Theme.cardRadius
+            Border.clipToBounds true
             Border.classes [ "shadow-overlay" ]
-            Border.padding 10.
+            Border.padding 0.
             Border.onPointerPressed (fun e -> e.Handled <- true)
             Border.child (Grid.create [
                 Grid.rowDefinitions "Auto,*"
-                Grid.rowSpacing 6.
                 Grid.children [
-                    DockPanel.create [
-                        DockPanel.children [
-                            Icons.viewSemantic Icons.search p.Muted |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(4., 0., 9., 0.)) ]
-                            TextBox.create [
-                                TextBox.classes [ "field-input" ]
-                                focus
-                                TextBox.placeHolderText "搜索命令或快捷键…"
-                                TextBox.text query
-                                TextBox.onTextChanged change
-                                TextBox.onKeyDown ((fun e ->
-                                    match e.Key with
-                                    | Key.Escape -> e.Handled <- true; close ()
-                                    | Key.Up -> e.Handled <- true; move -1
-                                    | Key.Down -> e.Handled <- true; move 1
-                                    | Key.Enter when not commands.IsEmpty -> e.Handled <- true; run commands[index].Id
-                                    | _ -> ()), SubPatchOptions.OnChangeOf (query, index))
+                    Border.create [
+                        Border.borderBrush p.BorderHairline
+                        Border.borderThickness (Thickness(0., 0., 0., 1.))
+                        Border.padding (Thickness(14., 10.))
+                        Border.child (DockPanel.create [
+                            DockPanel.children [
+                                Icons.viewSemanticSized 16. Icons.search p.Muted |> View.withAttrs [ DockPanel.dock Dock.Left; Control.margin (Thickness(2., 0., 10., 0.)) ]
+                                TextBox.create [
+                                    TextBox.classes [ "composer-input" ]
+                                    TextBox.fontSize Theme.typeScaleBody.Size
+                                    focus
+                                    TextBox.placeHolderText "搜索命令或快捷键…"
+                                    TextBox.text query
+                                    TextBox.onTextChanged change
+                                    TextBox.onKeyDown ((fun e ->
+                                        match e.Key with
+                                        | Key.Escape -> e.Handled <- true; close ()
+                                        | Key.Up -> e.Handled <- true; move -1
+                                        | Key.Down -> e.Handled <- true; move 1
+                                        | Key.Enter when not commands.IsEmpty -> e.Handled <- true; run commands[index].Id
+                                        | _ -> ()), SubPatchOptions.OnChangeOf (query, index))
+                                ]
                             ]
-                        ]
+                        ])
                     ]
                     ScrollViewer.create [
                         Grid.row 1
-                        ScrollViewer.maxHeight 348.
+                        ScrollViewer.maxHeight 360.
+                        ScrollViewer.padding (Thickness(8., 6., 8., 8.))
                         ScrollViewer.content (StackPanel.create [
                             StackPanel.children (
                                 if commands.IsEmpty then
-                                    [ TextBlock.create [ TextBlock.text "没有匹配的命令"; TextBlock.margin 8.; TextBlock.foreground p.Muted ] :> IView ]
+                                    [ TextBlock.create [ TextBlock.text "没有匹配的命令"; TextBlock.margin 10.; TextBlock.foreground p.Muted ] :> IView ]
                                 else commands |> List.mapi row |> List.concat)
                         ])
                     ]

@@ -87,10 +87,10 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
     let quickNavRow (glyph: Geometry) (label: string) (tip: string) (alertBrush: IBrush option) (section: SettingsContract.Section) =
         Button.create [
             Button.classes [ "nav-row" ]
-            Button.height 30.
+            Button.height 34.
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.horizontalContentAlignment HorizontalAlignment.Stretch
-            Button.padding (Thickness(8., 0.))
+            Button.padding (Thickness(10., 0.))
             Control.tip tip
             Design.Controls.automationName<Button> label
             Button.onClick ((fun _ -> dispatch (OpenSettings section)), SubPatchOptions.OnChangeOf section)
@@ -110,14 +110,14 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                         | None -> ()
                         StackPanel.create [
                             StackPanel.orientation Orientation.Horizontal
-                            StackPanel.spacing 8.
+                            StackPanel.spacing 10.
                             StackPanel.verticalAlignment VerticalAlignment.Center
                             StackPanel.children [
-                                Icons.viewSemanticSized 14. glyph p.TextSecondary
+                                Icons.viewSemanticSized 15. glyph p.TextSecondary
                                 TextBlock.create [
                                     TextBlock.text label
                                     TextBlock.foreground p.Text
-                                    TextBlock.fontSize Theme.typeScaleControl.Size
+                                    TextBlock.fontSize 13.5
                                     TextBlock.verticalAlignment VerticalAlignment.Center
                                 ]
                             ]
@@ -128,22 +128,22 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
         ]
         |> iview
 
-    let macLeftInset = if OperatingSystem.IsMacOS() then 72. else 10.
-    let rightInset = if OperatingSystem.IsWindows() && model.Chrome.CompactRailOpen then Theme.windowsCaptionInset else 10.
+    let macLeftInset = if OperatingSystem.IsMacOS() then 72. else 16.
+    let rightInset = if OperatingSystem.IsWindows() && model.Chrome.CompactRailOpen then Theme.windowsCaptionInset else 12.
 
     Border.create [
         Border.background p.SidebarBg
         Border.child (
             DockPanel.create [
-                DockPanel.margin (Thickness(10., 0., 10., 8.))
+                DockPanel.margin (Thickness(12., 0., 12., 10.))
                 DockPanel.children [
                     StackPanel.create [
                         DockPanel.dock Dock.Top
-                        StackPanel.spacing 6.
+                        StackPanel.spacing 4.
                         StackPanel.children [
                             Border.create [
                                 Border.height Theme.headerHeight
-                                Border.margin (Thickness(-10., 0., -10., 0.))
+                                Border.margin (Thickness(-12., 0., -12., 0.))
                                 Border.padding (Thickness(macLeftInset, 0., rightInset, 0.))
                                 Border.background Brushes.Transparent
                                 windowDragRegion
@@ -176,67 +176,50 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                     ]
                                 )
                             ]
-                            Border.create [
-                                Border.background p.SurfaceHover
-                                Border.borderBrush p.BorderSubtle
-                                Border.borderThickness (Thickness 1.)
-                                Border.cornerRadius Theme.RadiusMd
-                                Border.height 34.
-                                Border.child (
-                                    Grid.create [
-                                        Grid.columnDefinitions "*,1,Auto"
-                                        Grid.children [
-                                            Button.create [
-                                                Grid.column 0
-                                                Button.classes [ "btn-subtle" ]
-                                                Button.height 32.
-                                                Button.cornerRadius (CornerRadius(Theme.RadiusMd, 0., 0., Theme.RadiusMd))
-                                                Button.horizontalAlignment HorizontalAlignment.Stretch
-                                                Button.horizontalContentAlignment HorizontalAlignment.Left
-                                                Button.padding (Thickness(10., 0.))
-                                                Button.fontSize Theme.typeScaleControl.Size
-                                                Button.fontWeight FontWeight.Medium
-                                                Design.Controls.automationName<Button> "新对话"
-                                                Control.tip ("新建对话 (Ctrl+N) · 当前默认 " + SessionRail.modeLabel model.Preferences.Mode)
-                                                Button.content (Icons.label Icons.plus "新对话")
-                                                Button.onClick (fun _ -> dispatch NewSession)
-                                            ]
-                                            Border.create [
-                                                Grid.column 1
-                                                Border.background p.BorderSubtle
-                                                Border.margin (Thickness(0., 6.))
-                                            ]
-                                            Button.create [
-                                                Grid.column 2
-                                                Button.classes [ "btn-subtle" ]
-                                                Button.height 32.
-                                                Button.width 28.
-                                                Button.cornerRadius (CornerRadius(0., Theme.RadiusMd, Theme.RadiusMd, 0.))
-                                                Button.padding (Thickness(0.))
-                                                Design.Controls.automationName<Button> "选择默认模式"
-                                                Control.tip (Chrome.modeShell + " · " + SessionRail.modeLabel model.Preferences.Mode)
-                                                Button.content (Icons.viewSized 12. Icons.chevronDown)
-                                                Button.flyout railModeFlyout
-                                            ]
-                                        ]
+                            Grid.create [
+                                Grid.columnDefinitions "*,Auto"
+                                Grid.height 36.
+                                Grid.columnSpacing 4.
+                                Grid.children [
+                                    Button.create [
+                                        Grid.column 0
+                                        Button.classes [ "nav-row" ]
+                                        Button.height 36.
+                                        Button.horizontalAlignment HorizontalAlignment.Stretch
+                                        Button.horizontalContentAlignment HorizontalAlignment.Left
+                                        Button.padding (Thickness(10., 0.))
+                                        Button.fontSize 13.5
+                                        Button.fontWeight FontWeight.Medium
+                                        Design.Controls.automationName<Button> "新对话"
+                                        Control.tip ("新建对话 (Ctrl+N) · 当前默认 " + SessionRail.modeLabel model.Preferences.Mode)
+                                        Button.content (Icons.labelSized 15. Icons.composeGlyph "新对话")
+                                        Button.onClick (fun _ -> dispatch NewSession)
                                     ]
-                                )
-                            ]
-                            StackPanel.create [
-                                StackPanel.spacing 2.
-                                StackPanel.margin (Thickness(0., 2., 0., 2.))
-                                StackPanel.children [
-                                    quickNavRow Icons.groupsGlyph "Customizations" "管理 Rules、Skills、Memory、MCP、Hooks 与 Plugins" (if hasCustomizationAlert then Some (p.Warning :> IBrush) else None) SettingsContract.Customizations
-                                    quickNavRow Icons.modeGlyph "提供商" "配置模型提供商、凭据与额度" (if hasProviderAlert then Some (p.Accent :> IBrush) else None) SettingsContract.Providers
-                                    quickNavRow Icons.clockGlyph "运行监控与帮助" "查看任务、诊断和离线 Wiki" None SettingsContract.Monitor
+                                    Button.create [
+                                        Grid.column 1
+                                        Button.classes [ "btn-ghost" ]
+                                        Button.height 28.
+                                        Button.padding (Thickness(7., 0.))
+                                        Button.fontSize Theme.typeScaleMicro.Size
+                                        Button.verticalAlignment VerticalAlignment.Center
+                                        Design.Controls.automationName<Button> "选择默认模式"
+                                        Control.tip (Chrome.modeShell + " · " + SessionRail.modeLabel model.Preferences.Mode)
+                                        Button.content (Icons.trailing Icons.chevronDown (SessionRail.modeLabel model.Preferences.Mode))
+                                        Button.flyout railModeFlyout
+                                    ]
                                 ]
                             ]
-                            Border.create [
-                                Border.height 1.
-                                Border.background p.BorderHairline
-                                Border.margin (Thickness(2., 2.))
+                            StackPanel.create [
+                                StackPanel.spacing 1.
+                                StackPanel.margin (Thickness(0., 2., 0., 0.))
+                                StackPanel.children [
+                                    quickNavRow Icons.customizationsGlyph "Customizations" "管理 Rules、Skills、Memory、MCP、Hooks 与 Plugins" (if hasCustomizationAlert then Some (p.Warning :> IBrush) else None) SettingsContract.Customizations
+                                    quickNavRow Icons.providerGlyph "提供商" "配置模型提供商、凭据与额度" (if hasProviderAlert then Some (p.Accent :> IBrush) else None) SettingsContract.Providers
+                                    quickNavRow Icons.statusGlyph "运行监控与帮助" "查看任务、诊断和离线 Wiki" None SettingsContract.Monitor
+                                ]
                             ]
                             DockPanel.create [
+                                DockPanel.margin (Thickness(0., 10., 0., 2.))
                                 DockPanel.children [
                                     StackPanel.create [
                                         DockPanel.dock Dock.Right
@@ -245,15 +228,19 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                         StackPanel.children [
                                             Button.create [
                                                 Button.classes [ if model.RailUi.SearchOpen then "icon-toggle-active" else "icon-toggle" ]
-                                                Button.content (Icons.viewSized 15. Icons.search)
-                                                Button.padding (Thickness(6., 4.))
+                                                Button.content (Icons.viewSized 14. Icons.search)
+                                                Button.height 26.
+                                                Button.minWidth 26.
+                                                Button.padding (Thickness(5., 0.))
                                                 Design.Controls.automationName<Button> "搜索对话"
                                                 Control.tip "搜索工作区和对话 (Ctrl+Shift+F)"
                                                 Button.onClick (fun _ -> dispatch ToggleSearch)
                                             ]
                                             Button.create [
                                                 Button.classes [ "btn-icon" ]
-                                                Button.padding (Thickness(6., 4.))
+                                                Button.height 26.
+                                                Button.minWidth 26.
+                                                Button.padding (Thickness(5., 0.))
                                                 Design.Controls.automationName<Button> "对话视图选项"
                                                 Control.tip "排序、筛选与视图选项"
                                                 Button.flyout railOptionsFlyout
@@ -262,7 +249,7 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                                         StackPanel.orientation Orientation.Horizontal
                                                         StackPanel.spacing 3.
                                                         StackPanel.children [
-                                                            Icons.viewSized 15. Icons.settings
+                                                            Icons.viewSized 14. Icons.filtersGlyph
                                                             if hasFilterOrArchive then
                                                                 Border.create [
                                                                     Border.width 5.
@@ -276,8 +263,10 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                                 )
                                             ]
                                             iconButton "添加工作区" [
-                                                Button.content (Icons.viewSized 15. Icons.folderPlus)
-                                                Button.padding (Thickness(6., 4.))
+                                                Button.content (Icons.viewSized 14. Icons.folderPlus)
+                                                Button.height 26.
+                                                Button.minWidth 26.
+                                                Button.padding (Thickness(5., 0.))
                                                 Control.tip "添加工作区"
                                                 Button.onClick (fun _ -> dispatch (RunCommand "add-workspace"))
                                             ]
@@ -285,9 +274,10 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                     ]
                                     TextBlock.create [
                                         TextBlock.text "工作区"
-                                        TextBlock.margin (Thickness(8., 0., 0., 0.))
+                                        TextBlock.margin (Thickness(10., 0., 0., 0.))
                                         TextBlock.fontSize Theme.typeScaleCaption.Size
-                                        TextBlock.foreground p.TextSecondary
+                                        TextBlock.fontWeight FontWeight.SemiBold
+                                        TextBlock.foreground p.Muted
                                         TextBlock.verticalAlignment VerticalAlignment.Center
                                     ]
                                 ]
@@ -353,9 +343,11 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                             Button.onClick ((fun _ -> dispatch action), SubPatchOptions.OnChangeOf action)
                                         ] |> iview
                                     Button.create [
-                                        Button.classes [ "btn-ghost" ]
+                                        Button.classes [ "nav-row" ]
+                                        Button.height 34.
+                                        Button.padding (Thickness(10., 0.))
                                         Button.horizontalContentAlignment HorizontalAlignment.Left
-                                        Button.content (Icons.label Icons.settings "设置")
+                                        Button.content (Icons.labelSized 15. Icons.settings "设置")
                                         Design.Controls.automationName<Button> "设置"
                                         Control.tip "打开设置 (Ctrl+,)"
                                         Button.onClick (fun _ -> dispatch (OpenSettings SettingsContract.General))

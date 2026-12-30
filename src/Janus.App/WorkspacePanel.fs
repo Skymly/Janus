@@ -52,12 +52,14 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
             ]
             Border.create [
                 Grid.row 1
+                Border.height 32.
                 Border.borderBrush p.BorderHairline
                 Border.borderThickness (Thickness(0., 0., 0., 1.))
                 Border.padding (Thickness(6., 0.))
                 Border.child (
                     UniformGrid.create [
                         UniformGrid.rows 1
+                        UniformGrid.verticalAlignment VerticalAlignment.Stretch
                         UniformGrid.children [
                             for target in Chrome.tools do
                                 let label = Chrome.tabLabel target
@@ -65,8 +67,9 @@ let view (p: Theme.Palette) tab (context: WorkspaceToolsPane.Context) active cha
                                 Button.create [
                                     Button.classes ([ "tab-underline" ] @ if isActive then [ "tab-underline-active" ] else [])
                                     Button.horizontalAlignment HorizontalAlignment.Stretch
+                                    Button.verticalAlignment VerticalAlignment.Stretch
                                     Button.horizontalContentAlignment HorizontalAlignment.Center
-                                    Button.padding (Thickness(4., 7.))
+                                    Button.padding (Thickness(4., 0.))
                                     Control.tip label
                                     Design.Controls.automationName<Button> ("切换到" + label)
                                     Button.onClick ((fun _ -> select target), SubPatchOptions.OnChangeOf target)

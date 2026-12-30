@@ -61,8 +61,8 @@ let private changesetSummaryStrip (model: Model) (p: Theme.Palette) dispatch (se
                   Border.background p.SurfaceRaised
                   Border.borderBrush p.BorderHairline
                   Border.borderThickness (Thickness 1.)
-                  Border.cornerRadius Theme.RadiusMd
-                  Border.padding (Thickness(12., 4.))
+                  Border.cornerRadius Theme.RadiusLg
+                  Border.padding (Thickness(14., 5.))
                   Border.child (
                       DockPanel.create [
                           DockPanel.children [
@@ -247,33 +247,84 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
         let query = if model.Composer.ChoosingSkill then "/skill " else model.Composer.Text
         if (ComposerBar.skillQuery query).IsNone then []
         else
-            [ StackPanel.create [
-                  StackPanel.spacing 3.
-                  StackPanel.children [
-                      if model.Composer.ChoosingSkill then
-                          Button.create [
-                              Button.classes [ "btn-subtle" ]
-                              Button.content "取消选择 Skill"
-                              automationName<Button> "取消选择 Skill"
-                              Button.onClick (fun _ -> dispatch (ChooseSkill false))
-                          ] |> iview
-                      for skill in ComposerBar.skillSuggestions query model.Catalog.Knowledge do
-                          Button.create [
-                              Button.classes [ "btn-subtle" ]
-                              Button.horizontalContentAlignment HorizontalAlignment.Left
-                              Button.content (
+            let suggestions = ComposerBar.skillSuggestions query model.Catalog.Knowledge
+            [ Border.create [
+                  Border.horizontalAlignment HorizontalAlignment.Stretch
+                  Border.maxWidth 760.
+                  Border.margin (Thickness(24., 2., 24., 2.))
+                  Border.background p.SurfaceOverlay
+                  Border.borderBrush p.BorderSubtle
+                  Border.borderThickness (Thickness 1.)
+                  Border.cornerRadius Theme.RadiusLg
+                  Border.padding 8.
+                  Border.classes [ "shadow-overlay" ]
+                  Border.child (
+                      StackPanel.create [
+                          StackPanel.spacing 3.
+                          StackPanel.children [
+                              DockPanel.create [
+                                  DockPanel.margin (Thickness(4., 0., 0., 2.))
+                                  DockPanel.children [
+                                      if model.Composer.ChoosingSkill then
+                                          Button.create [
+                                              DockPanel.dock Dock.Right
+                                              Button.classes [ "btn-icon" ]
+                                              Button.height 24.
+                                              Button.minWidth 24.
+                                              Button.padding (Thickness 2.)
+                                              Button.content (Icons.viewSized 12. Icons.close)
+                                              Control.tip "取消选择 Skill"
+                                              automationName<Button> "取消选择 Skill"
+                                              Button.onClick (fun _ -> dispatch (ChooseSkill false))
+                                          ] |> iview
+                                      TextBlock.create [
+                                          TextBlock.text "可用 Skill"
+                                          TextBlock.foreground p.Muted
+                                          TextBlock.fontSize Theme.typeScaleMicro.Size
+                                          TextBlock.fontWeight FontWeight.SemiBold
+                                          TextBlock.verticalAlignment VerticalAlignment.Center
+                                      ] |> iview
+                                  ]
+                              ] |> iview
+                              for skill in suggestions do
+                                  Button.create [
+                                      Button.classes [ "nav-row" ]
+                                      Button.horizontalAlignment HorizontalAlignment.Stretch
+                                      Button.horizontalContentAlignment HorizontalAlignment.Left
+                                      Button.padding (Thickness(8., 6.))
+                                      Button.content (
+                                          StackPanel.create [
+                                              StackPanel.spacing 2.
+                                              StackPanel.children [
+                                                  TextBlock.create [
+                                                      TextBlock.text ("/skill " + skill.Id)
+                                                      TextBlock.foreground p.Text
+                                                      TextBlock.fontFamily Theme.mono
+                                                      TextBlock.fontSize Theme.typeScaleCaption.Size
+                                                  ]
+                                                  if not (String.IsNullOrWhiteSpace skill.Description) then
+                                                      TextBlock.create [
+                                                          TextBlock.text skill.Description
+                                                          TextBlock.foreground p.Muted
+                                                          TextBlock.fontSize Theme.typeScaleMicro.Size
+                                                          TextBlock.textWrapping TextWrapping.Wrap
+                                                          TextBlock.maxHeight 36.
+                                                      ]
+                                              ]
+                                          ])
+                                      automationName<Button> ("选择 Skill · " + skill.Id)
+                                      Button.onClick ((fun _ -> dispatch (ComposerChanged (ComposerBar.selectSkill skill.Id model.Composer.Text)); focusComposerEnd ()), SubPatchOptions.OnChangeOf (skill.Id, model.Composer.Text))
+                                  ] |> iview
+                              if suggestions.IsEmpty then
                                   TextBlock.create [
-                                      TextBlock.text (skill.Id + " · " + skill.Description)
+                                      TextBlock.text (model.Catalog.KnowledgeError |> Option.defaultValue "没有匹配的 Skill，可在 Customizations 中添加或重载。")
+                                      TextBlock.foreground p.Muted
+                                      TextBlock.fontSize Theme.typeScaleCaption.Size
+                                      TextBlock.margin (Thickness(6., 4.))
                                       TextBlock.textWrapping TextWrapping.Wrap
-                                      TextBlock.maxHeight 42.
-                                  ])
-                              automationName<Button> ("选择 Skill · " + skill.Id)
-                              Button.onClick ((fun _ -> dispatch (ComposerChanged (ComposerBar.selectSkill skill.Id model.Composer.Text)); focusComposerEnd ()), SubPatchOptions.OnChangeOf (skill.Id, model.Composer.Text))
-                          ] |> iview
-                      if (ComposerBar.skillSuggestions query model.Catalog.Knowledge).IsEmpty then
-                          TextBlock.create [ TextBlock.text (model.Catalog.KnowledgeError |> Option.defaultValue "没有匹配的 Skill，可在 Customizations 中添加或重载。")
-                                             TextBlock.foreground p.Muted; TextBlock.textWrapping TextWrapping.Wrap ] |> iview
-                  ]
+                                  ] |> iview
+                          ]
+                      ])
               ] |> iview ]
 
     let composerFlyout =
@@ -385,37 +436,44 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                 [ Button.create [
                       Button.classes [ "btn-ghost" ]
                       Button.horizontalAlignment HorizontalAlignment.Center
-                      Button.margin (Thickness(16., 0., 16., 4.))
+                      Button.margin (Thickness(16., 0., 16., (if expanded then 2. else 4.)))
                       Button.padding (Thickness(8., 2.))
                       automationName<Button> "切换本轮用量详情"
                       Control.tip "查看本轮模型、输入缓存、上下文和含子代理的对话用量"
                       Button.onClick ((fun _ -> dispatch (ToggleTurnActivity key)), SubPatchOptions.OnChangeOf key)
-                      Button.content (StackPanel.create [
-                          StackPanel.spacing 4.
-                          StackPanel.children [
-                              TextBlock.create [
-                                  TextBlock.text line
-                                  TextBlock.foreground p.Muted
-                                  TextBlock.fontSize Theme.typeScaleMicro.Size
-                                  TextBlock.textWrapping TextWrapping.Wrap
-                                  automationName<TextBlock> "微型遥测栏"
-                              ]
-                              if expanded then
-                                  ScrollViewer.create [
-                                      ScrollViewer.maxHeight (if Chrome.shortCanvas model.Chrome then 112. else 280.)
-                                      ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
-                                      ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
-                                      ScrollViewer.content (TextBlock.create [
-                                          TextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot session)
-                                          TextBlock.textWrapping TextWrapping.Wrap
-                                          TextBlock.foreground p.TextSecondary
-                                          TextBlock.fontSize Theme.typeScaleCaption.Size
-                                          automationName<TextBlock> "本轮用量详情"
-                                      ])
-                                  ]
-                          ]
-                      ])
-                  ] |> iview ]
+                      Button.content (
+                          TextBlock.create [
+                              TextBlock.text line
+                              TextBlock.foreground p.Muted
+                              TextBlock.fontSize Theme.typeScaleMicro.Size
+                              TextBlock.textWrapping TextWrapping.Wrap
+                              automationName<TextBlock> "微型遥测栏"
+                          ])
+                  ] |> iview
+                  if expanded then
+                      Border.create [
+                          Border.horizontalAlignment HorizontalAlignment.Stretch
+                          Border.maxWidth 760.
+                          Border.margin (Thickness(24., 0., 24., 6.))
+                          Border.background p.SurfaceRaised
+                          Border.borderBrush p.BorderHairline
+                          Border.borderThickness (Thickness 1.)
+                          Border.cornerRadius Theme.RadiusMd
+                          Border.padding (Thickness(12., 8.))
+                          Border.child (
+                              ScrollViewer.create [
+                                  ScrollViewer.maxHeight (if Chrome.shortCanvas model.Chrome then 112. else 280.)
+                                  ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
+                                  ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Auto
+                                  ScrollViewer.content (SelectableTextBlock.create [
+                                      SelectableTextBlock.text (TaskBoard.telemetryWithSubagents model.Client.Snapshot session)
+                                      SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                      SelectableTextBlock.foreground p.TextSecondary
+                                      SelectableTextBlock.fontSize Theme.typeScaleCaption.Size
+                                      automationName<SelectableTextBlock> "本轮用量详情"
+                                  ])
+                              ])
+                      ] |> iview ]
 
     let compact = model.Chrome.BottomOpen || not pendingOverlay.IsEmpty
     let extraViews = pendingOverlay @ skillPicker @ taskBoardOverlay @ (if compact then changesStrip else [])
@@ -443,7 +501,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                     Border.classes [ "composer-frame" ]
                     Border.borderThickness (Thickness 1.)
                     Border.cornerRadius Theme.RadiusComposer
-                    Border.padding (Thickness(14., 10., 14., 10.))
+                    Border.padding (Thickness(16., 12., 14., 10.))
                     Border.child (
                         StackPanel.create [
                             StackPanel.spacing 8.

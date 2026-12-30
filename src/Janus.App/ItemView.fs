@@ -72,6 +72,8 @@ let private approvalActions (p: Theme.Palette) (surface: ItemSurface) onAccept o
             if not (surface.Title.StartsWith("[仅本次]", System.StringComparison.Ordinal)) then
                 subtleButton ("本轮允许同类操作 · " + surface.ApprovalId) [
                     Button.content "本轮允许同类操作"
+                    Button.padding (Thickness(11., 7.))
+                    Button.margin (Thickness(0., 0., 8., 4.))
                     Button.onClick ((fun _ -> onAcceptForTurn surface.ApprovalId), approvalSubscription)
                 ]
             subtleButton ("本对话允许同类操作 · " + surface.ApprovalId) [
@@ -385,6 +387,7 @@ let private activityBody (p: Theme.Palette) (surface: ItemSurface) (onCopy: stri
                             DockPanel.children [
                                 Button.create [
                                     DockPanel.dock Dock.Right
+                                    Button.classes [ "btn-ghost" ]
                                     Button.content "复制"
                                     Button.fontSize 10.5
                                     Button.padding (Thickness(6., 2.))
@@ -456,6 +459,7 @@ let private collapsibleActivity (p: Theme.Palette) (surface: ItemSurface) (statu
                 Button.classes [ "btn-ghost" ]
                 Button.cornerRadius 6.
                 Button.padding (Thickness(6., 4.))
+                Button.isHitTestVisible hasBody
                 Button.onClick ((fun _ -> if hasBody then onToggle surface.Id), SubPatchOptions.OnChangeOf (surface.Id, hasBody))
                 Button.content (
                     Grid.create [

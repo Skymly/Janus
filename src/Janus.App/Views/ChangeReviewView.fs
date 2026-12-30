@@ -32,6 +32,8 @@ let private fileCard (model: Model) (p: Theme.Palette) dispatch key path (stats:
     let expanded = List.contains key model.Workbench.ExpandedPatches
     Border.create [
         Border.background p.SurfaceRaised
+        Border.borderBrush p.BorderHairline
+        Border.borderThickness (Thickness 1.)
         Border.cornerRadius Theme.RadiusMd
         Border.padding 8.
         Border.child (
@@ -112,21 +114,55 @@ let view (model: Model) (p: Theme.Palette) dispatch (session: Session) =
             match Inspector.finalReview session with
             | Some summary -> [label p ("本轮收尾时 · " + summary)]
             | None -> [label p "尚未核对磁盘。缺少起点时仅核对历史路径是否存在。"]
-    [ if model.Workbench.Reviewing |> Option.exists (fun (scope,_) -> scope.SessionId = session.Id) then
-          label p "正在核对工作区…"
-      else action "核对工作区" (RefreshWorkspaceReview session.Id) dispatch
-      yield! net
+    let netSummary =
+        Border.create [
+            Border.background p.SurfaceRaised
+            Border.borderBrush p.BorderHairline
+            Border.borderThickness (Thickness 1.)
+            Border.cornerRadius Theme.RadiusMd
+            Border.padding (Thickness(10., 8.))
+            Border.child (
+                StackPanel.create [
+                    StackPanel.spacing 6.
+                    StackPanel.children (
+                        [ if model.Workbench.Reviewing |> Option.exists (fun (scope,_) -> scope.SessionId = session.Id) then
+                              label p "正在核对工作区…"
+                          else
+                              subtleButton "核对工作区" [
+                                  Button.content (Icons.labelSized 12. Icons.refresh "核对工作区")
+                                  Button.fontSize Theme.typeScaleCaption.Size
+                                  Button.horizontalAlignment HorizontalAlignment.Left
+                                  Button.padding (Thickness(10., 4.))
+                                  Button.onClick ((fun _ -> dispatch (RefreshWorkspaceReview session.Id)), SubPatchOptions.OnChangeOf session.Id)
+                              ] |> iview ]
+                        @ net)
+                ])
+        ] |> iview
+    [ netSummary
       let source = if rows |> List.exists (fun f -> f.SessionId <> session.Id) then "历史（含子代理）" else "历史"
-      label p (sprintf "%s涉及 %d 个路径 · %d 条逐轮记录" source groups.Length rows.Length)
+      DockPanel.create [
+          DockPanel.margin (Thickness(2., 4., 2., 0.))
+          DockPanel.children [
+              if not rows.IsEmpty then
+                  StackPanel.create [
+                      DockPanel.dock Dock.Right
+                      StackPanel.orientation Orientation.Horizontal
+                      StackPanel.spacing 4.
+                      StackPanel.children [
+                          action "全部展开" (ExpandAllPatches (groups |> List.map (fst >> historyKey))) dispatch
+                          action "收起" CollapseAllPatches dispatch
+                      ]
+                  ] |> iview
+              TextBlock.create [
+                  TextBlock.text (sprintf "%s涉及 %d 个路径 · %d 条逐轮记录" source groups.Length rows.Length)
+                  TextBlock.textWrapping TextWrapping.Wrap
+                  TextBlock.fontSize Theme.typeScaleCaption.Size
+                  TextBlock.foreground p.TextSecondary
+                  TextBlock.verticalAlignment VerticalAlignment.Center
+              ] |> iview
+          ]
+      ] |> iview
       if not rows.IsEmpty then
           label p ("历史补丁合计 " + DiffView.formatStats (Inspector.diffTotals rows) + " · 旧记录可能仅含末次编辑")
           label p "脚本和外部保存可能改变同一路径。历史补丁与当前净差异分开核对，路径相同也无法确认作者。"
-          StackPanel.create [
-              StackPanel.orientation Orientation.Horizontal
-              StackPanel.spacing 6.
-              StackPanel.children [
-                  action "全部展开" (ExpandAllPatches (groups |> List.map (fst >> historyKey))) dispatch
-                  action "收起" CollapseAllPatches dispatch
-              ]
-          ] |> iview
       yield! historical ]
