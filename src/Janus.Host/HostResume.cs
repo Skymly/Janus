@@ -51,6 +51,18 @@ internal static class HostResume
                 extras.Add(AhpAction.NewItemUpserted(session.Id, active.Id,
                     Item.NewCommandExecution(command.id, command.command, CommandStatus.Unknown, command.output)));
             }
+            foreach (var attempt in active.Items.OfType<Item.ModelAttempt>().Where(item => item.status.IsRunning))
+            {
+                extras.Add(AhpAction.NewItemUpserted(session.Id, active.Id,
+                    Item.NewModelAttempt(attempt.id, "Unknown", attempt.metadata, CommandStatus.Unknown,
+                        "Model request was recovered without a settlement event.")));
+            }
+            // One discard settles every pending item with the same approval ID in this turn.
+            foreach (var approvalId in active.Items.OfType<Item.Approval>()
+                .Where(item => item.status.IsPending).Select(item => item.approvalId).Distinct())
+            {
+                extras.Add(AhpAction.NewApprovalDiscarded(session.Id, active.Id, approvalId));
+            }
             extras.Add(AhpAction.NewTurnAborted(session.Id, active.Id, "leftover"));
         }
 
