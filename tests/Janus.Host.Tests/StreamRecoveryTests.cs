@@ -4,11 +4,108 @@ using System.Text.Json;
 using Janus.Ahp;
 using Janus.Runtime;
 using Xunit;
+using AhpAction = Janus.Ahp.Action;
 
 namespace Janus.Host.Tests;
 
 public class StreamRecoveryTests(Xunit.Abstractions.ITestOutputHelper log)
 {
+    [Theory]
+    [InlineData("Waiting")]
+    [InlineData("Streaming")]
+    [InlineData("Retry")]
+    public async Task RestartSettlesOnlyTheUnfinishedModelAttempt(string phase)
+    {
+        using var files = new KnowledgeFixture();
+        var path = Path.Combine(files.Data, "rollout.jsonl");
+        var pending = new ModelAttemptEvent("t", "u", 2, 1, phase, 1234);
+        var completed = Assert.IsType<AhpAction.ItemUpserted>(
+            ActionMapper.FromEvent(pending with { Step = 1, Name = "Completed" }));
+        var started = Assert.IsType<AhpAction.ItemUpserted>(ActionMapper.FromEvent(pending));
+        using (var store = new RolloutStore(path))
+        {
+            store.Append(AhpAction.NewSessionCreated("t", "name", files.Workspace, "coding"));
+            store.Append(ActionMapper.StartTurn("t", "u", "task"));
+            store.Append(completed);
+            store.Append(started);
+        }
+
+        var turn = await RecoverTwice(files);
+        var attempts = turn.Items.OfType<Item.ModelAttempt>().ToArray();
+        Assert.Equal(2, attempts.Length);
+        Assert.True(attempts[0].status.IsCompleted);
+        Assert.Equal(completed.item, attempts[0]);
+        var recovered = attempts[1];
+        Assert.Equal(pending.ItemId, recovered.id);
+        Assert.Equal(CommandStatus.Unknown, recovered.status);
+        Assert.Equal("Unknown", recovered.phase);
+        Assert.Equal(Assert.IsType<Item.ModelAttempt>(started.item).metadata, recovered.metadata);
+        Assert.NotEqual(pending.Summary, recovered.summary);
+        var metadata = JsonSerializer.Deserialize<JsonElement>(recovered.metadata);
+        Assert.Equal(1234, metadata.GetProperty("LastActivityUtcMs").GetInt64());
+    }
+
+    [Fact]
+    public async Task RestartDiscardsOnlyPendingApprovalsBeforeAbortingTheTurn()
+    {
+        using var files = new KnowledgeFixture();
+        var path = Path.Combine(files.Data, "rollout.jsonl");
+        var accepted = Item.NewApproval("a", "granted", "WriteFile", "write", ApprovalStatus.AcceptedForSession);
+        var declined = Item.NewApproval("b", "denied", "RunCommand", "run", ApprovalStatus.Declined);
+        Item[] approvals =
+        [
+            accepted, declined,
+            Item.NewApproval("c", "pending", "WriteFile", "edit", ApprovalStatus.Pending),
+            Item.NewApproval("sub:c", "pending", "WriteFile", "forwarded", ApprovalStatus.Pending),
+            Item.NewApproval("d", "other", "RunCommand", "build", ApprovalStatus.Pending)
+        ];
+        using (var store = new RolloutStore(path))
+        {
+            store.Append(AhpAction.NewSessionCreated("t", "name", files.Workspace, "coding"));
+            store.Append(ActionMapper.StartTurn("t", "u", "task"));
+            foreach (var approval in approvals)
+                store.Append(AhpAction.NewItemUpserted("t", "u", approval));
+        }
+
+        var turn = await RecoverTwice(files);
+        Assert.Equal(new[]
+        {
+            accepted, declined,
+            Item.NewApproval("c", "pending", "WriteFile", "edit", ApprovalStatus.Declined),
+            Item.NewApproval("sub:c", "pending", "WriteFile", "forwarded", ApprovalStatus.Declined),
+            Item.NewApproval("d", "other", "RunCommand", "build", ApprovalStatus.Declined)
+        }, turn.Items.OfType<Item.Approval>());
+
+        using var reader = new RolloutStore(path);
+        Assert.Equal(new[]
+        {
+            AhpAction.NewApprovalDiscarded("t", "u", "pending"),
+            AhpAction.NewApprovalDiscarded("t", "u", "other"),
+            AhpAction.NewTurnAborted("t", "u", "leftover")
+        }, reader.ReadAllStamped().Select(e => e.Action).Skip(2 + approvals.Length));
+    }
+
+    private static async Task<Turn> RecoverTwice(KnowledgeFixture files)
+    {
+        async Task<Turn> Restart()
+        {
+            await using var host = new JanusHost(files.Data, new ScriptedTurnEngine());
+            var turn = Assert.Single(host.FindSession("t")!.Turns);
+            Assert.True(turn.Status.IsAborted);
+            Assert.Equal("leftover", turn.ErrorOrNull);
+            foreach (var approval in turn.Items.OfType<Item.Approval>())
+                Assert.False(host.ResolveApproval("t", approval.approvalId, true));
+            return turn;
+        }
+
+        var path = Path.Combine(files.Data, "rollout.jsonl");
+        var recovered = await Restart();
+        var firstRestart = File.ReadAllBytes(path);
+        Assert.Equal(recovered, await Restart());
+        Assert.Equal(firstRestart, File.ReadAllBytes(path));
+        return recovered;
+    }
+
     [Fact]
     public void StartupReplaysOnlyAdjacentAttemptSnapshotsAndPreservesItemOrderAndTimestamps()
     {
