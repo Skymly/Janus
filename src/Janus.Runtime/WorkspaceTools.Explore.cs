@@ -4,6 +4,8 @@ using System.Text.RegularExpressions;
 
 namespace Janus.Runtime;
 
+public sealed record MentionFileList(string[] Paths, bool Truncated);
+
 public sealed partial class WorkspaceTools
 {
     private const int DefaultListMaxDepth = 2;
@@ -14,12 +16,12 @@ public sealed partial class WorkspaceTools
     private const int MaxScannedEntries = 4096;
     private const string ScanLimit = "(truncated: directory scan limit reached; narrow path)";
 
-    private string[] ScanDirectory(string dir, ref int remaining)
+    private static string[] ScanDirectory(string dir, ref int remaining, CancellationToken cancellationToken)
     {
         var entries = new List<string>();
         foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
         {
-            _cancellationToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             if (--remaining < 0) break;
             entries.Add(entry);
         }
@@ -87,7 +89,7 @@ public sealed partial class WorkspaceTools
             IEnumerable<string> children;
             try
             {
-                children = ScanDirectory(dir, ref remaining);
+                children = ScanDirectory(dir, ref remaining, _cancellationToken);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -175,7 +177,7 @@ public sealed partial class WorkspaceTools
         var truncated = false;
 
         bool limited = false;
-        foreach (var file in EnumerateSafeFiles(root, searchRoot, () => limited=true))
+        foreach (var file in EnumerateSafeFiles(root, searchRoot, () => limited=true, _cancellationToken))
         {
             _cancellationToken.ThrowIfCancellationRequested();
             var relToSearch = Path.GetRelativePath(searchRoot, file).Replace('\\', '/');
@@ -259,7 +261,7 @@ public sealed partial class WorkspaceTools
         }
         else if (Directory.Exists(target))
         {
-            files = EnumerateSafeFiles(root, target, () => limited=true);
+            files = EnumerateSafeFiles(root, target, () => limited=true, _cancellationToken);
         }
         else
         {
@@ -347,7 +349,44 @@ public sealed partial class WorkspaceTools
         return Task.FromResult(sb.ToString().TrimEnd());
     }
 
-    private IEnumerable<string> EnumerateSafeFiles(string workspaceRoot, string startDirectory, Action onLimit)
+    internal static MentionFileList MentionFiles(string workspace, string directory = "",
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(workspace) || !Directory.Exists(workspace)) return new([], false);
+        var root = WorkspacePath.CanonicalDirectory(workspace);
+        var start = root;
+        if (directory.Length > 0)
+        {
+            // A narrowed scan must follow the same directory rules as a walk from the root.
+            foreach (var segment in directory.Split('/'))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (segment is "" or "." or ".." || segment.Contains('\\') || segment.Contains(':') ||
+                    DefaultIgnoredDirectories.Contains(segment)) return new([], false);
+                start = Path.Combine(start, segment);
+                if (!IsSafeWorkspaceEntry(root, start) || !Directory.Exists(start)) return new([], false);
+            }
+        }
+        // Keep even maximally escaped paths within the AHP message budget.
+        var remaining = 512 * 1024;
+        var truncated = false;
+        var paths = new List<string>();
+        foreach (var file in EnumerateSafeFiles(root, start, () => truncated = true, cancellationToken))
+        {
+            var path = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
+            if (path.Any(char.IsControl)) continue;
+            if ((remaining -= path.Length) < 0)
+            {
+                truncated = true;
+                break;
+            }
+            paths.Add(path);
+        }
+        return new(paths.ToArray(), truncated);
+    }
+
+    private static IEnumerable<string> EnumerateSafeFiles(string workspaceRoot, string startDirectory, Action onLimit, CancellationToken cancellationToken)
     {
         int remaining = MaxScannedEntries;
         var stack = new Stack<string>();
@@ -355,12 +394,12 @@ public sealed partial class WorkspaceTools
 
         while (stack.Count > 0)
         {
-            _cancellationToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             var dir = stack.Pop();
             string[] entries;
             try
             {
-                entries = ScanDirectory(dir, ref remaining);
+                entries = ScanDirectory(dir, ref remaining, cancellationToken);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -370,6 +409,7 @@ public sealed partial class WorkspaceTools
             var subdirs = new List<string>();
             foreach (var entry in entries)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!IsSafeWorkspaceEntry(workspaceRoot, entry))
                 {
                     continue;
@@ -388,7 +428,7 @@ public sealed partial class WorkspaceTools
                 }
             }
 
-            if (remaining <= 0)
+            if (remaining < 0 || (remaining == 0 && (stack.Count > 0 || subdirs.Count > 0)))
             {
                 onLimit();
                 yield break;

@@ -73,12 +73,14 @@ let private withTarget target action =
 let focus target =
     withTarget target (fun box -> box.Focus() |> ignore)
 
-let focusComposerEnd () =
+let focusComposerAt index =
     withTarget Composer (fun box ->
         box.Focus() |> ignore
-        box.CaretIndex <- (string box.Text).Length
+        box.CaretIndex <- min index (string box.Text).Length
         box.SelectionStart <- box.CaretIndex
         box.SelectionEnd <- box.CaretIndex)
+
+let focusComposerEnd () = focusComposerAt Int32.MaxValue
 
 let focusOnLoad selectText =
     TextBox.onLoaded (fun args ->
@@ -123,4 +125,3 @@ let pickFolder title (onPicked: string -> unit) =
         with _ -> ()
 
 let pickWorkspaceFolder onPicked = pickFolder Strings.workspaceFolderPickerTitle onPicked
-

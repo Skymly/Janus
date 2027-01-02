@@ -278,6 +278,57 @@ let integratedTitleBarReservesCaptionSpaceAndRoutesPaneButtonClicks () =
     }
 
 [<Fact>]
+let composerMenuConsumesNavigationAndConfirmationBeforeSending () =
+    task {
+        use harness = new Harness("janus-composer-keys-", ScriptedTurnEngine())
+        let id = harness.Host.CreateSession("输入测试", harness.Workspace)
+        onUiThread (fun () ->
+            let window = MainWindow(harness.Host, harness.Workspace, harness.Root)
+            try
+                window.Show()
+                let root = Assert.IsType<Grid>(window.Content)
+                let input = descendantsOfType<TextBox> root |> List.find (fun box -> AutomationProperties.GetName(box) = "输入消息")
+                let typeText (text: string) =
+                    input.Focus() |> ignore
+                    input.Text <- text
+                    input.CaretIndex <- text.Length
+                    Dispatcher.UIThread.RunJobs()
+                let press key =
+                    let args = KeyEventArgs(RoutedEvent = InputElement.KeyDownEvent, Key = key)
+                    input.RaiseEvent args
+                    Assert.True(args.Handled, string key)
+                    Dispatcher.UIThread.RunJobs()
+                let hasButton label = descendantsOfType<Button> root |> List.exists (fun b -> AutomationProperties.GetName(b) = label)
+                typeText "/"
+                Assert.True(hasButton "执行命令 · /new")
+                press Key.Down
+                let active () = descendantsOfType<Button> root |> List.filter (fun b -> b.Classes.Contains("nav-row-active")) |> List.map (AutomationProperties.GetName >> string)
+                Assert.Contains("执行命令 · /skill", active ())
+                press Key.Tab
+                Assert.True(hasButton "取消选择 Skill", sprintf "text=%A index=%i active=%A" input.Text input.CaretIndex (active ()))
+                Assert.Equal("/skill ", input.Text)
+                press Key.Escape
+                Assert.False(hasButton "取消选择 Skill")
+                Assert.Equal("/skill ", input.Text)
+                for unmatched in [ "/zzzz"; "$unknown" ] do
+                    typeText unmatched
+                    press Key.Enter
+                    Assert.Equal(unmatched, input.Text)
+                    Assert.Empty((requireSession id harness.Host).Turns)
+                    Assert.False(hasButton "关闭命令列表")
+                    Assert.False(hasButton "取消选择 Skill")
+                typeText "/files"
+                input.CaretIndex <- 4
+                Dispatcher.UIThread.RunJobs()
+                press Key.Enter
+                Assert.Equal("", input.Text)
+                Assert.True(hasButton "收起工作台")
+                Assert.Empty((requireSession id harness.Host).Turns)
+            finally
+                window.Close())
+    }
+
+[<Fact>]
 let windowShortcutsFollowOverlayChangesAndSkipKeysHandledByChildren () =
     task {
         use harness = new Harness("janus-phase-one-window-keys-", ScriptedTurnEngine())

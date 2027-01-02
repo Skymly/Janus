@@ -314,7 +314,10 @@
 3. **运行中 / 排队提示条**：
    - 仅在 `ActiveTurn.IsSome` 或 `QueuedText` 非空时显示于输入框内部顶端，柔和 `RunningSoft` / `WarningSoft` 单行条（含 `移除首条` / `清空`）。
 4. **浮动输入框容器（`max-width: 760px`, `RadiusComposer = 18px`, `SurfaceRaised`, 1px `BorderSubtle`；`:focus-within` 切换为 `BorderFocus` + `FocusRing`）**：
-   - `/skill` 自动补全弹出列表（保持 ADR-0006 行为，未来预留 `@file` 扩展点）。
+   - 输入框上方共用一个补全列表。开头的 `/` 搜索内置命令，`$` 和 `/skill` 选择 Skill 并在首行写入 `/skill <id>`，保留已有草稿。搜索使用光标前的词片段，确认时替换完整词，保留后续正文。
+   - `@` 列出工作区文件与其他未归档主对话，优先展示同工作区的对话。文件只插入相对路径，含空格时加双引号。对话引用将标题、ID 和最近已完成 Turn 的用户消息与回复摘录写入草稿，发送前可编辑。
+   - 工作区文件由 Host 按目录限量枚举。达到扫描上限时显示提示，可输入 `@src/` 等相对目录重新搜索。关闭菜单或切换对话后，丢弃未完成请求的结果。
+   - 补全列表打开时，`↑` / `↓` 选择候选，`Enter` / `Tab` 确认，`Esc` 关闭。加载中或无匹配时，单按 `Enter` / `Tab` 只关闭列表并保留草稿。
    - 多行透明 `TextBox`（`minHeight: 42px`, `maxHeight: 168px`），保留全部快捷键：`Shift+Tab` 切 `WorkMode`、`Enter` / `Ctrl+Enter` / `Ctrl+Shift+Enter` 按 `EnterToSend` 发送或排队、空输入按 `↑` 恢复上一条草稿。
    - **单一无框工具底栏**（全面取消边框胶囊墙，改用 `btn-ghost` 28px 高无框控件）：
      - **左侧**：

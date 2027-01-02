@@ -199,6 +199,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                   ])
               ] |> iview ]
 
+    let menuViews, menu = ComposerMenuView.view model p dispatch
     let input =
         let canQueue = ComposerBar.canQueue selected model.Composer.Text
         let empty = String.IsNullOrWhiteSpace model.Composer.Text
@@ -217,15 +218,22 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
             TextBox.acceptsReturn true
             TextBox.textWrapping TextWrapping.Wrap
             TextBox.isEnabled (ComposerBar.sendEnabled primary)
-            TextBox.onTextChanged (ComposerChanged >> dispatch)
+            AttrBuilder<TextBox>.CreateSubscription<TextChangedEventArgs>(
+                TextBox.TextChangedEvent,
+                (fun e ->
+                    match e.Source with
+                    | :? TextBox as box when string box.Text <> model.Composer.Text ->
+                        dispatch (ComposerEdited(string box.Text, box.CaretIndex))
+                    | _ -> ()), SubPatchOptions.OnChangeOf model.Composer.Text)
             TextBox.onKeyDown ((fun args ->
-                if args.Key = Input.Key.Escape && model.Composer.ChoosingSkill then
+                match ComposerMenuView.keyAction menu args.Key args.KeyModifiers with
+                | Some action ->
                     args.Handled <- true
-                    dispatch (ChooseSkill false)
-                elif args.Key = Input.Key.Tab && args.KeyModifiers = Input.KeyModifiers.Shift then
+                    dispatch action
+                | None when args.Key = Input.Key.Tab && args.KeyModifiers = Input.KeyModifiers.Shift ->
                     args.Handled <- true
                     dispatch CycleWorkMode
-                else
+                | None ->
                     match ComposerBar.keyAction model.Preferences.EnterToSend canQueue
                         args.Key args.KeyModifiers with
                     | Some ComposerBar.Submit ->
@@ -238,94 +246,14 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                                 && empty ->
                         args.Handled <- true
                         dispatch RestorePrompt
-                    | None -> ()), SubPatchOptions.OnChangeOf (model.Preferences.EnterToSend, canQueue, empty, model.Composer.ChoosingSkill))
+                    | None -> ()), SubPatchOptions.OnChangeOf (model.Preferences.EnterToSend, canQueue, empty, menu))
         ]
-        |> View.withOutlet (registerFocusTargetOnAttach Composer)
+        |> View.withOutlet (fun box ->
+            registerFocusTargetOnAttach Composer box
+            box.PropertyChanged.Add(fun e ->
+                if e.Property = TextBox.CaretIndexProperty && box.IsFocused then
+                    dispatch (ComposerEdited(string box.Text, box.CaretIndex))))
         |> iview
-
-    let skillPicker =
-        let query = if model.Composer.ChoosingSkill then "/skill " else model.Composer.Text
-        if (ComposerBar.skillQuery query).IsNone then []
-        else
-            let suggestions = ComposerBar.skillSuggestions query model.Catalog.Knowledge
-            [ Border.create [
-                  Border.horizontalAlignment HorizontalAlignment.Stretch
-                  Border.maxWidth 760.
-                  Border.margin (Thickness(24., 2., 24., 2.))
-                  Border.background p.SurfaceOverlay
-                  Border.borderBrush p.BorderSubtle
-                  Border.borderThickness (Thickness 1.)
-                  Border.cornerRadius Theme.RadiusLg
-                  Border.padding 8.
-                  Border.classes [ "shadow-overlay" ]
-                  Border.child (
-                      StackPanel.create [
-                          StackPanel.spacing 3.
-                          StackPanel.children [
-                              DockPanel.create [
-                                  DockPanel.margin (Thickness(4., 0., 0., 2.))
-                                  DockPanel.children [
-                                      if model.Composer.ChoosingSkill then
-                                          Button.create [
-                                              DockPanel.dock Dock.Right
-                                              Button.classes [ "btn-icon" ]
-                                              Button.height 24.
-                                              Button.minWidth 24.
-                                              Button.padding (Thickness 2.)
-                                              Button.content (Icons.viewSized 12. Icons.close)
-                                              Control.tip "取消选择 Skill"
-                                              automationName<Button> "取消选择 Skill"
-                                              Button.onClick (fun _ -> dispatch (ChooseSkill false))
-                                          ] |> iview
-                                      TextBlock.create [
-                                          TextBlock.text "可用 Skill"
-                                          TextBlock.foreground p.Muted
-                                          TextBlock.fontSize Theme.typeScaleMicro.Size
-                                          TextBlock.fontWeight FontWeight.SemiBold
-                                          TextBlock.verticalAlignment VerticalAlignment.Center
-                                      ] |> iview
-                                  ]
-                              ] |> iview
-                              for skill in suggestions do
-                                  Button.create [
-                                      Button.classes [ "nav-row" ]
-                                      Button.horizontalAlignment HorizontalAlignment.Stretch
-                                      Button.horizontalContentAlignment HorizontalAlignment.Left
-                                      Button.padding (Thickness(8., 6.))
-                                      Button.content (
-                                          StackPanel.create [
-                                              StackPanel.spacing 2.
-                                              StackPanel.children [
-                                                  TextBlock.create [
-                                                      TextBlock.text ("/skill " + skill.Id)
-                                                      TextBlock.foreground p.Text
-                                                      TextBlock.fontFamily Theme.mono
-                                                      TextBlock.fontSize Theme.typeScaleCaption.Size
-                                                  ]
-                                                  if not (String.IsNullOrWhiteSpace skill.Description) then
-                                                      TextBlock.create [
-                                                          TextBlock.text skill.Description
-                                                          TextBlock.foreground p.Muted
-                                                          TextBlock.fontSize Theme.typeScaleMicro.Size
-                                                          TextBlock.textWrapping TextWrapping.Wrap
-                                                          TextBlock.maxHeight 36.
-                                                      ]
-                                              ]
-                                          ])
-                                      automationName<Button> ("选择 Skill · " + skill.Id)
-                                      Button.onClick ((fun _ -> dispatch (ComposerChanged (ComposerBar.selectSkill skill.Id model.Composer.Text)); focusComposerEnd ()), SubPatchOptions.OnChangeOf (skill.Id, model.Composer.Text))
-                                  ] |> iview
-                              if suggestions.IsEmpty then
-                                  TextBlock.create [
-                                      TextBlock.text (model.Catalog.KnowledgeError |> Option.defaultValue "没有匹配的 Skill，可在 Customizations 中添加或重载。")
-                                      TextBlock.foreground p.Muted
-                                      TextBlock.fontSize Theme.typeScaleCaption.Size
-                                      TextBlock.margin (Thickness(6., 4.))
-                                      TextBlock.textWrapping TextWrapping.Wrap
-                                  ] |> iview
-                          ]
-                      ])
-              ] |> iview ]
 
     let composerFlyout =
         MenuFlyout.create [
@@ -476,7 +404,7 @@ let composer (model: Model) (p: Theme.Palette) dispatch (selected: Session optio
                       ] |> iview ]
 
     let compact = model.Chrome.BottomOpen || not pendingOverlay.IsEmpty
-    let extraViews = pendingOverlay @ skillPicker @ taskBoardOverlay @ (if compact then changesStrip else [])
+    let extraViews = pendingOverlay @ menuViews @ taskBoardOverlay @ (if compact then changesStrip else [])
     ViewBuilder.Create<ComposerLayout> [
         DockPanel.dock Dock.Bottom
         StackPanel.spacing 4.

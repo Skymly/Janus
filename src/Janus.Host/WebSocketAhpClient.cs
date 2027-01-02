@@ -543,6 +543,20 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     public string[] SearchHistory(string query) => !_paged || string.IsNullOrWhiteSpace(query) ? [] :
         SendRequest(AhpMethods.HistorySearch, new { query })?["matches"]?.Deserialize<string[]>(AhpJson.Options) ?? [];
 
+    public MentionFileList MentionFiles(string threadId, string directory = "", CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_ready) throw new InvalidOperationException("Gateway disconnected. Wait for a fresh snapshot.");
+        var response = SendRequestAsync(AhpMethods.FileMentions, new { threadId, directory }, _cts.Token, cancellationToken)
+            .GetAwaiter().GetResult();
+        return response?["paths"] is JsonArray
+            ? response.Deserialize<MentionFileList>(AhpJson.Options)!
+            : throw new InvalidOperationException("Workspace files unavailable.");
+    }
+
+    public string? MentionExcerpt(string threadId) =>
+        SendRequest(AhpMethods.ConversationExcerpt, new { threadId })?["excerpt"]?.GetValue<string>();
+
     public void LoadEarlier(string sessionId)
     {
         if (!_paged || sessionId != _selected || Snapshot.TrySessionOrNull(sessionId)?.Turns.FirstOrDefault() is not { } first) return;
@@ -571,7 +585,8 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         finally { _subscribe.Release(); }
     }
 
-    private async Task<JsonNode?> SendRequestAsync(string method, object? @params, CancellationToken cancellationToken)
+    private async Task<JsonNode?> SendRequestAsync(string method, object? @params, CancellationToken cancellationToken,
+        CancellationToken stopWaiting = default)
     {
         var id = Interlocked.Increment(ref _nextId);
         var payload = AhpJson.Request(id, method, @params);
@@ -583,7 +598,7 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
         {
             await SendRawAsync(payload, cancellationToken).ConfigureAwait(false);
             using var registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
-            return await tcs.Task.ConfigureAwait(false);
+            return await tcs.Task.WaitAsync(stopWaiting).ConfigureAwait(false);
         }
         finally
         {

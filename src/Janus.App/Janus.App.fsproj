@@ -33,6 +33,7 @@
     <Compile Include="WorkspaceToolsPane.fs" />
     <Compile Include="WorkspacePanel.fs" />
     <Compile Include="CommandMenu.fs" />
+    <Compile Include="ComposerMenu.fs" />
     <Compile Include="CommandPalette.fs" />
     <Compile Include="ProviderPresets.fs" />
     <Compile Include="ProviderUsageView.fs" />
@@ -53,6 +54,7 @@
     <Compile Include="State\RailActions.fs" />
     <Compile Include="State\TimelineActions.fs" />
     <Compile Include="State\ShellCommands.fs" />
+    <Compile Include="State\ComposerActions.fs" />
     <Compile Include="State\ShellUpdate.fs" />
     <Compile Include="State\ShellKeyboard.fs" />
     <Compile Include="Views\SupportView.fs" />
@@ -64,6 +66,7 @@
     <Compile Include="Views\TraceView.fs" />
     <Compile Include="Views\TurnOutcome.fs" />
     <Compile Include="Views\ConversationView.fs" />
+    <Compile Include="Views\ComposerMenuView.fs" />
     <Compile Include="Views\ComposerView.fs" />
     <Compile Include="Views\ChangeReviewView.fs" />
     <Compile Include="Views\SessionInspectorView.fs" />

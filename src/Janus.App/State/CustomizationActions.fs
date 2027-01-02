@@ -51,7 +51,7 @@ let customizationAction action model =
         match action with
         | SettingsContract.UseSkill id ->
             if current.Catalog.Knowledge |> Option.exists (fun catalog -> catalog.Skills |> Seq.exists (fun skill -> skill.Id = id && skill.Applicable)) then
-                { current with Composer.ChoosingSkill = false; Composer.Text = ComposerBar.selectSkill id current.Composer.Text; Overlay.SettingsOpen = false; Overlay.CustomizationReview = None }, Cmd.ofEffect (fun _ -> focusComposerEnd ())
+                { current with Composer.Menu = None; Composer.Text = ComposerBar.selectSkill id current.Composer.Text; Overlay.SettingsOpen = false; Overlay.CustomizationReview = None }, Cmd.ofEffect (fun _ -> focusComposerEnd ())
             else notifyFailure Strings.skillUnavailableReload current, Cmd.none
         | SettingsContract.RefreshCustomizations ->
             finish (current.Client.ReloadCustomizations(sessionId, &error)) Strings.customizationsReloaded

@@ -120,9 +120,9 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Session optio
         | Some _ ->
             let items =
                 [ MenuItem.create [
-                      MenuItem.header "调用 Skill (/skill)"
+                      MenuItem.header "调用 Skill ($)"
                       MenuItem.onClick (fun _ ->
-                          dispatch (ChooseSkill true)
+                          dispatch OpenSkillMenu
                           focusComposerEnd ())
                   ] |> iview
                   MenuItem.create [
@@ -138,7 +138,7 @@ let pickers (model: Model) (_p: Theme.Palette) dispatch (selected: Session optio
             [ Button.create [
                   Button.classes [ "btn-ghost"; "composer-capsule" ]
                   Button.padding (Thickness(7., 0.))
-                  Control.tip "调用 /skill、管理能力或切换工作区"
+                  Control.tip "调用 Skill、管理能力或切换工作区"
                   automationName<Button> "快捷插入与工作区"
                   Button.content (Icons.viewSized 14. Icons.plus)
                   Button.flyout (MenuFlyout.create [ MenuFlyout.viewItems items ])

@@ -42,6 +42,9 @@ public interface IAhpClient
     void SelectHistory(string sessionId) { }
     void LoadEarlier(string sessionId) { }
     string[] SearchHistory(string query) => [];
+    MentionFileList MentionFiles(string sessionId, string directory = "", CancellationToken cancellationToken = default) =>
+        WorkspaceTools.MentionFiles(FindSession(sessionId)?.Workspace ?? "", directory, cancellationToken);
+    string? MentionExcerpt(string sessionId) => AhpMethods.MentionExcerpt(FindSession(sessionId));
     int TurnCount(string sessionId) => Snapshot.TrySessionOrNull(sessionId)?.Turns.Length ?? 0;
     DiagnosticSnapshot GetDiagnostics(string sessionId, string area) => DiagnosticSnapshot.Missing(area);
     RepairProposal? ProposeRepair(string sessionId, string action, string target) => null;

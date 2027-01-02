@@ -114,6 +114,38 @@ public class LocalAhpWebSocketTests
     }
 
     [Fact]
+    public async Task MentionFilesReportsPartialResultsAndCanSearchAnOmittedDirectory()
+    {
+        var (data, workspace, port) = NewEndpoint("mention-limit");
+        try
+        {
+            var first = Directory.CreateDirectory(Path.Combine(workspace, "first"));
+            var last = Directory.CreateDirectory(Path.Combine(workspace, "src"));
+            File.WriteAllText(Path.Combine(last.FullName, "target.fs"), "");
+            for (var i = 0; i < 4096; i++)
+                File.WriteAllText(Path.Combine(first.FullName, $"{i}.txt"), "");
+
+            await using var owner = await LocalAhp.ListenAsync(data, new ScriptedTurnEngine(), port);
+            var id = owner.Client.CreateSession("Files", workspace);
+            await using var desktop = await LocalGateway.ConnectAsync(data, port, true, paged: true);
+            var client = desktop.Client;
+            var files = client.MentionFiles(id);
+            Assert.True(files.Truncated);
+            Assert.NotEmpty(files.Paths);
+            Assert.DoesNotContain("src/target.fs", files.Paths);
+            var narrowed = client.MentionFiles(id, "src");
+            Assert.False(narrowed.Truncated);
+            Assert.Equal("src/target.fs", Assert.Single(narrowed.Paths));
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Assert.Throws<OperationCanceledException>(() => owner.Client.MentionFiles(id, "src", cancelled.Token));
+            Assert.Throws<OperationCanceledException>(() => client.MentionFiles(id, "src", cancelled.Token));
+            Assert.False(client.MentionFiles(id, "src").Truncated);
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    [Fact]
     public async Task DirectoryOmitsBodiesAndPagesOnlySelectedHistoryAcrossUnrelatedTraffic()
     {
         var (data, workspace, port) = NewEndpoint("paged");
@@ -143,6 +175,14 @@ public class LocalAhpWebSocketTests
             client.SelectHistory("s0");
             Assert.Equal(20, client.FindSession("s0")!.Turns.Length);
             Assert.Equal(47, client.TurnCount("s0"));
+            File.WriteAllText(Path.Combine(workspace, "mention me.txt"), "private file body");
+            var files = client.MentionFiles("s0");
+            Assert.False(files.Truncated);
+            Assert.Contains("mention me.txt", files.Paths);
+            var excerpt = client.MentionExcerpt("s1");
+            Assert.Contains("private:s1-0:", excerpt);
+            Assert.True(excerpt!.Length < 1100);
+            Assert.Empty(client.FindSession("s1")!.Turns.Last().Items);
             var before = File.ReadAllBytes(log);
             client.LoadEarlier("s0");
             Assert.Equal("s0-7", client.FindSession("s0")!.Turns.Head.Id);

@@ -20,19 +20,12 @@ let modeChanged mode model =
     else model, Cmd.none
 
 
-let composerChanged text model =
-    let next = { model with Composer.Text = text; Composer.ChoosingSkill = model.Composer.ChoosingSkill && text = model.Composer.Text }
-    (if (ComposerBar.skillQuery text).IsSome && ((ComposerBar.skillQuery model.Composer.Text).IsNone || model.Catalog.Knowledge.IsNone)
-     then refreshKnowledge next else next), Cmd.none
-
-
 let selectSession id model =
     let title =
         match model.Client.FindSession id with
         | null -> ""
         | session -> session.Title
-    let next = { model with Composer.ChoosingSkill = false; Chrome = { model.Chrome with CompactRailOpen = false }; SelectedSessionId = Some id; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false; RailUi.RenamingId = None; RailUi.EditingTitle = false; Overlay.SettingsOpen = false; Workbench.McpReview = None; Overlay.CustomizationReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }
-    (if (ComposerBar.skillQuery next.Composer.Text).IsSome then refreshKnowledge next else next), Cmd.none
+    { model with Composer.Menu = None; Chrome = { model.Chrome with CompactRailOpen = false }; SelectedSessionId = Some id; RailUi.TitleDraft = title; RailUi.NewTitleEdited = false; RailUi.RenamingId = None; RailUi.EditingTitle = false; Overlay.SettingsOpen = false; Workbench.McpReview = None; Overlay.CustomizationReview = None; Catalog.Knowledge = None; Catalog.KnowledgeError = None }, Cmd.none
 
 
 let titleDraftChanged text model =
@@ -212,7 +205,7 @@ let send model =
         let mutable error = null
         if model.Client.Steer(sessionId, model.Composer.Text, &error) then
             { model with
-                Composer.ChoosingSkill = false; Composer.Text = ""
+                Composer.Menu = None; Composer.Text = ""
                 Composer.PromptHistory = ComposerBar.remember model.Composer.Text model.Composer.PromptHistory
                 Revision = model.Revision + 1 } |> notify Strings.steered, Cmd.none
         else
@@ -222,7 +215,7 @@ let send model =
         let mutable error = null
         if model.Client.TryStartTurn(sessionId, model.Composer.Text, &error) then
             { model with
-                Composer.ChoosingSkill = false; Composer.Text = ""
+                Composer.Menu = None; Composer.Text = ""
                 Composer.PromptHistory = ComposerBar.remember model.Composer.Text model.Composer.PromptHistory
                 Revision = model.Revision + 1 } |> notify Strings.turnStarted, Cmd.none
         else
@@ -238,7 +231,7 @@ let queue model =
     | Some sessionId ->
         let mutable error = null
         if model.Client.QueueTurn(sessionId, model.Composer.Text, &error) then
-            notify Strings.queuedNextTurn { model with Composer.ChoosingSkill = false; Composer.Text = ""; Revision = model.Revision + 1 }, Cmd.none
+            notify Strings.queuedNextTurn { model with Composer.Menu = None; Composer.Text = ""; Revision = model.Revision + 1 }, Cmd.none
         else
             let status = if isNull error then "Could not queue." else string error
             notifyFailure status model, Cmd.none
@@ -369,4 +362,3 @@ let setPinned sessionId pinned model =
 let setArchived sessionId archived model =
     let ok, status = HostCommand.setArchived model.Client sessionId archived
     reportResult ok status model, Cmd.none
-

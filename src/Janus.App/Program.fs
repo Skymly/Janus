@@ -62,6 +62,7 @@ type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) a
         let subscriptions model =
             latestModel <- Some model
             [ yield [ "window-events" ], windowEvents
+              yield! ComposerActions.fileSubscriptions model
               if model.Overlay.SettingsOpen && model.Overlay.SettingsSection = SettingsContract.Monitor then
                   yield [ "monitor-pulse" ], fun dispatch ->
                       Avalonia.Threading.DispatcherTimer.Run((fun () -> dispatch (SupportAction Support.Refresh); true), TimeSpan.FromSeconds 2.)

@@ -337,4 +337,4 @@ let inputHint enterToSend (session: Session option) =
             | "coding", "ask" -> "询问有关工作区的问题"
             | "coding", _ -> "描述要实现、检查或修复的内容"
             | _ -> "描述你想完成的任务"
-        prompt + " · " + send
+        prompt + " · / 命令 · @ 文件和对话 · $ Skill · " + send

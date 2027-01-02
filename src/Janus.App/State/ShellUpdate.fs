@@ -51,10 +51,13 @@ let rec update (msg: Msg) (model: Model) =
                 Catalog.CustomizationsError = catalog.CustomizationsError
                 Overlay.CustomizationReview = if model.Overlay.CustomizationReview = prior then review else model.Overlay.CustomizationReview }, Cmd.none
     | WorkspaceChanged path -> { model with Workspace = path }, Cmd.none
-    | ChooseSkill show ->
-        let next = { model with Composer.ChoosingSkill = show }
-        (if show then refreshKnowledge next else next), Cmd.none
-    | ComposerChanged text -> SessionActions.composerChanged text model
+    | OpenSkillMenu -> ComposerActions.show (Some ComposerMenu.quickSkill) model
+    | CloseComposerMenu -> { model with Composer.Menu = None }, Cmd.none
+    | ComposerChanged text -> ComposerActions.edit text text.Length model
+    | ComposerEdited(text, caret) -> ComposerActions.edit text caret model
+    | MoveComposerSelection delta -> ComposerActions.move delta model
+    | AcceptCompletion choice -> ComposerActions.accept choice model
+    | MentionFilesLoaded(token, files) -> ComposerActions.loaded token files model
     | SelectSession id -> SessionActions.selectSession id model |> WorkbenchActions.checkFiles
     | TitleDraftChanged text -> SessionActions.titleDraftChanged text model
     | McpNameChanged text -> WorkbenchActions.mcpNameChanged text model

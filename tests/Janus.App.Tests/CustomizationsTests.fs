@@ -153,18 +153,24 @@ let composerDiscoversAndFiltersSkillSuggestionsThenInsertsAnExplicitSelection ()
         let initial = fst (init harness.Host harness.Workspace)
         let draft = "保留首行\n  第二行\n"
         let written = fst (update (ComposerChanged draft) initial)
-        let choosing = fst (update (ChooseSkill true) written)
+        let choosing = fst (update OpenSkillMenu written)
         Assert.Equal(draft, choosing.Composer.Text)
         let cancelled = click "取消选择 Skill" choosing
-        Assert.False(cancelled.Composer.ChoosingSkill)
+        Assert.True(cancelled.Composer.Menu.IsNone)
         Assert.Equal(draft, cancelled.Composer.Text)
         let applied = click "选择 Skill · workspace/review" choosing
-        Assert.False(applied.Composer.ChoosingSkill)
+        Assert.True(applied.Composer.Menu.IsNone)
         Assert.Equal("/skill workspace/review\n" + draft, applied.Composer.Text)
         let typing = fst (update (ComposerChanged "/skill rev") initial)
         Assert.Equal("workspace/review", Assert.Single(ComposerBar.skillSuggestions typing.Composer.Text typing.Catalog.Knowledge).Id)
         let selected = click "选择 Skill · workspace/review" typing
         Assert.Equal("/skill workspace/review\n", selected.Composer.Text)
+        let dollar = fst (update (ComposerChanged "检查改动 $rev") initial)
+        let appliedDollar = click "选择 Skill · workspace/review" dollar
+        Assert.Equal("/skill workspace/review\n检查改动 ", appliedDollar.Composer.Text)
+        let replacing = fst (update (ComposerChanged "/skill global/old\n检查 $rev") initial)
+        Assert.Equal("/skill workspace/review\n检查 ", (click "选择 Skill · workspace/review" replacing).Composer.Text)
+        Assert.DoesNotContain(texts dollar, fun text -> text.Contains("PRIVATE-BODY"))
         Assert.True((ComposerBar.skillQuery selected.Composer.Text).IsNone)
         Assert.Empty(ComposerBar.skillSuggestions "/skill missing" typing.Catalog.Knowledge)
         Assert.Empty(ComposerBar.skillSuggestions "/skill review prompt" typing.Catalog.Knowledge)
@@ -173,6 +179,133 @@ let composerDiscoversAndFiltersSkillSuggestionsThenInsertsAnExplicitSelection ()
         let externalSession = harness.Host.CreateSession("External", harness.Workspace, "external")
         let externalModel = fst (update (SelectSession externalSession) typing)
         Assert.Empty(ComposerBar.skillSuggestions externalModel.Composer.Text externalModel.Catalog.Knowledge)
+    }
+
+[<Fact>]
+let selectingSkillBeforeExistingDraftPreservesEntirePrompt () =
+    task {
+        use harness = new Harness("janus-skill-draft-", ScriptedTurnEngine())
+        let dir = Directory.CreateDirectory(Path.Combine(harness.Workspace, ".janus/skills/review"))
+        File.WriteAllText(Path.Combine(dir.FullName, "SKILL.md"), "---\nname: review\ndescription: Review changes\n---\nReview")
+        harness.Host.CreateSession("Skills", harness.Workspace) |> ignore
+        let initial = fst (init harness.Host harness.Workspace)
+        let apply model = fst (update (AcceptCompletion (ComposerMenu.UseSkill "workspace/review")) model)
+        for draft in [ "修复崩溃并保留日志"; "Keep this draft\n  and indentation"; "\n  code\n"; "ill typed" ] do
+            let written = fst (update (ComposerChanged draft) initial)
+            let command =
+                [ "/"; "/s"; "/sk" ]
+                |> List.fold (fun model prefix -> fst (update (ComposerEdited(prefix + draft, prefix.Length)) model)) written
+            let choosing = fst (update (AcceptCompletion ComposerMenu.PickSkill) command)
+            Assert.Equal("/skill workspace/review\n" + draft, (apply choosing).Composer.Text)
+            let filtered = fst (update (ComposerEdited(choosing.Composer.Text.Insert(7, "rev"), 10)) choosing)
+            Assert.Equal("/skill workspace/review\n" + draft, (apply filtered).Composer.Text)
+        let mid = fst (update (ComposerEdited("检查 $review，继续", 7)) initial)
+        Assert.Equal("/skill workspace/review\n检查 ，继续", (apply mid).Composer.Text)
+        let english = fst (update (ComposerChanged "Keep this") initial)
+        let dollar = fst (update (ComposerEdited("$revKeep this", 4)) english)
+        Assert.Equal("/skill workspace/review\nKeep this", (apply dollar).Composer.Text)
+    }
+
+[<Fact>]
+let completionReplacesTheWholeTokenAndKeepsFollowingText () =
+    task {
+        use harness = new Harness("janus-completion-span-", ScriptedTurnEngine())
+        harness.Host.CreateSession("Input", harness.Workspace) |> ignore
+        let initial = fst (init harness.Host harness.Workspace)
+        let command = fst (update (ComposerEdited("/files", 4)) initial)
+        let ran = fst (update (AcceptCompletion (ComposerMenu.Run "open-files")) command)
+        Assert.Empty(ran.Composer.Text)
+        for text, caret, path, expected in
+            [ "看@README.md 然后继续", 6, "README.md", "看@README.md 然后继续"
+              "看@README.md，继续", 6, "README.md", "看@README.md，继续"
+              "查看@目录/说明.md 继续", 4, "目录/说明.md", "查看@目录/说明.md 继续"
+              "看@\"src/two words.fs\" 继续", 13, "src/two words.fs", "看@\"src/two words.fs\" 继续" ] do
+            let opening = fst (update (ComposerEdited(text, caret)) initial)
+            let menu = opening.Composer.Menu.Value
+            Assert.True(path.Contains(menu.Query.Term, StringComparison.OrdinalIgnoreCase))
+            let result, _ = ComposerMenu.replace text menu.Query (if path.Contains(' ') then "@\"" + path + "\"" else "@" + path)
+            Assert.Equal(expected, result)
+    }
+
+[<Fact>]
+let truncatedMentionsOfferFolderSearchAndDiscardObsoleteResults () =
+    task {
+        use harness = new Harness("janus-mention-limit-", ScriptedTurnEngine())
+        harness.Host.CreateSession("Files", harness.Workspace) |> ignore
+        let initial = fst (init harness.Host harness.Workspace)
+        let opening = fst (update (ComposerChanged "@") initial)
+        let request model =
+            match model.Composer.Menu.Value.Files with
+            | ComposerMenu.Loading (token, directory) -> token, directory
+            | _ -> failwith "Expected pending file scan"
+        let token, _ = request opening
+        let partialFiles = ComposerMenu.Available (MentionFileList([| "a.fs" |], true), "")
+        let message = MentionFilesLoaded (token, partialFiles)
+        let partialMenu = fst (update message opening)
+        let missing = fst (update (ComposerChanged "@missing") partialMenu)
+        Assert.Contains(texts missing, fun text -> text.Contains("仅搜索了部分文件"))
+        Assert.DoesNotContain("没有匹配的文件或对话", texts missing)
+        let narrowed = fst (update (ComposerChanged "@src/") missing)
+        let nextToken, directory = request narrowed
+        Assert.Equal("src", directory)
+        Assert.NotEqual(token, nextToken)
+        let typing = fst (update (ComposerChanged "@src/ta") narrowed)
+        Assert.Equal(nextToken, fst (request (fst (update message typing))))
+        Assert.Empty(ComposerActions.fileSubscriptions (fst (update CloseComposerMenu typing)))
+        let results = ComposerMenu.Available (MentionFileList([| "src/target.fs" |], false), directory)
+        let ready = fst (update (MentionFilesLoaded (nextToken, results)) typing)
+        Assert.Contains("src/target.fs", texts ready)
+        Assert.Empty(ComposerActions.fileSubscriptions ready)
+        let noMatch = fst (update (ComposerChanged "@src/does-not-exist") ready)
+        let _, selection = ComposerMenuView.view noMatch (Theme.palette Theme.Dark) ignore
+        Assert.Equal(ComposerMenuView.NoMatch, selection)
+        for key in [ Avalonia.Input.Key.Enter; Avalonia.Input.Key.Tab ] do
+            Assert.Equal(Some CloseComposerMenu, ComposerMenuView.keyAction selection key Avalonia.Input.KeyModifiers.None)
+    }
+
+[<Fact>]
+let mentionMenuInsertsAtCaretAndIgnoresLateWorkspaceResults () =
+    task {
+        use harness = new Harness("janus-mentions-", ScriptedTurnEngine())
+        let other = harness.Host.CreateSession("设计讨论", harness.Workspace)
+        let mutable error = null
+        Assert.True(harness.Host.SetSessionWorkMode(other, "ask", &error), error)
+        Assert.True(harness.Host.TryStartTurn(other, "沿用设计规范", &error), error)
+        do! waitFor (TimeSpan.FromSeconds 8.) (fun () -> not (harness.Host.IsTurnActive other))
+        let current = harness.Host.CreateSession("当前对话", harness.Workspace)
+        Assert.True(harness.Host.SetSessionWorkMode(current, "ask", &error), error)
+        let initial = fst (init harness.Host harness.Workspace) |> update (SelectSession current) |> fst
+        let dir = Directory.CreateDirectory(Path.Combine(harness.Workspace, "src"))
+        File.WriteAllText(Path.Combine(dir.FullName, "two words.fs"), "PRIVATE-FILE-BODY")
+        let opening, _ = update (ComposerEdited("看@ 然后继续", 2)) initial
+        let _, waiting = ComposerMenuView.view opening (Theme.palette Theme.Dark) ignore
+        Assert.Equal(Some CloseComposerMenu, ComposerMenuView.keyAction waiting Avalonia.Input.Key.Enter Avalonia.Input.KeyModifiers.None)
+        let completion = Threading.Tasks.TaskCompletionSource<Msg>()
+        let _, subscribe = Assert.Single(ComposerActions.fileSubscriptions opening)
+        use subscription = subscribe (fun msg -> completion.TrySetResult(msg) |> ignore)
+        let! files = completion.Task.WaitAsync(TimeSpan.FromSeconds(10.))
+        let visible = fst (update files opening)
+        let candidates = texts visible
+        Assert.Contains("src/two words.fs", candidates)
+        Assert.DoesNotContain(candidates, fun text -> text.Contains("PRIVATE-FILE-BODY"))
+        let picked = click "引用文件 · src/two words.fs" visible
+        Assert.Equal("看@\"src/two words.fs\" 然后继续", picked.Composer.Text)
+        Assert.True(picked.Composer.Menu.IsNone)
+        let mentioned = click ("引用对话 · 设计讨论 · " + other) visible
+        Assert.Equal(Some current, mentioned.SelectedSessionId)
+        Assert.Contains(other, mentioned.Composer.Text)
+        Assert.Contains("设计讨论", mentioned.Composer.Text)
+        Assert.Contains("沿用设计规范", mentioned.Composer.Text)
+        Assert.Contains("Ask mode (read-only)", mentioned.Composer.Text)
+        let sent = fst (update Send mentioned)
+        Assert.Empty(sent.Composer.Text)
+        do! waitFor (TimeSpan.FromSeconds 8.) (fun () -> not (harness.Host.IsTurnActive current))
+        let items = (requireSession current harness.Host).Turns.Head.Items
+        Assert.Contains(items, function Janus.Ahp.UserMessage(_, text) -> text = mentioned.Composer.Text | _ -> false)
+        let changed = fst (update (SelectSession other) opening)
+        Assert.True((fst (update files changed)).Composer.Menu.IsNone)
+        for text in [ "dev@example.com"; "https://example.com"; "a$b"; "$100"; "src/file"; "@readme " ] do
+            Assert.True((fst (update (ComposerChanged text) initial)).Composer.Menu.IsNone, text)
     }
 
 [<Fact>]

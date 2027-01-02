@@ -14,7 +14,7 @@ type McpLaunchReview =
 
 type ComposerState =
     { Text: string
-      ChoosingSkill: bool
+      Menu: ComposerMenu.Menu option
       PromptHistory: string list }
 
 type FileCheck =
@@ -126,7 +126,12 @@ type Msg =
     | CustomizationsLoaded of sessionId: string option * catalog: CatalogState * prior: CustomizationReview option * review: CustomizationReview option
     | WorkspaceChanged of string
     | ComposerChanged of string
-    | ChooseSkill of bool
+    | ComposerEdited of string * caret: int
+    | OpenSkillMenu
+    | CloseComposerMenu
+    | MoveComposerSelection of int
+    | AcceptCompletion of ComposerMenu.Choice
+    | MentionFilesLoaded of System.Guid * ComposerMenu.FileList
     | ModeChanged of string
     | SelectSession of string
     | TitleDraftChanged of string

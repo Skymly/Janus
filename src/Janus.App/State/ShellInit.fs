@@ -54,7 +54,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
                     | null -> "Thread"
                     | session -> session.Title
                 | None -> "" }
-          Composer = { Text = ""; ChoosingSkill = false; PromptHistory = [] }
+          Composer = { Text = ""; Menu = None; PromptHistory = [] }
           Workbench =
             { McpName = ""
               McpCommand = ""

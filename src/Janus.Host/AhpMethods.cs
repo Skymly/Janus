@@ -16,6 +16,8 @@ internal static class AhpMethods
     public const string Subscribe = "session/subscribe";
     public const string History = "thread/history";
     public const string HistorySearch = "session/search-history";
+    public const string FileMentions = "thread/mention-files";
+    public const string ConversationExcerpt = "thread/mention-excerpt";
     public const string ResyncRequired = "session/resync-required";
     public const string SessionCreate = "thread/create";
     public const string WorkspaceReview = "thread/workspace-review";
@@ -158,6 +160,9 @@ internal static class AhpMethods
             SessionCreate => Create(host, @params),
             Monitor => new { ok = true, agents = host.ObserveAgents() },
             HistorySearch => new { matches = MatchingSessions(host.Snapshot, ReadString(@params, "query")) },
+            FileMentions => host.MentionFiles(ReadString(@params, "threadId"), ReadString(@params, "directory"),
+                source?.Closed ?? CancellationToken.None),
+            ConversationExcerpt => new { excerpt = host.MentionExcerpt(ReadString(@params, "threadId")) },
             RepairPropose when host is JanusHost gateway && source != null => new { ok = true,
                 proposal = gateway.ProposeRepair(ReadString(@params, "threadId"), ReadString(@params, "action"),
                     ReadString(@params, "target"), source) },
@@ -550,6 +555,24 @@ internal static class AhpMethods
     {
         var forked = host.ForkSession(ReadString(@params, "threadId"), ReadString(@params, "turnId"), out var forkError);
         return new ThreadIdResult { ThreadId = forked, Ok = forked is not null, Error = forkError };
+    }
+
+    internal static string? MentionExcerpt(Session? session)
+    {
+        if (session is not { Archived: false, ParentOrNull: null }) return null;
+        var turn = session.Turns.LastOrDefault(t => t.Status.IsCompleted);
+        if (turn is null) return "";
+        static string Quote(string text)
+        {
+            var part = CustomizationText.Limit(text, 256, out var clipped);
+            return part.ReplaceLineEndings(" ") + (clipped ? "…" : "");
+        }
+        var prompt = turn.Items.OfType<Item.UserMessage>().LastOrDefault();
+        var reply = turn.Items.OfType<Item.AgentMessage>().LastOrDefault();
+        return string.Join("\n", new[] {
+            prompt is null ? null : "> 用户：" + Quote(prompt.text),
+            reply is null ? null : "> 回复：" + Quote(reply.text)
+        }.Where(line => line != null));
     }
 
     private static string[] MatchingSessions(Janus.Ahp.HostState state, string query)
