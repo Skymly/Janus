@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Janus.Ahp;
 using Janus.Runtime;
+using Microsoft.FSharp.Collections;
 using Microsoft.FSharp.Core;
 using AhpAction = Janus.Ahp.Action;
 using AhpTurn = Janus.Ahp.Turn;
@@ -557,16 +558,39 @@ internal sealed class WebSocketAhpClient : IAhpPromptClient, IAsyncDisposable
     public string? MentionExcerpt(string threadId) =>
         SendRequest(AhpMethods.ConversationExcerpt, new { threadId })?["excerpt"]?.GetValue<string>();
 
+    private HostState HistoryPage(string sessionId, string before)
+    {
+        var result = SendRequest(AhpMethods.History, new { threadId = sessionId, before });
+        if (result?["snapshot"]?.Deserialize<Codec.SessionDto>(AhpJson.Options) is not { } dto)
+            throw new InvalidOperationException("History cursor expired.");
+        return AhpSnapshot.Read(dto);
+    }
+
+    // Read independently of the subscribed page, even for an unselected rail row.
+    public FSharpList<AhpTurn> ReadTurns(string sessionId)
+    {
+        if (!_paged) return FindSession(sessionId)?.Turns ?? throw new InvalidOperationException("Thread not found.");
+        var turns = FSharpList<AhpTurn>.Empty;
+        var before = "";
+        while (true)
+        {
+            var page = HistoryPage(sessionId, before);
+            var batch = page.TrySessionOrNull(sessionId)?.Turns ?? throw new InvalidOperationException("Thread not found.");
+            turns = ListModule.Append(batch, turns);
+            if (!page.UsageOutsidePage.ContainsKey(sessionId)) return turns;
+            if (batch.IsEmpty || batch.Head.Id == before) throw new InvalidOperationException("History cursor expired.");
+            before = batch.Head.Id;
+        }
+    }
+
     public void LoadEarlier(string sessionId)
     {
         if (!_paged || sessionId != _selected || Snapshot.TrySessionOrNull(sessionId)?.Turns.FirstOrDefault() is not { } first) return;
-        var result = SendRequest(AhpMethods.History, new { threadId = sessionId, before = first.Id });
-        if (result?["snapshot"]?.Deserialize<Codec.SessionDto>(AhpJson.Options) is not { } dto)
-            throw new InvalidOperationException("History cursor expired.");
+        var page = HistoryPage(sessionId, first.Id);
         lock (_state)
         {
             if (_selected != sessionId) return;
-            _snapshot = Codec.prependPage(_snapshot, AhpSnapshot.Read(dto), first.Id);
+            _snapshot = Codec.prependPage(_snapshot, page, first.Id);
         }
         SnapshotChanged?.Invoke(this, EventArgs.Empty);
     }

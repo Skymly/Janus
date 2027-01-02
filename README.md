@@ -20,6 +20,16 @@ dotnet run --project src/Janus.App -- --fake C:\path\to\disposable-workspace
 
 Use a disposable folder and check the active Session workspace before sending a prompt. The demo writes to README.md when granted write access. A new CoWork Session can default to `%AppData%\Janus\cowork` and grants writes automatically. A client requesting fake mode refuses to attach unless the running Host confirms scripted mode. Close the demo Host and clear any persistent JANUS_FAKE override before a real run. Normal model requests fail when no model is configured.
 
+Right-click a Session in the sidebar or open **⋯** on its row or in the title bar. **复制** copies the deep link, workspace path, Session ID or displayed title. **在文件资源管理器中打开** opens that Session’s workspace. These actions also work on an inactive row without switching Sessions.
+
+Paste a `janus://session/<id>` link into sidebar search (`Ctrl+Shift+F`) and press Enter. On Windows, copying a deep link from `Janus.App.exe` also registers the protocol for the current user if available. Following the link opens a Janus window for the local Session. The link grants no access to another machine or user.
+
+**导出** reads all retained turns without changing the active Session. Markdown and offline HTML default to **完整对话** with messages, plans, activity summaries, usage and verification status. HTML supports navigation, theme switching and expandable activities. JSON defaults to **完整轨迹**, including raw tool data, intermediate patches and model diagnostics. Drafts and queued messages are excluded.
+
+Use **导出 → 自定义导出…** for a messages-only copy, an optional cumulative patch appendix or a different set of details. The dialog remembers preferences in `ui-export.json`. **适合分享** omits local identifiers, workspace metadata, deep links and raw traces, and masks common credentials and paths in text. Always review message text, code and filenames before sharing.
+
+JSON exports now use `schemaVersion: "1.0"`. Session metadata lives under `session`. The ordered `turns[].items[]` array uses type-specific fields, structured plan steps and parsed JSON tool arguments. Consumers of the previous unversioned format need to update their field mappings.
+
 Open **设置** at the bottom of the rail (or press `Ctrl+,`) for General, Sidebar, Models, Providers, Customizations, and Shortcuts. Theme, default mode for new Sessions, and Enter-to-send behavior are saved in `%AppData%\Janus\ui-settings.json`; rail layout remains in `ui-rail.json`. With Enter-to-send off, Enter inserts a line, Ctrl+Enter sends or steers, and Ctrl+Shift+Enter queues the next Turn. Provider credentials are never written to the UI settings file.
 
 Above an empty composer, use the workspace picker to search for a folder or add one, then choose **Code**, **Ask**, **Plan**, or **CoWork**. After the first message the mode menu moves to the composer footer. The sidebar workspace header provides search, sorting and an add button that saves a folder without switching the current Session. Ask, Plan, and Code share the same Coding Session. Switching between Coding and CoWork keeps an empty standalone Session, and opens a new Session when the menu shows **新对话**. Your draft follows the selection. The default for future Sessions stays unchanged.

@@ -12,6 +12,23 @@ let private defaultWorkspace (appData: string) =
         File.WriteAllText(readme, "Janus 0.1 workspace" + Environment.NewLine)
     path
 
+let private isLink (arg: string) = arg.StartsWith("janus:", StringComparison.OrdinalIgnoreCase)
+
+type Target = Default | LinkedSession of string | InvalidLink
+
+let sessionTarget (args: string[]) =
+    let parseLink link =
+        match SessionLink.tryParse link with
+        | Some id -> LinkedSession id
+        | None -> InvalidLink
+    match args with
+    | [| "--fake"; "--open-session"; link |]
+    | [| "--open-session"; link |] -> parseLink link
+    | [| "--fake"; link |]
+    | [| link |] when isLink link -> parseLink link
+    | _ when args |> Array.exists (fun arg -> arg = "--open-session" || isLink arg) -> InvalidLink
+    | _ -> Default
+
 let parseIn appData (args: string[]) =
     let flags, paths =
         args |> Array.partition (fun arg -> arg.StartsWith("--", StringComparison.Ordinal))
@@ -21,7 +38,7 @@ let parseIn appData (args: string[]) =
         || Environment.GetEnvironmentVariable("JANUS_FAKE") = "1"
 
     let workspace =
-        match paths |> Array.tryHead with
+        match paths |> Array.tryFind (isLink >> not) with
         | Some path -> path
         | None -> defaultWorkspace appData
 

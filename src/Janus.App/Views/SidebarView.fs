@@ -297,16 +297,21 @@ let rail (model: Model) (p: Theme.Palette) dispatch (hostState: HostState) =
                                         TextBox.create [
                                             TextBox.classes [ "railSearch"; "field-input" ]
                                             focusOnLoad false
-                                            TextBox.placeHolderText "搜索对话、工作区或内容…"
+                                            TextBox.placeHolderText "搜索对话、工作区或内容，或粘贴链接…"
                                             TextBox.fontSize Theme.typeScaleCaption.Size
                                             TextBox.minHeight 28.
                                             TextBox.text model.RailUi.RailFilter
                                             TextBox.onTextChanged (RailFilterChanged >> dispatch)
                                             TextBox.onKeyDown ((fun args ->
-                                                if args.Key = Key.Escape then
+                                                match args.Key, SessionLink.tryParse (model.RailUi.RailFilter.Trim()) with
+                                                | Key.Enter, Some id ->
+                                                    args.Handled <- true
+                                                    dispatch (OpenSessionLink id)
+                                                | Key.Escape, _ ->
                                                     args.Handled <- true
                                                     if model.RailUi.SearchOpen then dispatch ToggleSearch
-                                                    else dispatch (RailFilterChanged "")), SubPatchOptions.OnChangeOf model.RailUi.SearchOpen)
+                                                    else dispatch (RailFilterChanged "")
+                                                | _ -> ()), SubPatchOptions.OnChangeOf (model.RailUi.SearchOpen, model.RailUi.RailFilter))
                                         ]
                                         |> View.withOutlet (registerFocusTargetOnAttach RailSearch)
                                     ]

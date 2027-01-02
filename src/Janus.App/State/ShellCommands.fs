@@ -100,6 +100,48 @@ let clipboardError error model =
 let clipboardOk model =
     notify Strings.copied model, Cmd.none
 
+let copySessionLink id model =
+    model, Cmd.ofEffect (fun dispatch ->
+        task {
+            try
+                do! copyToClipboard (SessionLink.create id)
+                if SessionLink.registerForCurrentUser () then dispatch (ClipboardWritten (Ok ()))
+                else dispatch (SessionActionFinished (Ok Strings.linkCopiedFallback))
+            with ex -> dispatch (ClipboardWritten (Error ex.Message))
+        } |> ignore)
+
+let exportSession id format model =
+    match model.Client.Snapshot.TrySession id with
+    | None -> notifyFailure Strings.sessionUnavailable model, Cmd.none
+    | Some session ->
+        model, Cmd.ofEffect (fun dispatch ->
+            task {
+                try
+                    let! picked =
+                        match format with
+                        | Some fmt -> Threading.Tasks.Task.FromResult(Some (ExportOptions.defaults fmt))
+                        | None -> ExportDialog.choose session model.Preferences.SettingsPath
+                    match picked with
+                    | None -> ()
+                    | Some options ->
+                        let! saved = saveSession model.Client session options
+                        if saved then dispatch (SessionActionFinished (Ok Strings.exportDone))
+                with ex -> dispatch (SessionActionFinished (Error (Strings.exportFailed ex.Message)))
+            } |> ignore)
+
+let openWorkspace id model =
+    match model.Client.Snapshot.TrySession id with
+    | None -> notifyFailure Strings.sessionUnavailable model, Cmd.none
+    | Some session ->
+        model, Cmd.ofEffect (fun dispatch ->
+            task {
+                let failed = SessionActionFinished (Error Strings.workspaceUnavailable)
+                try
+                    let! opened = openDirectory session.Workspace
+                    if not opened then dispatch failed
+                with _ -> dispatch failed
+            } |> ignore)
+
 
 let dismissFeedback id model =
     { model with Feedback = FeedbackState.dismiss id model.Feedback }, Cmd.none

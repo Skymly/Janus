@@ -125,3 +125,44 @@ let pickFolder title (onPicked: string -> unit) =
         with _ -> ()
 
 let pickWorkspaceFolder onPicked = pickFolder Strings.workspaceFolderPickerTitle onPicked
+
+let saveSession (client: Janus.Host.IAhpClient) (session: Janus.Ahp.Session) (options: ExportOptions.Options) =
+    task {
+        let window = activeMainWindow () |> Option.defaultWith (fun () -> invalidOp Strings.saveUnavailable)
+        let storage = window.StorageProvider
+        if not storage.CanSave then invalidOp Strings.saveUnavailable
+        let name, extension = SessionExport.description options.Format
+        let fileType = FilePickerFileType(name, Patterns = [| "*." + extension |])
+        let picker =
+            FilePickerSaveOptions(
+                Title = Strings.exportAs name,
+                SuggestedFileName = ExportOptions.fileName options DateTimeOffset.Now session.Title,
+                DefaultExtension = extension,
+                FileTypeChoices = [| fileType |],
+                ShowOverwritePrompt = true)
+        let! result = storage.SaveFilePickerAsync picker
+        match result with
+        | null -> return false
+        | file ->
+            use file = file
+            // Fetch every page before opening (and potentially truncating) the destination.
+            let! content =
+                Threading.Tasks.Task.Run(fun () ->
+                    let full = { session with Turns = client.ReadTurns session.Id }
+                    SessionExport.renderAt DateTimeOffset.Now options full |> Text.Encoding.UTF8.GetBytes)
+            use! stream = file.OpenWriteAsync()
+            if stream.CanSeek then stream.SetLength 0L
+            do! stream.WriteAsync(content, 0, content.Length)
+            return true
+    }
+
+let openDirectory (path: string) =
+    task {
+        match activeMainWindow () with
+        | Some win when not (String.IsNullOrWhiteSpace path) ->
+            let folder = IO.DirectoryInfo path
+            if folder.Exists then
+                return! LauncherExtensions.LaunchDirectoryInfoAsync(win.Launcher, folder)
+            else return false
+        | _ -> return false
+    }

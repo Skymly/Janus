@@ -7,11 +7,13 @@ open Janus.Host
 open Janus.App.ShellModel
 open Janus.App.ShellQueries
 
-let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option)
+let initWithTarget target (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option)
     (preferences: UserPreferences.Persisted) (settingsPath: string option) =
-    let sessions = client.Snapshot.Sessions
+    let directory = client.Snapshot
+    let sessions = directory.Sessions
+    let linked = target |> Option.bind directory.TrySession
     let selected =
-        match client.Snapshot.FocusedSessionId with
+        match linked |> Option.map _.Id |> Option.orElse directory.FocusedSessionId with
         | Some id when sessions |> List.exists (fun session -> session.Id = id) -> Some id
         | _ ->
             sessions
@@ -20,6 +22,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
             |> Option.orElseWith (fun () -> List.tryLast sessions)
             |> Option.map (fun session -> session.Id)
 
+    selected |> Option.iter client.SelectHistory
     let initial: Model =
         { Client = client
           Support = Support.empty
@@ -36,7 +39,7 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               RailStatePath = railStatePath
               RailFilter = ""
               HistoryMatches = Set.empty
-              ShowArchived = false
+              ShowArchived = linked |> Option.exists _.Archived
               ModeFilter = None
               WorkspaceFilter = None
               CreatedFilter = SessionRail.AnyTime
@@ -73,7 +76,10 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
               CommandQuery = ""
               CommandSelectedIndex = 0
               CustomizationReview = None }
-          Feedback = FeedbackState.empty
+          Feedback =
+            if target.IsSome && linked.IsNone then
+                FeedbackState.publish FeedbackState.Error Strings.sessionUnavailable FeedbackState.empty
+            else FeedbackState.empty
           Catalog =
             { ModelCatalog = []
               ModelDescriptors = []
@@ -102,6 +108,8 @@ let initWithSettings (client: IAhpClient) workspace (railState: RailState.Persis
 
     if client.UsesTransport then WorkbenchActions.checkFiles (initial, Cmd.ofMsg RefreshModelCatalog)
     else WorkbenchActions.checkFiles (refreshModelCatalog initial, Cmd.none)
+
+let initWithSettings = initWithTarget None
 
 let initWithRailState (client: IAhpClient) workspace (railState: RailState.Persisted) (railStatePath: string option) =
     initWithSettings client workspace railState railStatePath UserPreferences.defaults None

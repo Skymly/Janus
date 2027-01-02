@@ -41,6 +41,8 @@ public interface IAhpClient
     AgentObservation[] ObserveAgents() => [];
     void SelectHistory(string sessionId) { }
     void LoadEarlier(string sessionId) { }
+    Microsoft.FSharp.Collections.FSharpList<AhpTurn> ReadTurns(string sessionId) =>
+        FindSession(sessionId)?.Turns ?? throw new InvalidOperationException("Thread not found.");
     string[] SearchHistory(string query) => [];
     MentionFileList MentionFiles(string sessionId, string directory = "", CancellationToken cancellationToken = default) =>
         WorkspaceTools.MentionFiles(FindSession(sessionId)?.Workspace ?? "", directory, cancellationToken);

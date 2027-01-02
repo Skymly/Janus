@@ -20,7 +20,7 @@ open Janus.Runtime
 open Janus.Protocols.Acp
 open Janus.App.ShellModel
 
-type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) as this =
+type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string, ?target: string) as this =
     inherit HostWindow()
 
     let mutable latestModel = None
@@ -57,7 +57,7 @@ type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) a
             | None -> UserPreferences.defaultPath ()
         let preferences = UserPreferences.load settingsPath
         Theme.applyToApplication preferences.Theme
-        let init () = Shell.initWithSettings client workspace initialRail (Some railStatePath) preferences (Some settingsPath)
+        let init () = ShellInit.initWithTarget target client workspace initialRail (Some railStatePath) preferences (Some settingsPath)
         let view = Shell.createView ()
         let subscriptions model =
             latestModel <- Some model
@@ -94,7 +94,7 @@ type MainWindow(client: IAhpClient, workspace: string, ?dataDirectory: string) a
             |> Program.withSubscription subscriptions
             |> Program.runWithAvaloniaSyncDispatch ()
 
-type App(client: IAhpClient, workspace: string) =
+type App(client: IAhpClient, workspace: string, ?target: string) =
     inherit Application()
 
     override this.Initialize() =
@@ -105,30 +105,31 @@ type App(client: IAhpClient, workspace: string) =
     override this.OnFrameworkInitializationCompleted() =
         match this.ApplicationLifetime with
         | :? IClassicDesktopStyleApplicationLifetime as desktop ->
-            desktop.MainWindow <- MainWindow(client, workspace)
+            desktop.MainWindow <- MainWindow(client, workspace, ?target = target)
         | _ -> ()
         base.OnFrameworkInitializationCompleted()
 
 module Program =
-    [<EntryPoint; STAThread>]
-    let main args =
+    let private run args target =
         let fake, workspace = ProgramArgs.parse args
         let session =
             LocalGateway.ConnectAsync(LocalAhp.DefaultDataDirectory, LocalAhp.ResolvePort(), fake, paged = true)
                 .GetAwaiter()
                 .GetResult()
         try
-            if session.Client.Snapshot.Sessions.IsEmpty then
+            if Option.isNone target && session.Client.Snapshot.Sessions.IsEmpty then
                 session.Client.CreateSession("Thread", workspace) |> ignore
-            let directory = session.Client.Snapshot
-            directory.FocusedSessionId
-            |> Option.orElseWith (fun () ->
-                directory.Sessions |> List.filter (fun s -> s.Parent.IsNone) |> List.tryLast |> Option.map _.Id)
-            |> Option.iter session.Client.SelectHistory
             AppBuilder
-                .Configure<App>(fun () -> App(session.Client, workspace))
+                .Configure<App>(fun () -> App(session.Client, workspace, ?target = target))
                 .UsePlatformDetect()
                 .WithInterFont()
                 .StartWithClassicDesktopLifetime(args)
         finally
             session.DisposeAsync().AsTask().GetAwaiter().GetResult()
+
+    [<EntryPoint; STAThread>]
+    let main args =
+        match ProgramArgs.sessionTarget args with
+        | ProgramArgs.InvalidLink -> 1
+        | ProgramArgs.LinkedSession id -> run args (Some id)
+        | ProgramArgs.Default -> run args None

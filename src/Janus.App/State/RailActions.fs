@@ -7,7 +7,10 @@ open Janus.App.ShellQueries
 
 
 let railFilterChanged (text: string) model =
-    let matches = model.Client.SearchHistory(text.Trim()) |> Set.ofArray
+    let matches =
+        match SessionLink.tryParse (text.Trim()) with
+        | Some id -> Set.singleton id
+        | None -> model.Client.SearchHistory(text.Trim()) |> Set.ofArray
     { model with RailUi.RailFilter = text; RailUi.HistoryMatches = matches }, Cmd.none
 
 

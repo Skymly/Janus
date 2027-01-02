@@ -12,6 +12,7 @@
     <Compile Include="PhaseFourTests.fs" />
     <Compile Include="DesignTests.fs" />
     <Compile Include="ProgramArgsTests.fs" />
+    <Compile Include="SessionMenuTests.fs" />
     <Compile Include="SessionLabelTests.fs" />
     <Compile Include="TurnRowTests.fs" />
     <Compile Include="WorkbenchTests.fs" />

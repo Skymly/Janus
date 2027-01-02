@@ -30,6 +30,8 @@ let sessionMenuItems (p: Theme.Palette) (row: SessionRail.Row) dispatch : IView 
       ]
       |> iview
       Separator.create [] |> iview
+      yield! SessionMenu.items row.Id row.Title row.Workspace dispatch
+      Separator.create [] |> iview
       MenuItem.create [
           MenuItem.header Strings.menuDelete
           MenuItem.foreground p.Danger
@@ -224,6 +226,7 @@ let renderRailRow (model: Model) (p: Theme.Palette) dispatch (keyPrefix: string)
                             Button.fontSize Theme.typeScaleMicro.Size
                             Button.padding (Thickness(4., 0.))
                             Control.tip "对话操作"
+                            automationName<Button> ("对话操作 · " + displayTitle)
                             Button.onClick (fun args -> args.Handled <- true)
                             Button.flyout (sessionRowFlyout p row dispatch)
                         ]

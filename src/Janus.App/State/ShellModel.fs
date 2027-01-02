@@ -259,6 +259,12 @@ type Msg =
     | DetachMcpByName of string
     | ClipboardWritten of Result<unit, string>
     | CopyText of string
+    | CopySessionLink of string
+    | OpenSessionLink of string
+    | ExportSession of sessionId: string * format: SessionExport.Format
+    | CustomizeExport of sessionId: string
+    | OpenSessionWorkspace of string
+    | SessionActionFinished of Result<string, string>
     | DismissFeedback of System.Guid
     | ExpireFeedback of System.Guid
     | MoveCommandSelection of int

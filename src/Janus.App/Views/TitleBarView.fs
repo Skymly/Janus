@@ -39,6 +39,8 @@ let view (model: Model) (p: Theme.Palette) dispatch (selected: Session option) (
                       ]
                       |> iview
                       Separator.create [] |> iview
+                      yield! SessionMenu.items session.Id session.Title session.Workspace dispatch
+                      Separator.create [] |> iview
                       match Inspector.lastCompleted session with
                       | Some lastCompleted ->
                           MenuItem.create [

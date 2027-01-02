@@ -217,6 +217,18 @@ let rec update (msg: Msg) (model: Model) =
     | ToggleTurnActivity turnId -> TimelineActions.toggleTurnActivity turnId model
     | ToggleTaskBoard sessionId -> TimelineActions.toggleTaskBoard sessionId model
     | CopyText text -> ShellCommands.copyText text model
+    | CopySessionLink id -> ShellCommands.copySessionLink id model
+    | OpenSessionLink id ->
+        match model.Client.Snapshot.TrySession id with
+        | None -> notifyFailure Strings.sessionUnavailable model, Cmd.none
+        | Some session ->
+            let cleared, _ = RailActions.resetRailFilters model
+            update (SelectSession id) { cleared with RailUi.ShowArchived = session.Archived; RailUi.HistoryMatches = Set.empty }
+    | ExportSession(id, format) -> ShellCommands.exportSession id (Some format) model
+    | CustomizeExport id -> ShellCommands.exportSession id None model
+    | OpenSessionWorkspace id -> ShellCommands.openWorkspace id model
+    | SessionActionFinished (Ok text) -> notify text model, Cmd.none
+    | SessionActionFinished (Error error) -> notifyFailure error model, Cmd.none
     | ClipboardWritten (Error error) -> ShellCommands.clipboardError error model
     | ClipboardWritten (Ok ()) -> ShellCommands.clipboardOk model
     | DismissFeedback id -> ShellCommands.dismissFeedback id model

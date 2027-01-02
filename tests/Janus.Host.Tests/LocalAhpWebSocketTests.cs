@@ -172,6 +172,10 @@ public class LocalAhpWebSocketTests
             Assert.DoesNotContain("private:", directory);
             Assert.True(directory.Length < 100000);
             Assert.Equal(["s0"], client.SearchHistory("private:s0-1:"));
+            var exported = client.ReadTurns("s0");
+            Assert.Equal(Enumerable.Range(0, 47).Select(i => $"s0-{i}"), exported.Select(turn => turn.Id));
+            Assert.All(exported, turn => Assert.NotEmpty(turn.Items));
+            Assert.Empty(client.FindSession("s0")!.Turns.Head.Items);
             client.SelectHistory("s0");
             Assert.Equal(20, client.FindSession("s0")!.Turns.Length);
             Assert.Equal(47, client.TurnCount("s0"));
@@ -183,6 +187,9 @@ public class LocalAhpWebSocketTests
             Assert.Contains("private:s1-0:", excerpt);
             Assert.True(excerpt!.Length < 1100);
             Assert.Empty(client.FindSession("s1")!.Turns.Last().Items);
+            Assert.NotEmpty(client.ReadTurns("s1").Head.Items);
+            Assert.Empty(client.FindSession("s1")!.Turns.Last().Items);
+            Assert.Equal(20, client.FindSession("s0")!.Turns.Length);
             var before = File.ReadAllBytes(log);
             client.LoadEarlier("s0");
             Assert.Equal("s0-7", client.FindSession("s0")!.Turns.Head.Id);

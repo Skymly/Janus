@@ -10,6 +10,7 @@
     <Compile Include="Design\Controls.fs" />
     <Compile Include="Design\Styles.fs" />
     <Compile Include="Copy\Strings.fs" />
+    <Compile Include="SessionLink.fs" />
     <Compile Include="ProgramArgs.fs" />
     <Compile Include="SessionLabel.fs" />
     <Compile Include="TurnRow.fs" />
@@ -24,6 +25,14 @@
     <Compile Include="ConversationTimeline.fs" />
     <Compile Include="ComposerBar.fs" />
     <Compile Include="SessionRail.fs" />
+    <Compile Include="Export\ExportOptions.fs" />
+    <Compile Include="Export\ExportProjection.fs" />
+    <Compile Include="Export\ExportDocument.fs" />
+    <Compile Include="Export\MarkdownExport.fs" />
+    <Compile Include="Export\JsonExport.fs" />
+    <Compile Include="Export\HtmlTemplate.fs" />
+    <Compile Include="Export\HtmlExport.fs" />
+    <Compile Include="SessionExport.fs" />
     <Compile Include="RailState.fs" />
     <Compile Include="UserPreferences.fs" />
     <Compile Include="Inspector.fs" />
@@ -53,6 +62,7 @@
     <Compile Include="State\ChromeActions.fs" />
     <Compile Include="State\RailActions.fs" />
     <Compile Include="State\TimelineActions.fs" />
+    <Compile Include="Views\ExportDialog.fs" />
     <Compile Include="State\ShellCommands.fs" />
     <Compile Include="State\ComposerActions.fs" />
     <Compile Include="State\ShellUpdate.fs" />
@@ -70,6 +80,7 @@
     <Compile Include="Views\ComposerView.fs" />
     <Compile Include="Views\ChangeReviewView.fs" />
     <Compile Include="Views\SessionInspectorView.fs" />
+    <Compile Include="Views\SessionMenu.fs" />
     <Compile Include="Views\SidebarRowsView.fs" />
     <Compile Include="Views\SidebarOptionsView.fs" />
     <Compile Include="Views\SidebarView.fs" />
@@ -99,5 +110,6 @@
     <PackageReference Include="Avalonia.FuncUI" Version="2.0.0" />
     <PackageReference Include="Avalonia.FuncUI.Elmish" Version="2.0.0" />
     <PackageReference Include="Elmish" Version="5.0.2" />
+    <PackageReference Include="Markdig" Version="0.44.0" />
   </ItemGroup>
 </Project>
